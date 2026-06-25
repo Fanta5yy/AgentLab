@@ -1,0 +1,110 @@
+# TUI 交互层
+
+TUI 位于 `agentlab/tui/`，使用 Textual 实现 fullscreen 终端界面。它的职责是承载 Claude Code 风格的交互体验：结构化 transcript、权限模式切换、slash command、工具链路展示、内联审批和状态栏。
+
+## 组件结构
+
+```text
+tui/
+  app.py      Textual App、widgets、快捷键、slash command、审批
+  models.py   run/message/tool/status/command view model
+```
+
+核心 widget：
+
+- `AgentLabApp`：应用主体，持有 session、registry、provider、agent 和命令注册表。
+- `TranscriptView`：滚动 transcript 容器，管理 run block 和 auto-follow。
+- `RunBlock`：一次用户请求及其 assistant/tool 活动。
+- `ToolStepWidget`：可折叠、可更新的工具步骤。
+- `ApprovalPrompt`：内联审批按钮和 `y/n/Esc` 确认。
+- `SlashMenu`：输入 `/` 时显示的可过滤命令列表。
+- `StatusBar`：cwd、git branch、model、permission mode、busy/idle、session 和占位 usage。
+
+## 为什么保留占位字段
+
+`RunViewModel`、`ToolStepViewModel`、`StatusLineViewModel` 和 `SlashCommandViewModel` 预留了 streaming、token/cost/context、hook/MCP/subagent、checkpoint/undo 等字段。
+
+这些底层能力当前还没有完整实现，但 TUI 先固定展示位置和数据边界。这样后续补 streaming、MCP 或 undo 时，只需要填充已有字段，不需要重写 transcript 结构。
+
+## 事件驱动渲染
+
+Agent loop 通过 `emit(event_type, payload)` 向 TUI 发事件。TUI 把旧事件名映射到新的生命周期：
+
+- `run_started`：创建 run block。
+- `model_started`：显示模型调用开始。
+- `assistant_delta`：streaming 占位，当前非 streaming provider 不渲染 delta。
+- `assistant_message`：追加 assistant 文本。
+- `tool_requested`：创建 tool step，并附带 diff preview。
+- `permission_requested`：显示内联审批控件。
+- `tool_started`：标记运行中。
+- `tool_progress`：工具进度占位。
+- `tool_finished`：记录结果、耗时和最终状态。
+- `run_finished` / `run_failed` / `run_cancelled`：收束 run 状态。
+
+这套事件也写入 session，供恢复 transcript 使用。旧 session 如果只有 `message` 事件，会降级为 message-only transcript。
+
+## Transcript 行为
+
+用户消息使用 `> text`，assistant 回复使用轻量文本块，不再用大 Panel 包裹。tool step 默认一行 summary，成功后折叠；审批、运行中、错误、拒绝和带 diff 的工具保持展开。
+
+`TranscriptView` 默认 auto-follow 到底部。用户向上滚动会暂停 auto-follow，避免读历史时被新输出拉走；向下滚到底部或按 `Ctrl+End` 后恢复。
+
+鼠标滚轮/触控板由 App 层全局捕获，不依赖事件目标是否在 transcript 内。因此鼠标停在 prompt、状态栏或 tool step 上也会滚动 transcript。
+
+## 内联审批
+
+需要确认的工具调用显示在对应 tool step 内，而不是弹出 modal。用户可以点击 Approve/Deny，也可以按：
+
+- `y` 或 `Enter`：批准当前审批。
+- `n` 或 `Esc`：拒绝当前审批。
+
+审批底层是 `asyncio.Future[bool]`。agent loop 在 `approve` callback 中等待 future，TUI 通过按钮或快捷键设置结果。为了兼容终端输入行为，prompt 不会被禁用，单独输入 `y` 或 `n` 也会被解释为确认。
+
+## Slash Commands
+
+命令由 `SlashCommandRegistry` 管理，每个命令都有名称、说明、参数提示和 implemented 标记。
+
+已实现命令：
+
+- `/help`
+- `/clear`
+- `/mode`
+- `/model`
+- `/sessions`
+- `/resume SESSION_ID`
+- `/init`
+- `/status`
+- `/doctor`
+- `/exit`
+
+占位命令：
+
+- `/compact`
+- `/memory`
+- `/hooks`
+- `/mcp`
+- `/agents`
+- `/rewind`
+- `/statusline`
+- `/theme`
+- `/config`
+
+占位命令会显示在菜单里，但不会进入模型。这样能提前固定 TUI 信息架构。
+
+## 快捷输入
+
+- `!cmd`：不进入模型，直接创建本地 run block，并复用 `run_shell` 工具和权限审批。
+- `@path`：将最多 5 个文件内容注入用户 prompt，路径仍限制在 workspace 内。
+
+## 测试重点
+
+`tests/test_tui.py` 覆盖：
+
+- app 启动和 prompt 提交。
+- 权限模式快捷键切换。
+- 内联审批批准/拒绝。
+- diff preview 展示。
+- `/clear`。
+- `!cmd` 权限流程。
+- transcript auto-follow、键盘滚动和鼠标滚动。
+- 消息紧凑布局和工具折叠策略。

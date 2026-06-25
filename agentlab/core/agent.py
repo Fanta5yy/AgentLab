@@ -65,10 +65,12 @@ class CodingAgent:
         messages = self._build_messages(user_text)
         self.session.append("message", {"role": "user", "content": user_text})
         self.session.append("ui_event", {"event": "run_started", "run_id": run_id, "user_text": user_text})
+        await self.emit("run_started", {"run_id": run_id, "user_text": user_text, "model": self.model})
         tool_steps = 0
 
         while tool_steps <= self.max_tool_steps:
             await self.emit("model_start", {"run_id": run_id, "model": self.model, "user_text": user_text})
+            await self.emit("model_started", {"run_id": run_id, "model": self.model, "user_text": user_text})
             response = await self.provider.complete(
                 messages=messages,
                 tools=self.registry.schemas(self.permission_mode),
@@ -88,6 +90,7 @@ class CodingAgent:
             self.session.append("message", assistant_message)
 
             if response.content:
+                await self.emit("assistant_delta", {"run_id": run_id, "delta": response.content, "final": True})
                 await self.emit("assistant_message", {"run_id": run_id, "content": response.content})
                 self.session.append(
                     "ui_event",
@@ -95,6 +98,14 @@ class CodingAgent:
                 )
 
             if not response.tool_calls:
+                await self.emit(
+                    "run_finished",
+                    {"run_id": run_id, "final_text": response.content, "tool_steps": tool_steps},
+                )
+                self.session.append(
+                    "ui_event",
+                    {"event": "run_finished", "run_id": run_id, "final_text": response.content, "tool_steps": tool_steps},
+                )
                 return AgentRunResult(response.content, tool_steps)
 
             for tool_call in response.tool_calls:
@@ -105,6 +116,14 @@ class CodingAgent:
                     self.session.append(
                         "ui_event",
                         {"event": "assistant_message", "run_id": run_id, "content": final_text},
+                    )
+                    await self.emit(
+                        "run_finished",
+                        {"run_id": run_id, "final_text": final_text, "tool_steps": tool_steps},
+                    )
+                    self.session.append(
+                        "ui_event",
+                        {"event": "run_finished", "run_id": run_id, "final_text": final_text, "tool_steps": tool_steps},
                     )
                     return AgentRunResult(final_text, tool_steps)
                 result = await self._handle_tool_call(run_id, tool_call)
@@ -174,7 +193,9 @@ class CodingAgent:
             if decision == PermissionDecision.ASK:
                 approval_payload = {**base_payload, "decision": decision}
                 await self.emit("approval_requested", approval_payload)
+                await self.emit("permission_requested", approval_payload)
                 self.session.append("ui_event", {"event": "approval_requested", **approval_payload})
+                self.session.append("ui_event", {"event": "permission_requested", **approval_payload})
                 if not await self.approve(tool_call, decision):
                     result = ToolResult(ToolStatus.DENIED, f"User denied tool: {tool_call.name}")
                     finished_payload = {**base_payload, "result": result.content, "status": result.status}

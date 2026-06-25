@@ -1,73 +1,366 @@
-"""Terminal UI for AgentLab."""
+"""Claude Code-style fullscreen terminal UI for AgentLab."""
 
 from __future__ import annotations
 
 import asyncio
 import os
 import re
-import shlex
-from datetime import datetime
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from pathlib import Path
+from time import monotonic
 from typing import Any
 from uuid import uuid4
 
-from rich.panel import Panel
+from rich.markdown import Markdown
 from rich.syntax import Syntax
 from rich.text import Text
-from textual import work
 from textual.app import App, ComposeResult
 from textual.binding import Binding
-from textual.containers import Horizontal, Vertical, VerticalScroll
-from textual.events import Key
-from textual.widgets import Button, Collapsible, Footer, Input, Static
+from textual.containers import Container, Horizontal, Vertical, VerticalScroll
+from textual.events import Key, MouseScrollDown, MouseScrollUp
+from textual.message import Message
+from textual.css.query import NoMatches
+from textual.widgets import Button, Footer, Input, Label, Static
 
 from agentlab.config import DEFAULT_MODEL
 from agentlab.core.agent import CodingAgent
 from agentlab.env import load_agentlab_env
-from agentlab.permissions import PermissionDecision, PermissionMode, decide_tool_permission
+from agentlab.permissions import PermissionDecision, PermissionMode, classify_shell_command
 from agentlab.providers import DeepSeekProvider, LLMProvider, ToolCall
 from agentlab.session import SessionStore
-from agentlab.tools import ToolStatus, create_default_registry
-from agentlab.tui.models import ApprovalViewModel, RunViewModel, ToolStepStatus, ToolStepViewModel
+from agentlab.tools import ToolResult, ToolStatus, create_default_registry
+from agentlab.tui.models import (
+    ApprovalViewModel,
+    MessageRole,
+    RunStatus,
+    RunViewModel,
+    SlashCommandViewModel,
+    StatusLineViewModel,
+    ToolStepStatus,
+    ToolStepViewModel,
+    excerpt,
+)
+
+SCROLL_SPEED = 3
+MAX_INLINE_FILE_BYTES = 80_000
 
 
-def _now() -> datetime:
-    return datetime.now()
+class UserMessage(Static):
+    """Compact user prompt line."""
+
+    def __init__(self, content: str, **kwargs: Any) -> None:
+        super().__init__(Text(f"> {content}", style="bold cyan"), classes="message user-message", **kwargs)
 
 
-def _excerpt(text: str, max_chars: int = 4000) -> str:
-    if len(text) <= max_chars:
+class AssistantMessage(Static):
+    """Compact assistant response."""
+
+    def __init__(self, content: str, **kwargs: Any) -> None:
+        self.raw_content = content
+        super().__init__(content, classes="message assistant-message", **kwargs)
+
+
+class SystemMessage(Static):
+    """Dim local/system event line."""
+
+    def __init__(self, content: str, **kwargs: Any) -> None:
+        super().__init__(Text(content, style="dim"), classes="message system-message", **kwargs)
+
+
+class ApprovalPrompt(Static):
+    """Inline confirmation controls for one pending tool call."""
+
+    class Resolved(Message):
+        def __init__(self, approval: ApprovalViewModel, approved: bool) -> None:
+            super().__init__()
+            self.approval = approval
+            self.approved = approved
+
+    def __init__(self, approval: ApprovalViewModel, **kwargs: Any) -> None:
+        self.approval = approval
+        super().__init__("", classes="approval", **kwargs)
+
+    def compose(self) -> ComposeResult:
+        args = compact_arguments(self.approval.tool_name, self.approval.arguments)
+        yield Label(
+            f"Permission required: {self.approval.tool_name} {args} | {self.approval.risk} | y approve, n/Esc deny",
+            classes="approval-text",
+        )
+        with Horizontal(classes="approval-actions"):
+            yield Button("Approve", id=f"approve-{self.approval.tool_call_id}", variant="success", classes="approval-button")
+            yield Button("Deny", id=f"deny-{self.approval.tool_call_id}", variant="error", classes="approval-button")
+
+    async def on_button_pressed(self, event: Button.Pressed) -> None:
+        event.stop()
+        self.post_message(self.Resolved(self.approval, event.button.id.startswith("approve-") if event.button.id else False))
+
+
+class ToolStepWidget(Vertical):
+    """A compact, expandable tool step."""
+
+    def __init__(self, step: ToolStepViewModel, **kwargs: Any) -> None:
+        self.step = step
+        self.collapsed = False
+        self._mounted_once = False
+        super().__init__(classes="tool-step", **kwargs)
+
+    def compose(self) -> ComposeResult:
+        yield Static("", classes="tool-summary")
+        yield Vertical(classes="tool-detail")
+
+    def on_mount(self) -> None:
+        self._mounted_once = True
+        self.refresh_from_model()
+
+    async def on_click(self) -> None:
+        self.collapsed = not self.collapsed
+        self.refresh_from_model()
+
+    def refresh_from_model(self) -> None:
+        self.collapsed = self.step.collapsed if self.step.collapsed is not None else not self.step.should_expand
+        try:
+            summary = self.query_one(".tool-summary", Static)
+            detail = self.query_one(".tool-detail", Vertical)
+        except NoMatches:
+            return
+        summary.update(self._summary())
+        summary.set_class(self.step.status == ToolStepStatus.OK, "status-ok")
+        summary.set_class(self.step.status == ToolStepStatus.ERROR, "status-error")
+        summary.set_class(self.step.status == ToolStepStatus.DENIED, "status-denied")
+        summary.set_class(self.step.status == ToolStepStatus.RUNNING, "status-running")
+
+        detail.remove_children()
+        detail.display = not self.collapsed
+        if self.collapsed:
+            return
+
+        detail.mount(Static(Text(f"args {compact_arguments(self.step.name, self.step.arguments)}", style="dim"), classes="tool-detail-line"))
+        if self.step.permission_decision != "unknown":
+            detail.mount(Static(Text(f"permission {self.step.permission_decision}", style="dim"), classes="tool-detail-line"))
+        if self.step.diff_preview:
+            diff = str(self.step.diff_preview.get("diff") or "")
+            error = self.step.diff_preview.get("error")
+            if error:
+                detail.mount(Static(Text(f"diff preview unavailable: {error}", style="yellow"), classes="tool-detail-line"))
+            elif diff:
+                detail.mount(Static(Syntax(diff, "diff", theme="ansi_dark", word_wrap=True), classes="diff-preview"))
+        if self.step.approval and not self.step.approval.resolved:
+            detail.mount(ApprovalPrompt(self.step.approval))
+        if self.step.result_excerpt:
+            detail.mount(Static(Text(self.step.result_excerpt), classes="tool-result"))
+        if self.step.result and self.step.result != self.step.result_excerpt:
+            detail.mount(Static(Text("show more: not available yet", style="dim"), classes="tool-detail-line"))
+        detail.mount(
+            Static(
+                Text(
+                    f"context unknown | cost unknown | checkpoint {self.step.checkpoint_id}",
+                    style="dim",
+                ),
+                classes="tool-detail-line",
+            )
+        )
+
+    def _summary(self) -> Text:
+        status = self.step.status.value
+        duration = f" {self.step.duration_ms}ms" if self.step.duration_ms is not None else ""
+        args = compact_arguments(self.step.name, self.step.arguments)
+        marker = "▸" if self.collapsed else "▾"
+        text = Text()
+        text.append(f"{marker} ", style="dim")
+        text.append(tool_label(self.step.name), style="bold")
+        if args:
+            text.append(f" {args}")
+        text.append(f" {status}{duration}", style=status_style(self.step.status))
         return text
-    return text[:max_chars] + "\n[truncated]"
 
 
-def _status_from_tool_status(status: ToolStatus | str) -> ToolStepStatus:
-    value = str(status)
-    if value == ToolStatus.OK:
-        return ToolStepStatus.OK
-    if value == ToolStatus.DENIED:
-        return ToolStepStatus.DENIED
-    return ToolStepStatus.ERROR
+class RunBlock(Vertical):
+    """One user request with assistant messages and tool chain."""
+
+    def __init__(self, model: RunViewModel, **kwargs: Any) -> None:
+        self.model = model
+        self._message_count = 0
+        self._tool_widgets: dict[str, ToolStepWidget] = {}
+        super().__init__(classes="run-block", **kwargs)
+
+    def compose(self) -> ComposeResult:
+        yield UserMessage(self.model.user_text)
+        yield Vertical(classes="run-messages")
+        yield Vertical(classes="run-tools")
+        yield Static("", classes="run-footer")
+
+    def on_mount(self) -> None:
+        self.refresh_from_model()
+
+    def refresh_from_model(self) -> None:
+        messages = self.query_one(".run-messages", Vertical)
+        for message in self.model.messages[self._message_count :]:
+            if message.role == MessageRole.ASSISTANT:
+                messages.mount(AssistantMessage(message.content))
+            elif message.role == MessageRole.USER:
+                messages.mount(UserMessage(message.content))
+            else:
+                messages.mount(SystemMessage(message.content))
+        self._message_count = len(self.model.messages)
+
+        tools = self.query_one(".run-tools", Vertical)
+        ordered_tool_ids = [
+            *self.model.tool_order,
+            *(tool_call_id for tool_call_id in self.model.tool_steps if tool_call_id not in self.model.tool_order),
+        ]
+        for tool_call_id in ordered_tool_ids:
+            step = self.model.tool_steps[tool_call_id]
+            widget = self._tool_widgets.get(tool_call_id)
+            if widget is None:
+                widget = ToolStepWidget(step)
+                self._tool_widgets[tool_call_id] = widget
+                tools.mount(widget)
+            else:
+                widget.step = step
+                widget.refresh_from_model()
+
+        footer = self.query_one(".run-footer", Static)
+        footer.update(self._footer_text())
+
+    def _footer_text(self) -> Text:
+        if self.model.status == RunStatus.RUNNING:
+            return Text("running...", style="dim")
+        if self.model.status == RunStatus.AWAITING_APPROVAL:
+            return Text("waiting for confirmation", style="yellow")
+        if self.model.status == RunStatus.ERROR:
+            return Text(self.model.error or "run failed", style="red")
+        if self.model.status == RunStatus.CANCELLED:
+            return Text("cancelled", style="yellow")
+        return Text("")
 
 
-def _style_for_status(status: ToolStepStatus) -> str:
-    match status:
-        case ToolStepStatus.OK:
-            return "green"
-        case ToolStepStatus.ERROR:
-            return "red"
-        case ToolStepStatus.DENIED:
-            return "dim"
-        case ToolStepStatus.AWAITING_APPROVAL:
-            return "yellow"
-        case ToolStepStatus.RUNNING:
-            return "cyan"
-        case _:
-            return "yellow"
+class TranscriptView(VerticalScroll):
+    """Scrollable structured transcript."""
+
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self.auto_follow = True
+        self.runs: dict[str, RunViewModel] = {}
+        self._run_widgets: dict[str, RunBlock] = {}
+
+    async def add_system(self, text: str) -> None:
+        await self.mount(SystemMessage(text))
+        self.follow_end()
+
+    async def add_run(self, run_id: str, user_text: str) -> RunViewModel:
+        model = RunViewModel(run_id=run_id, user_text=user_text, status=RunStatus.RUNNING)
+        self.runs[run_id] = model
+        block = RunBlock(model)
+        self._run_widgets[run_id] = block
+        await self.mount(block)
+        self.follow_end()
+        return model
+
+    def get_or_create_run(self, run_id: str, user_text: str = "") -> RunViewModel:
+        run = self.runs.get(run_id)
+        if run is not None:
+            return run
+        run = RunViewModel(run_id=run_id, user_text=user_text or "(restored run)", status=RunStatus.RUNNING)
+        self.runs[run_id] = run
+        block = RunBlock(run)
+        self._run_widgets[run_id] = block
+        self.mount(block)
+        self.follow_end()
+        return run
+
+    def refresh_run(self, run_id: str) -> None:
+        widget = self._run_widgets.get(run_id)
+        if widget is None:
+            run = self.runs[run_id]
+            widget = RunBlock(run)
+            self._run_widgets[run_id] = widget
+            self.mount(widget)
+        else:
+            widget.refresh_from_model()
+        self.follow_end()
+
+    def clear_transcript(self) -> None:
+        self.remove_children()
+        self.runs.clear()
+        self._run_widgets.clear()
+        self.auto_follow = True
+        self.scroll_to(y=0, animate=False)
+
+    def pause_follow(self) -> None:
+        self.auto_follow = False
+
+    def follow_end(self) -> None:
+        if self.auto_follow:
+            self.scroll_end(animate=False)
+
+    def scroll_lines(self, lines: int) -> None:
+        if lines < 0:
+            self.pause_follow()
+        self.scroll_relative(y=lines, animate=False)
+        if lines > 0:
+            self._restore_follow_if_bottom()
+
+    def scroll_page(self, direction: int) -> None:
+        if direction < 0:
+            self.pause_follow()
+            self.scroll_page_up(animate=False)
+        else:
+            self.scroll_page_down(animate=False)
+            self._restore_follow_if_bottom()
+
+    def scroll_transcript_up(self, lines: int = SCROLL_SPEED) -> None:
+        self.scroll_lines(-abs(lines))
+
+    def scroll_transcript_down(self, lines: int = SCROLL_SPEED) -> None:
+        self.scroll_lines(abs(lines))
+
+    def scroll_transcript_page_up(self) -> None:
+        self.scroll_page(-1)
+
+    def scroll_transcript_page_down(self) -> None:
+        self.scroll_page(1)
+
+    def scroll_home(self) -> None:
+        self.pause_follow()
+        super().scroll_home(animate=False)
+
+    def scroll_end(self, *args: Any, **kwargs: Any) -> None:
+        self.auto_follow = True
+        super().scroll_end(*args, **kwargs)
+
+    def scroll_transcript_home(self) -> None:
+        self.scroll_home()
+
+    def scroll_transcript_end(self) -> None:
+        self.scroll_end(animate=False)
+
+    def _restore_follow_if_bottom(self) -> None:
+        if self.scroll_y >= self.max_scroll_y:
+            self.auto_follow = True
+
+
+class SlashMenu(Vertical):
+    """Filterable slash command suggestions."""
+
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(id="slash-menu", classes="slash-menu", **kwargs)
+        self.commands: list[SlashCommandViewModel] = []
+
+    def update_suggestions(self, commands: list[SlashCommandViewModel]) -> None:
+        self.commands = commands[:8]
+        self.remove_children()
+        if not self.commands:
+            self.display = False
+            return
+        self.display = True
+        for index, command in enumerate(self.commands):
+            style = "reverse" if index == 0 else ""
+            self.mount(Static(Text(command.display, style=style), classes="slash-item"))
 
 
 class StatusBar(Static):
-    """Compact session status."""
+    """Compact status line."""
 
     def update_status(
         self,
@@ -76,305 +369,202 @@ class StatusBar(Static):
         model: str,
         session_id: str,
         mode: PermissionMode,
-        busy: bool,
+        run_state: str = "idle",
+        git_branch: str = "unknown",
     ) -> None:
-        state = "busy" if busy else "idle"
-        self.update(f" {cwd.name}  |  {model}  |  {session_id}  |  {mode}  |  {state}")
+        view = StatusLineViewModel(
+            cwd=cwd.name or str(cwd),
+            git_branch=git_branch,
+            model=model,
+            permission_mode=mode.value,
+            run_state=run_state,
+            session_id=session_id,
+        )
+        self.update(
+            f" {view.cwd}  {view.git_branch}  |  {view.model}  |  {view.permission_mode}  |  "
+            f"{view.run_state}  |  session {view.session_id}  |  ctx {view.context}  cost {view.cost}"
+        )
 
 
-class UserMessage(Static):
-    def __init__(self, text: str) -> None:
-        super().__init__(Panel(text, title="you", border_style="cyan"), classes="message user-message")
+@dataclass(slots=True)
+class SlashCommand:
+    view: SlashCommandViewModel
+    handler: Callable[[str], Awaitable[None]]
 
 
-class AssistantMessage(Static):
-    def __init__(self, text: str) -> None:
-        super().__init__(Panel(text or "[empty]", title="agentlab", border_style="green"), classes="message assistant-message")
-
-
-class SystemMessage(Static):
-    def __init__(self, text: str) -> None:
-        super().__init__(Text(text, style="dim"), classes="message system-message")
-
-
-class ApprovalPrompt(Vertical):
-    """Inline approval controls for a tool step."""
-
-    BINDINGS = [
-        Binding("y", "approve", "Approve", show=False),
-        Binding("n", "deny", "Deny", show=False),
-        Binding("escape", "deny", "Deny", show=False),
-    ]
-
-    can_focus = True
-
-    def __init__(self, step: ToolStepViewModel) -> None:
-        super().__init__(classes="approval")
-        self.step = step
-
-    def compose(self) -> ComposeResult:
-        yield Static(self._summary(), classes="approval-summary")
-        with Horizontal(classes="approval-actions"):
-            yield Button("Approve", id=f"approve-{self.step.tool_call_id}", variant="success", compact=True)
-            yield Button("Deny", id=f"deny-{self.step.tool_call_id}", variant="error", compact=True)
-            yield Static("y approve  n/esc deny", classes="approval-hint")
-
-    def _summary(self) -> str:
-        if self.step.name == "run_shell":
-            command = self.step.arguments.get("command", "")
-            timeout = self.step.arguments.get("timeout_seconds", 30)
-            return f"Approval required: run shell `{command}` timeout={timeout}s"
-        if self.step.name in {"write_file", "edit_file"}:
-            path = self.step.arguments.get("path", "")
-            return f"Approval required: {self.step.name} `{path}`"
-        return f"Approval required: {self.step.name}"
-
-    async def on_mount(self) -> None:
-        self.focus()
-
-    def on_button_pressed(self, event: Button.Pressed) -> None:
-        if event.button.id and event.button.id.startswith("approve-"):
-            self._resolve(True)
-        elif event.button.id and event.button.id.startswith("deny-"):
-            self._resolve(False)
-
-    def action_approve(self) -> None:
-        self._resolve(True)
-
-    def action_deny(self) -> None:
-        self._resolve(False)
-
-    def _resolve(self, value: bool) -> None:
-        if self.step.approval and not self.step.approval.future.done():
-            self.step.approval.future.set_result(value)
-
-
-class ToolStepWidget(Collapsible):
-    """A collapsible, updateable tool step."""
-
-    def __init__(self, step: ToolStepViewModel) -> None:
-        self.step = step
-        super().__init__(title="", collapsed=True, classes=f"tool-step {step.status}")
-
-    def compose(self) -> ComposeResult:
-        yield Static("", classes="tool-args")
-        yield Vertical(classes="tool-diff")
-        yield Static("", classes="tool-result")
-        yield Vertical(classes="tool-approval")
-
-    async def on_mount(self) -> None:
-        self.refresh_from_model()
-
-    def refresh_from_model(self) -> None:
-        if not self.is_mounted:
-            return
-        self.title = self._step_title()
-        self.set_classes(f"tool-step {self.step.status}")
-        args = self.query_one(".tool-args", Static)
-        args.update(self._argument_panel())
-
-        diff_container = self.query_one(".tool-diff", Vertical)
-        diff_container.remove_children()
-        if self.step.diff_preview:
-            diff = str(self.step.diff_preview.get("diff") or "")
-            error = self.step.diff_preview.get("error")
-            if diff:
-                diff_container.mount(
-                    Static(
-                        Panel(
-                            Syntax(diff, "diff", word_wrap=True),
-                            title=f"diff {self.step.diff_preview.get('path', '')}",
-                            border_style="yellow",
-                        )
-                    )
-                )
-            elif error:
-                diff_container.mount(Static(Text(f"diff preview unavailable: {error}", style="yellow")))
-
-        result = self.query_one(".tool-result", Static)
-        if self.step.result_excerpt:
-            result.update(Panel(self._result_renderable(), title="result", border_style=_style_for_status(self.step.status)))
-        else:
-            result.update("")
-
-        approval = self.query_one(".tool-approval", Vertical)
-        approval.remove_children()
-        if self.step.status == ToolStepStatus.AWAITING_APPROVAL and self.step.approval:
-            approval.mount(ApprovalPrompt(self.step))
-
-        self.collapsed = self.step.status not in {
-            ToolStepStatus.AWAITING_APPROVAL,
-            ToolStepStatus.RUNNING,
-            ToolStepStatus.ERROR,
-        }
-        if self.step.diff_preview and self.step.status in {ToolStepStatus.AWAITING_APPROVAL, ToolStepStatus.OK}:
-            self.collapsed = False
-
-    def _step_title(self) -> str:
-        subject = f" {self.step.subject}" if self.step.subject else ""
-        elapsed = f" {self.step.elapsed_ms}ms" if self.step.elapsed_ms is not None else ""
-        return f"{self.step.name}{subject} {self.step.status}{elapsed}"
-
-    def _argument_panel(self) -> Panel:
-        lines = []
-        for key, value in self.step.arguments.items():
-            rendered = str(value)
-            if len(rendered) > 500:
-                rendered = rendered[:500] + "... [truncated]"
-            lines.append(f"{key}: {rendered}")
-        content = "\n".join(lines) or "[no arguments]"
-        return Panel(content, title="arguments", border_style="dim")
-
-    def _result_renderable(self) -> object:
-        if self.step.name == "read_file" and self.step.arguments.get("path"):
-            suffix = Path(str(self.step.arguments["path"])).suffix.lstrip(".") or "text"
-            return Syntax(self.step.result_excerpt, suffix, word_wrap=True)
-        return self.step.result_excerpt
-
-
-class RunBlock(Vertical):
-    """A structured block for one user request and its agent activity."""
-
-    def __init__(self, run: RunViewModel) -> None:
-        super().__init__(classes="run-block", id=f"run-{run.run_id}")
-        self.run = run
-
-    def compose(self) -> ComposeResult:
-        yield UserMessage(self.run.user_text)
-        yield Vertical(classes="run-messages")
-        yield Vertical(classes="run-tools")
-
-    async def on_mount(self) -> None:
-        self.refresh_from_model()
-
-    def refresh_from_model(self) -> None:
-        messages = self.query_one(".run-messages", Vertical)
-        messages.remove_children()
-        for message in self.run.assistant_messages:
-            messages.mount(AssistantMessage(message))
-
-        tools = self.query_one(".run-tools", Vertical)
-        existing = {widget.id: widget for widget in tools.query(ToolStepWidget)}
-        for step in self.run.tool_steps.values():
-            widget_id = f"tool-{step.tool_call_id}"
-            widget = existing.get(widget_id)
-            if widget is None:
-                widget = ToolStepWidget(step)
-                widget.id = widget_id
-                tools.mount(widget)
-            else:
-                widget.refresh_from_model()
-
-
-class TranscriptView(VerticalScroll):
-    """Transcript container that owns run blocks."""
+class SlashCommandRegistry:
+    """Small internal command registry for TUI slash commands."""
 
     def __init__(self) -> None:
-        super().__init__(id="transcript")
-        self.runs: dict[str, RunViewModel] = {}
-        self.run_blocks: dict[str, RunBlock] = {}
+        self._commands: dict[str, SlashCommand] = {}
 
-    async def add_system(self, text: str) -> None:
-        await self.mount(SystemMessage(text))
-        self.scroll_end(animate=False)
+    def register(
+        self,
+        name: str,
+        description: str,
+        handler: Callable[[str], Awaitable[None]],
+        *,
+        argument_hint: str = "",
+        implemented: bool = True,
+        category: str = "general",
+    ) -> None:
+        self._commands[name] = SlashCommand(
+            SlashCommandViewModel(
+                name=name,
+                description=description,
+                argument_hint=argument_hint,
+                implemented=implemented,
+                category=category,
+            ),
+            handler,
+        )
 
-    async def add_run(self, run_id: str, user_text: str) -> RunViewModel:
-        run = RunViewModel(run_id=run_id, user_text=user_text)
-        self.runs[run_id] = run
-        block = RunBlock(run)
-        self.run_blocks[run_id] = block
-        await self.mount(block)
-        self.scroll_end(animate=False)
-        return run
+    def suggest(self, text: str) -> list[SlashCommandViewModel]:
+        query = text.strip()
+        if query.startswith("/"):
+            query = query[1:]
+        query = query.lower()
+        commands = sorted(self._commands.values(), key=lambda item: item.view.name)
+        if not query:
+            return [item.view for item in commands]
+        return [
+            item.view
+            for item in commands
+            if query in item.view.name.lower() or query in item.view.description.lower()
+        ]
 
-    async def add_restored_message(self, role: str, content: str) -> None:
-        if role == "user":
-            await self.mount(UserMessage(content))
-        elif role == "assistant":
-            await self.mount(AssistantMessage(content))
-        elif role == "tool":
-            await self.mount(Static(Panel(_excerpt(content), title="tool", border_style="yellow")))
-        self.scroll_end(animate=False)
+    async def execute(self, text: str) -> bool:
+        text = text.strip()
+        if not text.startswith("/"):
+            return False
+        name, _, rest = text[1:].partition(" ")
+        command = self._commands.get(name)
+        if command is None:
+            return False
+        await command.handler(rest.strip())
+        return True
 
-    async def clear_transcript(self) -> None:
-        self.runs.clear()
-        self.run_blocks.clear()
-        await self.remove_children()
-
-    def get_or_create_run(self, run_id: str, user_text: str = "[restored run]") -> RunViewModel:
-        if run_id in self.runs:
-            return self.runs[run_id]
-        run = RunViewModel(run_id=run_id, user_text=user_text)
-        self.runs[run_id] = run
-        block = RunBlock(run)
-        self.run_blocks[run_id] = block
-        self.mount(block)
-        return run
-
-    def refresh_run(self, run_id: str) -> None:
-        block = self.run_blocks.get(run_id)
-        if block:
-            block.refresh_from_model()
-        self.scroll_end(animate=False)
+    def get(self, name: str) -> SlashCommandViewModel | None:
+        command = self._commands.get(name)
+        return command.view if command else None
 
 
 class AgentLabApp(App):
-    """Claude Code-inspired terminal coding UI."""
+    """Fullscreen AgentLab TUI with structured transcript."""
 
     CSS = """
     Screen {
         layout: vertical;
+        background: $surface;
+    }
+
+    #session-line {
+        height: 1;
+        color: $text-muted;
+        padding: 0 1;
     }
 
     #transcript {
         height: 1fr;
-        border: solid $panel;
         padding: 0 1;
+        scrollbar-size-vertical: 1;
     }
 
     .run-block {
-        margin: 1 0;
+        margin: 0;
+        padding: 0;
+        height: auto;
+    }
+
+    .run-messages, .run-tools {
+        margin: 0;
+        padding: 0;
+        height: auto;
     }
 
     .message {
-        margin-bottom: 1;
+        margin: 0;
+        padding: 0;
+        height: auto;
+    }
+
+    .user-message {
+        color: cyan;
+    }
+
+    .assistant-message {
+        color: $text;
+    }
+
+    .system-message {
+        color: $text-muted;
     }
 
     .tool-step {
-        margin-bottom: 1;
-        border-left: thick $panel;
-        padding-left: 1;
+        margin: 0;
+        padding: 0 0 0 2;
+        height: auto;
     }
 
-    .tool-step.awaiting_approval {
-        border-left: thick $warning;
+    .tool-summary {
+        height: auto;
+        margin: 0;
+        padding: 0;
     }
 
-    .tool-step.running {
-        border-left: thick $accent;
+    .tool-detail {
+        height: auto;
+        margin: 0;
+        padding: 0 0 0 2;
     }
 
-    .tool-step.ok {
-        border-left: thick $success;
-    }
-
-    .tool-step.error {
-        border-left: thick $error;
+    .tool-detail-line, .tool-result, .diff-preview {
+        height: auto;
+        margin: 0;
+        padding: 0;
     }
 
     .approval {
-        border: round $warning;
-        padding: 0 1;
-        margin-top: 1;
+        height: auto;
+        margin: 0;
+        padding: 0;
+        color: yellow;
     }
 
     .approval-actions {
         height: auto;
+        margin: 0;
+        padding: 0;
     }
 
-    .approval-hint {
-        color: $text-muted;
-        padding-left: 1;
+    .approval-button {
+        min-width: 10;
+        margin: 0 1 0 0;
+    }
+
+    #composer {
+        height: auto;
+        min-height: 3;
+        padding: 0 1;
+    }
+
+    #slash-menu {
+        height: auto;
+        max-height: 9;
+        border: solid $accent;
+        padding: 0 1;
+        display: none;
+    }
+
+    .slash-item {
+        height: 1;
+        margin: 0;
+        padding: 0;
+    }
+
+    #prompt {
+        height: 3;
+        margin: 0;
     }
 
     #status {
@@ -383,18 +573,21 @@ class AgentLabApp(App):
         color: $text;
     }
 
-    #prompt {
-        height: 3;
+    Footer {
+        display: none;
     }
     """
 
     BINDINGS = [
         Binding("shift+tab", "cycle_mode", "Mode", priority=True),
         Binding("alt+m", "cycle_mode", "Mode", priority=True),
-        Binding("y", "approve_pending", "Approve", show=False, priority=True),
-        Binding("n", "deny_pending", "Deny", show=False, priority=True),
-        Binding("escape", "deny_pending", "Deny", show=False, priority=True),
-        Binding("ctrl+c", "quit", "Quit"),
+        Binding("pageup", "page_up", "Page up", priority=True),
+        Binding("pagedown", "page_down", "Page down", priority=True),
+        Binding("ctrl+home", "scroll_home", "Top", priority=True),
+        Binding("ctrl+end", "scroll_end", "Bottom", priority=True),
+        Binding("ctrl+c", "cancel_or_quit", "Cancel/Quit", priority=True),
+        Binding("ctrl+d", "quit", "Quit", priority=True),
+        Binding("ctrl+l", "clear_prompt", "Clear prompt", priority=True),
     ]
 
     def __init__(
@@ -417,383 +610,607 @@ class AgentLabApp(App):
         self.registry = create_default_registry(self.cwd)
         self.provider = provider
         self.agent: CodingAgent | None = None
+        self.commands = SlashCommandRegistry()
+        self.pending_approval: ApprovalViewModel | None = None
         self.busy = False
-        self.current_run_id: str | None = None
-        self.pending_display_text: str | None = None
-        self.pending_approvals: dict[str, asyncio.Future[bool]] = {}
+        self.current_task: asyncio.Task[Any] | None = None
+        self._run_started_by_model: dict[str, bool] = {}
+        self._register_commands()
 
     def compose(self) -> ComposeResult:
-        yield TranscriptView()
+        yield Static("", id="session-line")
+        yield TranscriptView(id="transcript")
+        with Container(id="composer"):
+            yield SlashMenu()
+            yield Input(placeholder="Ask AgentLab, type / for commands", id="prompt")
         yield StatusBar(id="status")
-        yield Input(placeholder="Ask AgentLab...", id="prompt")
         yield Footer()
 
     async def on_mount(self) -> None:
+        self._ensure_agent()
         self._refresh_status()
-        await self._log_system("AgentLab ready")
-        await self._restore_transcript()
+        await self._restore_session()
         self.query_one("#prompt", Input).focus()
 
+    def _ensure_agent(self) -> CodingAgent:
+        if self.agent is None:
+            provider = self.provider
+            if provider is None:
+                provider = DeepSeekProvider()
+            self.provider = provider
+            self.agent = CodingAgent(
+                cwd=self.cwd,
+                model=self.model,
+                provider=provider,
+                registry=self.registry,
+                session=self.store,
+                permission_mode=self.permission_mode,
+                approve=self._approve_tool,
+                emit=self._handle_agent_event,
+                debug=self.debug_enabled,
+            )
+        return self.agent
+
+    async def _restore_session(self) -> None:
+        transcript = self.query_one("#transcript", TranscriptView)
+        events = self.store.load()
+        if not events:
+            await transcript.add_system("AgentLab ready. Type / for commands.")
+            return
+        await transcript.add_system(f"Restored session {self.store.session_id}")
+        run_lookup: dict[str, RunViewModel] = {}
+        fallback_index = 0
+        for event in events:
+            if event.type == "ui_event":
+                await self._restore_ui_event(event.payload, run_lookup)
+            elif event.type == "message":
+                role = event.payload.get("role")
+                content = str(event.payload.get("content", ""))
+                if role == "user":
+                    fallback_index += 1
+                    run_id = f"restored-{fallback_index}"
+                    run_lookup[run_id] = await transcript.add_run(run_id, content)
+                    run_lookup[run_id].finish(RunStatus.OK)
+                    transcript.refresh_run(run_id)
+                elif role == "assistant" and run_lookup:
+                    run = list(run_lookup.values())[-1]
+                    run.add_message(MessageRole.ASSISTANT, content)
+                    transcript.refresh_run(run.run_id)
+        transcript.scroll_transcript_end()
+
+    async def _restore_ui_event(self, payload: dict[str, Any], run_lookup: dict[str, RunViewModel]) -> None:
+        event_type = str(payload.get("event", ""))
+        run_id = str(payload.get("run_id", ""))
+        if not run_id:
+            return
+        transcript = self.query_one("#transcript", TranscriptView)
+        if event_type in {"run_started", "model_start", "model_started"}:
+            user_text = str(payload.get("user_text", ""))
+            run_lookup[run_id] = transcript.get_or_create_run(run_id, user_text)
+            return
+        run = transcript.get_or_create_run(run_id)
+        run_lookup[run_id] = run
+        if event_type == "assistant_message":
+            run.add_message(MessageRole.ASSISTANT, str(payload.get("content", "")))
+        elif event_type == "tool_requested":
+            step = self._step_from_payload(payload)
+            run.upsert_tool(step)
+        elif event_type == "tool_started":
+            step = run.tool_steps.get(str(payload.get("tool_call_id")))
+            if step:
+                step.mark_running()
+        elif event_type == "tool_finished":
+            step = run.tool_steps.get(str(payload.get("tool_call_id")))
+            if step:
+                step.mark_finished(str(payload.get("status", "ok")), str(payload.get("result", "")))
+        transcript.refresh_run(run_id)
+
+    async def on_input_changed(self, event: Input.Changed) -> None:
+        if self.pending_approval and event.value.lower() in {"y", "n"}:
+            approved = event.value.lower() == "y"
+            event.input.value = ""
+            await self._resolve_pending_approval(approved)
+            return
+        menu = self.query_one("#slash-menu", SlashMenu)
+        value = event.value.strip()
+        if value.startswith("/"):
+            menu.update_suggestions(self.commands.suggest(value))
+        else:
+            menu.display = False
+
     async def on_input_submitted(self, event: Input.Submitted) -> None:
-        text = event.value.strip()
+        text = event.value.rstrip()
         event.input.value = ""
-        if not text or self.busy:
+        self.query_one("#slash-menu", SlashMenu).display = False
+        if not text:
+            return
+        if self.pending_approval and text.lower() in {"y", "yes"}:
+            await self._resolve_pending_approval(True)
+            return
+        if self.pending_approval and text.lower() in {"n", "no"}:
+            await self._resolve_pending_approval(False)
+            return
+        if self.pending_approval:
+            await self._add_system("Resolve the pending confirmation first: y approve, n/Esc deny.")
             return
         if text.startswith("/"):
-            await self._handle_slash_command(text)
+            if not await self.commands.execute(text):
+                await self._add_system(f"Unknown command: {text}")
             return
-        if text.startswith("!"):
-            self._run_bang_command(text[1:].strip())
+        if text.startswith("!") and len(text) > 1:
+            self.current_task = asyncio.create_task(self._run_shell_shortcut(text[1:].strip()))
             return
-        expanded = await self._expand_file_references(text)
-        self._submit_to_agent(expanded, display_text=text)
+        text = self._expand_file_mentions(text)
+        await self._start_agent_run(text)
 
-    def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
-        if action in {"approve_pending", "deny_pending"}:
-            return any(not future.done() for future in self.pending_approvals.values())
-        return True
-
-    def on_key(self, event: Key) -> None:
-        if not self.pending_approvals:
+    async def on_key(self, event: Key) -> None:
+        prompt = self.query_one("#prompt", Input)
+        if self.pending_approval:
+            if event.key in {"y", "enter"}:
+                event.stop()
+                await self._resolve_pending_approval(True)
+            elif event.key in {"n", "escape"}:
+                event.stop()
+                await self._resolve_pending_approval(False)
             return
-        if event.key == "y":
-            self._resolve_pending_approval(True)
+        if event.key == "up" and not prompt.value:
             event.stop()
-        elif event.key in {"n", "escape"}:
-            self._resolve_pending_approval(False)
+            self.query_one("#transcript", TranscriptView).scroll_transcript_up(1)
+        elif event.key == "down" and not prompt.value:
             event.stop()
+            self.query_one("#transcript", TranscriptView).scroll_transcript_down(1)
+        elif event.key == "ctrl+j":
+            event.stop()
+            prompt.value = prompt.value + "\n"
+
+    async def on_mouse_scroll_up(self, event: MouseScrollUp) -> None:
+        event.stop()
+        self.query_one("#transcript", TranscriptView).scroll_transcript_up(SCROLL_SPEED)
+
+    async def on_mouse_scroll_down(self, event: MouseScrollDown) -> None:
+        event.stop()
+        self.query_one("#transcript", TranscriptView).scroll_transcript_down(SCROLL_SPEED)
+
+    async def on_approval_prompt_resolved(self, event: ApprovalPrompt.Resolved) -> None:
+        event.stop()
+        await self._resolve_pending_approval(event.approved)
 
     def action_cycle_mode(self) -> None:
         self.permission_mode = self.permission_mode.next_interactive()
         if self.agent:
             self.agent.set_permission_mode(self.permission_mode)
         self._refresh_status()
-        self.call_later(self._log_system, f"permission mode: {self.permission_mode}")
 
-    def action_approve_pending(self) -> None:
-        self._resolve_pending_approval(True)
+    def action_page_up(self) -> None:
+        self.query_one("#transcript", TranscriptView).scroll_transcript_page_up()
 
-    def action_deny_pending(self) -> None:
-        self._resolve_pending_approval(False)
+    def action_page_down(self) -> None:
+        self.query_one("#transcript", TranscriptView).scroll_transcript_page_down()
 
-    async def _handle_slash_command(self, text: str) -> None:
-        parts = shlex.split(text)
-        command = parts[0][1:] if parts else ""
-        args = parts[1:]
-        match command:
-            case "help":
-                await self._log_system("/help /mode /model /clear /resume /sessions /init /exit")
-            case "mode":
-                await self._slash_mode(args)
-            case "model":
-                if args:
-                    self.model = args[0]
-                    await self._log_system(f"model: {self.model}")
-                    self._refresh_status()
-                else:
-                    await self._log_system(f"model: {self.model}")
-            case "clear":
-                await self.query_one("#transcript", TranscriptView).clear_transcript()
-            case "sessions":
-                sessions = SessionStore.list_sessions(self.cwd)
-                await self._log_system("\n".join(sessions) or "[no sessions]")
-            case "resume":
-                if not args:
-                    await self._log_system("usage: /resume SESSION_ID")
-                    return
-                try:
-                    self.store = SessionStore(self.cwd, args[0])
-                except FileNotFoundError as exc:
-                    await self._log_system(str(exc))
-                    return
-                self.agent = None
-                await self.query_one("#transcript", TranscriptView).clear_transcript()
-                await self._restore_transcript()
-                self._refresh_status()
-            case "init":
-                self._submit_to_agent(
-                    "Inspect this workspace and create a concise AGENTS.md with project usage notes.",
-                    display_text="/init",
-                )
-            case "exit" | "quit":
-                self.exit()
-            case _:
-                await self._log_system(f"unknown command: /{command}")
+    def action_scroll_home(self) -> None:
+        self.query_one("#transcript", TranscriptView).scroll_transcript_home()
 
-    async def _slash_mode(self, args: list[str]) -> None:
-        if not args or args[0] == "next":
-            self.action_cycle_mode()
+    def action_scroll_end(self) -> None:
+        self.query_one("#transcript", TranscriptView).scroll_transcript_end()
+
+    def action_clear_prompt(self) -> None:
+        self.query_one("#prompt", Input).value = ""
+        self.query_one("#slash-menu", SlashMenu).display = False
+
+    def action_cancel_or_quit(self) -> None:
+        if self.current_task and not self.current_task.done():
+            self.current_task.cancel()
+            self.busy = False
+            self._refresh_status()
             return
-        try:
-            self.permission_mode = PermissionMode(args[0])
-        except ValueError:
-            await self._log_system("mode must be default, acceptEdits, plan, auto, or bypassPermissions")
-            return
-        if self.permission_mode == PermissionMode.BYPASS:
-            await self._log_system("bypassPermissions can only be selected at startup with --permission-mode")
-            self.permission_mode = PermissionMode.DEFAULT
-            return
-        if self.agent:
-            self.agent.set_permission_mode(self.permission_mode)
-        self._refresh_status()
-        await self._log_system(f"permission mode: {self.permission_mode}")
+        self.exit()
 
-    @work(exclusive=True)
-    async def _run_bang_command(self, command: str) -> None:
-        if not command:
+    async def _start_agent_run(self, text: str) -> None:
+        if self.busy:
+            await self._add_system("A run is already active.")
             return
-        decision = decide_tool_permission(
-            mode=self.permission_mode,
-            tool_name="run_shell",
-            arguments={"command": command},
-            cwd=self.cwd,
-        )
-        run_id = f"manual-{uuid4().hex}"
-        tool_call = ToolCall(id=f"{run_id}-shell", name="run_shell", arguments={"command": command})
-        if decision == PermissionDecision.DENY:
-            await self._log_system(f"denied: {command}")
-            return
-        transcript = self.query_one("#transcript", TranscriptView)
-        run = await transcript.add_run(run_id, f"!{command}")
-        if decision == PermissionDecision.ASK:
-            future = asyncio.get_running_loop().create_future()
-            self.pending_approvals[tool_call.id] = future
-            step = ToolStepViewModel(
-                run_id=run_id,
-                tool_call_id=tool_call.id,
-                name="run_shell",
-                arguments={"command": command},
-                status=ToolStepStatus.AWAITING_APPROVAL,
-                approval=ApprovalViewModel(tool_call_id=tool_call.id, future=future),
-            )
-            run.tool_steps[step.tool_call_id] = step
-            self.query_one("#prompt", Input).disabled = True
-            transcript.refresh_run(run_id)
-            approved = await self._approve_tool(tool_call, decision)
-            self.query_one("#prompt", Input).disabled = False
-            if not approved:
-                step.status = ToolStepStatus.DENIED
-                step.approval = None
-                step.result_excerpt = f"User denied shell command: {command}"
-                transcript.refresh_run(run_id)
-                await self._log_system(f"denied by user: {command}")
-                return
-        started_at = _now()
-        result = await self.registry.run_validated("run_shell", {"command": command})
-        step = ToolStepViewModel(
-            run_id=run_id,
-            tool_call_id=tool_call.id,
-            name="run_shell",
-            arguments={"command": command},
-            status=_status_from_tool_status(result.status),
-            started_at=started_at,
-            ended_at=_now(),
-            result_excerpt=_excerpt(result.content),
-        )
-        run.tool_steps[step.tool_call_id] = step
-        transcript.refresh_run(run_id)
-        self.store.append("message", {"role": "user", "content": f"Ran shell command: {command}"})
-        self.store.append("message", {"role": "tool", "name": "run_shell", "content": result.to_model_content()})
-
-    async def _expand_file_references(self, text: str) -> str:
-        refs = re.findall(r"(?<!\\)@([^\s]+)", text)
-        if not refs:
-            return text
-        blocks = []
-        for ref in refs[:5]:
-            result = await self.registry.run_validated("read_file", {"path": ref, "max_bytes": 20_000})
-            blocks.append(f"\n\n--- @{ref} ---\n{result.content}")
-        return text + "".join(blocks)
-
-    @work(exclusive=True)
-    async def _submit_to_agent(self, text: str, *, display_text: str) -> None:
         self.busy = True
-        self.pending_display_text = display_text
         self._refresh_status()
+        self.current_task = asyncio.create_task(self._run_agent_task(text))
+
+    async def _run_agent_task(self, text: str) -> None:
         try:
-            agent = self._get_agent()
-            await agent.run(text)
-        except Exception as exc:  # noqa: BLE001 - surface provider/runtime errors in the UI
-            await self._log_system(f"error: {exc}")
+            result = await self._ensure_agent().run(text)
+            await self._add_system(f"run complete | tool steps {result.tool_steps}")
+        except asyncio.CancelledError:
+            await self._mark_current_cancelled()
+            await self._add_system("run cancelled")
+        except Exception as exc:  # pragma: no cover - defensive UI boundary
+            await self._add_system(f"run failed: {exc}")
         finally:
             self.busy = False
-            self.current_run_id = None
-            self.pending_display_text = None
+            self.pending_approval = None
             self._refresh_status()
 
-    def _get_agent(self) -> CodingAgent:
-        if self.agent:
-            return self.agent
-        provider = self.provider or DeepSeekProvider()
-        self.provider = provider
-        self.agent = CodingAgent(
-            cwd=self.cwd,
-            model=self.model,
-            provider=provider,
-            registry=self.registry,
-            session=self.store,
-            permission_mode=self.permission_mode,
-            approve=self._approve_tool,
-            emit=self._handle_agent_event,
-            debug=self.debug_enabled,
-        )
-        return self.agent
-
-    async def _approve_tool(self, tool_call: ToolCall, _: PermissionDecision) -> bool:
-        existing = self.pending_approvals.get(tool_call.id)
-        if existing is None:
-            existing = asyncio.get_running_loop().create_future()
-            self.pending_approvals[tool_call.id] = existing
-        try:
-            return await existing
-        finally:
-            self.pending_approvals.pop(tool_call.id, None)
-
-    def _resolve_pending_approval(self, value: bool) -> None:
-        for future in list(self.pending_approvals.values()):
-            if not future.done():
-                future.set_result(value)
-                return
+    async def _mark_current_cancelled(self) -> None:
+        transcript = self.query_one("#transcript", TranscriptView)
+        if not transcript.runs:
+            return
+        run = list(transcript.runs.values())[-1]
+        run.finish(RunStatus.CANCELLED)
+        transcript.refresh_run(run.run_id)
 
     async def _handle_agent_event(self, event_type: str, payload: dict[str, Any]) -> None:
+        canonical_type = canonical_event_name(event_type)
         transcript = self.query_one("#transcript", TranscriptView)
-        run_id = str(payload.get("run_id") or self.current_run_id or "")
-        if event_type == "model_start":
-            self.current_run_id = run_id
-            if run_id and run_id not in transcript.runs:
-                user_text = self.pending_display_text or str(payload.get("user_text", "[pending]"))
-                await transcript.add_run(run_id, user_text)
-            return
+        run_id = str(payload.get("run_id", ""))
         if not run_id:
-            if self.debug_enabled:
-                await self._log_system(f"{event_type}: {payload}")
             return
-
-        run = transcript.get_or_create_run(run_id)
-        if run.user_text == "[pending]":
-            messages = self.store.messages()
-            users = [message for message in messages if message.get("role") == "user"]
-            if users:
-                run.user_text = str(users[-1].get("content", "[pending]"))
-
-        if event_type == "assistant_message":
-            run.assistant_messages.append(str(payload["content"]))
-            transcript.refresh_run(run_id)
-        elif event_type == "tool_requested":
-            step = ToolStepViewModel(
+        if canonical_type in {"run_started", "model_started"}:
+            if run_id not in transcript.runs:
+                await transcript.add_run(run_id, str(payload.get("user_text", "")))
+            return
+        run = transcript.get_or_create_run(run_id, str(payload.get("user_text", "")))
+        if canonical_type == "assistant_delta":
+            return
+        elif canonical_type == "assistant_message":
+            content = str(payload.get("content", ""))
+            if content:
+                run.add_message(MessageRole.ASSISTANT, content)
+            run.finish(RunStatus.OK, content)
+        elif canonical_type == "tool_requested":
+            run.status = RunStatus.RUNNING
+            step = self._step_from_payload(payload)
+            run.upsert_tool(step)
+        elif canonical_type == "permission_requested":
+            run.status = RunStatus.AWAITING_APPROVAL
+            tool_call_id = str(payload.get("tool_call_id", ""))
+            step = run.tool_steps.get(tool_call_id) or run.upsert_tool(self._step_from_payload(payload))
+            approval = ApprovalViewModel(
                 run_id=run_id,
-                tool_call_id=str(payload["tool_call_id"]),
-                name=str(payload["name"]),
-                arguments=dict(payload.get("arguments", {})),
-                status=ToolStepStatus.REQUESTED,
-                diff_preview=payload.get("diff_preview"),
+                tool_call_id=tool_call_id,
+                tool_name=step.name,
+                arguments=step.arguments,
+                risk=self._risk_text(step.name, step.arguments),
+                decision=str(payload.get("decision", "ask")),
             )
-            run.tool_steps[step.tool_call_id] = step
-            transcript.refresh_run(run_id)
-        elif event_type == "approval_requested":
-            step = self._ensure_step(run, payload)
-            step.status = ToolStepStatus.AWAITING_APPROVAL
-            step.diff_preview = payload.get("diff_preview")
-            future = self.pending_approvals.get(step.tool_call_id)
-            if future is None:
-                future = asyncio.get_running_loop().create_future()
-                self.pending_approvals[step.tool_call_id] = future
-            step.approval = ApprovalViewModel(tool_call_id=step.tool_call_id, future=future)
-            self.query_one("#prompt", Input).disabled = True
-            transcript.refresh_run(run_id)
-        elif event_type == "tool_started":
-            step = self._ensure_step(run, payload)
-            step.status = ToolStepStatus.RUNNING
-            step.started_at = _now()
-            step.approval = None
-            self.query_one("#prompt", Input).disabled = False
-            transcript.refresh_run(run_id)
-        elif event_type == "tool_finished":
-            step = self._ensure_step(run, payload)
-            step.status = _status_from_tool_status(payload["status"])
-            if step.started_at is None:
-                step.started_at = _now()
-            step.ended_at = _now()
-            step.result_excerpt = _excerpt(str(payload.get("result", "")))
-            step.approval = None
-            prompt = self.query_one("#prompt", Input)
-            prompt.disabled = False
-            prompt.focus()
-            transcript.refresh_run(run_id)
-        elif self.debug_enabled:
-            await self._log_system(f"{event_type}: {payload}")
+            step.mark_awaiting_approval(approval)
+            self.pending_approval = approval
+        elif canonical_type == "tool_started":
+            run.status = RunStatus.RUNNING
+            tool_call_id = str(payload.get("tool_call_id", ""))
+            step = run.tool_steps.get(tool_call_id)
+            if step:
+                step.mark_running()
+        elif canonical_type == "tool_progress":
+            tool_call_id = str(payload.get("tool_call_id", ""))
+            step = run.tool_steps.get(tool_call_id)
+            if step:
+                step.progress = str(payload.get("progress", ""))
+        elif canonical_type == "tool_finished":
+            tool_call_id = str(payload.get("tool_call_id", ""))
+            step = run.tool_steps.get(tool_call_id)
+            if step:
+                step.mark_finished(str(payload.get("status", "ok")), str(payload.get("result", "")))
+            if self.pending_approval and self.pending_approval.tool_call_id == tool_call_id:
+                self.pending_approval = None
+        elif canonical_type == "run_failed":
+            run.status = RunStatus.ERROR
+            run.error = str(payload.get("error", "run failed"))
+        elif canonical_type == "run_cancelled":
+            run.finish(RunStatus.CANCELLED)
+        elif canonical_type == "run_finished":
+            run.finish(RunStatus.OK, str(payload.get("final_text", "")))
+        transcript.refresh_run(run_id)
+        self._refresh_status()
 
-    def _ensure_step(self, run: RunViewModel, payload: dict[str, Any]) -> ToolStepViewModel:
-        tool_call_id = str(payload["tool_call_id"])
-        step = run.tool_steps.get(tool_call_id)
-        if step is not None:
-            return step
+    async def _approve_tool(self, tool_call: ToolCall, decision: PermissionDecision) -> bool:
+        if self.pending_approval is None:
+            approval = ApprovalViewModel(
+                run_id="unknown",
+                tool_call_id=tool_call.id,
+                tool_name=tool_call.name,
+                arguments=tool_call.arguments,
+                risk=self._risk_text(tool_call.name, tool_call.arguments),
+                decision=decision.value,
+            )
+            self.pending_approval = approval
+        if self.pending_approval.resolved and self.pending_approval.approved is not None:
+            return self.pending_approval.approved
+        future: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
+        self.pending_approval.future = future
+        return await future
+
+    async def _resolve_pending_approval(self, approved: bool) -> None:
+        approval = self.pending_approval
+        if approval is None:
+            return
+        approval.resolved = True
+        approval.approved = approved
+        if approval.future is not None and not approval.future.done():
+            approval.future.set_result(approved)
+        self.pending_approval = None
+        transcript = self.query_one("#transcript", TranscriptView)
+        run = transcript.runs.get(approval.run_id)
+        if run and approval.tool_call_id in run.tool_steps:
+            step = run.tool_steps[approval.tool_call_id]
+            if not approved:
+                step.status = ToolStepStatus.DENIED
+                step.result_excerpt = f"User denied tool: {approval.tool_name}"
+            transcript.refresh_run(approval.run_id)
+        self._refresh_status()
+
+    def _step_from_payload(self, payload: dict[str, Any]) -> ToolStepViewModel:
         step = ToolStepViewModel(
-            run_id=run.run_id,
-            tool_call_id=tool_call_id,
-            name=str(payload["name"]),
-            arguments=dict(payload.get("arguments", {})),
+            run_id=str(payload.get("run_id", "")),
+            tool_call_id=str(payload.get("tool_call_id", "")),
+            name=str(payload.get("name", "unknown_tool")),
+            arguments=dict(payload.get("arguments") or {}),
             diff_preview=payload.get("diff_preview"),
+            permission_decision=str(payload.get("decision", payload.get("permission_decision", "unknown"))),
         )
-        run.tool_steps[tool_call_id] = step
         return step
 
-    async def _restore_transcript(self) -> None:
-        events = self.store.load()
-        transcript = self.query_one("#transcript", TranscriptView)
-        has_ui_events = any(event.type == "ui_event" for event in events)
-        if has_ui_events:
-            for event in events[-120:]:
-                if event.type != "ui_event":
-                    continue
-                payload = event.payload
-                event_name = str(payload.get("event", ""))
-                run_id = str(payload.get("run_id", ""))
-                if not run_id:
-                    continue
-                if event_name == "run_started":
-                    await transcript.add_run(run_id, str(payload.get("user_text", "[restored run]")))
-                elif event_name == "assistant_message":
-                    run = transcript.get_or_create_run(run_id)
-                    run.assistant_messages.append(str(payload.get("content", "")))
-                    transcript.refresh_run(run_id)
-                elif event_name == "tool_requested":
-                    run = transcript.get_or_create_run(run_id)
-                    step = ToolStepViewModel(
-                        run_id=run_id,
-                        tool_call_id=str(payload.get("tool_call_id", "")),
-                        name=str(payload.get("name", "tool")),
-                        arguments=dict(payload.get("arguments", {})),
-                        diff_preview=payload.get("diff_preview"),
-                    )
-                    run.tool_steps[step.tool_call_id] = step
-                    transcript.refresh_run(run_id)
-                elif event_name == "tool_finished":
-                    run = transcript.get_or_create_run(run_id)
-                    step = self._ensure_step(run, payload)
-                    step.status = _status_from_tool_status(payload.get("status", ToolStatus.OK))
-                    step.result_excerpt = _excerpt(str(payload.get("result", "")))
-                    transcript.refresh_run(run_id)
+    async def _run_shell_shortcut(self, command: str) -> None:
+        if not command:
             return
+        run_id = f"local-{uuid4().hex}"
+        transcript = self.query_one("#transcript", TranscriptView)
+        run = await transcript.add_run(run_id, f"!{command}")
+        tool_call_id = f"shell-{uuid4().hex[:8]}"
+        step = ToolStepViewModel(
+            run_id=run_id,
+            tool_call_id=tool_call_id,
+            name="run_shell",
+            arguments={"command": command},
+            permission_decision=classify_shell_command(command).value,
+            source="tui",
+        )
+        run.upsert_tool(step)
+        transcript.refresh_run(run_id)
+        decision = self._ensure_agent().permission_mode
+        permission = PermissionDecision.ASK
+        if decision in {PermissionMode.ACCEPT_EDITS, PermissionMode.AUTO} and classify_shell_command(command) == PermissionDecision.ALLOW:
+            permission = PermissionDecision.ALLOW
+        elif classify_shell_command(command) == PermissionDecision.DENY:
+            permission = PermissionDecision.DENY
+        if permission == PermissionDecision.DENY:
+            step.mark_finished(ToolStepStatus.DENIED, f"Permission denied for command: {command}")
+            run.finish(RunStatus.OK)
+            transcript.refresh_run(run_id)
+            return
+        if permission == PermissionDecision.ASK:
+            approval = ApprovalViewModel(
+                run_id=run_id,
+                tool_call_id=tool_call_id,
+                tool_name="run_shell",
+                arguments={"command": command},
+                risk=self._risk_text("run_shell", {"command": command}),
+                decision="ask",
+            )
+            step.mark_awaiting_approval(approval)
+            self.pending_approval = approval
+            future: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
+            approval.future = future
+            transcript.refresh_run(run_id)
+            if not await future:
+                step.mark_finished(ToolStepStatus.DENIED, f"User denied command: {command}")
+                run.finish(RunStatus.OK)
+                transcript.refresh_run(run_id)
+                return
+        step.mark_running()
+        transcript.refresh_run(run_id)
+        result = await self.registry.run_validated("run_shell", {"command": command})
+        step.mark_finished(result.status, result.content)
+        run.finish(RunStatus.OK)
+        transcript.refresh_run(run_id)
 
-        for event in events[-40:]:
-            if event.type != "message":
+    def _expand_file_mentions(self, text: str) -> str:
+        mentions = re.findall(r"@([A-Za-z0-9_./\\-]+)", text)
+        if not mentions:
+            return text
+        blocks: list[str] = []
+        for mention in mentions[:5]:
+            try:
+                path = (self.cwd / mention).resolve()
+                path.relative_to(self.cwd)
+            except ValueError:
+                blocks.append(f"\n\n[File @{mention} skipped: outside workspace]")
                 continue
-            role = event.payload.get("role")
-            content = str(event.payload.get("content", ""))
-            await transcript.add_restored_message(str(role), content)
+            if not path.exists() or not path.is_file():
+                blocks.append(f"\n\n[File @{mention} not found]")
+                continue
+            content = path.read_bytes()[:MAX_INLINE_FILE_BYTES].decode("utf-8", errors="replace")
+            blocks.append(f"\n\n[File @{mention}]\n```text\n{content}\n```")
+        return text + "".join(blocks)
+
+    def _register_commands(self) -> None:
+        async def placeholder(rest: str) -> None:
+            name = rest or "feature"
+            await self._add_system(f"{name}: not available yet")
+
+        self.commands.register("help", "Show available commands", self._cmd_help)
+        self.commands.register("clear", "Clear transcript", self._cmd_clear)
+        self.commands.register("mode", "Set or cycle permission mode", self._cmd_mode, argument_hint="[default|acceptEdits|plan|auto|next]")
+        self.commands.register("model", "Show or set model", self._cmd_model, argument_hint="[name]")
+        self.commands.register("sessions", "List local sessions", self._cmd_sessions)
+        self.commands.register("resume", "Resume a session id", self._cmd_resume, argument_hint="<session_id>")
+        self.commands.register("init", "Ask agent to create project instructions", self._cmd_init)
+        self.commands.register("status", "Show runtime status", self._cmd_status)
+        self.commands.register("doctor", "Run local configuration checks", self._cmd_doctor)
+        self.commands.register("exit", "Exit AgentLab", self._cmd_exit)
+        for name, description in {
+            "compact": "Compact transcript/context",
+            "memory": "Manage project memory",
+            "hooks": "Inspect hooks",
+            "mcp": "Inspect MCP servers",
+            "agents": "Manage subagents",
+            "rewind": "Rewind to checkpoint",
+            "statusline": "Configure status line",
+            "theme": "Configure theme",
+            "config": "Open configuration",
+        }.items():
+            async def handler(rest: str, feature: str = name) -> None:
+                await placeholder(feature)
+
+            self.commands.register(name, description, handler, implemented=False)
+
+    async def _cmd_help(self, _: str) -> None:
+        commands = self.commands.suggest("/")
+        await self._add_system("Commands:\n" + "\n".join(command.display for command in commands))
+
+    async def _cmd_clear(self, _: str) -> None:
+        self.query_one("#transcript", TranscriptView).clear_transcript()
+
+    async def _cmd_mode(self, rest: str) -> None:
+        if not rest or rest == "next":
+            self.action_cycle_mode()
+            await self._add_system(f"mode {self.permission_mode.value}")
+            return
+        aliases = {mode.value.lower(): mode for mode in PermissionMode}
+        aliases.update({"acceptedits": PermissionMode.ACCEPT_EDITS})
+        mode = aliases.get(rest.lower())
+        if mode is None or mode == PermissionMode.BYPASS:
+            await self._add_system(f"unknown interactive mode: {rest}")
+            return
+        self.permission_mode = mode
+        if self.agent:
+            self.agent.set_permission_mode(mode)
+        self._refresh_status()
+        await self._add_system(f"mode {mode.value}")
+
+    async def _cmd_model(self, rest: str) -> None:
+        if not rest:
+            await self._add_system(f"model {self.model}")
+            return
+        self.model = rest
+        if self.agent:
+            self.agent.model = rest
+        self._refresh_status()
+        await self._add_system(f"model {self.model}")
+
+    async def _cmd_sessions(self, _: str) -> None:
+        sessions = SessionStore.list_sessions(self.cwd)
+        if not sessions:
+            await self._add_system("No sessions.")
+            return
+        await self._add_system("Sessions:\n" + "\n".join(sessions[-20:]))
+
+    async def _cmd_resume(self, rest: str) -> None:
+        if not rest:
+            await self._add_system("usage: /resume SESSION_ID")
+            return
+        try:
+            self.store = SessionStore(self.cwd, rest)
+        except FileNotFoundError as exc:
+            await self._add_system(str(exc))
+            return
+        self.agent = None
+        self._ensure_agent()
+        self.query_one("#transcript", TranscriptView).clear_transcript()
+        await self._restore_session()
+        self._refresh_status()
+
+    async def _cmd_init(self, _: str) -> None:
+        await self._start_agent_run("Create or update AGENTS.md with concise project instructions for future coding agents.")
+
+    async def _cmd_status(self, _: str) -> None:
+        await self._add_system(
+            f"cwd {self.cwd}\nmodel {self.model}\nmode {self.permission_mode.value}\nsession {self.store.session_id}\n"
+            "context unknown\ncost unknown\nhooks pending\nmcp not available yet"
+        )
+
+    async def _cmd_doctor(self, _: str) -> None:
+        checks = [
+            f"DEEPSEEK_API_KEY {'ok' if has_deepseek_key() else 'missing'}",
+            f"cwd {self.cwd}",
+            f"session dir {self.store.root}",
+            "streaming not available yet",
+            "mcp not available yet",
+        ]
+        await self._add_system("Doctor:\n" + "\n".join(checks))
+
+    async def _cmd_exit(self, _: str) -> None:
+        self.exit()
+
+    async def _add_system(self, text: str) -> None:
+        await self.query_one("#transcript", TranscriptView).add_system(text)
+
+    def _risk_text(self, tool_name: str, arguments: dict[str, Any]) -> str:
+        if tool_name in {"write_file", "edit_file"}:
+            return f"will modify {arguments.get('path', 'unknown path')}"
+        if tool_name == "run_shell":
+            command = str(arguments.get("command", ""))
+            return f"shell command risk: {classify_shell_command(command).value}"
+        return "tool requires approval"
 
     def _refresh_status(self) -> None:
+        state = "approval" if self.pending_approval else ("busy" if self.busy else "idle")
         self.query_one("#status", StatusBar).update_status(
             cwd=self.cwd,
             model=self.model,
             session_id=self.store.session_id,
             mode=self.permission_mode,
-            busy=self.busy,
+            run_state=state,
+            git_branch=self._git_branch(),
+        )
+        self.query_one("#session-line", Static).update(
+            f" AgentLab | {self.cwd} | shift+tab mode | / commands | mouse wheel scroll"
         )
 
-    async def _log_system(self, text: str) -> None:
-        await self.query_one("#transcript", TranscriptView).add_system(text)
+    def _git_branch(self) -> str:
+        head = self.cwd / ".git" / "HEAD"
+        try:
+            content = head.read_text(encoding="utf-8").strip()
+        except OSError:
+            return "no-git"
+        if content.startswith("ref: refs/heads/"):
+            return content.rsplit("/", 1)[-1]
+        return content[:7] if content else "unknown"
+
+
+def compact_arguments(tool_name: str, arguments: dict[str, Any]) -> str:
+    if tool_name in {"read_file", "write_file", "edit_file"}:
+        return str(arguments.get("path", ""))
+    if tool_name == "list_dir":
+        return str(arguments.get("path", "."))
+    if tool_name == "search_text":
+        pattern = arguments.get("pattern", "")
+        path = arguments.get("path", ".")
+        return f"{pattern!r} in {path}"
+    if tool_name == "run_shell":
+        command = str(arguments.get("command", ""))
+        return command if len(command) <= 80 else command[:77] + "..."
+    if not arguments:
+        return ""
+    return excerpt(str(arguments), 120).replace("\n", " ")
+
+
+def tool_label(name: str) -> str:
+    labels = {
+        "read_file": "Read",
+        "list_dir": "List",
+        "search_text": "Search",
+        "write_file": "Write",
+        "edit_file": "Edit",
+        "run_shell": "Shell",
+    }
+    return labels.get(name, name)
+
+
+def status_style(status: ToolStepStatus) -> str:
+    return {
+        ToolStepStatus.OK: "green",
+        ToolStepStatus.ERROR: "red",
+        ToolStepStatus.DENIED: "yellow",
+        ToolStepStatus.CANCELLED: "yellow",
+        ToolStepStatus.AWAITING_APPROVAL: "yellow",
+        ToolStepStatus.RUNNING: "blue",
+        ToolStepStatus.REQUESTED: "dim",
+    }[status]
+
+
+def canonical_event_name(event_type: str) -> str:
+    aliases = {
+        "model_start": "model_started",
+        "approval_requested": "permission_requested",
+    }
+    return aliases.get(event_type, event_type)
 
 
 def has_deepseek_key() -> bool:

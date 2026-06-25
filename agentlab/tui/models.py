@@ -1,12 +1,11 @@
-"""View models for the structured terminal transcript."""
+"""View models for the AgentLab fullscreen TUI."""
 
 from __future__ import annotations
 
-import asyncio
 from dataclasses import dataclass, field
-from datetime import datetime
 from enum import StrEnum
-from typing import Any
+from time import monotonic
+from typing import Any, Literal
 
 
 class ToolStepStatus(StrEnum):
@@ -16,12 +15,56 @@ class ToolStepStatus(StrEnum):
     OK = "ok"
     ERROR = "error"
     DENIED = "denied"
+    CANCELLED = "cancelled"
+
+
+class MessageRole(StrEnum):
+    USER = "user"
+    ASSISTANT = "assistant"
+    SYSTEM = "system"
+
+
+class RunStatus(StrEnum):
+    PENDING = "pending"
+    RUNNING = "running"
+    AWAITING_APPROVAL = "awaiting_approval"
+    OK = "ok"
+    ERROR = "error"
+    CANCELLED = "cancelled"
+
+
+@dataclass(slots=True)
+class UsagePlaceholder:
+    """Reserved usage fields for later streaming/cost/context support."""
+
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    context_percent: float | None = None
+    cost_usd: float | None = None
+    rate_limit: str = "unknown"
+
+
+@dataclass(slots=True)
+class MessageViewModel:
+    role: MessageRole
+    content: str
+    streaming: bool = False
+    delta_buffer: str = ""
+    created_at: float = field(default_factory=monotonic)
+    usage: UsagePlaceholder = field(default_factory=UsagePlaceholder)
 
 
 @dataclass(slots=True)
 class ApprovalViewModel:
+    run_id: str
     tool_call_id: str
-    future: asyncio.Future[bool]
+    tool_name: str
+    arguments: dict[str, Any]
+    risk: str = "approval required"
+    decision: str = "ask"
+    resolved: bool = False
+    approved: bool | None = None
+    future: Any | None = None
 
 
 @dataclass(slots=True)
@@ -31,33 +74,145 @@ class ToolStepViewModel:
     name: str
     arguments: dict[str, Any]
     status: ToolStepStatus = ToolStepStatus.REQUESTED
-    started_at: datetime | None = None
-    ended_at: datetime | None = None
+    started_at: float | None = None
+    ended_at: float | None = None
     result_excerpt: str = ""
+    result: str = ""
     diff_preview: dict[str, Any] | None = None
     approval: ApprovalViewModel | None = None
+    permission_decision: str = "unknown"
+    progress: str = ""
+    source: str = "model"
+    collapsed: bool | None = None
+    stdout: str = ""
+    stderr: str = ""
+    checkpoint_id: str = "not available yet"
+    undo_available: bool = False
+    usage: UsagePlaceholder = field(default_factory=UsagePlaceholder)
+    duration_ms: int | None = None
+
+    def mark_requested(self) -> None:
+        self.status = ToolStepStatus.REQUESTED
+        self.started_at = None
+        self.ended_at = None
+
+    def mark_awaiting_approval(self, approval: ApprovalViewModel) -> None:
+        self.status = ToolStepStatus.AWAITING_APPROVAL
+        self.approval = approval
+
+    def mark_running(self) -> None:
+        self.status = ToolStepStatus.RUNNING
+        self.started_at = monotonic()
+        self.approval = None
+
+    def mark_finished(self, status: str | ToolStepStatus, result: str) -> None:
+        self.status = ToolStepStatus(status)
+        self.result = result
+        self.result_excerpt = excerpt(result)
+        self.ended_at = monotonic()
+        if self.started_at is not None:
+            self.duration_ms = int((self.ended_at - self.started_at) * 1000)
 
     @property
-    def elapsed_ms(self) -> int | None:
-        if not self.started_at or not self.ended_at:
-            return None
-        return int((self.ended_at - self.started_at).total_seconds() * 1000)
-
-    @property
-    def subject(self) -> str:
-        if self.name == "run_shell":
-            return str(self.arguments.get("command", ""))
-        path = self.arguments.get("path")
-        if path:
-            return str(path)
-        if self.name == "search_text":
-            return str(self.arguments.get("pattern", ""))
-        return ""
+    def should_expand(self) -> bool:
+        if self.status in {
+            ToolStepStatus.AWAITING_APPROVAL,
+            ToolStepStatus.RUNNING,
+            ToolStepStatus.ERROR,
+            ToolStepStatus.DENIED,
+            ToolStepStatus.CANCELLED,
+        }:
+            return True
+        if self.diff_preview:
+            return True
+        return False
 
 
 @dataclass(slots=True)
 class RunViewModel:
     run_id: str
     user_text: str
-    assistant_messages: list[str] = field(default_factory=list)
+    status: RunStatus = RunStatus.PENDING
+    messages: list[MessageViewModel] = field(default_factory=list)
     tool_steps: dict[str, ToolStepViewModel] = field(default_factory=dict)
+    tool_order: list[str] = field(default_factory=list)
+    started_at: float = field(default_factory=monotonic)
+    ended_at: float | None = None
+    final_text: str = ""
+    error: str = ""
+    todo_items: list[str] = field(default_factory=list)
+    background_tasks: list[str] = field(default_factory=list)
+    subagents: list[str] = field(default_factory=list)
+    hooks: list[str] = field(default_factory=list)
+    mcp_sources: list[str] = field(default_factory=list)
+    compact: bool = True
+    usage: UsagePlaceholder = field(default_factory=UsagePlaceholder)
+
+    @property
+    def assistant_messages(self) -> list[str]:
+        return [message.content for message in self.messages if message.role == MessageRole.ASSISTANT]
+
+    def add_message(self, role: MessageRole | str, content: str, *, streaming: bool = False) -> None:
+        self.messages.append(MessageViewModel(MessageRole(role), content, streaming=streaming))
+
+    def upsert_tool(self, step: ToolStepViewModel) -> ToolStepViewModel:
+        existing = self.tool_steps.get(step.tool_call_id)
+        if existing is None:
+            self.tool_steps[step.tool_call_id] = step
+            self.tool_order.append(step.tool_call_id)
+            return step
+        existing.name = step.name
+        existing.arguments = step.arguments
+        existing.diff_preview = step.diff_preview
+        existing.permission_decision = step.permission_decision
+        return existing
+
+    def finish(self, status: RunStatus | str = RunStatus.OK, final_text: str = "") -> None:
+        self.status = RunStatus(status)
+        self.final_text = final_text
+        self.ended_at = monotonic()
+
+
+@dataclass(slots=True)
+class StatusLineViewModel:
+    cwd: str
+    git_branch: str = "unknown"
+    model: str = "unknown"
+    permission_mode: str = "default"
+    run_state: str = "idle"
+    session_id: str = "unknown"
+    context: str = "unknown"
+    cost: str = "unknown"
+    duration: str = "unknown"
+    hooks: str = "pending"
+
+
+@dataclass(slots=True)
+class SlashCommandViewModel:
+    name: str
+    description: str
+    argument_hint: str = ""
+    implemented: bool = True
+    category: str = "general"
+
+    @property
+    def display(self) -> str:
+        suffix = f" {self.argument_hint}" if self.argument_hint else ""
+        marker = "" if self.implemented else " (placeholder)"
+        return f"/{self.name}{suffix} - {self.description}{marker}"
+
+
+@dataclass(slots=True)
+class AgentEvent:
+    event: str
+    run_id: str
+    tool_call_id: str | None = None
+    payload: dict[str, Any] = field(default_factory=dict)
+    source: Literal["agent", "tui", "session"] = "agent"
+
+
+def excerpt(value: str, limit: int = 600) -> str:
+    value = value.strip()
+    if len(value) <= limit:
+        return value
+    return value[: limit - 15].rstrip() + "\n[truncated]"

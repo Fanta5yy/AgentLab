@@ -3,12 +3,26 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from textual.events import MouseScrollDown, MouseScrollUp
 
 from agentlab.permissions import PermissionMode
 from agentlab.providers import ToolCall
-from agentlab.tui.app import AgentLabApp
-from agentlab.tui.models import ToolStepStatus
+from agentlab.tui.app import AgentLabApp, AssistantMessage, StatusBar, ToolStepWidget, TranscriptView, UserMessage
+from agentlab.tui.models import ToolStepStatus, ToolStepViewModel
 from tests.conftest import FakeProvider, FakeTurn
+
+
+def mouse_scroll_up(widget) -> MouseScrollUp:
+    return MouseScrollUp(widget, 0, 0, 0, -1, 0, False, False, False)
+
+
+def mouse_scroll_down(widget) -> MouseScrollDown:
+    return MouseScrollDown(widget, 0, 0, 0, 1, 0, False, False, False)
+
+
+async def fill_transcript(transcript: TranscriptView, count: int = 80) -> None:
+    for index in range(count):
+        await transcript.add_system(f"line {index}")
 
 
 @pytest.mark.asyncio
@@ -97,6 +111,7 @@ async def test_clear_command_clears_structured_transcript(tmp_path: Path) -> Non
         await pilot.pause()
 
         assert not transcript.runs
+        assert transcript.auto_follow
 
 
 @pytest.mark.asyncio
@@ -114,3 +129,181 @@ async def test_bang_command_uses_inline_permission(tmp_path: Path) -> None:
         await pilot.press("n")
         await pilot.pause()
         assert step.status == ToolStepStatus.DENIED
+
+
+@pytest.mark.asyncio
+async def test_transcript_follow_mode_controls_auto_scroll(tmp_path: Path) -> None:
+    async with AgentLabApp(cwd=tmp_path, provider=FakeProvider([])).run_test() as pilot:
+        transcript = pilot.app.query_one("#transcript")
+        assert transcript.auto_follow
+
+        transcript.pause_follow()
+        assert not transcript.auto_follow
+        await transcript.add_system("new event")
+        assert not transcript.auto_follow
+
+        transcript.scroll_transcript_end()
+        assert transcript.auto_follow
+
+
+@pytest.mark.asyncio
+async def test_prompt_empty_arrow_keys_scroll_transcript(tmp_path: Path) -> None:
+    async with AgentLabApp(cwd=tmp_path, provider=FakeProvider([])).run_test() as pilot:
+        transcript = pilot.app.query_one("#transcript")
+        transcript.auto_follow = True
+
+        await pilot.click("#prompt")
+        await pilot.press("up")
+        assert not transcript.auto_follow
+
+        await pilot.press("down")
+        assert transcript.auto_follow
+
+
+@pytest.mark.asyncio
+async def test_mouse_scrolls_transcript_from_any_target(tmp_path: Path) -> None:
+    async with AgentLabApp(cwd=tmp_path, provider=FakeProvider([])).run_test(size=(80, 20)) as pilot:
+        transcript = pilot.app.query_one("#transcript", TranscriptView)
+        await fill_transcript(transcript)
+        await pilot.pause()
+        bottom = transcript.scroll_y
+        assert bottom > 0
+
+        pilot.app.post_message(mouse_scroll_up(transcript))
+        await pilot.pause()
+        assert transcript.scroll_y < bottom
+        assert not transcript.auto_follow
+
+        before_down = transcript.scroll_y
+        pilot.app.post_message(mouse_scroll_down(pilot.app.query_one("#prompt")))
+        await pilot.pause()
+        assert transcript.scroll_y > before_down
+
+        pilot.app.post_message(mouse_scroll_up(pilot.app.query_one(StatusBar)))
+        await pilot.pause()
+        after_status_scroll = transcript.scroll_y
+        assert after_status_scroll < bottom
+
+        pilot.app.post_message(mouse_scroll_down(pilot.app.query_one("#prompt")))
+        await pilot.pause()
+        pilot.app.post_message(mouse_scroll_down(pilot.app.query_one("#prompt")))
+        await pilot.pause()
+        transcript.scroll_transcript_end()
+        assert transcript.auto_follow
+
+
+@pytest.mark.asyncio
+async def test_mouse_scroll_targeting_tool_step_scrolls_transcript(tmp_path: Path) -> None:
+    async with AgentLabApp(cwd=tmp_path, provider=FakeProvider([])).run_test(size=(80, 20)) as pilot:
+        transcript = pilot.app.query_one("#transcript", TranscriptView)
+        await fill_transcript(transcript)
+        run = await transcript.add_run("run", "check")
+        step = ToolStepViewModel(
+            run_id="run",
+            tool_call_id="tool",
+            name="read_file",
+            arguments={"path": "README.md"},
+            status=ToolStepStatus.OK,
+        )
+        run.tool_steps[step.tool_call_id] = step
+        transcript.refresh_run("run")
+        await pilot.pause()
+
+        bottom = transcript.scroll_y
+        widget = pilot.app.query_one(ToolStepWidget)
+        pilot.app.post_message(mouse_scroll_up(widget))
+        await pilot.pause()
+        assert transcript.scroll_y < bottom
+
+
+@pytest.mark.asyncio
+async def test_history_browse_does_not_jump_when_new_message_arrives(tmp_path: Path) -> None:
+    async with AgentLabApp(cwd=tmp_path, provider=FakeProvider([])).run_test(size=(80, 20)) as pilot:
+        transcript = pilot.app.query_one("#transcript", TranscriptView)
+        await fill_transcript(transcript)
+        await pilot.pause()
+
+        transcript.scroll_transcript_page_up()
+        await pilot.pause()
+        browsed_y = transcript.scroll_y
+        assert not transcript.auto_follow
+
+        await transcript.add_system("late event")
+        await pilot.pause()
+        assert transcript.scroll_y == browsed_y
+
+        transcript.scroll_transcript_end()
+        await transcript.add_system("followed event")
+        await pilot.pause()
+        assert transcript.auto_follow
+        assert transcript.scroll_y >= browsed_y
+
+
+@pytest.mark.asyncio
+async def test_prompt_text_keeps_arrow_keys_for_input(tmp_path: Path) -> None:
+    async with AgentLabApp(cwd=tmp_path, provider=FakeProvider([])).run_test() as pilot:
+        transcript = pilot.app.query_one("#transcript")
+        transcript.auto_follow = True
+
+        await pilot.click("#prompt")
+        await pilot.press("x")
+        await pilot.press("up")
+        assert transcript.auto_follow
+
+
+@pytest.mark.asyncio
+async def test_messages_use_compact_text_blocks(tmp_path: Path) -> None:
+    async with AgentLabApp(cwd=tmp_path, provider=FakeProvider([])).run_test() as pilot:
+        user = UserMessage("hello")
+        assistant = AssistantMessage("world")
+        await pilot.app.mount(user)
+        await pilot.app.mount(assistant)
+
+        assert str(user.content) == "> hello"
+        assert str(assistant.content) == "world"
+        assert user.styles.margin.top == 0
+        assert assistant.styles.margin.bottom == 0
+
+
+@pytest.mark.asyncio
+async def test_success_tool_collapses_but_diff_and_denied_stay_open(tmp_path: Path) -> None:
+    async with AgentLabApp(cwd=tmp_path, provider=FakeProvider([])).run_test() as pilot:
+        ok_widget = ToolStepWidget(
+            ToolStepViewModel(
+                run_id="run",
+                tool_call_id="ok",
+                name="read_file",
+                arguments={"path": "README.md"},
+                status=ToolStepStatus.OK,
+                result_excerpt="done",
+            )
+        )
+        diff_step = ToolStepViewModel(
+            run_id="run",
+            tool_call_id="diff",
+            name="write_file",
+            arguments={"path": "hello.py"},
+            status=ToolStepStatus.OK,
+            diff_preview={"path": "hello.py", "diff": "+x", "error": None},
+        )
+        denied_step = ToolStepViewModel(
+            run_id="run",
+            tool_call_id="denied",
+            name="run_shell",
+            arguments={"command": "echo hi"},
+            status=ToolStepStatus.DENIED,
+        )
+        diff_widget = ToolStepWidget(diff_step)
+        denied_widget = ToolStepWidget(denied_step)
+
+        await pilot.app.mount(ok_widget)
+        await pilot.app.mount(diff_widget)
+        await pilot.app.mount(denied_widget)
+        await pilot.pause()
+        ok_widget.refresh_from_model()
+        diff_widget.refresh_from_model()
+        denied_widget.refresh_from_model()
+
+        assert ok_widget.collapsed
+        assert not diff_widget.collapsed
+        assert not denied_widget.collapsed

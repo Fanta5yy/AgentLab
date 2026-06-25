@@ -1,20 +1,25 @@
 # AgentLab
 
-AgentLab 是一个用 Python 实现的终端编码代理。它参考 Claude Code 公开可观察的交互方式，但不复制、兼容或声称使用 Claude Code 的内部实现。
+AgentLab 是一个用 Python 实现的 Claude Code 风格终端编码代理。它参考 Claude Code 公开可观察的交互方式：fullscreen TUI、结构化 transcript、权限模式切换、slash command、工具链路展示和内联确认；不复制、兼容或声称使用 Claude Code 的内部实现。
 
-这个项目的定位是学习型和展示型：代码规模足够小，可以完整讲清楚 agent loop、工具系统、权限控制和 TUI 渲染；架构又保留了 provider、tool、session、hooks 和未来 MCP 风格扩展的边界。
+项目定位是学习型和展示型：代码规模足够小，可以完整讲清楚 agent loop、工具系统、权限控制、session 和 TUI 渲染；架构又保留了 provider、tool、hooks、MCP、subagent、streaming 等后续扩展入口。
 
 ## 当前能力
 
-- Textual 终端界面：结构化 run block、可折叠 tool step、状态栏、输入框和快捷键。
-- DeepSeek provider：通过 OpenAI-compatible SDK 调用模型。
+- Textual fullscreen TUI：顶部 session line、中间结构化 transcript、底部固定 prompt、单行 status bar。
+- Claude Code 风格 transcript：用户消息为 `> text`，assistant 回复为轻量文本块，tool step 可折叠并按状态更新。
+- 鼠标滚轮/触控板滚动：App 层全局捕获滚动事件，转发到 transcript。
+- Auto-follow：默认跟随到底部；用户向上滚动后暂停；回到底部后恢复。
+- Slash command 菜单：输入 `/` 展示可过滤命令列表。
+- 权限模式快捷键：`Shift+Tab` / `Alt+M` 循环 `default -> acceptEdits -> plan -> auto`。
+- 内联审批：写文件和需要确认的 shell 命令在 tool step 内显示确认块，支持按钮、`y`、`n`、`Esc`。
+- Diff 预览：`write_file` 和 `edit_file` 在审批前生成只读 unified diff。
 - Agent loop：模型回复、工具调用、权限判断、工具执行、结果回填上下文。
 - 内置工具：`read_file`、`list_dir`、`search_text`、`edit_file`、`write_file`、`run_shell`。
-- 内联审批：需要用户确认的工具调用直接显示在 transcript 中，支持按钮和 `y` / `n` / `Esc`。
-- Diff 预览：`write_file` 和 `edit_file` 审批前展示只读 unified diff。
-- 权限模式：`default`、`acceptEdits`、`plan`、`auto`，以及启动时可用的 `bypassPermissions`。
-- 会话持久化：JSONL session 保存在 `.agentlab/sessions`，支持恢复历史对话和结构化 UI 事件。
-- 快速输入：`!cmd` 运行 shell 命令，`@path` 将文件内容注入 prompt。
+- 会话持久化：JSONL session 保存在 `.agentlab/sessions`，支持 message 和结构化 `ui_event` 恢复。
+- 快捷输入：`!cmd` 直接走 shell 工具审批；`@path` 将文件内容注入 prompt。
+
+以下入口已经在 TUI 中预留，但底层能力仍是占位：streaming、真实 undo、MCP、subagents、hooks 配置、状态栏脚本、theme editor、context/cost/token 统计。
 
 ## 安装和运行
 
@@ -36,7 +41,7 @@ export DEEPSEEK_API_KEY="..."
 uv run agentlab
 ```
 
-常用启动参数：
+常用参数：
 
 ```bash
 uv run agentlab --cwd .
@@ -44,15 +49,10 @@ uv run agentlab --model deepseek-v4-flash
 uv run agentlab --permission-mode default
 uv run agentlab --resume SESSION_ID
 uv run agentlab --debug
-```
-
-查看 CLI 帮助：
-
-```bash
 uv run agentlab --help
 ```
 
-## TUI 使用方式
+## TUI 使用
 
 普通输入会发送给 agent：
 
@@ -60,48 +60,64 @@ uv run agentlab --help
 帮我解释这个项目的 agent loop
 ```
 
-Slash commands 由本地 TUI 处理：
+Slash commands 由 TUI 本地处理：
 
 ```text
 /help
+/clear
 /mode plan
 /mode next
 /model deepseek-v4-pro
 /sessions
 /resume SESSION_ID
-/clear
 /init
+/status
+/doctor
 /exit
 ```
 
-快速 shell 命令：
+占位命令也会出现在菜单里，便于后续扩展时不推翻 TUI 结构：
+
+```text
+/compact
+/memory
+/hooks
+/mcp
+/agents
+/rewind
+/statusline
+/theme
+/config
+```
+
+快捷输入：
 
 ```text
 !pytest
 !git status
-```
-
-文件引用：
-
-```text
 帮我解释 @agentlab/core/agent.py
 ```
 
 快捷键：
 
-- `Shift+Tab`：循环权限模式。
-- `Alt+M`：备用权限模式切换。
-- `y`：批准当前内联审批。
-- `n` 或 `Esc`：拒绝当前内联审批。
-- `Ctrl+C`：退出。
+- `Shift+Tab` / `Alt+M`：循环权限模式。
+- `PageUp` / `PageDown`：滚动 transcript。
+- `Ctrl+Home` / `Ctrl+End`：跳到顶部或底部。
+- `Up` / `Down`：输入框为空时按行滚动 transcript。
+- 鼠标滚轮/触控板：滚动 transcript。
+- `y` / `Enter`：批准当前确认。
+- `n` / `Esc`：拒绝当前确认。
+- `Ctrl+C`：运行中请求取消；空闲时退出。
+- `Ctrl+D`：退出。
+- `Ctrl+L`：清空当前输入。
 
 ## 权限模式
 
 - `default`：读文件、列目录、搜索可以直接执行；写文件和 shell 命令需要确认。
-- `acceptEdits`：工作区内普通文件编辑自动批准；普通 shell 命令仍按风险判断。
+- `acceptEdits`：工作区内普通文件编辑自动批准；shell 仍按风险判断。
 - `plan`：只暴露只读工具，写入和 shell 被拒绝。
-- `auto`：低风险写入和安全 shell 命令可自动执行；高风险命令仍会拒绝或询问。
-- `bypassPermissions`：仅允许启动时指定，主要用于本地实验。
+- `auto`：低风险写入和安全 shell 命令可自动执行；高风险命令仍拒绝或询问。
+- `bypassPermissions`：仅保留为启动参数和本地实验入口，不参与 `Shift+Tab` 循环。
 
 所有工具参数都通过 Pydantic 校验。文件路径必须位于当前 workspace 内。`.git`、`.agentlab`、`.env*`、私钥和 key 文件不会被自动批准编辑。
 
@@ -114,8 +130,8 @@ agentlab/
     agent.py           agent loop 和工具调用编排
     diff_preview.py    写文件类工具的只读 diff 预览
   tui/
-    app.py             Textual UI、结构化 transcript、内联审批
-    models.py          TUI view model
+    app.py             Textual UI、transcript、slash command、审批
+    models.py          TUI view model 和占位扩展字段
   providers/           模型 provider 抽象和 DeepSeek 实现
   tools/               工具注册表和内置工具
   permissions.py       权限模式、shell 风险分类、路径保护
@@ -128,24 +144,28 @@ agentlab/
 - `LLMProvider.complete()` 负责把 provider 响应归一化为文本和 tool calls。
 - `CodingAgent` 负责模型循环、权限判断、结构化事件发送和工具结果回填。
 - `ToolRegistry` 负责工具 schema、参数校验和执行分发。
-- TUI 只处理交互展示：输入、模式切换、审批、diff 展示和 transcript 更新。
+- TUI 只处理交互展示：输入、模式切换、slash command、审批、diff 展示和 transcript 更新。
 
-## 结构化 TUI 事件
+## 结构化事件
 
-一次工具调用会被拆成可展示的生命周期事件：
+Agent loop 会发送结构化 UI 事件，TUI 根据 `run_id` 和 `tool_call_id` 更新同一个 run block：
 
 ```text
-model_start
-tool_requested
-approval_requested
-tool_started
-tool_finished
+run_started
+model_started
+assistant_delta       # 当前为非 streaming 占位
 assistant_message
+tool_requested
+permission_requested
+tool_started
+tool_progress         # 当前为占位
+tool_finished
+run_finished
+run_failed
+run_cancelled
 ```
 
-每个事件都携带 `run_id`，工具事件携带 `tool_call_id`。TUI 根据这些 id 更新同一个 run block 中的具体 tool step，而不是不断追加不可更新的日志。
-
-`write_file` 和 `edit_file` 会在审批前生成 diff preview。这个预览只读取文件并计算差异，不执行写入；真正的副作用仍由工具系统在审批通过后执行。
+为兼容旧测试和旧 session，`model_start`、`approval_requested` 等旧事件仍可被 TUI 映射到新生命周期。
 
 ## 开发
 
@@ -167,13 +187,15 @@ uv run agentlab --help
 - 工具参数校验和文件工具行为。
 - agent loop 的多轮工具调用、审批和拒绝路径。
 - diff preview 的新建、覆盖、替换和失败场景。
-- TUI 的 prompt 提交、模式切换、内联审批、diff 状态和 `/clear`。
+- TUI prompt 提交、模式切换、slash command、内联审批、diff、`/clear`。
+- 鼠标滚动、键盘滚动、auto-follow、紧凑消息和工具折叠状态。
 
 ## 后续路线
 
-- 真实 undo：checkpoint 记录旧文件内容并支持 `/undo`。
-- 流式输出：provider streaming、TUI 实时更新和运行中取消。
-- Provider registry：OpenAI、Anthropic、Ollama 等 provider 可注册切换。
-- Patch 工具：支持结构化 patch、hash 校验和审批前预览。
-- Hooks：`session_start`、`pre_tool_use`、`post_tool_use`、`session_end`。
-- MCP 风格工具扩展和专用 subagents。
+后续未实现能力集中记录在 `future/`，不和 `notes/` 下的已实现设计说明混放。重点包括：
+
+- Provider streaming 和 token 级 UI 更新。
+- 真实 undo：checkpoint 保存旧文件内容并支持 `/rewind`。
+- Transcript mode：搜索、复制友好视图、跳转 user/assistant/tool block。
+- MCP、hooks 配置、subagents 和 command palette 增强。
+- 可配置 statusline、theme editor、context/cost/token 统计。
