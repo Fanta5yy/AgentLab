@@ -9,6 +9,7 @@ from typing import Any
 from openai import AsyncOpenAI
 
 from agentlab.config import DEFAULT_BASE_URL
+from agentlab.env import load_agentlab_env
 from agentlab.providers.base import LLMProvider, ProviderResponse, ToolCall
 
 
@@ -20,6 +21,7 @@ class DeepSeekProvider(LLMProvider):
         api_key: str | None = None,
         base_url: str = DEFAULT_BASE_URL,
     ) -> None:
+        load_agentlab_env()
         key = api_key or os.getenv("DEEPSEEK_API_KEY")
         if not key:
             raise RuntimeError("DEEPSEEK_API_KEY is required to use the DeepSeek provider.")

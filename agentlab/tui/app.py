@@ -20,6 +20,7 @@ from textual.widgets import Footer, Input, RichLog, Static
 
 from agentlab.config import DEFAULT_MODEL
 from agentlab.core.agent import CodingAgent
+from agentlab.env import load_agentlab_env
 from agentlab.permissions import PermissionDecision, PermissionMode, decide_tool_permission
 from agentlab.providers import DeepSeekProvider, LLMProvider, ToolCall
 from agentlab.session import SessionStore
@@ -139,6 +140,7 @@ class AgentLabApp(App):
     ) -> None:
         super().__init__()
         self.cwd = cwd.resolve()
+        load_agentlab_env(self.cwd)
         self.model = model
         self.permission_mode = permission_mode
         self.debug_enabled = debug
