@@ -97,3 +97,98 @@ async def test_accept_edits_writes_and_checkpoints(tmp_path: Path) -> None:
     assert (tmp_path / "hello.py").read_text(encoding="utf-8") == "print('hi')"
     assert any(event.type == "checkpoint" for event in agent.session.load())
 
+
+@pytest.mark.asyncio
+async def test_agent_emits_structured_tool_event_order_for_approval(tmp_path: Path) -> None:
+    events: list[tuple[str, dict]] = []
+
+    async def capture(event_type: str, payload: dict) -> None:
+        events.append((event_type, payload))
+
+    provider = FakeProvider(
+        [
+            FakeTurn(tool_calls=[ToolCall("call-1", "write_file", {"path": "hello.py", "content": "x"})]),
+            FakeTurn(content="done"),
+        ]
+    )
+    agent = CodingAgent(
+        cwd=tmp_path,
+        model="fake-model",
+        provider=provider,
+        registry=create_default_registry(tmp_path),
+        session=SessionStore(tmp_path),
+        permission_mode=PermissionMode.DEFAULT,
+        approve=approve_all,
+        emit=capture,
+    )
+
+    await agent.run("create hello.py")
+
+    tool_events = [event_type for event_type, _ in events if event_type.startswith("tool_") or event_type == "approval_requested"]
+    assert tool_events == ["tool_requested", "approval_requested", "tool_started", "tool_finished"]
+    payload = next(payload for event_type, payload in events if event_type == "tool_requested")
+    assert payload["run_id"]
+    assert payload["tool_call_id"] == "call-1"
+    assert payload["diff_preview"]["path"] == "hello.py"
+
+
+@pytest.mark.asyncio
+async def test_agent_permission_deny_skips_approval_and_execution(tmp_path: Path) -> None:
+    events: list[str] = []
+
+    async def capture(event_type: str, _: dict) -> None:
+        events.append(event_type)
+
+    provider = FakeProvider(
+        [
+            FakeTurn(tool_calls=[ToolCall("call-1", "write_file", {"path": ".env", "content": "SECRET=x"})]),
+            FakeTurn(content="blocked"),
+        ]
+    )
+    await CodingAgent(
+        cwd=tmp_path,
+        model="fake-model",
+        provider=provider,
+        registry=create_default_registry(tmp_path),
+        session=SessionStore(tmp_path),
+        permission_mode=PermissionMode.PLAN,
+        approve=approve_all,
+        emit=capture,
+    ).run("write env")
+
+    assert "tool_requested" in events
+    assert "approval_requested" not in events
+    assert "tool_started" not in events
+    assert not (tmp_path / ".env").exists()
+
+
+@pytest.mark.asyncio
+async def test_agent_approval_deny_skips_execution(tmp_path: Path) -> None:
+    events: list[tuple[str, dict]] = []
+
+    async def capture(event_type: str, payload: dict) -> None:
+        events.append((event_type, payload))
+
+    provider = FakeProvider(
+        [
+            FakeTurn(tool_calls=[ToolCall("call-1", "write_file", {"path": "hello.py", "content": "x"})]),
+            FakeTurn(content="denied"),
+        ]
+    )
+    await CodingAgent(
+        cwd=tmp_path,
+        model="fake-model",
+        provider=provider,
+        registry=create_default_registry(tmp_path),
+        session=SessionStore(tmp_path),
+        permission_mode=PermissionMode.DEFAULT,
+        approve=deny_all,
+        emit=capture,
+    ).run("create hello.py")
+
+    assert [event_type for event_type, _ in events if event_type in {"approval_requested", "tool_started"}] == [
+        "approval_requested"
+    ]
+    finished = [payload for event_type, payload in events if event_type == "tool_finished"]
+    assert finished[-1]["status"] == "denied"
+    assert not (tmp_path / "hello.py").exists()
