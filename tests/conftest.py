@@ -28,6 +28,7 @@ class FakeProvider(LLMProvider):
         self.compaction_result: ProviderCompaction | None = None
         self.fail_before_first_event = fail_before_first_event
         self.fail_after_delta = fail_after_delta
+        self.fail_next_context_overflow = False
 
     async def complete(
         self,
@@ -36,6 +37,9 @@ class FakeProvider(LLMProvider):
         model: str,
     ) -> ProviderResponse:
         self.requests.append({"messages": messages, "tools": tools, "model": model})
+        if self.fail_next_context_overflow:
+            self.fail_next_context_overflow = False
+            raise RuntimeError("context_length_exceeded: maximum context window exceeded")
         if not self.turns:
             return ProviderResponse("done", [])
         turn = self.turns.pop(0)
@@ -49,6 +53,9 @@ class FakeProvider(LLMProvider):
         run_config: Any | None = None,
     ):
         self.requests.append({"messages": messages, "tools": tools, "model": model, "stream": True})
+        if self.fail_next_context_overflow:
+            self.fail_next_context_overflow = False
+            raise RuntimeError("context_length_exceeded: maximum context window exceeded")
         if self.fail_before_first_event:
             raise FakeStreamError("stream failed before first event")
         if not self.turns:

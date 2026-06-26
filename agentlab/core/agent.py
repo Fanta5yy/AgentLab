@@ -10,7 +10,7 @@ from typing import Awaitable, Callable
 from uuid import uuid4
 
 from agentlab.config import MAX_TOOL_STEPS, MAX_TURNS
-from agentlab.core.context import ContextManager
+from agentlab.core.context import CompactedContext, ContextManager
 from agentlab.core.diff_preview import build_diff_preview
 from agentlab.core.models import AgentEvent, AgentRunConfig, ApprovalDecision, RunState, RunStatus, StopReason, UsageInfo
 from agentlab.core.tool_executor import PlannedToolCall, ToolExecutor
@@ -69,11 +69,14 @@ class CodingAgent:
         self.max_tool_steps = max_tool_steps
         self.max_turns = max_turns
         self.run_config = run_config or AgentRunConfig(max_turns=max_turns, max_tool_steps=max_tool_steps)
+        profile = self.provider.model_context_profile(self.model, self.run_config)
+        if self.run_config.context_window_chars is None:
+            self.run_config.model_context_window_tokens = profile.effective_context_window_tokens
         self.context = ContextManager(
             self.cwd,
             session,
             SYSTEM_PROMPT,
-            context_window_chars=self.run_config.context_window_chars,
+            context_window_tokens=profile.effective_context_window_tokens,
             auto_compact_threshold=self.run_config.auto_compact_threshold,
             run_config=self.run_config,
         )
@@ -98,6 +101,10 @@ class CodingAgent:
     def set_model(self, model: str) -> None:
         self.model = model
         self.executor.model = model
+        profile = self.provider.model_context_profile(self.model, self.run_config)
+        if self.run_config.context_window_chars is None:
+            self.run_config.model_context_window_tokens = profile.effective_context_window_tokens
+            self.context.context_window_tokens = profile.effective_context_window_tokens
 
     async def run(self, user_text: str) -> AgentRunResult:
         run_id = uuid4().hex
@@ -117,28 +124,10 @@ class CodingAgent:
                 run_state.status = RunStatus.MODEL_STARTED
                 run_state.turns = turns
                 await self._emit_event("model_started", run_state, {"user_text": user_text, "turn": turns, "model": self.model})
-                messages = self.context.build_messages()
-                usage.context_percent = min(1.0, self.context.estimate_tokens(messages) / max(1, self.context.context_token_budget()))
-                if self.context.needs_compaction():
-                    compacted = await self._compact_context(focus="", messages=messages)
-                    messages = compacted.messages
-                    usage.context_percent = min(1.0, compacted.estimated_tokens / max(1, self.context.context_token_budget()))
-                    payload = {"run_id": run_id, **compacted.payload}
-                    self.session.append_compaction(payload)
-                    await self._emit_event(
-                        "context_compacted",
-                        run_state,
-                        {
-                            "summary": compacted.summary,
-                            "estimated_chars": compacted.estimated_chars,
-                            "estimated_tokens": compacted.estimated_tokens,
-                            "strategy": compacted.payload.get("strategy", "local"),
-                        },
-                    )
-
-                provider_event = await self._consume_provider_stream(run_id, messages)
+                messages = await self._messages_for_model(run_id, run_state, usage, trigger_reason="auto", phase="pre_model")
+                provider_event = await self._consume_with_context_retry(run_id, run_state, messages, usage)
                 usage.merge(provider_event.usage)
-                usage.context_percent = min(1.0, self.context.estimate_tokens(messages) / max(1, self.context.context_token_budget()))
+                usage.merge(self.context.window_status(messages=messages).usage())
                 assistant_message = {"role": "assistant", "content": provider_event.content}
                 if provider_event.tool_calls:
                     assistant_message["tool_calls"] = [
@@ -261,6 +250,15 @@ class CodingAgent:
                         }
                     )
 
+                    if self.context.window_status(include_project_files=False).needs_compaction and self.context.has_compactable_messages():
+                        compacted = await self._compact_context(
+                            focus="",
+                            trigger_reason="auto",
+                            phase="post_tool",
+                        )
+                        usage.merge(self.context.window_status(messages=compacted.messages).usage())
+                        await self._record_compaction(run_id, run_state, compacted)
+
                 if turns >= self.max_turns:
                     break
 
@@ -319,7 +317,9 @@ class CodingAgent:
                         usage=usage if usage.input_tokens or usage.output_tokens or usage.cost_usd else event.usage,
                         raw=event.raw,
                     )
-        except Exception:
+        except Exception as exc:
+            if self._is_context_overflow(exc):
+                raise
             if emitted:
                 raise
             response = await self.provider.complete(messages=messages, tools=tools, model=self.model)
@@ -328,7 +328,60 @@ class CodingAgent:
             return ProviderEvent(type="message_done", content=response.content, tool_calls=response.tool_calls, usage=response.usage, raw=response.raw)
         return ProviderEvent(type="message_done", content="".join(content_parts), tool_calls=tool_calls, usage=usage)
 
-    async def _compact_context(self, *, focus: str, messages: list[dict] | None = None):
+    async def _consume_with_context_retry(
+        self,
+        run_id: str,
+        run_state: RunState,
+        messages: list[dict],
+        usage: UsageInfo,
+    ) -> ProviderEvent:
+        try:
+            return await self._consume_provider_stream(run_id, messages)
+        except Exception as exc:
+            if not self._is_context_overflow(exc):
+                raise
+            compacted = await self._compact_context(
+                focus="context overflow retry",
+                messages=messages,
+                trigger_reason="context_overflow",
+                phase="on_context_overflow",
+            )
+            await self._record_compaction(run_id, run_state, compacted)
+            usage.merge(self.context.window_status(messages=compacted.messages).usage())
+            return await self._consume_provider_stream(run_id, compacted.messages)
+
+    async def _messages_for_model(
+        self,
+        run_id: str,
+        run_state: RunState,
+        usage: UsageInfo,
+        *,
+        trigger_reason: str,
+        phase: str,
+    ) -> list[dict]:
+        messages = self.context.build_messages()
+        status = self.context.window_status(messages=messages)
+        usage.merge(status.usage())
+        if status.needs_compaction and self.context.has_compactable_messages():
+            compacted = await self._compact_context(
+                focus="",
+                messages=messages,
+                trigger_reason=trigger_reason,
+                phase=phase,
+            )
+            await self._record_compaction(run_id, run_state, compacted)
+            usage.merge(self.context.window_status(messages=compacted.messages).usage())
+            return compacted.messages
+        return messages
+
+    async def _compact_context(
+        self,
+        *,
+        focus: str,
+        messages: list[dict] | None = None,
+        trigger_reason: str = "manual",
+        phase: str = "standalone",
+    ) -> CompactedContext:
         if self.run_config.compaction_strategy in {"openai_responses", "anthropic_context_editing"}:
             provider_compaction = await self.provider.compact_context(
                 messages or self.context.build_messages(),
@@ -337,11 +390,12 @@ class CodingAgent:
                 run_config=self.run_config,
             )
             if provider_compaction is not None:
-                local = self.context.compact(focus)
+                local = self.context.compact(focus, trigger_reason=trigger_reason, phase=phase, usage=provider_compaction.usage)
                 payload = {
                     **local.payload,
                     "strategy": self.run_config.compaction_strategy,
                     "summary": provider_compaction.summary or local.summary,
+                    "summary_markdown": provider_compaction.summary or local.summary,
                     "provider_items": provider_compaction.provider_items or [],
                     "opaque_state": provider_compaction.opaque_state or {},
                 }
@@ -352,8 +406,84 @@ class CodingAgent:
                 local.estimated_tokens = self.context.estimate_tokens(local.messages)
                 local.payload["after_chars"] = local.estimated_chars
                 local.payload["after_tokens"] = local.estimated_tokens
+                local.payload["active_tokens_after"] = local.estimated_tokens
                 return local
-        return self.context.compact(focus)
+        summary_override, compaction_usage = await self._model_generated_summary(focus=focus)
+        return self.context.compact(
+            focus,
+            trigger_reason=trigger_reason,
+            phase=phase,
+            summary_override=summary_override,
+            usage=compaction_usage,
+        )
+
+    async def _model_generated_summary(self, *, focus: str) -> tuple[str | None, UsageInfo | None]:
+        if self.run_config.compaction_strategy != "auto":
+            return None, None
+        messages = self.session.active_messages_after_compaction()
+        previous = self.session.latest_compaction()
+        retained = self.context._retained_messages(messages)
+        source = [message for message in messages if str(message.get("id", "")) not in {str(item.get("id", "")) for item in retained}]
+        if not source and not (previous and previous.summary):
+            return None, None
+        prompt = self._compaction_prompt(source, previous.summary if previous else "", focus)
+        request = [{"role": "system", "content": "You summarize coding-agent sessions into anchored Markdown context."}, {"role": "user", "content": prompt}]
+        if self.context.estimate_tokens(request) > max(1, self.context.context_token_budget() - self.run_config.reserved_output_tokens):
+            return None, None
+        try:
+            response = await self.provider.complete(messages=request, tools=[], model=self.model)
+        except Exception:
+            return None, None
+        summary = response.content.strip()
+        if not summary:
+            return None, response.usage
+        return summary, response.usage
+
+    def _compaction_prompt(self, messages: list[dict], previous_summary: str, focus: str) -> str:
+        parts = [
+            "Create or update an anchored Markdown summary for a coding agent session.",
+            "Keep this exact section order:",
+            "## Goal\n## Constraints & Preferences\n## Progress\n## Key Decisions\n## Relevant Files\n## Tests & Verification\n## Blockers\n## Next Steps",
+            "Rules: preserve exact file paths, commands, identifiers, failures, and user preferences; remove stale details; use terse bullets; do not mention compaction.",
+        ]
+        if focus:
+            parts.append(f"Focus: {focus}")
+        if previous_summary:
+            parts.append(f"<previous-summary>\n{previous_summary}\n</previous-summary>")
+        serialized = self.context._serialize_messages(messages)
+        parts.append(f"<conversation>\n{serialized}\n</conversation>")
+        return "\n\n".join(parts)
+
+    async def _record_compaction(self, run_id: str, run_state: RunState, compacted: CompactedContext) -> None:
+        payload = {"run_id": run_id, **compacted.payload}
+        self.session.append_compaction(payload)
+        await self._emit_event(
+            "context_compacted",
+            run_state,
+            {
+                "summary": compacted.summary,
+                "summary_markdown": compacted.payload.get("summary_markdown", compacted.summary),
+                "estimated_chars": compacted.estimated_chars,
+                "estimated_tokens": compacted.estimated_tokens,
+                "before_tokens": compacted.payload.get("before_tokens", 0),
+                "after_tokens": compacted.payload.get("after_tokens", compacted.estimated_tokens),
+                "strategy": compacted.payload.get("strategy", "local"),
+                "trigger_reason": compacted.payload.get("trigger_reason", ""),
+                "phase": compacted.payload.get("phase", ""),
+                "quality_warnings": compacted.payload.get("quality_warnings", []),
+            },
+        )
+
+    def _is_context_overflow(self, exc: Exception) -> bool:
+        text = str(exc).lower()
+        markers = (
+            "context_length_exceeded",
+            "context window",
+            "maximum context",
+            "too many tokens",
+            "context overflow",
+        )
+        return any(marker in text for marker in markers)
 
     async def _emit_event(self, event: str, run_state: RunState | None, payload: dict) -> None:
         run_id = ""

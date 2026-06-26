@@ -18,7 +18,7 @@ tui/
 - `ToolStepWidget`：可折叠、可更新的工具步骤。
 - `ApprovalPrompt`：内联审批按钮和 `y/n/Esc` 确认。
 - `SlashMenu`：输入 `/` 时显示的可过滤命令列表。
-- `StatusBar`：cwd、git branch、model、permission mode、busy/idle、session、context summary 和占位 usage。
+- `StatusBar`：cwd、git branch、model、permission mode、busy/idle、session、context summary 和 usage 摘要。
 
 ## 为什么保留占位字段
 
@@ -39,6 +39,7 @@ Agent loop 通过 `emit(event_type, payload)` 向 TUI 发事件。TUI 把旧事�
 - `tool_started`：标记运行中。
 - `tool_progress`：工具进度占位。
 - `tool_finished`：记录结果、耗时和最终状态。
+- `context_compacted`：在 transcript 中显示可读的 compaction 块，并更新状态栏 context 信息。
 - `task_created` / `task_updated` / `task_listed`：更新 run block 中的后端任务列表。
 - `run_finished` / `run_failed` / `run_cancelled`：收束 run 状态。
 
@@ -79,6 +80,8 @@ Agent loop 通过 `emit(event_type, payload)` 向 TUI 发事件。TUI 把旧事�
 - `/status`
 - `/tasks`
 - `/compact [focus]`
+- `/compact list`
+- `/compact show [latest|compaction_id]`
 - `/rewind [latest|checkpoint_id] [code|conversation|both]`
 - `/agents [task]`
 - `/doctor`
@@ -109,7 +112,7 @@ Agent loop 通过 `emit(event_type, payload)` 向 TUI 发事件。TUI 把旧事�
 - 内联审批批准/拒绝。
 - diff preview 展示。
 - `/clear`。
-- `/compact`、`/rewind`、`/agents`、`/tasks`。
+- `/compact`、`/compact list/show`、`/rewind`、`/agents`、`/tasks`。
 - task event 渲染和 session 恢复。
 - `!cmd` 权限流程。
 - transcript auto-follow、键盘滚动和鼠标滚动。

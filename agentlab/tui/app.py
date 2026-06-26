@@ -290,6 +290,10 @@ class TranscriptView(VerticalScroll):
         await self.mount(SystemMessage(text))
         self.follow_end()
 
+    async def add_compaction(self, title: str, summary: str) -> None:
+        body = title if not summary.strip() else f"{title}\n\n{summary.strip()}"
+        await self.add_system(body)
+
     async def add_run(self, run_id: str, user_text: str) -> RunViewModel:
         model = RunViewModel(run_id=run_id, user_text=user_text, status=RunStatus.RUNNING)
         self.runs[run_id] = model
@@ -724,6 +728,10 @@ class AgentLabApp(App):
                 await self._restore_ui_event(event.payload, run_lookup)
             elif event.type == "compaction":
                 self._context_summary = self._format_compaction_status(event.payload)
+                await transcript.add_compaction(
+                    self._format_compaction_title(event.payload),
+                    str(event.payload.get("summary_markdown") or event.payload.get("summary") or ""),
+                )
             elif event.type == "context_summary":
                 self._context_summary = str(event.payload.get("summary", self._context_summary))
             elif event.type == "message":
@@ -998,6 +1006,10 @@ class AgentLabApp(App):
             run.finish(RunStatus.CANCELLED)
         elif canonical_type == "run_finished":
             run.finish(RunStatus.OK, str(payload.get("final_text", "")))
+        elif canonical_type == "context_compacted":
+            self._context_summary = self._format_compaction_status(payload)
+            title = self._format_compaction_title(payload)
+            await transcript.add_compaction(title, str(payload.get("summary_markdown") or payload.get("summary") or ""))
         elif canonical_type in {"task_created", "task_updated"}:
             task_payload = dict(payload.get("task") or {})
             task = TaskItemViewModel.from_payload(task_payload)
@@ -1250,7 +1262,8 @@ class AgentLabApp(App):
         if compaction is not None:
             compaction_text = (
                 f"{compaction.strategy} before {compaction.before_tokens} tokens / "
-                f"after {compaction.after_tokens} tokens / {compaction.created_at or 'unknown time'}"
+                f"after {compaction.after_tokens} tokens / target {compaction.target_tokens or 'unknown'} / "
+                f"window {compaction.model_context_window_tokens or 'unknown'} / {compaction.created_at or 'unknown time'}"
             )
         await self._add_system(
             f"cwd {self.cwd}\nmodel {self.model}\nmode {self.permission_mode.value}\nsession {self.store.session_id}\n"
@@ -1271,11 +1284,22 @@ class AgentLabApp(App):
         await self._add_system("\n".join(lines))
 
     async def _cmd_compact(self, rest: str) -> None:
+        args = rest.strip().split(maxsplit=1)
+        if args and args[0] == "list":
+            await self._add_system(self._compact_list_text())
+            return
+        if args and args[0] == "show":
+            target = args[1].strip() if len(args) > 1 else "latest"
+            await self._add_system(self._compact_show_text(target))
+            return
         focus = rest.strip()
-        compacted = self._ensure_agent().context.compact(focus)
+        compacted = self._ensure_agent().context.compact(focus, trigger_reason="manual", phase="standalone")
         event = self.store.append_compaction({"run_id": "local", **compacted.payload})
         self._context_summary = self._format_compaction_status(event.payload)
-        await self._add_system(f"compacted context{f' with focus {focus}' if focus else ''}")
+        await self.query_one("#transcript", TranscriptView).add_compaction(
+            self._format_compaction_title(event.payload),
+            str(event.payload.get("summary_markdown") or event.payload.get("summary") or ""),
+        )
 
     async def _cmd_rewind(self, rest: str) -> None:
         parts = rest.split()
@@ -1319,7 +1343,46 @@ class AgentLabApp(App):
         strategy = str(payload.get("strategy") or "local")
         if before <= 0 and after <= 0:
             return strategy
+        window = int(payload.get("model_context_window_tokens") or 0)
+        if window > 0:
+            return f"{strategy} {before}->{after}/{window} tokens"
         return f"{strategy} {before}->{after} tokens"
+
+    def _format_compaction_title(self, payload: dict[str, object]) -> str:
+        before = int(payload.get("before_tokens") or payload.get("active_tokens_before") or 0)
+        after = int(payload.get("after_tokens") or payload.get("active_tokens_after") or 0)
+        strategy = str(payload.get("strategy") or "local")
+        reason = str(payload.get("trigger_reason") or "manual")
+        target = int(payload.get("target_tokens") or 0)
+        suffix = f" target {target}" if target else ""
+        return f"Context compacted ({strategy}, {reason}) {before} -> {after} tokens{suffix}"
+
+    def _compact_list_text(self) -> str:
+        rows = ["Compactions:"]
+        found = False
+        for event in self.store.load():
+            if event.type != "compaction":
+                continue
+            found = True
+            payload = event.payload
+            rows.append(
+                f"- {payload.get('compaction_id', 'unknown')} "
+                f"{payload.get('strategy', 'local')} "
+                f"{payload.get('before_tokens', 0)}->{payload.get('after_tokens', 0)} "
+                f"{payload.get('trigger_reason', '')} {event.created_at}"
+            )
+        return "\n".join(rows if found else ["Compactions: none"])
+
+    def _compact_show_text(self, target: str) -> str:
+        events = [event for event in self.store.load() if event.type == "compaction"]
+        if not events:
+            return "Compaction not found."
+        event = events[-1] if target in {"", "latest"} else next((item for item in events if item.payload.get("compaction_id") == target), None)
+        if event is None:
+            return f"Compaction not found: {target}"
+        payload = event.payload
+        summary = str(payload.get("summary_markdown") or payload.get("summary") or "")
+        return self._format_compaction_title(payload) + ("\n\n" + summary if summary else "")
 
     async def _cmd_doctor(self, _: str) -> None:
         checks = [

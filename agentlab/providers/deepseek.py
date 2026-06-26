@@ -12,7 +12,7 @@ from openai import AsyncOpenAI
 from agentlab.config import DEFAULT_BASE_URL
 from agentlab.core.models import AgentRunConfig, UsageInfo
 from agentlab.env import load_agentlab_env
-from agentlab.providers.base import LLMProvider, ProviderEvent, ProviderResponse, ToolCall
+from agentlab.providers.base import LLMProvider, ModelContextProfile, ProviderEvent, ProviderResponse, ToolCall
 
 
 class DeepSeekProvider(LLMProvider):
@@ -28,6 +28,22 @@ class DeepSeekProvider(LLMProvider):
         if not key:
             raise RuntimeError("DEEPSEEK_API_KEY is required to use the DeepSeek provider.")
         self._client = AsyncOpenAI(api_key=key, base_url=base_url)
+
+    def model_context_profile(self, model: str, run_config: AgentRunConfig | None = None) -> ModelContextProfile:
+        effective = int(getattr(run_config, "model_context_window_tokens", 200_000) or 200_000)
+        if model.startswith("deepseek-v4"):
+            provider_max = 1_000_000
+            max_output = 384_000
+        else:
+            provider_max = max(effective, 200_000)
+            max_output = None
+        return ModelContextProfile(
+            model=model,
+            provider_max_context_tokens=provider_max,
+            effective_context_window_tokens=min(effective, provider_max),
+            max_output_tokens=max_output,
+            tokenizer="estimated",
+        )
 
     async def complete(
         self,

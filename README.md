@@ -19,11 +19,12 @@ AgentLab 是一个用 Python 实现的 Claude Code 风格终端编码代理。�
 - 后端任务列表：复杂任务可通过 Task 工具维护 `pending/in_progress/completed/cancelled` 状态，写入 session 并在 TUI 中恢复显示。
 - 会话持久化：JSONL session 保存在 `.agentlab/sessions`，支持 `message`、`runtime_event`、`task_event`、旧 `ui_event`、`compaction`、旧 `context_summary` 和 checkpoint 恢复。
 - 快捷输入：`!cmd` 直接走 shell 工具审批；`@path` 将文件内容注入 prompt。
-- `/compact` 生成 compaction boundary；完整 transcript 留在 JSONL，模型只接收摘要加活跃窗口。
+- Token-native 上下文预算：默认有效窗口 `200k tokens`，DeepSeek v4 profile 记录 provider 最大 `1M tokens`，自动压缩在 70% 左右触发并尽量收敛到 `40k tokens`。
+- 智能压缩和可见 compaction：`/compact`、post-tool budget gate 和 context overflow retry 都会写入 compaction boundary；完整 transcript 留在 JSONL，TUI 会显示可展开阅读的压缩摘要。
 - `/rewind` 支持按 checkpoint 回滚代码和/或 conversation。
 - `/agents` 调用只读 explore subagent，输出 workspace 概览。
 
-以下入口仍然是占位或后续增强：MCP、hooks 配置、状态栏脚本、theme editor、更细的 token/cost 统计和后台 subagent 调度。
+以下入口仍然是占位或后续增强：MCP、hooks 配置、状态栏脚本、theme editor、provider 精确 tokenizer/rate limit 和后台 subagent 调度。
 
 ## 安装和运行
 
@@ -78,6 +79,8 @@ Slash commands 由 TUI 本地处理：
 /status
 /tasks
 /compact [focus]
+/compact list
+/compact show [latest|compaction_id]
 /rewind [latest|checkpoint_id] [code|conversation|both]
 /agents [task]
 /doctor
@@ -150,7 +153,8 @@ agentlab/
 
 核心边界：
 
-- `LLMProvider.stream()` 是主接口；`complete()` 作为非 streaming 或回退路径。
+- `LLMProvider.stream()` 是主接口；`complete()` 作为非 streaming、摘要生成或回退路径。
+- `LLMProvider.model_context_profile()` 返回 provider 最大窗口、AgentLab 有效窗口和最大输出限制；`count_tokens()` 和 `compact_context()` 是 provider 可选扩展点。
 - `CodingAgent` 负责模型循环、权限判断、审批、结构化事件发送和工具结果回填。
 - `ToolExecutor` 负责批量工具调度、checkpoint 前置、审批记忆和读工具并发/写工具串行。
 - `ToolRegistry` 负责工具 schema、参数校验和执行分发。
@@ -193,10 +197,16 @@ run_cancelled
 AgentLab 把上下文分成三层：
 
 - 完整 transcript：所有 `message` 和 runtime event 继续 append-only 写入 JSONL，便于恢复、调试和面试讲解。
-- 活跃 prompt window：发给模型的窗口只包含 system/project context、最新 compaction summary 和 boundary 后的近期消息。
-- compaction boundary：`/compact` 或自动压缩写入 `compaction` event，记录策略、focus、source/retained message id、before/after token 估算、被清理的 tool result 和 provider opaque state。
+- 活跃 prompt window：发给模型的窗口只包含 system/project context、任务快照、最新 anchored compaction summary 和 token budget 内的 recent tail。
+- compaction boundary：`/compact`、自动 pre-model、post-tool budget gate 或 context overflow retry 写入 `compaction` event，记录策略、phase、trigger、source/retained message id、before/after token、target/window、可展示 summary、recent tail、usage、warning 和 provider opaque state。
 
-这样设计是为了避免“压缩=删除历史”。旧历史仍可追溯，但模型窗口保持可控。旧的大工具输出会在活跃窗口里替换成 hash、行数、文件元数据和说明，完整内容仍保留在 session 文件中。Provider 抽象预留了原生压缩接口；默认 DeepSeek 路线使用本地结构化摘要，未来 OpenAI Responses 或 Anthropic context editing 可以把 opaque compaction item 原样存回 session。
+这样设计是为了避免“压缩=删除历史”。旧历史仍可追溯，但模型窗口保持可控。旧的大工具输出会在活跃窗口里替换成 hash、行数、文件元数据和说明，并重新计算 token 估算；完整内容仍保留在 session 文件中。
+
+默认预算不是旧的 `120_000 chars ~= 30k tokens`，而是 token-native：`model_context_window_tokens=200_000`，`compact_trigger_ratio=0.70`，`compact_target_tokens=40_000`，`recent_tail_tokens=8_000`，单条 model-visible item 默认最多 `10_000 tokens`。`context_window_chars` 仍作为兼容 alias 保留，显式传入时才按 `chars // 4` 旧逻辑计算。
+
+摘要采用 anchored summary：重复压缩会把上一次 summary 和本次被压缩的 active history 合并，固定保留目标、约束、进度、关键决策、相关文件、测试结果、阻塞点和下一步。TUI 会渲染 `Context compacted 140k -> 40k` 这类块，`/compact list` 可以列出历史压缩，`/compact show latest` 可以恢复查看完整 Markdown summary。
+
+Provider 抽象预留了原生压缩接口；默认 DeepSeek 路线优先用模型生成摘要，失败时回退本地结构化摘要。未来 OpenAI Responses 或 Anthropic context editing 可以把 opaque compaction item 原样存回 session。
 
 ## 开发
 
@@ -216,17 +226,17 @@ uv run agentlab --help
 
 - 权限模式和路径保护。
 - 工具参数校验、文件工具行为和任务状态工具。
-- agent loop 的多轮工具调用、审批和拒绝路径、stream fallback、审批记忆。
+- agent loop 的多轮工具调用、审批和拒绝路径、stream fallback、审批记忆、post-tool 压缩和 context overflow 压缩后重试。
 - diff preview 的新建、覆盖、替换和失败场景。
-- TUI prompt 提交、模式切换、slash command、内联审批、diff、streaming delta、任务列表、`/clear`、`/compact`、`/rewind`、`/agents`、session 恢复。
+- TUI prompt 提交、模式切换、slash command、内联审批、diff、streaming delta、任务列表、`/clear`、`/compact`、`/compact list/show`、`/rewind`、`/agents`、session 恢复。
 - 鼠标滚动、键盘滚动、auto-follow、紧凑消息和工具折叠状态。
-- session checkpoint restore / rewind、task event、compaction boundary 和 delegate_task。
+- session checkpoint restore / rewind、task event、expanded compaction payload、压缩后新消息保留和 delegate_task。
 
 ## 后续路线
 
 后续未实现能力集中记录在 `future/`，不和 `notes/` 下的已实现设计说明混放。重点包括：
 
-- 更细的 token/cost 预算和 provider 级 rate limit 展示。
+- provider 精确 tokenizer、真实成本聚合和 rate limit 展示。
 - 更完整的 undo/time travel 体验：当前 `/rewind` 已能恢复代码和 conversation，但还没有多 checkpoint 浏览和可视化历史。
 - Transcript mode：搜索、复制友好视图、跳转 user/assistant/tool block。
 - MCP、hooks 配置、subagents 和 command palette 增强。

@@ -43,6 +43,10 @@ class CompactionRecord:
     strategy: str
     focus: str
     summary: str
+    summary_markdown: str = ""
+    recent_tail: str = ""
+    trigger_reason: str = ""
+    phase: str = ""
     source_message_ids: list[str] = field(default_factory=list)
     retained_message_ids: list[str] = field(default_factory=list)
     cleared_tool_results: list[str] = field(default_factory=list)
@@ -50,6 +54,12 @@ class CompactionRecord:
     after_chars: int = 0
     before_tokens: int = 0
     after_tokens: int = 0
+    active_tokens_before: int = 0
+    active_tokens_after: int = 0
+    model_context_window_tokens: int = 0
+    target_tokens: int = 0
+    compaction_usage: dict[str, Any] = field(default_factory=dict)
+    quality_warnings: list[str] = field(default_factory=list)
     provider_items: list[dict[str, Any]] = field(default_factory=list)
     opaque_state: dict[str, Any] = field(default_factory=dict)
     created_at: str = ""
@@ -104,6 +114,10 @@ class SessionStore:
         data.setdefault("strategy", "local")
         data.setdefault("focus", "")
         data.setdefault("summary", "")
+        data.setdefault("summary_markdown", data.get("summary", ""))
+        data.setdefault("recent_tail", "")
+        data.setdefault("trigger_reason", "")
+        data.setdefault("phase", "")
         data.setdefault("source_message_ids", [])
         data.setdefault("retained_message_ids", [])
         data.setdefault("cleared_tool_results", [])
@@ -111,6 +125,12 @@ class SessionStore:
         data.setdefault("after_chars", 0)
         data.setdefault("before_tokens", 0)
         data.setdefault("after_tokens", 0)
+        data.setdefault("active_tokens_before", data.get("before_tokens", 0))
+        data.setdefault("active_tokens_after", data.get("after_tokens", 0))
+        data.setdefault("model_context_window_tokens", 0)
+        data.setdefault("target_tokens", 0)
+        data.setdefault("compaction_usage", {})
+        data.setdefault("quality_warnings", [])
         data.setdefault("provider_items", [])
         data.setdefault("opaque_state", {})
         return self.append("compaction", data)
@@ -141,17 +161,31 @@ class SessionStore:
         return messages
 
     def active_messages_after_compaction(self) -> list[dict[str, Any]]:
-        messages = self.messages()
-        compaction = self.latest_compaction()
-        if compaction is None:
-            return messages
+        events = self.load()
+        last_compaction_index = next((index for index in range(len(events) - 1, -1, -1) if events[index].type == "compaction"), None)
+        if last_compaction_index is None:
+            return [
+                self._normalize_message(event.payload, fallback_index=index)
+                for index, event in enumerate(events)
+                if event.type == "message"
+            ]
+
+        compaction = self._compaction_from_payload({**events[last_compaction_index].payload, "created_at": events[last_compaction_index].created_at})
         retained = set(compaction.retained_message_ids)
-        if retained:
-            return [message for message in messages if str(message.get("id", "")) in retained]
         source = set(compaction.source_message_ids)
-        if not source:
-            return messages
-        return [message for message in messages if str(message.get("id", "")) not in source]
+        active: list[dict[str, Any]] = []
+        for index, event in enumerate(events):
+            if event.type != "message":
+                continue
+            message = self._normalize_message(event.payload, fallback_index=index)
+            message_id = str(message.get("id", ""))
+            if index > last_compaction_index:
+                active.append(message)
+            elif retained and message_id in retained:
+                active.append(message)
+            elif not retained and message_id not in source:
+                active.append(message)
+        return active
 
     def load_runtime_events(self) -> list[AgentEvent]:
         events: list[AgentEvent] = []
@@ -189,6 +223,7 @@ class SessionStore:
                         strategy="legacy",
                         focus=str(event.payload.get("focus", "")),
                         summary=summary,
+                        summary_markdown=summary,
                         created_at=event.created_at,
                     )
         return None
@@ -352,6 +387,10 @@ class SessionStore:
             strategy=str(payload.get("strategy", "local")),
             focus=str(payload.get("focus", "")),
             summary=str(payload.get("summary", "")),
+            summary_markdown=str(payload.get("summary_markdown") or payload.get("summary", "")),
+            recent_tail=str(payload.get("recent_tail", "")),
+            trigger_reason=str(payload.get("trigger_reason", "")),
+            phase=str(payload.get("phase", "")),
             source_message_ids=[str(item) for item in payload.get("source_message_ids", [])],
             retained_message_ids=[str(item) for item in payload.get("retained_message_ids", [])],
             cleared_tool_results=[str(item) for item in payload.get("cleared_tool_results", [])],
@@ -359,6 +398,12 @@ class SessionStore:
             after_chars=int(payload.get("after_chars", 0) or 0),
             before_tokens=int(payload.get("before_tokens", 0) or 0),
             after_tokens=int(payload.get("after_tokens", 0) or 0),
+            active_tokens_before=int(payload.get("active_tokens_before", payload.get("before_tokens", 0)) or 0),
+            active_tokens_after=int(payload.get("active_tokens_after", payload.get("after_tokens", 0)) or 0),
+            model_context_window_tokens=int(payload.get("model_context_window_tokens", 0) or 0),
+            target_tokens=int(payload.get("target_tokens", 0) or 0),
+            compaction_usage=dict(payload.get("compaction_usage", {}) or {}),
+            quality_warnings=[str(item) for item in payload.get("quality_warnings", [])],
             provider_items=list(payload.get("provider_items", []) or []),
             opaque_state=dict(payload.get("opaque_state", {}) or {}),
             created_at=str(payload.get("created_at", "")),

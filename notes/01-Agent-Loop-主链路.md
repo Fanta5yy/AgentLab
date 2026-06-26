@@ -31,7 +31,7 @@
   -> session 记录 user message 和 run_started
   -> run_started event
   -> model_started event
-  -> 如果 token 预算达到阈值，写入 compaction boundary 并改用压缩后的 active window
+  -> pre-model budget guard：如果 token 预算达到阈值，写入 compaction boundary 并改用压缩后的 active window
   -> provider.stream(messages, tools, model)
   -> 记录 assistant message
   -> assistant_delta event
@@ -49,6 +49,7 @@
        tool_started / tool_progress / tool_finished event
        task 工具额外触发 task_created / task_updated / task_listed event
        tool result 回填 messages
+       post-tool budget guard：工具结果让窗口超预算时先 compact
   -> 继续下一轮模型调用
 ```
 
@@ -74,16 +75,22 @@
 
 ## 上下文压缩在主链路中的位置
 
-每轮模型调用前，`ContextManager` 会估算 active window token 使用量。达到 `compact_trigger_ratio` 后，agent 会生成结构化摘要并追加 `compaction` event，然后用摘要加近期消息继续调用模型。
+每轮模型调用前，`ContextManager` 会估算 active window token 使用量。达到 `compact_trigger_ratio` 后，agent 会生成 anchored summary 并追加 `compaction` event，然后用摘要加近期消息继续调用模型。
+
+压缩现在有三道运行时 gate：
+
+- `pre_model`：模型调用前检查历史是否过大。
+- `post_tool`：工具结果写入后检查大输出是否让下一轮调用爆窗。
+- `on_context_overflow`：provider 报 context overflow 时压缩并 retry 一次。
 
 压缩不是删除历史，而是建立边界：
 
 - JSONL 继续保留完整 transcript。
-- 模型窗口只携带最新 compaction summary 和 retained messages。
-- 旧的大工具结果在 active window 中替换成 hash、行数、文件 metadata 和 `context_cleared` 标记。
+- 模型窗口只携带最新 anchored compaction summary 和 token budget 内的 recent tail。
+- 旧的大工具结果在 active window 中替换成 hash、行数、文件 metadata 和 `context_cleared` 标记，并重新计算 token 估算。
 - provider 原生压缩通过 `LLMProvider.compact_context()` 预留；如果 provider 返回 opaque item，AgentLab 原样写入 `compaction.opaque_state`，不自行解释。
 
-这样主链路仍保持 provider-agnostic：DeepSeek 使用本地摘要 fallback，后续 OpenAI Responses 或 Anthropic context editing 可以在 provider 层接入。
+这样主链路仍保持 provider-agnostic：DeepSeek 使用模型摘要或本地摘要 fallback，后续 OpenAI Responses 或 Anthropic context editing 可以在 provider 层接入。
 
 ## 事件兼容策略
 
@@ -109,7 +116,7 @@ run_cancelled
 
 为了不破坏旧测试和已有 session，TUI 仍兼容 `model_start` 和 `approval_requested`，并把它们映射到 `model_started` 和 `permission_requested`。
 
-当前实现已经优先走 streaming；若 provider 在首个 event 之前失败，会回退到 `complete()`。如果已经发出 delta 后再失败，则当前 run 以 provider error 收口。
+当前实现已经优先走 streaming；若 provider 在首个 event 之前失败，会回退到 `complete()`。如果是 context overflow，会穿透 fallback 逻辑，进入 compact + retry。若已经发出 delta 后再失败，则当前 run 以 provider error 收口。
 
 ## 工具结果回填
 
@@ -134,6 +141,6 @@ status=ok
 - 默认模式写文件需要审批。
 - plan 模式按 tool annotation 只暴露只读工具并阻止写入。
 - acceptEdits 模式写入并产生 checkpoint。
-- stream fallback、session remember、任务状态事件、自动 compaction、`/compact`、`/rewind` 和 `/agents` 的命令行为。
+- stream fallback、context overflow retry、session remember、任务状态事件、自动 compaction、post-tool compaction、`/compact`、`/compact list/show`、`/rewind` 和 `/agents` 的命令行为。
 - 审批事件顺序。
 - 权限拒绝和用户拒绝都不会执行工具。

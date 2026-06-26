@@ -7,7 +7,7 @@ from textual.events import MouseScrollDown, MouseScrollUp
 
 from agentlab.permissions import PermissionMode
 from agentlab.providers import ToolCall
-from agentlab.tui.app import AgentLabApp, AssistantMessage, StatusBar, ToolStepWidget, TranscriptView, UserMessage
+from agentlab.tui.app import AgentLabApp, AssistantMessage, StatusBar, SystemMessage, ToolStepWidget, TranscriptView, UserMessage
 from agentlab.tui.models import MessageRole, ToolStepStatus, ToolStepViewModel
 from tests.conftest import FakeProvider, FakeTurn
 
@@ -23,6 +23,15 @@ def mouse_scroll_down(widget) -> MouseScrollDown:
 async def fill_transcript(transcript: TranscriptView, count: int = 80) -> None:
     for index in range(count):
         await transcript.add_system(f"line {index}")
+
+
+def transcript_system_text(transcript: TranscriptView) -> str:
+    parts: list[str] = []
+    for child in transcript.children:
+        if isinstance(child, SystemMessage):
+            content = child.content
+            parts.append(str(content.plain if hasattr(content, "plain") else content))
+    return "\n".join(parts)
 
 
 @pytest.mark.asyncio
@@ -370,16 +379,47 @@ async def test_compact_command_records_compaction_boundary(tmp_path: Path) -> No
         assert compaction is not None
         assert compaction.focus == "focus"
         assert pilot.app._context_summary.startswith("local")
+        transcript = pilot.app.query_one("#transcript", TranscriptView)
+        assert "Context compacted" in transcript_system_text(transcript)
+        assert compaction.summary_markdown in transcript_system_text(transcript)
 
 
 @pytest.mark.asyncio
 async def test_resume_restores_compaction_status(tmp_path: Path) -> None:
     async with AgentLabApp(cwd=tmp_path, provider=FakeProvider([])).run_test() as pilot:
-        pilot.app.store.append_compaction({"strategy": "local", "summary": "summary", "before_tokens": 50, "after_tokens": 10})
+        pilot.app.store.append_compaction({"strategy": "local", "summary_markdown": "## Goal\n- summary", "summary": "summary", "before_tokens": 50, "after_tokens": 10})
         session_id = pilot.app.store.session_id
 
     async with AgentLabApp(cwd=tmp_path, provider=FakeProvider([]), resume_session=session_id).run_test() as pilot:
         assert pilot.app._context_summary == "local 50->10 tokens"
+        transcript = pilot.app.query_one("#transcript", TranscriptView)
+        assert "## Goal\n- summary" in transcript_system_text(transcript)
+
+
+@pytest.mark.asyncio
+async def test_compact_list_and_show_latest_display_summary(tmp_path: Path) -> None:
+    async with AgentLabApp(cwd=tmp_path, provider=FakeProvider([])).run_test() as pilot:
+        pilot.app.store.append_compaction(
+            {
+                "compaction_id": "cmp-test",
+                "strategy": "local",
+                "summary_markdown": "## Goal\n- visible summary",
+                "summary": "visible summary",
+                "trigger_reason": "auto",
+                "before_tokens": 140_000,
+                "after_tokens": 40_000,
+                "target_tokens": 40_000,
+            }
+        )
+
+        await pilot.app._cmd_compact("list")
+        await pilot.app._cmd_compact("show latest")
+        await pilot.pause()
+
+        text = transcript_system_text(pilot.app.query_one("#transcript", TranscriptView))
+        assert "cmp-test" in text
+        assert "140000->40000" in text
+        assert "## Goal\n- visible summary" in text
 
 
 @pytest.mark.asyncio

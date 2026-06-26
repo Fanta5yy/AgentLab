@@ -67,6 +67,79 @@ def test_compaction_roundtrip_and_active_messages(tmp_path: Path) -> None:
     assert [message["content"] for message in restored.active_messages_after_compaction()] == ["recent answer"]
 
 
+def test_compaction_keeps_messages_appended_after_boundary(tmp_path: Path) -> None:
+    store = SessionStore(tmp_path)
+    first = store.append_message({"role": "user", "content": "old request"}).payload["id"]
+    second = store.append_message({"role": "assistant", "content": "recent answer"}).payload["id"]
+    store.append_compaction(
+        {
+            "summary": "old request was handled",
+            "source_message_ids": [first],
+            "retained_message_ids": [second],
+        }
+    )
+    store.append_message({"role": "tool", "tool_call_id": "call-after", "name": "read_file", "content": "new tool result"})
+
+    assert [message["content"] for message in store.active_messages_after_compaction()] == ["recent answer", "new tool result"]
+
+
+def test_repeated_compaction_does_not_resurrect_older_source_messages(tmp_path: Path) -> None:
+    store = SessionStore(tmp_path)
+    first = store.append_message({"role": "user", "content": "ancient request"}).payload["id"]
+    second = store.append_message({"role": "assistant", "content": "first retained"}).payload["id"]
+    store.append_compaction(
+        {
+            "summary": "ancient request summarized",
+            "source_message_ids": [first],
+            "retained_message_ids": [second],
+        }
+    )
+    third = store.append_message({"role": "user", "content": "new middle request"}).payload["id"]
+    fourth = store.append_message({"role": "assistant", "content": "latest retained"}).payload["id"]
+    store.append_compaction(
+        {
+            "summary": "combined summary",
+            "source_message_ids": [third],
+            "retained_message_ids": [fourth],
+        }
+    )
+
+    assert [message["content"] for message in store.active_messages_after_compaction()] == ["latest retained"]
+
+
+def test_compaction_expanded_payload_roundtrip(tmp_path: Path) -> None:
+    store = SessionStore(tmp_path)
+    store.append_compaction(
+        {
+            "strategy": "local",
+            "summary": "short summary",
+            "summary_markdown": "## Goal\n- keep going",
+            "recent_tail": "[user] latest",
+            "trigger_reason": "auto",
+            "phase": "post_tool",
+            "before_tokens": 140_000,
+            "after_tokens": 40_000,
+            "active_tokens_before": 140_000,
+            "active_tokens_after": 40_000,
+            "model_context_window_tokens": 200_000,
+            "target_tokens": 40_000,
+            "compaction_usage": {"input_tokens": 1200, "output_tokens": 300},
+            "quality_warnings": ["large retained tail"],
+        }
+    )
+
+    compaction = SessionStore(tmp_path, store.session_id).latest_compaction()
+    assert compaction is not None
+    assert compaction.summary_markdown == "## Goal\n- keep going"
+    assert compaction.recent_tail == "[user] latest"
+    assert compaction.trigger_reason == "auto"
+    assert compaction.phase == "post_tool"
+    assert compaction.model_context_window_tokens == 200_000
+    assert compaction.target_tokens == 40_000
+    assert compaction.compaction_usage["input_tokens"] == 1200
+    assert compaction.quality_warnings == ["large retained tail"]
+
+
 def test_legacy_context_summary_is_compaction_compatible(tmp_path: Path) -> None:
     store = SessionStore(tmp_path)
     store.append_context_summary({"summary": "legacy summary"})

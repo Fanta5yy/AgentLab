@@ -51,6 +51,17 @@ class ProviderCompaction:
     opaque_state: dict[str, Any] | None = None
 
 
+@dataclass(slots=True)
+class ModelContextProfile:
+    """Provider/model context limits in tokens."""
+
+    model: str
+    provider_max_context_tokens: int
+    effective_context_window_tokens: int
+    max_output_tokens: int | None = None
+    tokenizer: str = "estimated"
+
+
 class LLMProvider(ABC):
     """Smallest interface the core agent needs from a chat model."""
 
@@ -82,6 +93,21 @@ class LLMProvider(ABC):
         """Return provider-specific context-management request fields, if supported."""
 
         return {}
+
+    def model_context_profile(self, model: str, run_config: Any | None = None) -> ModelContextProfile:
+        """Return provider/model token limits used by the context manager."""
+
+        configured = int(getattr(run_config, "model_context_window_tokens", 200_000) or 200_000)
+        return ModelContextProfile(
+            model=model,
+            provider_max_context_tokens=configured,
+            effective_context_window_tokens=configured,
+        )
+
+    def count_tokens(self, messages: list[dict[str, Any]], model: str) -> int | None:
+        """Return provider/tokenizer-specific prompt tokens when available."""
+
+        return None
 
     async def compact_context(
         self,

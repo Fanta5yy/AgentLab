@@ -8,6 +8,7 @@ from agentlab.core.agent import CodingAgent
 from agentlab.core.models import AgentRunConfig, ApprovalDecision
 from agentlab.permissions import PermissionMode
 from agentlab.providers import ProviderCompaction, ToolCall
+from agentlab.providers.deepseek import DeepSeekProvider
 from agentlab.session import SessionStore
 from agentlab.tools import ToolRegistry, create_default_registry
 from tests.conftest import FakeProvider, FakeTurn
@@ -270,6 +271,23 @@ async def test_auto_compaction_writes_boundary_and_excludes_old_messages(tmp_pat
     assert not any(content == "old " * 800 for content in sent_contents)
 
 
+def test_default_context_budget_is_token_native_200k(tmp_path: Path) -> None:
+    provider = FakeProvider([])
+    agent = make_agent(tmp_path, provider)
+    assert agent.context.context_token_budget() == 200_000
+    assert agent.context.window_status().trigger_tokens == 140_000
+    assert agent.context.compact_target_tokens() == 40_000
+
+
+def test_deepseek_v4_profile_uses_1m_provider_window_without_api_key(monkeypatch) -> None:
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
+    provider = DeepSeekProvider(api_key="test-key")
+    profile = provider.model_context_profile("deepseek-v4-flash", AgentRunConfig())
+    assert profile.provider_max_context_tokens == 1_000_000
+    assert profile.effective_context_window_tokens == 200_000
+    assert profile.max_output_tokens == 384_000
+
+
 @pytest.mark.asyncio
 async def test_tool_result_clearing_keeps_recent_tool_result_full(tmp_path: Path) -> None:
     provider = FakeProvider([FakeTurn(content="done")])
@@ -283,6 +301,20 @@ async def test_tool_result_clearing_keeps_recent_tool_result_full(tmp_path: Path
     tool_contents = [message["content"] for message in provider.requests[0]["messages"] if message.get("role") == "tool"]
     assert any(content.startswith("context_cleared_tool_result=") for content in tool_contents)
     assert "status=ok\nsmall" in tool_contents
+
+
+@pytest.mark.asyncio
+async def test_tool_result_clearing_recomputes_token_estimate(tmp_path: Path) -> None:
+    provider = FakeProvider([FakeTurn(content="done")])
+    config = AgentRunConfig(context_window_chars=10_000, recent_tool_results_to_keep=0, tool_result_token_limit=10)
+    agent = make_agent(tmp_path, provider, run_config=config)
+    agent.session.append_message({"role": "tool", "tool_call_id": "old", "name": "read_file", "content": "x" * 20_000})
+
+    await agent.run("continue")
+
+    tool_message = next(message for message in provider.requests[0]["messages"] if message.get("role") == "tool")
+    assert tool_message["content"].startswith("context_cleared_tool_result=")
+    assert tool_message["estimated_tokens"] < 200
 
 
 @pytest.mark.asyncio
@@ -314,6 +346,23 @@ async def test_provider_native_compaction_payload_is_recorded(tmp_path: Path) ->
 
 
 @pytest.mark.asyncio
+async def test_local_compaction_strategy_does_not_call_model_summary(tmp_path: Path) -> None:
+    provider = FakeProvider([FakeTurn(content="done")])
+    config = AgentRunConfig(compaction_strategy="local", context_window_chars=120, compact_trigger_ratio=0.1, recent_turns_to_keep=1)
+    agent = make_agent(tmp_path, provider, run_config=config)
+    agent.session.append_message({"role": "user", "content": "old " * 800})
+
+    result = await agent.run("new request")
+
+    assert result.final_text == "done"
+    assert len(provider.requests) == 1
+    compaction = agent.session.latest_compaction()
+    assert compaction is not None
+    assert compaction.strategy == "local"
+    assert "Context compaction summary:" in compaction.summary
+
+
+@pytest.mark.asyncio
 async def test_repeated_compaction_summarizes_active_window_only(tmp_path: Path) -> None:
     provider = FakeProvider([FakeTurn(content="done")])
     config = AgentRunConfig(context_window_chars=120, compact_trigger_ratio=0.1, recent_turns_to_keep=1)
@@ -330,6 +379,7 @@ async def test_repeated_compaction_summarizes_active_window_only(tmp_path: Path)
             "after_tokens": 20,
         }
     )
+    agent.session.append_message({"role": "user", "content": "middle active request " * 100})
 
     await agent.run("new request")
 
@@ -338,6 +388,68 @@ async def test_repeated_compaction_summarizes_active_window_only(tmp_path: Path)
     assert old_id not in latest.source_message_ids
     sent_contents = [message["content"] for message in provider.requests[0]["messages"]]
     assert not any("ancient " * 20 in content for content in sent_contents)
+
+
+@pytest.mark.asyncio
+async def test_repeated_compaction_anchors_previous_summary(tmp_path: Path) -> None:
+    provider = FakeProvider([FakeTurn(content="done")])
+    config = AgentRunConfig(context_window_chars=120, compact_trigger_ratio=0.1, recent_turns_to_keep=1)
+    agent = make_agent(tmp_path, provider, run_config=config)
+    old_id = agent.session.append_message({"role": "user", "content": "old " * 500}).payload["id"]
+    kept_id = agent.session.append_message({"role": "assistant", "content": "kept"}).payload["id"]
+    agent.session.append_compaction(
+        {
+            "strategy": "local",
+            "summary": "ancient decision: keep provider abstraction",
+            "source_message_ids": [old_id],
+            "retained_message_ids": [kept_id],
+            "before_tokens": 600,
+            "after_tokens": 20,
+        }
+    )
+    agent.session.append_message({"role": "user", "content": "new " * 500})
+
+    await agent.run("continue")
+
+    latest = agent.session.latest_compaction()
+    assert latest is not None
+    assert "ancient decision: keep provider abstraction" in latest.summary
+
+
+@pytest.mark.asyncio
+async def test_post_tool_budget_gate_compacts_before_next_turn(tmp_path: Path) -> None:
+    provider = FakeProvider(
+        [
+            FakeTurn(tool_calls=[ToolCall("call-1", "read_file", {"path": "large.txt", "max_bytes": 80_000})]),
+            FakeTurn(content="done"),
+        ]
+    )
+    (tmp_path / "large.txt").write_text("x" * 20_000, encoding="utf-8")
+    config = AgentRunConfig(context_window_chars=120, compact_trigger_ratio=0.1, recent_turns_to_keep=1)
+    agent = make_agent(tmp_path, provider, run_config=config)
+
+    await agent.run("read large")
+
+    compaction = agent.session.latest_compaction()
+    assert compaction is not None
+    assert compaction.phase == "post_tool"
+
+
+@pytest.mark.asyncio
+async def test_context_overflow_compacts_and_retries_once(tmp_path: Path) -> None:
+    provider = FakeProvider([FakeTurn(content="done after retry")])
+    provider.fail_next_context_overflow = True
+    config = AgentRunConfig(context_window_chars=120, compact_trigger_ratio=0.95, recent_turns_to_keep=1)
+    agent = make_agent(tmp_path, provider, run_config=config)
+    agent.session.append_message({"role": "user", "content": "old " * 800})
+
+    result = await agent.run("new request")
+
+    assert result.final_text == "done after retry"
+    assert len(provider.requests) >= 2
+    compaction = agent.session.latest_compaction()
+    assert compaction is not None
+    assert compaction.trigger_reason == "context_overflow"
 
 
 @pytest.mark.asyncio

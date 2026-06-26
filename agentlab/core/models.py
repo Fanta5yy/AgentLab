@@ -6,6 +6,20 @@ from dataclasses import asdict, dataclass, field
 from enum import StrEnum
 from typing import Any, Literal
 
+from agentlab.config import (
+    AUTO_COMPACT_THRESHOLD,
+    COMPACT_TARGET_TOKENS,
+    MAX_PARALLEL_READ_TOOLS,
+    MAX_TOOL_STEPS,
+    MAX_TURNS,
+    MODEL_CONTEXT_WINDOW_TOKENS,
+    RECENT_TAIL_TOKENS,
+    RESERVED_OUTPUT_TOKENS,
+    SINGLE_ITEM_TOKEN_LIMIT,
+    TOOL_OUTPUT_LIMIT,
+    TOOL_RESULT_TOKEN_LIMIT,
+)
+
 
 class StopReason(StrEnum):
     SUCCESS = "success"
@@ -38,6 +52,11 @@ class UsageInfo:
     output_tokens: int = 0
     cost_usd: float = 0.0
     context_percent: float | None = None
+    active_tokens: int | None = None
+    context_window_tokens: int | None = None
+    remaining_tokens: int | None = None
+    compact_trigger_tokens: int | None = None
+    compact_target_tokens: int | None = None
 
     def merge(self, other: "UsageInfo | None") -> None:
         if other is None:
@@ -47,6 +66,16 @@ class UsageInfo:
         self.cost_usd += other.cost_usd
         if other.context_percent is not None:
             self.context_percent = other.context_percent
+        if other.active_tokens is not None:
+            self.active_tokens = other.active_tokens
+        if other.context_window_tokens is not None:
+            self.context_window_tokens = other.context_window_tokens
+        if other.remaining_tokens is not None:
+            self.remaining_tokens = other.remaining_tokens
+        if other.compact_trigger_tokens is not None:
+            self.compact_trigger_tokens = other.compact_trigger_tokens
+        if other.compact_target_tokens is not None:
+            self.compact_target_tokens = other.compact_target_tokens
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -54,17 +83,23 @@ class UsageInfo:
 
 @dataclass(slots=True)
 class AgentRunConfig:
-    max_turns: int = 12
-    max_tool_steps: int = 40
-    max_parallel_read_tools: int = 4
-    tool_output_limit: int = 80_000
-    auto_compact_threshold: float = 0.75
-    context_window_chars: int = 120_000
+    max_turns: int = MAX_TURNS
+    max_tool_steps: int = MAX_TOOL_STEPS
+    max_parallel_read_tools: int = MAX_PARALLEL_READ_TOOLS
+    tool_output_limit: int = TOOL_OUTPUT_LIMIT
+    auto_compact_threshold: float = AUTO_COMPACT_THRESHOLD
+    context_window_chars: int | None = None
+    model_context_window_tokens: int = MODEL_CONTEXT_WINDOW_TOKENS
+    compact_target_tokens: int = COMPACT_TARGET_TOKENS
+    recent_tail_tokens: int = RECENT_TAIL_TOKENS
+    single_item_token_limit: int = SINGLE_ITEM_TOKEN_LIMIT
+    tool_result_token_limit: int = TOOL_RESULT_TOKEN_LIMIT
+    reserved_output_tokens: int = RESERVED_OUTPUT_TOKENS
     explore_max_turns: int = 3
     explore_max_tool_steps: int = 8
     compaction_strategy: Literal["auto", "local", "openai_responses", "anthropic_context_editing", "off"] = "auto"
-    compact_trigger_ratio: float = 0.75
-    compact_target_ratio: float = 0.45
+    compact_trigger_ratio: float = AUTO_COMPACT_THRESHOLD
+    compact_target_ratio: float = 0.20
     recent_turns_to_keep: int = 6
     recent_tool_results_to_keep: int = 3
 
