@@ -39,6 +39,8 @@ from agentlab.tui.models import (
     RunViewModel,
     SlashCommandViewModel,
     StatusLineViewModel,
+    TaskItemStatus,
+    TaskItemViewModel,
     ToolStepStatus,
     ToolStepViewModel,
     excerpt,
@@ -189,6 +191,7 @@ class RunBlock(Vertical):
 
     def compose(self) -> ComposeResult:
         yield UserMessage(self.model.user_text)
+        yield Static("", classes="run-tasks")
         yield Vertical(classes="run-messages")
         yield Vertical(classes="run-tools")
         yield Static("", classes="run-footer")
@@ -234,6 +237,10 @@ class RunBlock(Vertical):
 
         footer = self.query_one(".run-footer", Static)
         footer.update(self._footer_text())
+        tasks = self.query_one(".run-tasks", Static)
+        task_text = self._task_text()
+        tasks.display = bool(task_text.plain)
+        tasks.update(task_text)
 
     def _footer_text(self) -> Text:
         if self.model.status == RunStatus.RUNNING:
@@ -245,6 +252,29 @@ class RunBlock(Vertical):
         if self.model.status == RunStatus.CANCELLED:
             return Text("cancelled", style="yellow")
         return Text("")
+
+    def _task_text(self) -> Text:
+        if not self.model.todo_items:
+            return Text("")
+        total = len(self.model.todo_items)
+        completed = sum(1 for item in self.model.todo_items if item.status == TaskItemStatus.COMPLETED)
+        current = next((item for item in self.model.todo_items if item.status == TaskItemStatus.IN_PROGRESS), None)
+        text = Text()
+        text.append(f"tasks {completed}/{total}", style="bold")
+        if current:
+            active = current.active_form or current.subject
+            text.append(f" | now {active}", style="blue")
+        for item in self.model.todo_items:
+            marker = {"pending": "[ ]", "in_progress": "[>]", "completed": "[x]", "cancelled": "[-]"}[item.status.value]
+            style = {
+                TaskItemStatus.PENDING: "dim",
+                TaskItemStatus.IN_PROGRESS: "blue",
+                TaskItemStatus.COMPLETED: "green",
+                TaskItemStatus.CANCELLED: "yellow",
+            }[item.status]
+            label = item.active_form if item.status == TaskItemStatus.IN_PROGRESS and item.active_form else item.subject
+            text.append(f"\n{marker} {label}", style=style)
+        return text
 
 
 class TranscriptView(VerticalScroll):
@@ -636,6 +666,7 @@ class AgentLabApp(App):
         self._last_usage: str = "unknown"
         self._last_run_turns: int = 0
         self._last_tool_steps: int = 0
+        self._tasks: dict[str, TaskItemViewModel] = {}
         self._register_commands()
 
     def compose(self) -> ComposeResult:
@@ -673,6 +704,7 @@ class AgentLabApp(App):
         return self.agent
 
     async def _restore_session(self) -> None:
+        self._tasks = {task.id: TaskItemViewModel.from_payload(task.to_dict()) for task in self.store.latest_tasks()}
         transcript = self.query_one("#transcript", TranscriptView)
         events = self.store.load()
         if not events:
@@ -966,6 +998,18 @@ class AgentLabApp(App):
             run.finish(RunStatus.CANCELLED)
         elif canonical_type == "run_finished":
             run.finish(RunStatus.OK, str(payload.get("final_text", "")))
+        elif canonical_type in {"task_created", "task_updated"}:
+            task_payload = dict(payload.get("task") or {})
+            task = TaskItemViewModel.from_payload(task_payload)
+            if task.id:
+                self._tasks[task.id] = task
+                self._upsert_run_task(run, task)
+        elif canonical_type == "task_listed":
+            for item in payload.get("tasks", []) or []:
+                task = TaskItemViewModel.from_payload(dict(item))
+                if task.id:
+                    self._tasks[task.id] = task
+                    self._upsert_run_task(run, task)
         usage = payload.get("usage")
         if usage:
             input_tokens = usage.get("input_tokens", 0)
@@ -980,6 +1024,13 @@ class AgentLabApp(App):
             self._last_tool_steps = int(payload.get("tool_steps") or 0)
         transcript.refresh_run(run_id)
         self._refresh_status()
+
+    def _upsert_run_task(self, run: RunViewModel, task: TaskItemViewModel) -> None:
+        for index, existing in enumerate(run.todo_items):
+            if existing.id == task.id:
+                run.todo_items[index] = task
+                return
+        run.todo_items.append(task)
 
     async def _approve_tool(self, tool_call: ToolCall, decision: PermissionDecision) -> ApprovalDecision:
         if self.pending_approval is None:
@@ -1115,6 +1166,7 @@ class AgentLabApp(App):
         self.commands.register("resume", "Resume a session id", self._cmd_resume, argument_hint="<session_id>")
         self.commands.register("init", "Ask agent to create project instructions", self._cmd_init)
         self.commands.register("status", "Show runtime status", self._cmd_status)
+        self.commands.register("tasks", "Show backend task list", self._cmd_tasks)
         self.commands.register("compact", "Compact transcript/context", self._cmd_compact, argument_hint="[focus]")
         self.commands.register("rewind", "Rewind to checkpoint", self._cmd_rewind, argument_hint="[latest|checkpoint_id] [code|conversation|both]")
         self.commands.register("agents", "Manage subagents", self._cmd_agents)
@@ -1163,7 +1215,7 @@ class AgentLabApp(App):
             return
         self.model = rest
         if self.agent:
-            self.agent.model = rest
+            self.agent.set_model(rest)
         self._refresh_status()
         await self._add_system(f"model {self.model}")
 
@@ -1203,7 +1255,20 @@ class AgentLabApp(App):
         await self._add_system(
             f"cwd {self.cwd}\nmodel {self.model}\nmode {self.permission_mode.value}\nsession {self.store.session_id}\n"
             f"context {self._context_summary}\ncompaction {compaction_text}\nusage {self._last_usage}\nturns {self._last_run_turns}\ntool steps {self._last_tool_steps}\ncheckpoint {self._active_checkpoint_id or 'none'}\nhooks pending\nmcp not available yet"
+            f"\ntasks {self._task_status_text()}"
         )
+
+    async def _cmd_tasks(self, _: str) -> None:
+        tasks = self.store.latest_tasks()
+        self._tasks = {task.id: TaskItemViewModel.from_payload(task.to_dict()) for task in tasks}
+        if not tasks:
+            await self._add_system("Tasks: none")
+            return
+        lines = ["Tasks:"]
+        for task in tasks:
+            label = task.active_form if task.status.value == "in_progress" and task.active_form else task.subject
+            lines.append(f"- [{task.status.value}] {task.id} ({task.owner}) {label}")
+        await self._add_system("\n".join(lines))
 
     async def _cmd_compact(self, rest: str) -> None:
         focus = rest.strip()
@@ -1234,7 +1299,14 @@ class AgentLabApp(App):
 
     async def _cmd_agents(self, rest: str) -> None:
         task = rest.strip() or "Explore the current workspace and summarize notable files."
-        result = await ExploreSubagent(self.cwd).run(task=task, focus="")
+        agent = self._ensure_agent()
+        result = await ExploreSubagent(
+            self.cwd,
+            provider=agent.provider,
+            model=agent.model,
+            parent_session=self.store,
+            run_config=agent.run_config,
+        ).run(task=task, focus="")
         self._context_summary = result.summary
         self.store.append_context_summary(
             {"run_id": "local", "source": "explore", "task": task, "summary": result.summary, "files_read": result.files_read}
@@ -1288,6 +1360,15 @@ class AgentLabApp(App):
         self.query_one("#session-line", Static).update(
             f" AgentLab | {self.cwd} | shift+tab mode | / commands | mouse wheel scroll"
         )
+
+    def _task_status_text(self) -> str:
+        tasks = list(self._tasks.values()) or [TaskItemViewModel.from_payload(task.to_dict()) for task in self.store.latest_tasks()]
+        if not tasks:
+            return "none"
+        completed = sum(1 for task in tasks if task.status == TaskItemStatus.COMPLETED)
+        current = next((task for task in tasks if task.status == TaskItemStatus.IN_PROGRESS), None)
+        suffix = f", current {current.active_form or current.subject}" if current else ""
+        return f"{completed}/{len(tasks)} completed{suffix}"
 
     def _git_branch(self) -> str:
         head = self.cwd / ".git" / "HEAD"

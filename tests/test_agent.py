@@ -13,6 +13,19 @@ from agentlab.tools import ToolRegistry, create_default_registry
 from tests.conftest import FakeProvider, FakeTurn
 
 
+READ_ONLY_SCHEMA_NAMES = {
+    "read_file",
+    "list_dir",
+    "search_text",
+    "glob_files",
+    "delegate_task",
+    "task_create",
+    "task_update",
+    "task_list",
+    "task_get",
+}
+
+
 async def approve_all(*_: object) -> ApprovalDecision:
     return ApprovalDecision(approved=True, remember="none")
 
@@ -87,7 +100,7 @@ async def test_plan_mode_exposes_only_read_tools_and_blocks_write(tmp_path: Path
     )
     await make_agent(tmp_path, provider, mode=PermissionMode.PLAN).run("make file")
     exposed = {schema["function"]["name"] for schema in provider.requests[0]["tools"]}
-    assert exposed == {"read_file", "list_dir", "search_text", "glob_files", "delegate_task"}
+    assert exposed == READ_ONLY_SCHEMA_NAMES
     assert not (tmp_path / "hello.py").exists()
 
 
@@ -325,3 +338,61 @@ async def test_repeated_compaction_summarizes_active_window_only(tmp_path: Path)
     assert old_id not in latest.source_message_ids
     sent_contents = [message["content"] for message in provider.requests[0]["messages"]]
     assert not any("ancient " * 20 in content for content in sent_contents)
+
+
+@pytest.mark.asyncio
+async def test_agent_task_tools_emit_events_and_snapshot_context(tmp_path: Path) -> None:
+    events: list[tuple[str, dict]] = []
+
+    async def capture(event_type: str, payload: dict) -> None:
+        events.append((event_type, payload))
+
+    provider = FakeProvider(
+        [
+            FakeTurn(tool_calls=[ToolCall("task-call", "task_create", {"subject": "Inspect auth"})]),
+            FakeTurn(content="task tracked"),
+        ]
+    )
+    agent = CodingAgent(
+        cwd=tmp_path,
+        model="fake-model",
+        provider=provider,
+        registry=create_default_registry(tmp_path),
+        session=SessionStore(tmp_path),
+        permission_mode=PermissionMode.PLAN,
+        approve=approve_all,
+        emit=capture,
+    )
+
+    await agent.run("make a task")
+
+    assert any(event_type == "task_created" for event_type, _ in events)
+    tasks = agent.session.latest_tasks()
+    assert tasks and tasks[0].subject == "Inspect auth"
+    second_request_messages = provider.requests[1]["messages"]
+    assert any("Current backend task list" in message["content"] for message in second_request_messages)
+
+
+@pytest.mark.asyncio
+async def test_delegate_task_uses_read_only_subagent_tools(tmp_path: Path) -> None:
+    (tmp_path / "README.md").write_text("hello", encoding="utf-8")
+    provider = FakeProvider(
+        [
+            FakeTurn(tool_calls=[ToolCall("read-1", "read_file", {"path": "README.md"})]),
+            FakeTurn(content="README says hello."),
+        ]
+    )
+    registry = create_default_registry(tmp_path)
+    session = SessionStore(tmp_path)
+    from agentlab.tools.base import ToolExecutionContext
+
+    result = await registry.run_validated(
+        "delegate_task",
+        {"task": "inspect readme", "max_turns": 3, "max_tool_steps": 4},
+        ToolExecutionContext(session=session, provider=provider, model="fake-model", run_config=AgentRunConfig()),
+    )
+
+    assert result.status.value == "ok"
+    assert result.content == "README says hello."
+    exposed = {schema["function"]["name"] for schema in provider.requests[0]["tools"]}
+    assert exposed == {"read_file", "list_dir", "search_text", "glob_files", "task_update", "task_list"}

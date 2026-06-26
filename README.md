@@ -15,8 +15,9 @@ AgentLab 是一个用 Python 实现的 Claude Code 风格终端编码代理。�
 - 内联审批：写文件和需要确认的 shell 命令在 tool step 内显示确认块，支持按钮、`y`、`n`、`Esc`。
 - Diff 预览：`write_file` 和 `edit_file` 在审批前生成只读 unified diff。
 - Agent loop：模型回复、工具调用、权限判断、工具执行、结果回填上下文。
-- 内置工具：`read_file`、`list_dir`、`search_text`、`glob_files`、`edit_file`、`batch_replace`、`write_file`、`run_shell`、`delegate_task`。
-- 会话持久化：JSONL session 保存在 `.agentlab/sessions`，支持 `message`、`runtime_event`、旧 `ui_event`、`compaction`、旧 `context_summary` 和 checkpoint 恢复。
+- 内置工具：`read_file`、`list_dir`、`search_text`、`glob_files`、`edit_file`、`batch_replace`、`write_file`、`run_shell`、`delegate_task`、`task_create`、`task_update`、`task_list`、`task_get`。
+- 后端任务列表：复杂任务可通过 Task 工具维护 `pending/in_progress/completed/cancelled` 状态，写入 session 并在 TUI 中恢复显示。
+- 会话持久化：JSONL session 保存在 `.agentlab/sessions`，支持 `message`、`runtime_event`、`task_event`、旧 `ui_event`、`compaction`、旧 `context_summary` 和 checkpoint 恢复。
 - 快捷输入：`!cmd` 直接走 shell 工具审批；`@path` 将文件内容注入 prompt。
 - `/compact` 生成 compaction boundary；完整 transcript 留在 JSONL，模型只接收摘要加活跃窗口。
 - `/rewind` 支持按 checkpoint 回滚代码和/或 conversation。
@@ -75,6 +76,7 @@ Slash commands 由 TUI 本地处理：
 /resume SESSION_ID
 /init
 /status
+/tasks
 /compact [focus]
 /rewind [latest|checkpoint_id] [code|conversation|both]
 /agents [task]
@@ -118,7 +120,7 @@ Slash commands 由 TUI 本地处理：
 
 - `default`：只读工具直接执行；写文件和大多数 shell 命令需要确认。
 - `acceptEdits`：工作区内普通文件编辑自动批准；shell 仍按风险判断。
-- `plan`：只暴露只读工具，当前包含 `read_file`、`list_dir`、`search_text`、`glob_files`、`delegate_task`；写入和 shell 被拒绝。
+- `plan`：只暴露只读/无工作区副作用工具，当前包含 `read_file`、`list_dir`、`search_text`、`glob_files`、`delegate_task` 和 `task_*`；写入和 shell 被拒绝。
 - `auto`：低风险写入和安全 shell 命令可自动执行；高风险命令仍拒绝或询问。
 - `bypassPermissions`：仅保留为启动参数和本地实验入口，不参与 `Shift+Tab` 循环。
 
@@ -140,7 +142,7 @@ agentlab/
     app.py             Textual UI、transcript、slash command、审批
     models.py          TUI view model 和占位扩展字段
   providers/           模型 provider 抽象和 DeepSeek 实现
-  tools/               工具注册表和内置工具
+  tools/               工具注册表、文件/shell 工具和任务状态工具
   permissions.py       权限模式、shell 风险分类、路径保护
   session.py           JSONL session 和 checkpoint 元数据
   hooks.py             后续扩展用 hook 协议占位
@@ -153,8 +155,8 @@ agentlab/
 - `ToolExecutor` 负责批量工具调度、checkpoint 前置、审批记忆和读工具并发/写工具串行。
 - `ToolRegistry` 负责工具 schema、参数校验和执行分发。
 - TUI 只处理交互展示：输入、模式切换、slash command、审批、diff 展示和 transcript 更新。
-- `SessionStore` 负责 append-only event log、compaction boundary、checkpoint 和 rewind。
-- `ContextManager` 把完整 transcript、活跃 prompt window 和项目指令文件分开；项目指令每轮重新注入，不进入压缩摘要。
+- `SessionStore` 负责 append-only event log、任务快照、compaction boundary、checkpoint 和 rewind。
+- `ContextManager` 把完整 transcript、任务快照、活跃 prompt window 和项目指令文件分开；项目指令和任务状态每轮重新注入，不进入压缩摘要。
 
 ## 结构化事件
 
@@ -170,12 +172,21 @@ permission_requested  # 兼容旧事件名 approval_requested
 tool_started
 tool_progress
 tool_finished
+task_created
+task_updated
+task_listed
 run_finished
 run_failed
 run_cancelled
 ```
 
 为兼容旧测试和旧 session，`ui_event`、`model_start`、`approval_requested` 等旧记录仍可被 TUI 映射到新生命周期。
+
+## 任务列表和 subagent
+
+任务列表不是从 assistant 的 markdown checkbox 解析出来的 UI 装饰，而是 agent loop 可读写的后端状态。模型通过 `task_create`、`task_update`、`task_list` 和 `task_get` 更新状态；`SessionStore` 以 `task_event` 追加保存；`ContextManager` 每轮把最新 task snapshot 注入模型上下文；TUI 只负责展示同一份状态。
+
+`delegate_task` 会启动一个独立的只读 Explore subagent。它使用单独 session 和 context window，只暴露读文件、列目录、搜索、glob、`task_update` 和 `task_list`，不会获得写文件或 shell 能力。subagent 中间读取的大量内容留在子上下文里，返回给主 agent 的只有摘要、文件引用和风险提示。
 
 ## 上下文压缩
 
@@ -204,12 +215,12 @@ uv run agentlab --help
 当前测试覆盖：
 
 - 权限模式和路径保护。
-- 工具参数校验和文件工具行为。
+- 工具参数校验、文件工具行为和任务状态工具。
 - agent loop 的多轮工具调用、审批和拒绝路径、stream fallback、审批记忆。
 - diff preview 的新建、覆盖、替换和失败场景。
-- TUI prompt 提交、模式切换、slash command、内联审批、diff、streaming delta、`/clear`、`/compact`、`/rewind`、`/agents`、session 恢复。
+- TUI prompt 提交、模式切换、slash command、内联审批、diff、streaming delta、任务列表、`/clear`、`/compact`、`/rewind`、`/agents`、session 恢复。
 - 鼠标滚动、键盘滚动、auto-follow、紧凑消息和工具折叠状态。
-- session checkpoint restore / rewind、compaction boundary 和 delegate_task。
+- session checkpoint restore / rewind、task event、compaction boundary 和 delegate_task。
 
 ## 后续路线
 

@@ -86,3 +86,17 @@ def test_messages_get_stable_metadata_for_old_payloads(tmp_path: Path) -> None:
     assert message["char_count"] == 5
     assert message["estimated_tokens"] >= 1
     assert message["metadata"]["tool_name"] == "read_file"
+
+
+def test_task_events_replay_latest_snapshot(tmp_path: Path) -> None:
+    store = SessionStore(tmp_path)
+    store.append_task_event({"id": "task-1", "subject": "Inspect", "status": "pending", "owner": "main"})
+    store.append_task_event({"id": "task-1", "subject": "Inspect", "status": "completed", "owner": "main"})
+    store.append_task_event({"id": "task-2", "subject": "Review", "status": "cancelled", "owner": "explore:one"})
+
+    restored = SessionStore(tmp_path, store.session_id)
+    tasks = restored.latest_tasks()
+
+    assert [task.id for task in tasks] == ["task-1", "task-2"]
+    assert tasks[0].status.value == "completed"
+    assert tasks[1].owner == "explore:one"

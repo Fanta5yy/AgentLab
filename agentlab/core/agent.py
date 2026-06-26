@@ -22,6 +22,8 @@ from agentlab.tools import ToolRegistry, ToolResult, ToolStatus
 SYSTEM_PROMPT = """You are AgentLab, a terminal coding assistant inspired by public Claude Code behavior.
 Work inside the current workspace. Prefer reading context before editing. Use tools when they help.
 When permission mode is plan, do not modify files or run commands; provide a clear implementation plan.
+For complex multi-step tasks, user-provided task lists, or work spanning several turns, create backend tasks with task_create.
+Mark exactly one active item in_progress before working on it, and mark items completed as soon as they are done.
 Keep final answers concise and include verification steps when relevant."""
 
 
@@ -84,12 +86,18 @@ class CodingAgent:
             run_config=self.run_config,
             emit_progress=self._emit_tool_progress,
             is_cancelled=self._is_cancelled,
+            provider=provider,
+            model=model,
         )
         self._cancel_requested = False
 
     def set_permission_mode(self, mode: PermissionMode) -> None:
         self.permission_mode = mode
         self.executor.set_permission_mode(mode)
+
+    def set_model(self, model: str) -> None:
+        self.model = model
+        self.executor.model = model
 
     async def run(self, user_text: str) -> AgentRunResult:
         run_id = uuid4().hex
@@ -242,6 +250,7 @@ class CodingAgent:
                         "error_type": step.error_type,
                     }
                     await self._emit_event("tool_finished", run_state, finished_payload)
+                    await self._emit_task_event_if_needed(run_state, result)
                     self.session.append_message(
                         {
                             "role": "tool",
@@ -363,6 +372,15 @@ class CodingAgent:
             RunState(run_id=step.run_id, user_text=""),
             {"tool_call_id": step.tool_call_id, "name": step.name, "progress": payload, "arguments": step.arguments},
         )
+
+    async def _emit_task_event_if_needed(self, run_state: RunState, result: ToolResult) -> None:
+        event = str(result.metadata.get("event") or "")
+        if event == "task_created":
+            await self._emit_event("task_created", run_state, {"task": result.metadata.get("task", {})})
+        elif event == "task_updated":
+            await self._emit_event("task_updated", run_state, {"task": result.metadata.get("task", {})})
+        elif event == "task_listed":
+            await self._emit_event("task_listed", run_state, {"tasks": result.metadata.get("tasks", [])})
 
     def _is_cancelled(self) -> bool:
         return self._cancel_requested

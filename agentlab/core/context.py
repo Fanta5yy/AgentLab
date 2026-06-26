@@ -107,7 +107,22 @@ class ContextManager:
             project_context = self._load_project_context()
             if project_context:
                 messages.append({"role": "system", "content": project_context})
+        task_snapshot = self._format_task_snapshot()
+        if task_snapshot:
+            messages.append({"role": "system", "content": task_snapshot})
         return messages
+
+    def _format_task_snapshot(self) -> str:
+        tasks = self.session.latest_tasks()
+        if not tasks:
+            return ""
+        lines = ["Current backend task list:"]
+        for task in tasks:
+            label = task.active_form if task.status.value == "in_progress" and task.active_form else task.subject
+            lines.append(f"- [{task.status.value}] {task.id} ({task.owner}): {label}")
+            if task.description:
+                lines.append(f"  {task.description[:240]}")
+        return "\n".join(lines)
 
     def _summarize(self, messages: list[dict[str, Any]], focus: str = "") -> str:
         if not messages:

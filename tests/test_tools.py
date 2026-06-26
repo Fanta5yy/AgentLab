@@ -5,6 +5,20 @@ from pathlib import Path
 import pytest
 
 from agentlab.tools import ToolStatus, create_default_registry
+from agentlab.tools.base import ToolExecutionContext
+
+
+READ_ONLY_SCHEMA_NAMES = {
+    "read_file",
+    "list_dir",
+    "search_text",
+    "glob_files",
+    "delegate_task",
+    "task_create",
+    "task_update",
+    "task_list",
+    "task_get",
+}
 
 
 @pytest.mark.asyncio
@@ -31,7 +45,7 @@ async def test_plan_mode_schemas_are_read_only(tmp_path: Path) -> None:
 
     registry = create_default_registry(tmp_path)
     names = {schema["function"]["name"] for schema in registry.schemas(PermissionMode.PLAN)}
-    assert names == {"read_file", "list_dir", "search_text", "glob_files", "delegate_task"}
+    assert names == READ_ONLY_SCHEMA_NAMES
 
 
 @pytest.mark.asyncio
@@ -43,3 +57,29 @@ async def test_delegate_task_tool_returns_summary(tmp_path: Path) -> None:
     assert "explore task: inspect workspace" in result.content
     assert result.metadata and result.metadata["source"] == "explore"
     assert "files_read" in result.metadata
+
+
+@pytest.mark.asyncio
+async def test_task_tools_create_update_list_and_get(tmp_path: Path) -> None:
+    from agentlab.session import SessionStore
+
+    registry = create_default_registry(tmp_path)
+    session = SessionStore(tmp_path)
+    ctx = ToolExecutionContext(run_id="run-1", session_id=session.session_id, session=session)
+
+    created = await registry.run_validated("task_create", {"subject": "Inspect auth", "activeForm": "Inspecting auth"}, ctx)
+    assert created.status == ToolStatus.OK
+    task_id = created.metadata["task"]["id"]
+    assert session.latest_tasks()[0].subject == "Inspect auth"
+
+    updated = await registry.run_validated("task_update", {"taskId": task_id, "status": "in_progress"}, ctx)
+    assert updated.status == ToolStatus.OK
+    assert session.get_task(task_id).status.value == "in_progress"
+
+    listed = await registry.run_validated("task_list", {}, ctx)
+    assert listed.status == ToolStatus.OK
+    assert listed.metadata["tasks"][0]["id"] == task_id
+
+    fetched = await registry.run_validated("task_get", {"id": task_id}, ctx)
+    assert fetched.status == ToolStatus.OK
+    assert fetched.metadata["task"]["id"] == task_id

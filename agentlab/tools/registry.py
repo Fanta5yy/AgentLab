@@ -19,6 +19,7 @@ from agentlab.tools.filesystem import (
     SearchTextTool,
     WriteFileTool,
 )
+from agentlab.tools.tasks import TaskCreateTool, TaskGetTool, TaskListTool, TaskUpdateTool
 
 
 class ToolRegistry:
@@ -57,5 +58,9 @@ def create_default_registry(cwd: Path) -> ToolRegistry:
             WriteFileTool(cwd),
             RunShellTool(cwd),
             ExploreTool(cwd),
+            TaskCreateTool(cwd),
+            TaskUpdateTool(cwd),
+            TaskListTool(cwd),
+            TaskGetTool(cwd),
         ]
     )

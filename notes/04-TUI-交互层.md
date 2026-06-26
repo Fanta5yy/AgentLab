@@ -14,7 +14,7 @@ tui/
 
 - `AgentLabApp`：应用主体，持有 session、registry、provider、agent 和命令注册表。
 - `TranscriptView`：滚动 transcript 容器，管理 run block 和 auto-follow。
-- `RunBlock`：一次用户请求及其 assistant/tool 活动。
+- `RunBlock`：一次用户请求及其 task/assistant/tool 活动。
 - `ToolStepWidget`：可折叠、可更新的工具步骤。
 - `ApprovalPrompt`：内联审批按钮和 `y/n/Esc` 确认。
 - `SlashMenu`：输入 `/` 时显示的可过滤命令列表。
@@ -22,7 +22,7 @@ tui/
 
 ## 为什么保留占位字段
 
-`RunViewModel`、`ToolStepViewModel`、`StatusLineViewModel` 和 `SlashCommandViewModel` 预留了 streaming、token/cost/context、hook/MCP/subagent、checkpoint/undo 等字段。
+`RunViewModel`、`ToolStepViewModel`、`TaskItemViewModel`、`StatusLineViewModel` 和 `SlashCommandViewModel` 预留了 streaming、token/cost/context、hook/MCP/subagent、checkpoint/undo 等字段。
 
 这些底层能力当前还没有完全成熟，但 TUI 先固定展示位置和数据边界。这样后续补 streaming、MCP 或更精细的 undo 时，只需要填充已有字段，不需要重写 transcript 结构。
 
@@ -39,6 +39,7 @@ Agent loop 通过 `emit(event_type, payload)` 向 TUI 发事件。TUI 把旧事�
 - `tool_started`：标记运行中。
 - `tool_progress`：工具进度占位。
 - `tool_finished`：记录结果、耗时和最终状态。
+- `task_created` / `task_updated` / `task_listed`：更新 run block 中的后端任务列表。
 - `run_finished` / `run_failed` / `run_cancelled`：收束 run 状态。
 
 这套事件也写入 session，供恢复 transcript 使用。旧 session 如果只有 `message` 事件，会降级为 message-only transcript。
@@ -46,6 +47,8 @@ Agent loop 通过 `emit(event_type, payload)` 向 TUI 发事件。TUI 把旧事�
 ## Transcript 行为
 
 用户消息使用 `> text`，assistant 回复使用轻量文本块，不再用大 Panel 包裹。tool step 默认一行 summary，成功后折叠；审批、运行中、错误、拒绝和带 diff 的工具保持展开。
+
+如果当前 run 有后端任务列表，`RunBlock` 会在用户消息下方显示 `completed/total`、当前 `in_progress` 项和任务明细。TUI 不从 assistant markdown 里解析 checkbox，而是只渲染 `task_event` 重放得到的结构化状态。
 
 `TranscriptView` 默认 auto-follow 到底部。用户向上滚动会暂停 auto-follow，避免读历史时被新输出拉走；向下滚到底部或按 `Ctrl+End` 后恢复。
 
@@ -74,6 +77,7 @@ Agent loop 通过 `emit(event_type, payload)` 向 TUI 发事件。TUI 把旧事�
 - `/resume SESSION_ID`
 - `/init`
 - `/status`
+- `/tasks`
 - `/compact [focus]`
 - `/rewind [latest|checkpoint_id] [code|conversation|both]`
 - `/agents [task]`
@@ -105,7 +109,8 @@ Agent loop 通过 `emit(event_type, payload)` 向 TUI 发事件。TUI 把旧事�
 - 内联审批批准/拒绝。
 - diff preview 展示。
 - `/clear`。
-- `/compact`、`/rewind`、`/agents`。
+- `/compact`、`/rewind`、`/agents`、`/tasks`。
+- task event 渲染和 session 恢复。
 - `!cmd` 权限流程。
 - transcript auto-follow、键盘滚动和鼠标滚动。
 - 消息紧凑布局和工具折叠策略。

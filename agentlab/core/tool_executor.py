@@ -64,6 +64,8 @@ class ToolExecutor:
         run_config: AgentRunConfig,
         emit_progress,
         is_cancelled,
+        provider=None,
+        model: str = "",
     ) -> None:
         self.cwd = cwd
         self.registry = registry
@@ -71,6 +73,8 @@ class ToolExecutor:
         self.permission_mode = permission_mode
         self.approve = approve
         self.run_config = run_config
+        self.provider = provider
+        self.model = model
         self.emit_progress = emit_progress
         self.is_cancelled = is_cancelled
         self.session_permissions: dict[str, ApprovalDecision] = {}
@@ -109,6 +113,10 @@ class ToolExecutor:
         ctx = ToolExecutionContext(
             run_id=step.run_id,
             session_id=self.session.session_id,
+            session=self.session,
+            provider=self.provider,
+            model=self.model,
+            run_config=self.run_config,
             output_limit=self.run_config.tool_output_limit,
             emit_progress=lambda payload: self.emit_progress(step, payload),
             is_cancelled=self.is_cancelled,

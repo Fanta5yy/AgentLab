@@ -12,7 +12,7 @@
 - 在执行前调用权限策略。
 - 需要人工确认时调用 TUI 传入的 `approve` callback。
 - 通过 `emit` callback 向 TUI 发送结构化事件。
-- 把 `message`、`runtime_event`、`compaction` 和 checkpoint 写入 `SessionStore`。
+- 把 `message`、`runtime_event`、`task_event`、`compaction` 和 checkpoint 写入 `SessionStore`。
 
 它不负责：
 
@@ -47,6 +47,7 @@
        写工具始终串行
        需要 checkpoint 的写工具在真正写入前先记录旧文件状态
        tool_started / tool_progress / tool_finished event
+       task 工具额外触发 task_created / task_updated / task_listed event
        tool result 回填 messages
   -> 继续下一轮模型调用
 ```
@@ -55,9 +56,21 @@
 
 ## 为什么事件和消息都写 session
 
-`message` 是给模型恢复上下文用的语义记录，结构接近 chat completion messages。`runtime_event` 是给 TUI 恢复结构化 transcript 用的标准生命周期事件，例如 run block、tool step、审批状态、shell 输出进度和最终 run 状态。旧 `ui_event` 仍被兼容读取。`compaction` 则记录上下文压缩边界；旧 `context_summary` 继续作为兼容格式读取。
+`message` 是给模型恢复上下文用的语义记录，结构接近 chat completion messages。`runtime_event` 是给 TUI 恢复结构化 transcript 用的标准生命周期事件，例如 run block、tool step、审批状态、shell 输出进度和最终 run 状态。`task_event` 是任务列表的后端状态账本，每次创建或更新任务都追加一条记录，恢复时重放成最新快照。旧 `ui_event` 仍被兼容读取。`compaction` 则记录上下文压缩边界；旧 `context_summary` 继续作为兼容格式读取。
 
-两类记录分开，是因为模型上下文和 UI 生命周期不是同一种数据。模型只需要 user/assistant/tool 语义，TUI 需要更细的过程事件。
+这些记录分开，是因为模型上下文、UI 生命周期和任务状态不是同一种数据。模型需要 user/assistant/tool 语义和最新 task snapshot，TUI 需要更细的过程事件，任务列表需要可恢复、可审计的状态变化。
+
+## 任务列表在主链路中的位置
+
+复杂任务不能只靠 assistant 文本里的 markdown checkbox，因为那种列表很难恢复、很难被后续模型轮次可靠读取，也无法和 TUI 状态同步。AgentLab 把任务列表做成后端状态工具：
+
+- `task_create` 创建 `pending` 任务。
+- `task_update` 更新 `in_progress`、`completed` 或 `cancelled`。
+- `task_list` 和 `task_get` 让模型读回当前状态。
+- `SessionStore.latest_tasks()` 从 `task_event` 重放最新快照。
+- `ContextManager` 每轮把 task snapshot 作为 system message 注入上下文。
+
+这些工具被标记为 read-only，是因为它们不会修改 workspace 文件或运行命令；它们只修改 AgentLab 自己的 session 状态。因此 plan 模式下也允许使用 task 工具。
 
 ## 上下文压缩在主链路中的位置
 
@@ -86,6 +99,9 @@ permission_requested
 tool_started
 tool_progress
 tool_finished
+task_created
+task_updated
+task_listed
 run_finished
 run_failed
 run_cancelled
@@ -118,6 +134,6 @@ status=ok
 - 默认模式写文件需要审批。
 - plan 模式按 tool annotation 只暴露只读工具并阻止写入。
 - acceptEdits 模式写入并产生 checkpoint。
-- stream fallback、session remember、自动 compaction、`/compact`、`/rewind` 和 `/agents` 的命令行为。
+- stream fallback、session remember、任务状态事件、自动 compaction、`/compact`、`/rewind` 和 `/agents` 的命令行为。
 - 审批事件顺序。
 - 权限拒绝和用户拒绝都不会执行工具。

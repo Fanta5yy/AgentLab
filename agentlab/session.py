@@ -10,7 +10,7 @@ from typing import Any
 from uuid import uuid4
 
 from agentlab.config import DEFAULT_SESSION_DIR
-from agentlab.core.models import AgentEvent
+from agentlab.core.models import AgentEvent, TaskItem, TaskStatus
 
 CHECKPOINT_DIR = ".agentlab/checkpoints"
 
@@ -115,6 +115,12 @@ class SessionStore:
         data.setdefault("opaque_state", {})
         return self.append("compaction", data)
 
+    def append_task_event(self, payload: dict[str, Any]) -> SessionEvent:
+        data = dict(payload)
+        data.setdefault("task_event_id", f"task-evt-{uuid4().hex[:12]}")
+        data.setdefault("created_at", now_iso())
+        return self.append("task_event", data)
+
     def load(self) -> list[SessionEvent]:
         if not self.path.exists():
             return []
@@ -185,6 +191,26 @@ class SessionStore:
                         summary=summary,
                         created_at=event.created_at,
                     )
+        return None
+
+    def latest_tasks(self) -> list[TaskItem]:
+        tasks: dict[str, TaskItem] = {}
+        order: list[str] = []
+        for event in self.load():
+            if event.type != "task_event":
+                continue
+            task = self._task_from_payload(event.payload, created_at=event.created_at)
+            if not task.id:
+                continue
+            if task.id not in tasks:
+                order.append(task.id)
+            tasks[task.id] = task
+        return [tasks[task_id] for task_id in order if task_id in tasks]
+
+    def get_task(self, task_id: str) -> TaskItem | None:
+        for task in self.latest_tasks():
+            if task.id == task_id:
+                return task
         return None
 
     def checkpoint(self, label: str, files: list[str]) -> str:
@@ -336,6 +362,24 @@ class SessionStore:
             provider_items=list(payload.get("provider_items", []) or []),
             opaque_state=dict(payload.get("opaque_state", {}) or {}),
             created_at=str(payload.get("created_at", "")),
+        )
+
+    def _task_from_payload(self, payload: dict[str, Any], *, created_at: str = "") -> TaskItem:
+        status_value = str(payload.get("status", TaskStatus.PENDING.value))
+        try:
+            status = TaskStatus(status_value)
+        except ValueError:
+            status = TaskStatus.PENDING
+        timestamp = str(payload.get("updated_at") or payload.get("created_at") or created_at)
+        return TaskItem(
+            id=str(payload.get("id") or payload.get("task_id") or ""),
+            subject=str(payload.get("subject", "")),
+            description=str(payload.get("description", "")),
+            status=status,
+            active_form=str(payload.get("active_form") or payload.get("activeForm") or ""),
+            owner=str(payload.get("owner") or "main"),
+            created_at=str(payload.get("created_at") or created_at or timestamp),
+            updated_at=timestamp,
         )
 
 

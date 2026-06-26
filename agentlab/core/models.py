@@ -25,6 +25,13 @@ class RunStatus(StrEnum):
     CANCELLED = "cancelled"
 
 
+class TaskStatus(StrEnum):
+    PENDING = "pending"
+    IN_PROGRESS = "in_progress"
+    COMPLETED = "completed"
+    CANCELLED = "cancelled"
+
+
 @dataclass(slots=True)
 class UsageInfo:
     input_tokens: int = 0
@@ -76,6 +83,30 @@ class AgentEvent:
 
     def to_record(self) -> dict[str, Any]:
         return {"event": self.event, "run_id": self.run_id, **self.payload}
+
+
+@dataclass(slots=True)
+class TaskItem:
+    id: str
+    subject: str
+    description: str = ""
+    status: TaskStatus = TaskStatus.PENDING
+    active_form: str = ""
+    owner: str = "main"
+    created_at: str = ""
+    updated_at: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "subject": self.subject,
+            "description": self.description,
+            "status": self.status.value,
+            "active_form": self.active_form,
+            "owner": self.owner,
+            "created_at": self.created_at,
+            "updated_at": self.updated_at,
+        }
 
 
 @dataclass(slots=True)

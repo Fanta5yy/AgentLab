@@ -18,6 +18,13 @@ class ToolStepStatus(StrEnum):
     CANCELLED = "cancelled"
 
 
+class TaskItemStatus(StrEnum):
+    PENDING = "pending"
+    IN_PROGRESS = "in_progress"
+    COMPLETED = "completed"
+    CANCELLED = "cancelled"
+
+
 class MessageRole(StrEnum):
     USER = "user"
     ASSISTANT = "assistant"
@@ -129,6 +136,36 @@ class ToolStepViewModel:
 
 
 @dataclass(slots=True)
+class TaskItemViewModel:
+    id: str
+    subject: str
+    description: str = ""
+    status: TaskItemStatus = TaskItemStatus.PENDING
+    active_form: str = ""
+    owner: str = "main"
+    created_at: str = ""
+    updated_at: str = ""
+
+    @classmethod
+    def from_payload(cls, payload: dict[str, Any]) -> "TaskItemViewModel":
+        status_value = str(payload.get("status", TaskItemStatus.PENDING.value))
+        try:
+            status = TaskItemStatus(status_value)
+        except ValueError:
+            status = TaskItemStatus.PENDING
+        return cls(
+            id=str(payload.get("id") or payload.get("task_id") or ""),
+            subject=str(payload.get("subject", "")),
+            description=str(payload.get("description", "")),
+            status=status,
+            active_form=str(payload.get("active_form") or payload.get("activeForm") or ""),
+            owner=str(payload.get("owner") or "main"),
+            created_at=str(payload.get("created_at") or ""),
+            updated_at=str(payload.get("updated_at") or ""),
+        )
+
+
+@dataclass(slots=True)
 class RunViewModel:
     run_id: str
     user_text: str
@@ -140,7 +177,7 @@ class RunViewModel:
     ended_at: float | None = None
     final_text: str = ""
     error: str = ""
-    todo_items: list[str] = field(default_factory=list)
+    todo_items: list[TaskItemViewModel] = field(default_factory=list)
     background_tasks: list[str] = field(default_factory=list)
     subagents: list[str] = field(default_factory=list)
     hooks: list[str] = field(default_factory=list)

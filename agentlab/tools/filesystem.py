@@ -334,7 +334,15 @@ class ExploreTool(WorkspaceTool):
     async def run(self, args: ExploreArgs, ctx: ToolExecutionContext) -> ToolResult:
         from agentlab.core.subagent import ExploreSubagent
 
-        subagent = ExploreSubagent(self.cwd, max_turns=args.max_turns, max_tool_steps=args.max_tool_steps)
+        subagent = ExploreSubagent(
+            self.cwd,
+            provider=ctx.provider,
+            model=ctx.model,
+            parent_session=ctx.session,
+            run_config=ctx.run_config,
+            max_turns=args.max_turns,
+            max_tool_steps=args.max_tool_steps,
+        )
         result = await subagent.run(task=args.task, focus=args.focus)
         return ToolResult(
             ToolStatus.OK,

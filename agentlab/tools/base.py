@@ -36,6 +36,10 @@ class ToolAnnotations:
 class ToolExecutionContext:
     run_id: str = ""
     session_id: str = ""
+    session: Any | None = None
+    provider: Any | None = None
+    model: str = ""
+    run_config: Any | None = None
     output_limit: int = 80_000
     emit_progress: ProgressCallback = _noop_progress
     is_cancelled: Callable[[], bool] = lambda: False

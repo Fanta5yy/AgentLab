@@ -397,3 +397,49 @@ async def test_runtime_events_restore_session(tmp_path: Path) -> None:
         assert transcript.runs
         run = next(iter(transcript.runs.values()))
         assert run.assistant_messages[-1] == "restored answer"
+
+
+@pytest.mark.asyncio
+async def test_task_events_render_in_run_block(tmp_path: Path) -> None:
+    provider = FakeProvider(
+        [
+            FakeTurn(tool_calls=[ToolCall("task-call", "task_create", {"subject": "Inspect auth"})]),
+            FakeTurn(content="done"),
+        ]
+    )
+    async with AgentLabApp(cwd=tmp_path, provider=provider, permission_mode=PermissionMode.PLAN).run_test() as pilot:
+        await pilot.click("#prompt")
+        await pilot.press(*list("track task"))
+        await pilot.press("enter")
+        await pilot.pause()
+
+        transcript = pilot.app.query_one("#transcript")
+        run = next(iter(transcript.runs.values()))
+        assert run.todo_items
+        assert run.todo_items[0].subject == "Inspect auth"
+
+
+@pytest.mark.asyncio
+async def test_tasks_command_and_status_use_session_snapshot(tmp_path: Path) -> None:
+    async with AgentLabApp(cwd=tmp_path, provider=FakeProvider([])).run_test() as pilot:
+        pilot.app.store.append_task_event({"id": "task-1", "subject": "Inspect", "status": "in_progress", "active_form": "Inspecting"})
+        await pilot.app._cmd_tasks("")
+        await pilot.pause()
+
+        assert "task-1" in pilot.app._tasks
+
+        await pilot.click("#prompt")
+        await pilot.press("/", "s", "t", "a", "t", "u", "s")
+        await pilot.press("enter")
+        await pilot.pause()
+        assert pilot.app._task_status_text().startswith("0/1 completed")
+
+
+@pytest.mark.asyncio
+async def test_resume_restores_task_snapshot(tmp_path: Path) -> None:
+    async with AgentLabApp(cwd=tmp_path, provider=FakeProvider([])).run_test() as pilot:
+        pilot.app.store.append_task_event({"id": "task-1", "subject": "Inspect", "status": "completed"})
+        session_id = pilot.app.store.session_id
+
+    async with AgentLabApp(cwd=tmp_path, provider=FakeProvider([]), resume_session=session_id).run_test() as pilot:
+        assert "1/1 completed" in pilot.app._task_status_text()
