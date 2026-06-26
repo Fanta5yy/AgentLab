@@ -18,6 +18,13 @@ Provider 模块位于 `agentlab/providers/`。它把不同模型服务的私有�
 
 `CodingAgent` 只依赖这个接口，因此 provider 差异不会泄漏进 agent loop。
 
+Provider 还可以选择实现两个上下文管理扩展点：
+
+- `context_management_request(run_config)`：返回 provider-specific 请求字段，例如未来 OpenAI Responses 的 server-side compaction 配置。
+- `compact_context(messages, model, focus, run_config)`：执行 provider-native 手动压缩，返回 `ProviderCompaction`。默认返回 `None`，agent loop 会回退到本地结构化摘要。
+
+`ProviderCompaction` 包含压缩后的 `messages`、人类可读 `summary`、可选 usage、provider items 和 opaque state。opaque state 会原样写入 session 的 `compaction` event，原因是不同 provider 对压缩 item 的语义不一致，核心层不应该解析或改写它。
+
 ## ToolCall 归一化
 
 不同 provider 对 tool call 的字段名、参数字符串和错误形式可能不同。AgentLab 统一成：
@@ -42,6 +49,7 @@ agent loop 检测到 `_invalid_json` 后返回工具错误，让模型可以收�
 - 从参数或 `DEEPSEEK_API_KEY` 读取 key。
 - 使用 `AsyncOpenAI(api_key=..., base_url=...)`。
 - 有工具时设置 `tools` 和 `tool_choice="auto"`。
+- 当前不提供原生 compaction，因此走 `ContextManager` 的本地结构化摘要 fallback。
 
 默认 base URL 和默认模型在 `agentlab/config.py` 中定义。
 
@@ -51,6 +59,8 @@ agent loop 检测到 `_invalid_json` 后返回工具错误，让模型可以收�
 
 等接入 OpenAI、Anthropic、Ollama 等多 provider 时，适合新增 registry 或 factory，把 CLI 参数、provider 名称、模型默认值和鉴权要求集中管理。
 
+OpenAI Responses 和 Anthropic context editing 的接入点应留在 provider 层：前者可以在请求里加入 server-side compaction 配置，并在手动 compact 时保存 Responses API 返回的 opaque compaction item；后者可以在请求 payload 中加入 thinking/tool result clearing。agent loop 只消费统一后的 `ProviderCompaction`。
+
 ## 测试方式
 
 主链路测试不依赖真实 DeepSeek，而是使用 `tests/conftest.py` 里的 fake provider。这样可以稳定覆盖：
@@ -58,5 +68,6 @@ agent loop 检测到 `_invalid_json` 后返回工具错误，让模型可以收�
 - 普通 assistant 回复。
 - 多轮 tool call。
 - 无效工具参数和权限分支。
+- provider-native compaction hook 被调用后，opaque state 会进入 session。
 
 真实 provider 的集成测试目前没有落地，主要原因是需要真实 API key 和网络环境。

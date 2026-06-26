@@ -5,9 +5,9 @@ from pathlib import Path
 import pytest
 
 from agentlab.core.agent import CodingAgent
-from agentlab.core.models import ApprovalDecision
+from agentlab.core.models import AgentRunConfig, ApprovalDecision
 from agentlab.permissions import PermissionMode
-from agentlab.providers import ToolCall
+from agentlab.providers import ProviderCompaction, ToolCall
 from agentlab.session import SessionStore
 from agentlab.tools import ToolRegistry, create_default_registry
 from tests.conftest import FakeProvider, FakeTurn
@@ -35,6 +35,7 @@ def make_agent(
     registry: ToolRegistry | None = None,
     mode: PermissionMode = PermissionMode.DEFAULT,
     approve=approve_all,
+    run_config: AgentRunConfig | None = None,
 ) -> CodingAgent:
     return CodingAgent(
         cwd=tmp_path,
@@ -45,6 +46,7 @@ def make_agent(
         permission_mode=mode,
         approve=approve,
         emit=emit_noop,
+        run_config=run_config,
     )
 
 
@@ -233,3 +235,93 @@ async def test_stream_failure_after_delta_fails_run(tmp_path: Path) -> None:
     provider = FakeProvider([FakeTurn(content="partial then fail")], fail_after_delta=True)
     result = await make_agent(tmp_path, provider).run("say hi")
     assert result.stop_reason.value == "error"
+
+
+@pytest.mark.asyncio
+async def test_auto_compaction_writes_boundary_and_excludes_old_messages(tmp_path: Path) -> None:
+    provider = FakeProvider([FakeTurn(content="done")])
+    config = AgentRunConfig(context_window_chars=120, compact_trigger_ratio=0.1, recent_turns_to_keep=1)
+    agent = make_agent(tmp_path, provider, run_config=config)
+    agent.session.append_message({"role": "user", "content": "old " * 800})
+    agent.session.append_message({"role": "assistant", "content": "old handled"})
+
+    result = await agent.run("new request")
+
+    assert result.final_text == "done"
+    compaction = agent.session.latest_compaction()
+    assert compaction is not None
+    assert compaction.strategy == "local"
+    assert compaction.before_tokens > compaction.after_tokens
+    sent_contents = [message["content"] for message in provider.requests[0]["messages"]]
+    assert any("Previous conversation was compacted" in content for content in sent_contents)
+    assert not any(content == "old " * 800 for content in sent_contents)
+
+
+@pytest.mark.asyncio
+async def test_tool_result_clearing_keeps_recent_tool_result_full(tmp_path: Path) -> None:
+    provider = FakeProvider([FakeTurn(content="done")])
+    config = AgentRunConfig(context_window_chars=10_000, recent_tool_results_to_keep=1)
+    agent = make_agent(tmp_path, provider, run_config=config)
+    agent.session.append_message({"role": "tool", "tool_call_id": "old", "name": "read_file", "content": "status=ok\n" + "x" * 5000})
+    agent.session.append_message({"role": "tool", "tool_call_id": "recent", "name": "read_file", "content": "status=ok\nsmall"})
+
+    await agent.run("continue")
+
+    tool_contents = [message["content"] for message in provider.requests[0]["messages"] if message.get("role") == "tool"]
+    assert any(content.startswith("context_cleared_tool_result=") for content in tool_contents)
+    assert "status=ok\nsmall" in tool_contents
+
+
+@pytest.mark.asyncio
+async def test_provider_native_compaction_payload_is_recorded(tmp_path: Path) -> None:
+    provider = FakeProvider([FakeTurn(content="done")])
+    provider.compaction_result = ProviderCompaction(
+        messages=[{"role": "system", "content": "provider compacted"}, {"role": "user", "content": "new request"}],
+        summary="provider summary",
+        provider_items=[{"type": "compaction"}],
+        opaque_state={"response_id": "resp-1"},
+    )
+    config = AgentRunConfig(
+        compaction_strategy="openai_responses",
+        context_window_chars=120,
+        compact_trigger_ratio=0.1,
+        recent_turns_to_keep=1,
+    )
+    agent = make_agent(tmp_path, provider, run_config=config)
+    agent.session.append_message({"role": "user", "content": "old " * 800})
+
+    await agent.run("new request")
+
+    assert provider.compaction_requests
+    compaction = agent.session.latest_compaction()
+    assert compaction is not None
+    assert compaction.strategy == "openai_responses"
+    assert compaction.provider_items == [{"type": "compaction"}]
+    assert compaction.opaque_state == {"response_id": "resp-1"}
+
+
+@pytest.mark.asyncio
+async def test_repeated_compaction_summarizes_active_window_only(tmp_path: Path) -> None:
+    provider = FakeProvider([FakeTurn(content="done")])
+    config = AgentRunConfig(context_window_chars=120, compact_trigger_ratio=0.1, recent_turns_to_keep=1)
+    agent = make_agent(tmp_path, provider, run_config=config)
+    old_id = agent.session.append_message({"role": "user", "content": "ancient " * 500}).payload["id"]
+    kept_id = agent.session.append_message({"role": "assistant", "content": "kept short"}).payload["id"]
+    agent.session.append_compaction(
+        {
+            "strategy": "local",
+            "summary": "ancient history summarized",
+            "source_message_ids": [old_id],
+            "retained_message_ids": [kept_id],
+            "before_tokens": 600,
+            "after_tokens": 20,
+        }
+    )
+
+    await agent.run("new request")
+
+    latest = agent.session.latest_compaction()
+    assert latest is not None
+    assert old_id not in latest.source_message_ids
+    sent_contents = [message["content"] for message in provider.requests[0]["messages"]]
+    assert not any("ancient " * 20 in content for content in sent_contents)

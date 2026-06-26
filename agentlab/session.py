@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -35,6 +35,24 @@ class CheckpointRecord:
     label: str
     files: list[CheckpointFile]
     created_at: str
+
+
+@dataclass(slots=True)
+class CompactionRecord:
+    compaction_id: str
+    strategy: str
+    focus: str
+    summary: str
+    source_message_ids: list[str] = field(default_factory=list)
+    retained_message_ids: list[str] = field(default_factory=list)
+    cleared_tool_results: list[str] = field(default_factory=list)
+    before_chars: int = 0
+    after_chars: int = 0
+    before_tokens: int = 0
+    after_tokens: int = 0
+    provider_items: list[dict[str, Any]] = field(default_factory=list)
+    opaque_state: dict[str, Any] = field(default_factory=dict)
+    created_at: str = ""
 
 
 def now_iso() -> str:
@@ -78,7 +96,24 @@ class SessionStore:
         return self.append("context_summary", payload)
 
     def append_message(self, payload: dict[str, Any]) -> SessionEvent:
-        return self.append("message", payload)
+        return self.append("message", self._normalize_message(payload))
+
+    def append_compaction(self, payload: dict[str, Any]) -> SessionEvent:
+        data = dict(payload)
+        data.setdefault("compaction_id", f"cmp-{uuid4().hex[:12]}")
+        data.setdefault("strategy", "local")
+        data.setdefault("focus", "")
+        data.setdefault("summary", "")
+        data.setdefault("source_message_ids", [])
+        data.setdefault("retained_message_ids", [])
+        data.setdefault("cleared_tool_results", [])
+        data.setdefault("before_chars", 0)
+        data.setdefault("after_chars", 0)
+        data.setdefault("before_tokens", 0)
+        data.setdefault("after_tokens", 0)
+        data.setdefault("provider_items", [])
+        data.setdefault("opaque_state", {})
+        return self.append("compaction", data)
 
     def load(self) -> list[SessionEvent]:
         if not self.path.exists():
@@ -94,10 +129,23 @@ class SessionStore:
 
     def messages(self) -> list[dict[str, Any]]:
         messages: list[dict[str, Any]] = []
-        for event in self.load():
+        for index, event in enumerate(self.load()):
             if event.type == "message":
-                messages.append(event.payload)
+                messages.append(self._normalize_message(event.payload, fallback_index=index))
         return messages
+
+    def active_messages_after_compaction(self) -> list[dict[str, Any]]:
+        messages = self.messages()
+        compaction = self.latest_compaction()
+        if compaction is None:
+            return messages
+        retained = set(compaction.retained_message_ids)
+        if retained:
+            return [message for message in messages if str(message.get("id", "")) in retained]
+        source = set(compaction.source_message_ids)
+        if not source:
+            return messages
+        return [message for message in messages if str(message.get("id", "")) not in source]
 
     def load_runtime_events(self) -> list[AgentEvent]:
         events: list[AgentEvent] = []
@@ -113,10 +161,31 @@ class SessionStore:
         return events
 
     def latest_context_summary(self) -> str:
+        compaction = self.latest_compaction()
+        if compaction is not None:
+            return compaction.summary
         for event in reversed(self.load()):
             if event.type == "context_summary":
                 return str(event.payload.get("summary", ""))
         return ""
+
+    def latest_compaction(self) -> CompactionRecord | None:
+        for event in reversed(self.load()):
+            if event.type == "compaction":
+                payload = dict(event.payload)
+                payload.setdefault("created_at", event.created_at)
+                return self._compaction_from_payload(payload)
+            if event.type == "context_summary":
+                summary = str(event.payload.get("summary", ""))
+                if summary:
+                    return CompactionRecord(
+                        compaction_id=str(event.payload.get("compaction_id", "legacy-context-summary")),
+                        strategy="legacy",
+                        focus=str(event.payload.get("focus", "")),
+                        summary=summary,
+                        created_at=event.created_at,
+                    )
+        return None
 
     def checkpoint(self, label: str, files: list[str]) -> str:
         checkpoint_id = f"cp-{uuid4().hex[:12]}"
@@ -236,3 +305,41 @@ class SessionStore:
         with self.path.open("w", encoding="utf-8") as file:
             for event in events:
                 file.write(json.dumps(asdict(event), ensure_ascii=False) + "\n")
+
+    def _normalize_message(self, payload: dict[str, Any], fallback_index: int | None = None) -> dict[str, Any]:
+        message = dict(payload)
+        message.setdefault("id", f"msg-{fallback_index}" if fallback_index is not None else f"msg-{uuid4().hex[:12]}")
+        message.setdefault("created_at", now_iso())
+        content = str(message.get("content", ""))
+        message.setdefault("char_count", len(content))
+        message.setdefault("estimated_tokens", estimate_tokens(content))
+        metadata = dict(message.get("metadata") or {})
+        if message.get("role") == "tool":
+            metadata.setdefault("tool_name", message.get("name", ""))
+            metadata.setdefault("tool_call_id", message.get("tool_call_id", ""))
+        message["metadata"] = metadata
+        return message
+
+    def _compaction_from_payload(self, payload: dict[str, Any]) -> CompactionRecord:
+        return CompactionRecord(
+            compaction_id=str(payload.get("compaction_id", "")),
+            strategy=str(payload.get("strategy", "local")),
+            focus=str(payload.get("focus", "")),
+            summary=str(payload.get("summary", "")),
+            source_message_ids=[str(item) for item in payload.get("source_message_ids", [])],
+            retained_message_ids=[str(item) for item in payload.get("retained_message_ids", [])],
+            cleared_tool_results=[str(item) for item in payload.get("cleared_tool_results", [])],
+            before_chars=int(payload.get("before_chars", 0) or 0),
+            after_chars=int(payload.get("after_chars", 0) or 0),
+            before_tokens=int(payload.get("before_tokens", 0) or 0),
+            after_tokens=int(payload.get("after_tokens", 0) or 0),
+            provider_items=list(payload.get("provider_items", []) or []),
+            opaque_state=dict(payload.get("opaque_state", {}) or {}),
+            created_at=str(payload.get("created_at", "")),
+        )
+
+
+def estimate_tokens(text: str) -> int:
+    if not text:
+        return 0
+    return max(1, (len(text) + 3) // 4)

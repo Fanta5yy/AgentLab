@@ -40,6 +40,17 @@ class ProviderEvent:
     raw: Any | None = None
 
 
+@dataclass(slots=True)
+class ProviderCompaction:
+    """Optional provider-native compaction result."""
+
+    messages: list[dict[str, Any]]
+    summary: str
+    usage: UsageInfo | None = None
+    provider_items: list[dict[str, Any]] | None = None
+    opaque_state: dict[str, Any] | None = None
+
+
 class LLMProvider(ABC):
     """Smallest interface the core agent needs from a chat model."""
 
@@ -66,6 +77,27 @@ class LLMProvider(ABC):
             usage=response.usage,
             raw=response.raw,
         )
+
+    def context_management_request(self, run_config: Any | None = None) -> dict[str, Any]:
+        """Return provider-specific context-management request fields, if supported."""
+
+        return {}
+
+    async def compact_context(
+        self,
+        messages: list[dict[str, Any]],
+        *,
+        model: str,
+        focus: str = "",
+        run_config: Any | None = None,
+    ) -> ProviderCompaction | None:
+        """Provider-native manual compaction hook.
+
+        Most chat-completion providers do not support this; callers fall back
+        to local summary compaction when None is returned.
+        """
+
+        return None
 
     @abstractmethod
     async def complete(

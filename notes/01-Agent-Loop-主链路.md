@@ -12,7 +12,7 @@
 - 在执行前调用权限策略。
 - 需要人工确认时调用 TUI 传入的 `approve` callback。
 - 通过 `emit` callback 向 TUI 发送结构化事件。
-- 把 `message`、`runtime_event`、`context_summary` 和 checkpoint 写入 `SessionStore`。
+- 把 `message`、`runtime_event`、`compaction` 和 checkpoint 写入 `SessionStore`。
 
 它不负责：
 
@@ -27,10 +27,11 @@
 
 ```text
 用户输入
-  -> _build_messages()
-  -> session 记录 user message、run_started 和 context_summary
+  -> ContextManager.build_messages()
+  -> session 记录 user message 和 run_started
   -> run_started event
   -> model_started event
+  -> 如果 token 预算达到阈值，写入 compaction boundary 并改用压缩后的 active window
   -> provider.stream(messages, tools, model)
   -> 记录 assistant message
   -> assistant_delta event
@@ -54,9 +55,22 @@
 
 ## 为什么事件和消息都写 session
 
-`message` 是给模型恢复上下文用的语义记录，结构接近 chat completion messages。`runtime_event` 是给 TUI 恢复结构化 transcript 用的标准生命周期事件，例如 run block、tool step、审批状态、shell 输出进度和最终 run 状态。旧 `ui_event` 仍被兼容读取。`context_summary` 则记录 compaction 和 explore subagent 的摘要。
+`message` 是给模型恢复上下文用的语义记录，结构接近 chat completion messages。`runtime_event` 是给 TUI 恢复结构化 transcript 用的标准生命周期事件，例如 run block、tool step、审批状态、shell 输出进度和最终 run 状态。旧 `ui_event` 仍被兼容读取。`compaction` 则记录上下文压缩边界；旧 `context_summary` 继续作为兼容格式读取。
 
 两类记录分开，是因为模型上下文和 UI 生命周期不是同一种数据。模型只需要 user/assistant/tool 语义，TUI 需要更细的过程事件。
+
+## 上下文压缩在主链路中的位置
+
+每轮模型调用前，`ContextManager` 会估算 active window token 使用量。达到 `compact_trigger_ratio` 后，agent 会生成结构化摘要并追加 `compaction` event，然后用摘要加近期消息继续调用模型。
+
+压缩不是删除历史，而是建立边界：
+
+- JSONL 继续保留完整 transcript。
+- 模型窗口只携带最新 compaction summary 和 retained messages。
+- 旧的大工具结果在 active window 中替换成 hash、行数、文件 metadata 和 `context_cleared` 标记。
+- provider 原生压缩通过 `LLMProvider.compact_context()` 预留；如果 provider 返回 opaque item，AgentLab 原样写入 `compaction.opaque_state`，不自行解释。
+
+这样主链路仍保持 provider-agnostic：DeepSeek 使用本地摘要 fallback，后续 OpenAI Responses 或 Anthropic context editing 可以在 provider 层接入。
 
 ## 事件兼容策略
 
@@ -104,6 +118,6 @@ status=ok
 - 默认模式写文件需要审批。
 - plan 模式按 tool annotation 只暴露只读工具并阻止写入。
 - acceptEdits 模式写入并产生 checkpoint。
-- stream fallback、session remember、`/compact`、`/rewind` 和 `/agents` 的命令行为。
+- stream fallback、session remember、自动 compaction、`/compact`、`/rewind` 和 `/agents` 的命令行为。
 - 审批事件顺序。
 - 权限拒绝和用户拒绝都不会执行工具。

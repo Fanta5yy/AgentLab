@@ -6,7 +6,7 @@ from typing import Any
 import pytest
 
 from agentlab.core.models import UsageInfo
-from agentlab.providers import LLMProvider, ProviderEvent, ProviderResponse, ToolCall
+from agentlab.providers import LLMProvider, ProviderCompaction, ProviderEvent, ProviderResponse, ToolCall
 
 
 @dataclass
@@ -24,6 +24,8 @@ class FakeProvider(LLMProvider):
     def __init__(self, turns: list[FakeTurn], *, fail_before_first_event: bool = False, fail_after_delta: bool = False) -> None:
         self.turns = turns
         self.requests: list[dict[str, Any]] = []
+        self.compaction_requests: list[dict[str, Any]] = []
+        self.compaction_result: ProviderCompaction | None = None
         self.fail_before_first_event = fail_before_first_event
         self.fail_after_delta = fail_after_delta
 
@@ -60,6 +62,17 @@ class FakeProvider(LLMProvider):
                 raise FakeStreamError("stream failed after delta")
             yield ProviderEvent("content_delta", content=turn.content[half:])
         yield ProviderEvent("message_done", content=turn.content, tool_calls=turn.tool_calls or [], usage=turn.usage)
+
+    async def compact_context(
+        self,
+        messages: list[dict[str, Any]],
+        *,
+        model: str,
+        focus: str = "",
+        run_config: Any | None = None,
+    ) -> ProviderCompaction | None:
+        self.compaction_requests.append({"messages": messages, "model": model, "focus": focus, "run_config": run_config})
+        return self.compaction_result
 
 
 @pytest.fixture

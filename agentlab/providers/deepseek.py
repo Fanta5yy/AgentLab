@@ -39,6 +39,7 @@ class DeepSeekProvider(LLMProvider):
             "model": model,
             "messages": messages,
         }
+        request.update(self.context_management_request())
         if tools:
             request["tools"] = tools
             request["tool_choice"] = "auto"
@@ -77,6 +78,7 @@ class DeepSeekProvider(LLMProvider):
             "messages": messages,
             "stream": True,
         }
+        request.update(self.context_management_request(run_config))
         if tools:
             request["tools"] = tools
             request["tool_choice"] = "auto"

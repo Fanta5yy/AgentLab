@@ -358,6 +358,31 @@ async def test_status_command_shows_usage_and_turn_counts(tmp_path: Path) -> Non
 
 
 @pytest.mark.asyncio
+async def test_compact_command_records_compaction_boundary(tmp_path: Path) -> None:
+    async with AgentLabApp(cwd=tmp_path, provider=FakeProvider([])).run_test() as pilot:
+        pilot.app.store.append_message({"role": "user", "content": "old request"})
+        await pilot.click("#prompt")
+        await pilot.press("/", "c", "o", "m", "p", "a", "c", "t", " ", "f", "o", "c", "u", "s")
+        await pilot.press("enter")
+        await pilot.pause()
+
+        compaction = pilot.app.store.latest_compaction()
+        assert compaction is not None
+        assert compaction.focus == "focus"
+        assert pilot.app._context_summary.startswith("local")
+
+
+@pytest.mark.asyncio
+async def test_resume_restores_compaction_status(tmp_path: Path) -> None:
+    async with AgentLabApp(cwd=tmp_path, provider=FakeProvider([])).run_test() as pilot:
+        pilot.app.store.append_compaction({"strategy": "local", "summary": "summary", "before_tokens": 50, "after_tokens": 10})
+        session_id = pilot.app.store.session_id
+
+    async with AgentLabApp(cwd=tmp_path, provider=FakeProvider([]), resume_session=session_id).run_test() as pilot:
+        assert pilot.app._context_summary == "local 50->10 tokens"
+
+
+@pytest.mark.asyncio
 async def test_runtime_events_restore_session(tmp_path: Path) -> None:
     provider = FakeProvider([FakeTurn(content="restored answer")])
     async with AgentLabApp(cwd=tmp_path, provider=provider).run_test() as pilot:

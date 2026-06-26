@@ -690,6 +690,8 @@ class AgentLabApp(App):
         for event in events:
             if event.type == "ui_event":
                 await self._restore_ui_event(event.payload, run_lookup)
+            elif event.type == "compaction":
+                self._context_summary = self._format_compaction_status(event.payload)
             elif event.type == "context_summary":
                 self._context_summary = str(event.payload.get("summary", self._context_summary))
             elif event.type == "message":
@@ -1191,16 +1193,23 @@ class AgentLabApp(App):
         await self._start_agent_run("Create or update AGENTS.md with concise project instructions for future coding agents.")
 
     async def _cmd_status(self, _: str) -> None:
+        compaction = self.store.latest_compaction()
+        compaction_text = "none"
+        if compaction is not None:
+            compaction_text = (
+                f"{compaction.strategy} before {compaction.before_tokens} tokens / "
+                f"after {compaction.after_tokens} tokens / {compaction.created_at or 'unknown time'}"
+            )
         await self._add_system(
             f"cwd {self.cwd}\nmodel {self.model}\nmode {self.permission_mode.value}\nsession {self.store.session_id}\n"
-            f"context {self._context_summary}\nusage {self._last_usage}\nturns {self._last_run_turns}\ntool steps {self._last_tool_steps}\ncheckpoint {self._active_checkpoint_id or 'none'}\nhooks pending\nmcp not available yet"
+            f"context {self._context_summary}\ncompaction {compaction_text}\nusage {self._last_usage}\nturns {self._last_run_turns}\ntool steps {self._last_tool_steps}\ncheckpoint {self._active_checkpoint_id or 'none'}\nhooks pending\nmcp not available yet"
         )
 
     async def _cmd_compact(self, rest: str) -> None:
         focus = rest.strip()
         compacted = self._ensure_agent().context.compact(focus)
-        self.store.append_context_summary({"run_id": "local", "focus": focus, "summary": compacted.summary})
-        self._context_summary = f"{round((compacted.estimated_chars / max(1, self._ensure_agent().run_config.context_window_chars)) * 100)}%"
+        event = self.store.append_compaction({"run_id": "local", **compacted.payload})
+        self._context_summary = self._format_compaction_status(event.payload)
         await self._add_system(f"compacted context{f' with focus {focus}' if focus else ''}")
 
     async def _cmd_rewind(self, rest: str) -> None:
@@ -1231,6 +1240,14 @@ class AgentLabApp(App):
             {"run_id": "local", "source": "explore", "task": task, "summary": result.summary, "files_read": result.files_read}
         )
         await self._add_system(result.summary)
+
+    def _format_compaction_status(self, payload: dict[str, object]) -> str:
+        after = int(payload.get("after_tokens") or 0)
+        before = int(payload.get("before_tokens") or 0)
+        strategy = str(payload.get("strategy") or "local")
+        if before <= 0 and after <= 0:
+            return strategy
+        return f"{strategy} {before}->{after} tokens"
 
     async def _cmd_doctor(self, _: str) -> None:
         checks = [

@@ -55,6 +55,11 @@ class AgentRunConfig:
     context_window_chars: int = 120_000
     explore_max_turns: int = 3
     explore_max_tool_steps: int = 8
+    compaction_strategy: Literal["auto", "local", "openai_responses", "anthropic_context_editing", "off"] = "auto"
+    compact_trigger_ratio: float = 0.75
+    compact_target_ratio: float = 0.45
+    recent_turns_to_keep: int = 6
+    recent_tool_results_to_keep: int = 3
 
 
 @dataclass(slots=True)

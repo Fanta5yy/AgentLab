@@ -16,9 +16,9 @@ AgentLab 是一个用 Python 实现的 Claude Code 风格终端编码代理。�
 - Diff 预览：`write_file` 和 `edit_file` 在审批前生成只读 unified diff。
 - Agent loop：模型回复、工具调用、权限判断、工具执行、结果回填上下文。
 - 内置工具：`read_file`、`list_dir`、`search_text`、`glob_files`、`edit_file`、`batch_replace`、`write_file`、`run_shell`、`delegate_task`。
-- 会话持久化：JSONL session 保存在 `.agentlab/sessions`，支持 `message`、`runtime_event`、旧 `ui_event`、`context_summary` 和 checkpoint 恢复。
+- 会话持久化：JSONL session 保存在 `.agentlab/sessions`，支持 `message`、`runtime_event`、旧 `ui_event`、`compaction`、旧 `context_summary` 和 checkpoint 恢复。
 - 快捷输入：`!cmd` 直接走 shell 工具审批；`@path` 将文件内容注入 prompt。
-- `/compact` 生成并记录上下文摘要。
+- `/compact` 生成 compaction boundary；完整 transcript 留在 JSONL，模型只接收摘要加活跃窗口。
 - `/rewind` 支持按 checkpoint 回滚代码和/或 conversation。
 - `/agents` 调用只读 explore subagent，输出 workspace 概览。
 
@@ -153,7 +153,8 @@ agentlab/
 - `ToolExecutor` 负责批量工具调度、checkpoint 前置、审批记忆和读工具并发/写工具串行。
 - `ToolRegistry` 负责工具 schema、参数校验和执行分发。
 - TUI 只处理交互展示：输入、模式切换、slash command、审批、diff 展示和 transcript 更新。
-- `SessionStore` 负责 append-only event log、checkpoint、rewind 和上下文摘要记录。
+- `SessionStore` 负责 append-only event log、compaction boundary、checkpoint 和 rewind。
+- `ContextManager` 把完整 transcript、活跃 prompt window 和项目指令文件分开；项目指令每轮重新注入，不进入压缩摘要。
 
 ## 结构化事件
 
@@ -175,6 +176,16 @@ run_cancelled
 ```
 
 为兼容旧测试和旧 session，`ui_event`、`model_start`、`approval_requested` 等旧记录仍可被 TUI 映射到新生命周期。
+
+## 上下文压缩
+
+AgentLab 把上下文分成三层：
+
+- 完整 transcript：所有 `message` 和 runtime event 继续 append-only 写入 JSONL，便于恢复、调试和面试讲解。
+- 活跃 prompt window：发给模型的窗口只包含 system/project context、最新 compaction summary 和 boundary 后的近期消息。
+- compaction boundary：`/compact` 或自动压缩写入 `compaction` event，记录策略、focus、source/retained message id、before/after token 估算、被清理的 tool result 和 provider opaque state。
+
+这样设计是为了避免“压缩=删除历史”。旧历史仍可追溯，但模型窗口保持可控。旧的大工具输出会在活跃窗口里替换成 hash、行数、文件元数据和说明，完整内容仍保留在 session 文件中。Provider 抽象预留了原生压缩接口；默认 DeepSeek 路线使用本地结构化摘要，未来 OpenAI Responses 或 Anthropic context editing 可以把 opaque compaction item 原样存回 session。
 
 ## 开发
 
@@ -198,7 +209,7 @@ uv run agentlab --help
 - diff preview 的新建、覆盖、替换和失败场景。
 - TUI prompt 提交、模式切换、slash command、内联审批、diff、streaming delta、`/clear`、`/compact`、`/rewind`、`/agents`、session 恢复。
 - 鼠标滚动、键盘滚动、auto-follow、紧凑消息和工具折叠状态。
-- session checkpoint restore / rewind 和 delegate_task。
+- session checkpoint restore / rewind、compaction boundary 和 delegate_task。
 
 ## 后续路线
 

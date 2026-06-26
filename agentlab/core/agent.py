@@ -67,7 +67,14 @@ class CodingAgent:
         self.max_tool_steps = max_tool_steps
         self.max_turns = max_turns
         self.run_config = run_config or AgentRunConfig(max_turns=max_turns, max_tool_steps=max_tool_steps)
-        self.context = ContextManager(self.cwd, session, SYSTEM_PROMPT)
+        self.context = ContextManager(
+            self.cwd,
+            session,
+            SYSTEM_PROMPT,
+            context_window_chars=self.run_config.context_window_chars,
+            auto_compact_threshold=self.run_config.auto_compact_threshold,
+            run_config=self.run_config,
+        )
         self.executor = ToolExecutor(
             cwd=self.cwd,
             registry=registry,
@@ -103,17 +110,27 @@ class CodingAgent:
                 run_state.turns = turns
                 await self._emit_event("model_started", run_state, {"user_text": user_text, "turn": turns, "model": self.model})
                 messages = self.context.build_messages()
-                usage.context_percent = min(1.0, self.context.estimate_chars(messages) / max(1, self.run_config.context_window_chars))
+                usage.context_percent = min(1.0, self.context.estimate_tokens(messages) / max(1, self.context.context_token_budget()))
                 if self.context.needs_compaction():
-                    compacted = self.context.compact()
+                    compacted = await self._compact_context(focus="", messages=messages)
                     messages = compacted.messages
-                    usage.context_percent = min(1.0, compacted.estimated_chars / max(1, self.run_config.context_window_chars))
-                    self.session.append_context_summary({"run_id": run_id, "focus": "", "summary": compacted.summary})
-                    await self._emit_event("context_compacted", run_state, {"summary": compacted.summary, "estimated_chars": compacted.estimated_chars})
+                    usage.context_percent = min(1.0, compacted.estimated_tokens / max(1, self.context.context_token_budget()))
+                    payload = {"run_id": run_id, **compacted.payload}
+                    self.session.append_compaction(payload)
+                    await self._emit_event(
+                        "context_compacted",
+                        run_state,
+                        {
+                            "summary": compacted.summary,
+                            "estimated_chars": compacted.estimated_chars,
+                            "estimated_tokens": compacted.estimated_tokens,
+                            "strategy": compacted.payload.get("strategy", "local"),
+                        },
+                    )
 
                 provider_event = await self._consume_provider_stream(run_id, messages)
                 usage.merge(provider_event.usage)
-                usage.context_percent = min(1.0, self.context.estimate_chars(messages) / max(1, self.run_config.context_window_chars))
+                usage.context_percent = min(1.0, self.context.estimate_tokens(messages) / max(1, self.context.context_token_budget()))
                 assistant_message = {"role": "assistant", "content": provider_event.content}
                 if provider_event.tool_calls:
                     assistant_message["tool_calls"] = [
@@ -231,6 +248,7 @@ class CodingAgent:
                             "tool_call_id": tool_call.id,
                             "name": tool_call.name,
                             "content": result.to_model_content(),
+                            "metadata": result.metadata,
                         }
                     )
 
@@ -300,6 +318,33 @@ class CodingAgent:
                 await self._emit_event("assistant_delta", None, {"run_id": run_id, "delta": response.content, "final": False})
             return ProviderEvent(type="message_done", content=response.content, tool_calls=response.tool_calls, usage=response.usage, raw=response.raw)
         return ProviderEvent(type="message_done", content="".join(content_parts), tool_calls=tool_calls, usage=usage)
+
+    async def _compact_context(self, *, focus: str, messages: list[dict] | None = None):
+        if self.run_config.compaction_strategy in {"openai_responses", "anthropic_context_editing"}:
+            provider_compaction = await self.provider.compact_context(
+                messages or self.context.build_messages(),
+                model=self.model,
+                focus=focus,
+                run_config=self.run_config,
+            )
+            if provider_compaction is not None:
+                local = self.context.compact(focus)
+                payload = {
+                    **local.payload,
+                    "strategy": self.run_config.compaction_strategy,
+                    "summary": provider_compaction.summary or local.summary,
+                    "provider_items": provider_compaction.provider_items or [],
+                    "opaque_state": provider_compaction.opaque_state or {},
+                }
+                local.messages = provider_compaction.messages or local.messages
+                local.summary = payload["summary"]
+                local.payload = payload
+                local.estimated_chars = self.context.estimate_chars(local.messages)
+                local.estimated_tokens = self.context.estimate_tokens(local.messages)
+                local.payload["after_chars"] = local.estimated_chars
+                local.payload["after_tokens"] = local.estimated_tokens
+                return local
+        return self.context.compact(focus)
 
     async def _emit_event(self, event: str, run_state: RunState | None, payload: dict) -> None:
         run_id = ""

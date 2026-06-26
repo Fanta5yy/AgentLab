@@ -40,3 +40,49 @@ def test_rewind_keeps_non_message_events(tmp_path: Path) -> None:
     events = store.load()
     assert any(event.type == "ui_event" for event in events)
     assert [event.payload["content"] for event in events if event.type == "message"] == ["one"]
+
+
+def test_compaction_roundtrip_and_active_messages(tmp_path: Path) -> None:
+    store = SessionStore(tmp_path)
+    first = store.append_message({"role": "user", "content": "old request"}).payload["id"]
+    second = store.append_message({"role": "assistant", "content": "recent answer"}).payload["id"]
+
+    store.append_compaction(
+        {
+            "strategy": "local",
+            "focus": "recent",
+            "summary": "old request was handled",
+            "source_message_ids": [first],
+            "retained_message_ids": [second],
+            "before_tokens": 20,
+            "after_tokens": 8,
+        }
+    )
+
+    restored = SessionStore(tmp_path, store.session_id)
+    compaction = restored.latest_compaction()
+    assert compaction is not None
+    assert compaction.summary == "old request was handled"
+    assert compaction.retained_message_ids == [second]
+    assert [message["content"] for message in restored.active_messages_after_compaction()] == ["recent answer"]
+
+
+def test_legacy_context_summary_is_compaction_compatible(tmp_path: Path) -> None:
+    store = SessionStore(tmp_path)
+    store.append_context_summary({"summary": "legacy summary"})
+
+    compaction = store.latest_compaction()
+    assert compaction is not None
+    assert compaction.strategy == "legacy"
+    assert store.latest_context_summary() == "legacy summary"
+
+
+def test_messages_get_stable_metadata_for_old_payloads(tmp_path: Path) -> None:
+    store = SessionStore(tmp_path)
+    store.append("message", {"role": "tool", "name": "read_file", "tool_call_id": "call-1", "content": "hello"})
+
+    message = store.messages()[0]
+    assert message["id"]
+    assert message["char_count"] == 5
+    assert message["estimated_tokens"] >= 1
+    assert message["metadata"]["tool_name"] == "read_file"
