@@ -46,6 +46,21 @@ class TaskStatus(StrEnum):
     CANCELLED = "cancelled"
 
 
+class PlanStatus(StrEnum):
+    PROPOSED = "proposed"
+    APPROVED = "approved"
+    FEEDBACK = "feedback"
+    CANCELLED = "cancelled"
+
+
+class PlanDecision(StrEnum):
+    APPROVE_DEFAULT = "approve_default"
+    APPROVE_ACCEPT_EDITS = "approve_acceptEdits"
+    APPROVE_AUTO = "approve_auto"
+    CONTINUE_PLANNING = "continue_planning"
+    CANCEL = "cancel"
+
+
 @dataclass(slots=True)
 class UsageInfo:
     input_tokens: int = 0
@@ -111,6 +126,20 @@ class ApprovalDecision:
 
 
 @dataclass(slots=True)
+class PlanReviewResult:
+    decision: PlanDecision
+    feedback: str = ""
+    next_permission_mode: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "decision": self.decision.value,
+            "feedback": self.feedback,
+            "next_permission_mode": self.next_permission_mode,
+        }
+
+
+@dataclass(slots=True)
 class AgentEvent:
     event: str
     run_id: str
@@ -142,6 +171,59 @@ class TaskItem:
             "created_at": self.created_at,
             "updated_at": self.updated_at,
         }
+
+
+@dataclass(slots=True)
+class PlanArtifact:
+    plan_id: str
+    run_id: str
+    prompt: str
+    title: str
+    markdown: str
+    status: PlanStatus = PlanStatus.PROPOSED
+    decision: PlanDecision | None = None
+    feedback: str = ""
+    created_at: str = ""
+    updated_at: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "plan_id": self.plan_id,
+            "run_id": self.run_id,
+            "prompt": self.prompt,
+            "title": self.title,
+            "markdown": self.markdown,
+            "status": self.status.value,
+            "decision": self.decision.value if self.decision else "",
+            "feedback": self.feedback,
+            "created_at": self.created_at,
+            "updated_at": self.updated_at,
+        }
+
+    @classmethod
+    def from_payload(cls, payload: dict[str, Any]) -> "PlanArtifact":
+        status_value = str(payload.get("status") or PlanStatus.PROPOSED.value)
+        try:
+            status = PlanStatus(status_value)
+        except ValueError:
+            status = PlanStatus.PROPOSED
+        decision_value = str(payload.get("decision") or "")
+        try:
+            decision = PlanDecision(decision_value) if decision_value else None
+        except ValueError:
+            decision = None
+        return cls(
+            plan_id=str(payload.get("plan_id") or payload.get("id") or ""),
+            run_id=str(payload.get("run_id") or ""),
+            prompt=str(payload.get("prompt") or ""),
+            title=str(payload.get("title") or ""),
+            markdown=str(payload.get("markdown") or ""),
+            status=status,
+            decision=decision,
+            feedback=str(payload.get("feedback") or ""),
+            created_at=str(payload.get("created_at") or ""),
+            updated_at=str(payload.get("updated_at") or payload.get("created_at") or ""),
+        )
 
 
 @dataclass(slots=True)

@@ -17,6 +17,8 @@ tui/
 - `RunBlock`：一次用户请求及其 task/assistant/tool 活动。
 - `ToolStepWidget`：可折叠、可更新的工具步骤。
 - `ApprovalPrompt`：内联审批按钮和 `y/n/Esc` 确认。
+- `PlanQuestionPrompt`：plan 模式下的澄清问题选项卡片。
+- `PlanReviewPrompt`：plan 模式下的结构化计划审批卡片。
 - `SlashMenu`：输入 `/` 时显示的可过滤命令列表。
 - `StatusBar`：cwd、git branch、model、permission mode、busy/idle、session、context summary 和 usage 摘要。
 
@@ -41,6 +43,8 @@ Agent loop 通过 `emit(event_type, payload)` 向 TUI 发事件。TUI 把旧事�
 - `tool_finished`：记录结果、耗时和最终状态。
 - `context_compacted`：在 transcript 中显示可读的 compaction 块，并更新状态栏 context 信息。
 - `task_created` / `task_updated` / `task_listed`：更新 run block 中的后端任务列表。
+- `plan_question_requested` / `plan_question_answered`：展示 plan 澄清问题，并把选择或自由输入回填给模型。
+- `plan_proposed` / `plan_reviewed` / `plan_tool_result`：展示计划卡片，记录批准、继续规划或取消后的状态。
 - `run_finished` / `run_failed` / `run_cancelled`：收束 run 状态。
 
 这套事件也写入 session，供恢复 transcript 使用。旧 session 如果只有 `message` 事件，会降级为 message-only transcript。
@@ -64,6 +68,15 @@ Agent loop 通过 `emit(event_type, payload)` 向 TUI 发事件。TUI 把旧事�
 
 审批底层是 `asyncio.Future[bool]`。agent loop 在 `approve` callback 中等待 future，TUI 通过按钮或快捷键设置结果。为了兼容终端输入行为，prompt 不会被禁用，单独输入 `y` 或 `n` 也会被解释为确认。
 
+## Plan Mode 卡片
+
+plan 模式下，TUI 额外承担两类用户输入：
+
+- `ask_user_question`：模型给出 2-4 个选项，TUI 展示按钮；用户也可以直接在 prompt 里输入自由文本。
+- `propose_plan`：模型提交结构化计划，TUI 展示 `Approve manually`、`Approve acceptEdits`、`Approve auto`、`Keep planning`、`Cancel` 五个动作。
+
+批准计划会切出 plan mode，并按按钮切到 `default`、`acceptEdits` 或 `auto`。`Keep planning` 或直接输入反馈会把文字作为工具结果回填给模型，继续留在 plan mode。`Cancel` 只取消当前计划，不执行代码。
+
 ## Slash Commands
 
 命令由 `SlashCommandRegistry` 管理，每个命令都有名称、说明、参数提示和 implemented 标记。
@@ -73,6 +86,7 @@ Agent loop 通过 `emit(event_type, payload)` 向 TUI 发事件。TUI 把旧事�
 - `/help`
 - `/clear`
 - `/mode`
+- `/plan [prompt]`
 - `/model`
 - `/sessions`
 - `/resume SESSION_ID`
@@ -113,6 +127,7 @@ Agent loop 通过 `emit(event_type, payload)` 向 TUI 发事件。TUI 把旧事�
 - diff preview 展示。
 - `/clear`。
 - `/compact`、`/compact list/show`、`/rewind`、`/agents`、`/tasks`。
+- `/plan`、计划提问、计划审批和 plan artifact 恢复。
 - task event 渲染和 session 恢复。
 - `!cmd` 权限流程。
 - transcript auto-follow、键盘滚动和鼠标滚动。

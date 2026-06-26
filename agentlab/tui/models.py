@@ -40,6 +40,21 @@ class RunStatus(StrEnum):
     CANCELLED = "cancelled"
 
 
+class PlanCardStatus(StrEnum):
+    PROPOSED = "proposed"
+    APPROVED = "approved"
+    FEEDBACK = "feedback"
+    CANCELLED = "cancelled"
+
+
+class PlanCardDecision(StrEnum):
+    APPROVE_DEFAULT = "approve_default"
+    APPROVE_ACCEPT_EDITS = "approve_acceptEdits"
+    APPROVE_AUTO = "approve_auto"
+    CONTINUE_PLANNING = "continue_planning"
+    CANCEL = "cancel"
+
+
 @dataclass(slots=True)
 class UsagePlaceholder:
     """Reserved usage fields for later streaming/cost/context support."""
@@ -72,6 +87,53 @@ class ApprovalViewModel:
     resolved: bool = False
     approved: bool | None = None
     future: Any | None = None
+
+
+@dataclass(slots=True)
+class PlanQuestionViewModel:
+    run_id: str
+    question: str
+    options: list[str]
+    allow_free_text: bool = True
+    resolved: bool = False
+    answer: str = ""
+    selected: str = ""
+    future: Any | None = None
+
+
+@dataclass(slots=True)
+class PlanReviewViewModel:
+    plan_id: str
+    run_id: str
+    prompt: str
+    title: str
+    markdown: str
+    status: PlanCardStatus = PlanCardStatus.PROPOSED
+    decision: str = ""
+    feedback: str = ""
+    created_at: str = ""
+    updated_at: str = ""
+    future: Any | None = None
+
+    @classmethod
+    def from_payload(cls, payload: dict[str, Any]) -> "PlanReviewViewModel":
+        status_value = str(payload.get("status") or PlanCardStatus.PROPOSED.value)
+        try:
+            status = PlanCardStatus(status_value)
+        except ValueError:
+            status = PlanCardStatus.PROPOSED
+        return cls(
+            plan_id=str(payload.get("plan_id") or ""),
+            run_id=str(payload.get("run_id") or ""),
+            prompt=str(payload.get("prompt") or ""),
+            title=str(payload.get("title") or ""),
+            markdown=str(payload.get("markdown") or ""),
+            status=status,
+            decision=str(payload.get("decision") or ""),
+            feedback=str(payload.get("feedback") or ""),
+            created_at=str(payload.get("created_at") or ""),
+            updated_at=str(payload.get("updated_at") or payload.get("created_at") or ""),
+        )
 
 
 @dataclass(slots=True)
@@ -178,6 +240,8 @@ class RunViewModel:
     final_text: str = ""
     error: str = ""
     todo_items: list[TaskItemViewModel] = field(default_factory=list)
+    plan_questions: list[PlanQuestionViewModel] = field(default_factory=list)
+    plans: list[PlanReviewViewModel] = field(default_factory=list)
     background_tasks: list[str] = field(default_factory=list)
     subagents: list[str] = field(default_factory=list)
     hooks: list[str] = field(default_factory=list)

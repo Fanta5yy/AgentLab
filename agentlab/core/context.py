@@ -202,6 +202,9 @@ class ContextManager:
         task_snapshot = self._format_task_snapshot()
         if task_snapshot:
             messages.append({"role": "system", "content": task_snapshot})
+        plan_snapshot = self._format_plan_snapshot()
+        if plan_snapshot:
+            messages.append({"role": "system", "content": plan_snapshot})
         return messages
 
     def _format_task_snapshot(self) -> str:
@@ -214,6 +217,22 @@ class ContextManager:
             lines.append(f"- [{task.status.value}] {task.id} ({task.owner}): {label}")
             if task.description:
                 lines.append(f"  {task.description[:240]}")
+        return "\n".join(lines)
+
+    def _format_plan_snapshot(self) -> str:
+        latest = self.session.latest_plan()
+        approved = self.session.latest_approved_plan()
+        if latest is None and approved is None:
+            return ""
+        lines = ["Current plan mode snapshot:"]
+        if approved is not None:
+            lines.append(f"Approved plan {approved.plan_id}: {approved.title}")
+            lines.append(approved.markdown[:2000])
+        if latest is not None and (approved is None or latest.plan_id != approved.plan_id):
+            lines.append(f"Latest plan {latest.plan_id} [{latest.status.value}]: {latest.title}")
+            if latest.feedback:
+                lines.append(f"Latest feedback: {latest.feedback[:500]}")
+            lines.append(latest.markdown[:1200])
         return "\n".join(lines)
 
     def _summarize(self, messages: list[dict[str, Any]], focus: str = "", previous_summary: str = "") -> str:

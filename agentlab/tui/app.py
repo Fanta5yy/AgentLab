@@ -25,16 +25,19 @@ from textual.widgets import Button, Footer, Input, Label, Static
 
 from agentlab.config import DEFAULT_MODEL
 from agentlab.core.agent import CodingAgent
-from agentlab.core.models import ApprovalDecision
+from agentlab.core.models import ApprovalDecision, PlanDecision, PlanReviewResult, PlanStatus
 from agentlab.core.subagent import ExploreSubagent
 from agentlab.env import load_agentlab_env
-from agentlab.permissions import PermissionDecision, PermissionMode, classify_shell_command
+from agentlab.permissions import PermissionDecision, PermissionMode, classify_plan_shell_command, classify_shell_command
 from agentlab.providers import DeepSeekProvider, LLMProvider, ToolCall
 from agentlab.session import SessionStore
 from agentlab.tools import ToolResult, ToolStatus, create_default_registry
 from agentlab.tui.models import (
     ApprovalViewModel,
     MessageRole,
+    PlanCardStatus,
+    PlanQuestionViewModel,
+    PlanReviewViewModel,
     RunStatus,
     RunViewModel,
     SlashCommandViewModel,
@@ -98,6 +101,82 @@ class ApprovalPrompt(Static):
     async def on_button_pressed(self, event: Button.Pressed) -> None:
         event.stop()
         self.post_message(self.Resolved(self.approval, event.button.id.startswith("approve-") if event.button.id else False))
+
+
+class PlanQuestionPrompt(Static):
+    """Inline plan-mode clarifying question."""
+
+    class Resolved(Message):
+        def __init__(self, question: PlanQuestionViewModel, answer: str, selected: str = "") -> None:
+            super().__init__()
+            self.question = question
+            self.answer = answer
+            self.selected = selected
+
+    def __init__(self, question: PlanQuestionViewModel, **kwargs: Any) -> None:
+        self.question = question
+        super().__init__("", classes="plan-card", **kwargs)
+
+    def compose(self) -> ComposeResult:
+        yield Label(f"Plan question: {self.question.question}", classes="plan-title")
+        with Horizontal(classes="plan-actions"):
+            for index, option in enumerate(self.question.options):
+                yield Button(f"{index + 1}. {option}", id=f"plan-question-{index}", classes="plan-button")
+        if self.question.allow_free_text:
+            yield Label("Type feedback in the prompt to answer differently.", classes="plan-hint")
+
+    async def on_button_pressed(self, event: Button.Pressed) -> None:
+        event.stop()
+        button_id = event.button.id or ""
+        try:
+            index = int(button_id.rsplit("-", 1)[-1])
+        except ValueError:
+            return
+        if index < 0 or index >= len(self.question.options):
+            return
+        answer = self.question.options[index]
+        self.post_message(self.Resolved(self.question, answer, selected=answer))
+
+
+class PlanReviewPrompt(Static):
+    """Inline plan review controls."""
+
+    class Resolved(Message):
+        def __init__(self, plan: PlanReviewViewModel, decision: PlanDecision, feedback: str = "") -> None:
+            super().__init__()
+            self.plan = plan
+            self.decision = decision
+            self.feedback = feedback
+
+    ACTIONS = [
+        ("Approve manually", PlanDecision.APPROVE_DEFAULT),
+        ("Approve acceptEdits", PlanDecision.APPROVE_ACCEPT_EDITS),
+        ("Approve auto", PlanDecision.APPROVE_AUTO),
+        ("Keep planning", PlanDecision.CONTINUE_PLANNING),
+        ("Cancel", PlanDecision.CANCEL),
+    ]
+
+    def __init__(self, plan: PlanReviewViewModel, **kwargs: Any) -> None:
+        self.plan = plan
+        super().__init__("", classes="plan-card", **kwargs)
+
+    def compose(self) -> ComposeResult:
+        yield Label(f"Proposed plan: {self.plan.title}", classes="plan-title")
+        yield Static(Markdown(self.plan.markdown), classes="plan-body")
+        with Horizontal(classes="plan-actions"):
+            for label, decision in self.ACTIONS:
+                yield Button(label, id=f"plan-{decision.value}", classes="plan-button")
+        yield Label("Type feedback in the prompt to keep planning with that feedback.", classes="plan-hint")
+
+    async def on_button_pressed(self, event: Button.Pressed) -> None:
+        event.stop()
+        button_id = event.button.id or ""
+        raw = button_id.removeprefix("plan-")
+        try:
+            decision = PlanDecision(raw)
+        except ValueError:
+            return
+        self.post_message(self.Resolved(self.plan, decision))
 
 
 class ToolStepWidget(Vertical):
@@ -194,13 +273,18 @@ class RunBlock(Vertical):
         yield Static("", classes="run-tasks")
         yield Vertical(classes="run-messages")
         yield Vertical(classes="run-tools")
+        yield Vertical(classes="run-questions")
+        yield Vertical(classes="run-plans")
         yield Static("", classes="run-footer")
 
     def on_mount(self) -> None:
         self.refresh_from_model()
 
     def refresh_from_model(self) -> None:
-        messages = self.query_one(".run-messages", Vertical)
+        try:
+            messages = self.query_one(".run-messages", Vertical)
+        except NoMatches:
+            return
         for index, message in enumerate(self.model.messages[: self._message_count]):
             if index >= len(self._message_widgets):
                 continue
@@ -234,6 +318,25 @@ class RunBlock(Vertical):
             else:
                 widget.step = step
                 widget.refresh_from_model()
+
+        questions = self.query_one(".run-questions", Vertical)
+        questions.remove_children()
+        for question in self.model.plan_questions:
+            if not question.resolved:
+                questions.mount(PlanQuestionPrompt(question))
+            else:
+                questions.mount(Static(Text(f"plan question answered: {question.answer}", style="dim"), classes="plan-summary"))
+
+        plans = self.query_one(".run-plans", Vertical)
+        plans.remove_children()
+        for plan in self.model.plans:
+            if plan.status.value == "proposed":
+                plans.mount(PlanReviewPrompt(plan))
+            else:
+                status = f"{plan.status.value}"
+                if plan.decision:
+                    status += f" ({plan.decision})"
+                plans.mount(Static(Text(f"plan {plan.title}: {status}", style="dim"), classes="plan-summary"))
 
         footer = self.query_one(".run-footer", Static)
         footer.update(self._footer_text())
@@ -526,7 +629,7 @@ class AgentLabApp(App):
         height: auto;
     }
 
-    .run-messages, .run-tools {
+    .run-messages, .run-tools, .run-questions, .run-plans {
         margin: 0;
         padding: 0;
         height: auto;
@@ -589,6 +692,30 @@ class AgentLabApp(App):
 
     .approval-button {
         min-width: 10;
+        margin: 0 1 0 0;
+    }
+
+    .plan-card {
+        height: auto;
+        margin: 0;
+        padding: 0 0 0 2;
+        border-left: solid $accent;
+    }
+
+    .plan-title, .plan-body, .plan-hint, .plan-summary {
+        height: auto;
+        margin: 0;
+        padding: 0;
+    }
+
+    .plan-actions {
+        height: auto;
+        margin: 0;
+        padding: 0;
+    }
+
+    .plan-button {
+        min-width: 14;
         margin: 0 1 0 0;
     }
 
@@ -662,6 +789,8 @@ class AgentLabApp(App):
         self.agent: CodingAgent | None = None
         self.commands = SlashCommandRegistry()
         self.pending_approval: ApprovalViewModel | None = None
+        self.pending_plan_question: PlanQuestionViewModel | None = None
+        self.pending_plan_review: PlanReviewViewModel | None = None
         self.busy = False
         self.current_task: asyncio.Task[Any] | None = None
         self._run_started_by_model: dict[str, bool] = {}
@@ -703,6 +832,8 @@ class AgentLabApp(App):
                 permission_mode=self.permission_mode,
                 approve=self._approve_tool,
                 emit=self._handle_agent_event,
+                request_user_input=self._request_plan_user_input,
+                review_plan=self._review_plan,
                 debug=self.debug_enabled,
             )
         return self.agent
@@ -734,6 +865,11 @@ class AgentLabApp(App):
                 )
             elif event.type == "context_summary":
                 self._context_summary = str(event.payload.get("summary", self._context_summary))
+            elif event.type == "plan_event":
+                plan = PlanReviewViewModel.from_payload(event.payload)
+                run = transcript.get_or_create_run(plan.run_id or f"plan-{plan.plan_id}", plan.prompt or "(restored plan)")
+                self._upsert_run_plan(run, plan)
+                transcript.refresh_run(run.run_id)
             elif event.type == "message":
                 role = event.payload.get("role")
                 content = str(event.payload.get("content", ""))
@@ -801,6 +937,12 @@ class AgentLabApp(App):
         self.query_one("#slash-menu", SlashMenu).display = False
         if not text:
             return
+        if self.pending_plan_question:
+            await self._resolve_plan_question(text, selected="")
+            return
+        if self.pending_plan_review:
+            await self._resolve_plan_review(PlanDecision.CONTINUE_PLANNING, feedback=text)
+            return
         if self.pending_approval and text.lower() in {"y", "yes"}:
             await self._resolve_pending_approval(True)
             return
@@ -830,6 +972,10 @@ class AgentLabApp(App):
                 event.stop()
                 await self._resolve_pending_approval(False)
             return
+        if self.pending_plan_review and event.key == "escape":
+            event.stop()
+            await self._resolve_plan_review(PlanDecision.CANCEL)
+            return
         if event.key == "up" and not prompt.value:
             event.stop()
             self.query_one("#transcript", TranscriptView).scroll_transcript_up(1)
@@ -851,6 +997,14 @@ class AgentLabApp(App):
     async def on_approval_prompt_resolved(self, event: ApprovalPrompt.Resolved) -> None:
         event.stop()
         await self._resolve_pending_approval(event.approved)
+
+    async def on_plan_question_prompt_resolved(self, event: PlanQuestionPrompt.Resolved) -> None:
+        event.stop()
+        await self._resolve_plan_question(event.answer, selected=event.selected)
+
+    async def on_plan_review_prompt_resolved(self, event: PlanReviewPrompt.Resolved) -> None:
+        event.stop()
+        await self._resolve_plan_review(event.decision, feedback=event.feedback)
 
     def action_cycle_mode(self) -> None:
         self.permission_mode = self.permission_mode.next_interactive()
@@ -902,6 +1056,8 @@ class AgentLabApp(App):
         finally:
             self.busy = False
             self.pending_approval = None
+            self.pending_plan_question = None
+            self.pending_plan_review = None
             self._refresh_status()
 
     async def _mark_current_cancelled(self) -> None:
@@ -1022,6 +1178,36 @@ class AgentLabApp(App):
                 if task.id:
                     self._tasks[task.id] = task
                     self._upsert_run_task(run, task)
+        elif canonical_type == "plan_question_requested":
+            question = PlanQuestionViewModel(
+                run_id=run_id,
+                question=str(payload.get("question") or ""),
+                options=[str(item) for item in payload.get("options", [])],
+                allow_free_text=bool(payload.get("allow_free_text", True)),
+            )
+            self.pending_plan_question = question
+            self._upsert_run_question(run, question)
+        elif canonical_type == "plan_question_answered":
+            question = self.pending_plan_question
+            if question is None:
+                question = PlanQuestionViewModel(
+                    run_id=run_id,
+                    question=str(payload.get("question") or ""),
+                    options=[str(item) for item in payload.get("options", [])],
+                    allow_free_text=bool(payload.get("allow_free_text", True)),
+                )
+            question.resolved = True
+            question.answer = str(payload.get("answer") or "")
+            question.selected = str(payload.get("selected") or "")
+            self._upsert_run_question(run, question)
+        elif canonical_type in {"plan_proposed", "plan_reviewed", "plan_tool_result"}:
+            plan = PlanReviewViewModel.from_payload(payload)
+            if plan.plan_id:
+                self._upsert_run_plan(run, plan)
+                if plan.status.value == "proposed":
+                    self.pending_plan_review = plan
+                elif self.pending_plan_review and self.pending_plan_review.plan_id == plan.plan_id:
+                    self.pending_plan_review = None
         usage = payload.get("usage")
         if usage:
             input_tokens = usage.get("input_tokens", 0)
@@ -1043,6 +1229,20 @@ class AgentLabApp(App):
                 run.todo_items[index] = task
                 return
         run.todo_items.append(task)
+
+    def _upsert_run_plan(self, run: RunViewModel, plan: PlanReviewViewModel) -> None:
+        for index, existing in enumerate(run.plans):
+            if existing.plan_id == plan.plan_id:
+                run.plans[index] = plan
+                return
+        run.plans.append(plan)
+
+    def _upsert_run_question(self, run: RunViewModel, question: PlanQuestionViewModel) -> None:
+        for index, existing in enumerate(run.plan_questions):
+            if existing.question == question.question and existing.run_id == question.run_id:
+                run.plan_questions[index] = question
+                return
+        run.plan_questions.append(question)
 
     async def _approve_tool(self, tool_call: ToolCall, decision: PermissionDecision) -> ApprovalDecision:
         if self.pending_approval is None:
@@ -1080,6 +1280,92 @@ class AgentLabApp(App):
             transcript.refresh_run(approval.run_id)
         self._refresh_status()
 
+    async def _request_plan_user_input(self, payload: dict) -> dict:
+        run_id = str(payload.get("run_id") or "unknown")
+        question_text = str(payload.get("question") or "")
+        question = self.pending_plan_question
+        if question is None or question.run_id != run_id or question.question != question_text:
+            question = PlanQuestionViewModel(
+                run_id=run_id,
+                question=question_text,
+                options=[str(item) for item in payload.get("options", [])],
+                allow_free_text=bool(payload.get("allow_free_text", True)),
+            )
+            transcript = self.query_one("#transcript", TranscriptView)
+            run = transcript.get_or_create_run(run_id)
+            self._upsert_run_question(run, question)
+            transcript.refresh_run(run_id)
+        self.pending_plan_question = question
+        future: asyncio.Future[dict] = asyncio.get_running_loop().create_future()
+        question.future = future
+        return await future
+
+    async def _resolve_plan_question(self, answer: str, *, selected: str = "") -> None:
+        question = self.pending_plan_question
+        if question is None:
+            return
+        question.resolved = True
+        question.answer = answer
+        question.selected = selected
+        if question.future is not None and not question.future.done():
+            question.future.set_result({"answer": answer, "selected": selected})
+        self.pending_plan_question = None
+        transcript = self.query_one("#transcript", TranscriptView)
+        run = transcript.runs.get(question.run_id)
+        if run:
+            self._upsert_run_question(run, question)
+            run.add_message(MessageRole.USER, answer)
+            transcript.refresh_run(question.run_id)
+        self._refresh_status()
+
+    async def _review_plan(self, payload: dict) -> PlanReviewResult:
+        plan = PlanReviewViewModel.from_payload(payload)
+        self.pending_plan_review = plan
+        future: asyncio.Future[PlanReviewResult] = asyncio.get_running_loop().create_future()
+        plan.future = future
+        transcript = self.query_one("#transcript", TranscriptView)
+        run = transcript.get_or_create_run(plan.run_id or "unknown")
+        self._upsert_run_plan(run, plan)
+        transcript.refresh_run(run.run_id)
+        return await future
+
+    async def _resolve_plan_review(self, decision: PlanDecision, feedback: str = "") -> None:
+        plan = self.pending_plan_review
+        if plan is None:
+            return
+        plan.decision = decision.value
+        plan.feedback = feedback
+        if decision == PlanDecision.CONTINUE_PLANNING:
+            plan.status = PlanCardStatus.FEEDBACK
+        elif decision == PlanDecision.CANCEL:
+            plan.status = PlanCardStatus.CANCELLED
+        else:
+            plan.status = PlanCardStatus.APPROVED
+            next_mode = {
+                PlanDecision.APPROVE_DEFAULT: PermissionMode.DEFAULT,
+                PlanDecision.APPROVE_ACCEPT_EDITS: PermissionMode.ACCEPT_EDITS,
+                PlanDecision.APPROVE_AUTO: PermissionMode.AUTO,
+            }[decision]
+            self.permission_mode = next_mode
+            if self.agent:
+                self.agent.set_permission_mode(next_mode)
+        result = PlanReviewResult(
+            decision=decision,
+            feedback=feedback,
+            next_permission_mode=self.permission_mode.value,
+        )
+        if plan.future is not None and not plan.future.done():
+            plan.future.set_result(result)
+        self.pending_plan_review = None
+        transcript = self.query_one("#transcript", TranscriptView)
+        run = transcript.runs.get(plan.run_id)
+        if run:
+            self._upsert_run_plan(run, plan)
+            if feedback:
+                run.add_message(MessageRole.USER, feedback)
+            transcript.refresh_run(plan.run_id)
+        self._refresh_status()
+
     def _step_from_payload(self, payload: dict[str, Any]) -> ToolStepViewModel:
         step = ToolStepViewModel(
             run_id=str(payload.get("run_id", "")),
@@ -1103,14 +1389,16 @@ class AgentLabApp(App):
             tool_call_id=tool_call_id,
             name="run_shell",
             arguments={"command": command},
-            permission_decision=classify_shell_command(command).value,
+            permission_decision=(classify_plan_shell_command(command) if self.permission_mode == PermissionMode.PLAN else classify_shell_command(command)).value,
             source="tui",
         )
         run.upsert_tool(step)
         transcript.refresh_run(run_id)
         decision = self._ensure_agent().permission_mode
         permission = PermissionDecision.ASK
-        if decision in {PermissionMode.ACCEPT_EDITS, PermissionMode.AUTO} and classify_shell_command(command) == PermissionDecision.ALLOW:
+        if decision == PermissionMode.PLAN:
+            permission = classify_plan_shell_command(command)
+        elif decision in {PermissionMode.ACCEPT_EDITS, PermissionMode.AUTO} and classify_shell_command(command) == PermissionDecision.ALLOW:
             permission = PermissionDecision.ALLOW
         elif classify_shell_command(command) == PermissionDecision.DENY:
             permission = PermissionDecision.DENY
@@ -1173,6 +1461,7 @@ class AgentLabApp(App):
         self.commands.register("help", "Show available commands", self._cmd_help)
         self.commands.register("clear", "Clear transcript", self._cmd_clear)
         self.commands.register("mode", "Set or cycle permission mode", self._cmd_mode, argument_hint="[default|acceptEdits|plan|auto|next]")
+        self.commands.register("plan", "Enter plan mode or plan one prompt", self._cmd_plan, argument_hint="[prompt]")
         self.commands.register("model", "Show or set model", self._cmd_model, argument_hint="[name]")
         self.commands.register("sessions", "List local sessions", self._cmd_sessions)
         self.commands.register("resume", "Resume a session id", self._cmd_resume, argument_hint="<session_id>")
@@ -1220,6 +1509,17 @@ class AgentLabApp(App):
             self.agent.set_permission_mode(mode)
         self._refresh_status()
         await self._add_system(f"mode {mode.value}")
+
+    async def _cmd_plan(self, rest: str) -> None:
+        self.permission_mode = PermissionMode.PLAN
+        if self.agent:
+            self.agent.set_permission_mode(PermissionMode.PLAN)
+        self._refresh_status()
+        prompt = rest.strip()
+        if not prompt:
+            await self._add_system("mode plan")
+            return
+        await self._start_agent_run(prompt)
 
     async def _cmd_model(self, rest: str) -> None:
         if not rest:
@@ -1405,11 +1705,13 @@ class AgentLabApp(App):
             return f"will modify {arguments.get('path', 'unknown path')}"
         if tool_name == "run_shell":
             command = str(arguments.get("command", ""))
+            if self.permission_mode == PermissionMode.PLAN:
+                return f"plan shell risk: {classify_plan_shell_command(command).value}"
             return f"shell command risk: {classify_shell_command(command).value}"
         return "tool requires approval"
 
     def _refresh_status(self) -> None:
-        state = "approval" if self.pending_approval else ("busy" if self.busy else "idle")
+        state = "approval" if self.pending_approval else ("plan input" if self.pending_plan_question or self.pending_plan_review else ("busy" if self.busy else "idle"))
         self.query_one("#status", StatusBar).update_status(
             cwd=self.cwd,
             model=self.model,

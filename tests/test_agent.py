@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from agentlab.core.agent import CodingAgent
-from agentlab.core.models import AgentRunConfig, ApprovalDecision
+from agentlab.core.models import AgentRunConfig, ApprovalDecision, PlanDecision, PlanReviewResult
 from agentlab.permissions import PermissionMode
 from agentlab.providers import ProviderCompaction, ToolCall
 from agentlab.providers.deepseek import DeepSeekProvider
@@ -19,7 +19,10 @@ READ_ONLY_SCHEMA_NAMES = {
     "list_dir",
     "search_text",
     "glob_files",
+    "run_shell",
     "delegate_task",
+    "ask_user_question",
+    "propose_plan",
     "task_create",
     "task_update",
     "task_list",
@@ -50,6 +53,8 @@ def make_agent(
     mode: PermissionMode = PermissionMode.DEFAULT,
     approve=approve_all,
     run_config: AgentRunConfig | None = None,
+    request_user_input=None,
+    review_plan=None,
 ) -> CodingAgent:
     return CodingAgent(
         cwd=tmp_path,
@@ -60,6 +65,8 @@ def make_agent(
         permission_mode=mode,
         approve=approve,
         emit=emit_noop,
+        request_user_input=request_user_input,
+        review_plan=review_plan,
         run_config=run_config,
     )
 
@@ -103,6 +110,63 @@ async def test_plan_mode_exposes_only_read_tools_and_blocks_write(tmp_path: Path
     exposed = {schema["function"]["name"] for schema in provider.requests[0]["tools"]}
     assert exposed == READ_ONLY_SCHEMA_NAMES
     assert not (tmp_path / "hello.py").exists()
+
+
+@pytest.mark.asyncio
+async def test_plan_mode_question_result_is_returned_to_model(tmp_path: Path) -> None:
+    async def answer(payload: dict) -> dict:
+        return {"answer": payload["options"][1], "selected": payload["options"][1]}
+
+    provider = FakeProvider(
+        [
+            FakeTurn(tool_calls=[ToolCall("ask-1", "ask_user_question", {"question": "Which path?", "options": ["A", "B"]})]),
+            FakeTurn(content="using B"),
+        ]
+    )
+    result = await make_agent(tmp_path, provider, mode=PermissionMode.PLAN, request_user_input=answer).run("plan")
+    assert result.final_text == "using B"
+    tool_messages = [message for message in provider.requests[1]["messages"] if message.get("role") == "tool"]
+    assert any("B" in message["content"] for message in tool_messages)
+
+
+@pytest.mark.asyncio
+async def test_plan_mode_continue_planning_records_feedback(tmp_path: Path) -> None:
+    async def review(_: dict) -> PlanReviewResult:
+        return PlanReviewResult(decision=PlanDecision.CONTINUE_PLANNING, feedback="focus tests")
+
+    provider = FakeProvider(
+        [
+            FakeTurn(tool_calls=[ToolCall("plan-1", "propose_plan", {"title": "Plan", "markdown": "Do it"})]),
+            FakeTurn(content="revised"),
+        ]
+    )
+    agent = make_agent(tmp_path, provider, mode=PermissionMode.PLAN, review_plan=review)
+    await agent.run("plan task")
+    latest = agent.session.latest_plan()
+    assert latest is not None
+    assert latest.status.value == "feedback"
+    assert latest.feedback == "focus tests"
+    assert agent.permission_mode == PermissionMode.PLAN
+
+
+@pytest.mark.asyncio
+async def test_plan_approval_switches_mode_and_allows_same_run_write(tmp_path: Path) -> None:
+    async def review(_: dict) -> PlanReviewResult:
+        return PlanReviewResult(decision=PlanDecision.APPROVE_ACCEPT_EDITS)
+
+    provider = FakeProvider(
+        [
+            FakeTurn(tool_calls=[ToolCall("plan-1", "propose_plan", {"title": "Plan", "markdown": "Write file"})]),
+            FakeTurn(tool_calls=[ToolCall("write-1", "write_file", {"path": "hello.py", "content": "x"})]),
+            FakeTurn(content="done"),
+        ]
+    )
+    agent = make_agent(tmp_path, provider, mode=PermissionMode.PLAN, review_plan=review)
+    result = await agent.run("plan then write")
+    assert result.final_text == "done"
+    assert agent.permission_mode == PermissionMode.ACCEPT_EDITS
+    assert (tmp_path / "hello.py").read_text(encoding="utf-8") == "x"
+    assert agent.session.latest_approved_plan() is not None
 
 
 @pytest.mark.asyncio

@@ -19,6 +19,7 @@ from agentlab.tools.filesystem import (
     SearchTextTool,
     WriteFileTool,
 )
+from agentlab.tools.planning import AskUserQuestionTool, ProposePlanTool
 from agentlab.tools.tasks import TaskCreateTool, TaskGetTool, TaskListTool, TaskUpdateTool
 
 
@@ -32,7 +33,9 @@ class ToolRegistry:
     def schemas(self, mode: PermissionMode) -> list[dict]:
         tools = self._tools.values()
         if mode == PermissionMode.PLAN:
-            tools = [tool for tool in tools if tool.tool_annotations.read_only]
+            tools = [tool for tool in tools if tool.tool_annotations.read_only or tool.name == "run_shell"]
+        else:
+            tools = [tool for tool in tools if not getattr(tool, "plan_only", False)]
         return [tool.schema() for tool in tools]
 
     async def run_validated(self, name: str, arguments: dict, ctx: ToolExecutionContext | None = None) -> ToolResult:
@@ -58,6 +61,8 @@ def create_default_registry(cwd: Path) -> ToolRegistry:
             WriteFileTool(cwd),
             RunShellTool(cwd),
             ExploreTool(cwd),
+            AskUserQuestionTool(cwd),
+            ProposePlanTool(cwd),
             TaskCreateTool(cwd),
             TaskUpdateTool(cwd),
             TaskListTool(cwd),

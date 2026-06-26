@@ -13,7 +13,10 @@ READ_ONLY_SCHEMA_NAMES = {
     "list_dir",
     "search_text",
     "glob_files",
+    "run_shell",
     "delegate_task",
+    "ask_user_question",
+    "propose_plan",
     "task_create",
     "task_update",
     "task_list",
@@ -57,6 +60,27 @@ async def test_delegate_task_tool_returns_summary(tmp_path: Path) -> None:
     assert "explore task: inspect workspace" in result.content
     assert result.metadata and result.metadata["source"] == "explore"
     assert "files_read" in result.metadata
+
+
+@pytest.mark.asyncio
+async def test_plan_tools_use_callbacks(tmp_path: Path) -> None:
+    registry = create_default_registry(tmp_path)
+
+    async def answer(payload: dict) -> dict:
+        return {"answer": payload["options"][0], "selected": payload["options"][0]}
+
+    async def review(payload: dict) -> dict:
+        return {"decision": "continue_planning", "feedback": "tighten scope"}
+
+    ctx = ToolExecutionContext(run_id="run-1", request_user_input=answer, review_plan=review)
+    question = await registry.run_validated("ask_user_question", {"question": "Choose?", "options": ["A", "B"]}, ctx)
+    assert question.status == ToolStatus.OK
+    assert question.metadata["answer"] == "A"
+
+    plan = await registry.run_validated("propose_plan", {"title": "Plan", "markdown": "Do it"}, ctx)
+    assert plan.status == ToolStatus.OK
+    assert plan.metadata["status"] == "feedback"
+    assert plan.metadata["feedback"] == "tighten scope"
 
 
 @pytest.mark.asyncio

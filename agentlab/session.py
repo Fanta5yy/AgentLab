@@ -10,7 +10,7 @@ from typing import Any
 from uuid import uuid4
 
 from agentlab.config import DEFAULT_SESSION_DIR
-from agentlab.core.models import AgentEvent, TaskItem, TaskStatus
+from agentlab.core.models import AgentEvent, PlanArtifact, PlanDecision, PlanStatus, TaskItem, TaskStatus
 
 CHECKPOINT_DIR = ".agentlab/checkpoints"
 
@@ -141,6 +141,13 @@ class SessionStore:
         data.setdefault("created_at", now_iso())
         return self.append("task_event", data)
 
+    def append_plan_event(self, payload: dict[str, Any]) -> SessionEvent:
+        data = dict(payload)
+        data.setdefault("plan_event_id", f"plan-evt-{uuid4().hex[:12]}")
+        data.setdefault("created_at", now_iso())
+        data.setdefault("updated_at", data["created_at"])
+        return self.append("plan_event", data)
+
     def load(self) -> list[SessionEvent]:
         if not self.path.exists():
             return []
@@ -246,6 +253,36 @@ class SessionStore:
         for task in self.latest_tasks():
             if task.id == task_id:
                 return task
+        return None
+
+    def latest_plans(self) -> list[PlanArtifact]:
+        plans: dict[str, PlanArtifact] = {}
+        order: list[str] = []
+        for event in self.load():
+            if event.type != "plan_event":
+                continue
+            plan = self._plan_from_payload(event.payload, created_at=event.created_at)
+            if not plan.plan_id:
+                continue
+            if plan.plan_id not in plans:
+                order.append(plan.plan_id)
+            plans[plan.plan_id] = plan
+        return [plans[plan_id] for plan_id in order if plan_id in plans]
+
+    def latest_plan(self) -> PlanArtifact | None:
+        plans = self.latest_plans()
+        return plans[-1] if plans else None
+
+    def latest_approved_plan(self) -> PlanArtifact | None:
+        for plan in reversed(self.latest_plans()):
+            if plan.status == PlanStatus.APPROVED:
+                return plan
+        return None
+
+    def get_plan(self, plan_id: str) -> PlanArtifact | None:
+        for plan in self.latest_plans():
+            if plan.plan_id == plan_id:
+                return plan
         return None
 
     def checkpoint(self, label: str, files: list[str]) -> str:
@@ -426,6 +463,20 @@ class SessionStore:
             created_at=str(payload.get("created_at") or created_at or timestamp),
             updated_at=timestamp,
         )
+
+    def _plan_from_payload(self, payload: dict[str, Any], *, created_at: str = "") -> PlanArtifact:
+        data = dict(payload)
+        timestamp = str(data.get("updated_at") or data.get("created_at") or created_at)
+        data.setdefault("created_at", str(data.get("created_at") or created_at or timestamp))
+        data.setdefault("updated_at", timestamp)
+        if "status" not in data:
+            data["status"] = PlanStatus.PROPOSED.value
+        if data.get("decision"):
+            try:
+                PlanDecision(str(data["decision"]))
+            except ValueError:
+                data["decision"] = ""
+        return PlanArtifact.from_payload(data)
 
 
 def estimate_tokens(text: str) -> int:

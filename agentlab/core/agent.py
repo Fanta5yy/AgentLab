@@ -12,7 +12,7 @@ from uuid import uuid4
 from agentlab.config import MAX_TOOL_STEPS, MAX_TURNS
 from agentlab.core.context import CompactedContext, ContextManager
 from agentlab.core.diff_preview import build_diff_preview
-from agentlab.core.models import AgentEvent, AgentRunConfig, ApprovalDecision, RunState, RunStatus, StopReason, UsageInfo
+from agentlab.core.models import AgentEvent, AgentRunConfig, ApprovalDecision, PlanDecision, PlanReviewResult, PlanStatus, RunState, RunStatus, StopReason, UsageInfo
 from agentlab.core.tool_executor import PlannedToolCall, ToolExecutor
 from agentlab.permissions import PermissionDecision, PermissionMode
 from agentlab.providers.base import LLMProvider, ProviderEvent, ToolCall
@@ -21,7 +21,9 @@ from agentlab.tools import ToolRegistry, ToolResult, ToolStatus
 
 SYSTEM_PROMPT = """You are AgentLab, a terminal coding assistant inspired by public Claude Code behavior.
 Work inside the current workspace. Prefer reading context before editing. Use tools when they help.
-When permission mode is plan, do not modify files or run commands; provide a clear implementation plan.
+When permission mode is plan, investigate before proposing changes. You may use read-only tools and safe exploration shell commands.
+In plan mode, do not modify files. If requirements are unclear, call ask_user_question with 2-4 meaningful options.
+Only call propose_plan when the plan is specific enough to implement without further decisions.
 For complex multi-step tasks, user-provided task lists, or work spanning several turns, create backend tasks with task_create.
 Mark exactly one active item in_progress before working on it, and mark items completed as soon as they are done.
 Keep final answers concise and include verification steps when relevant."""
@@ -29,6 +31,16 @@ Keep final answers concise and include verification steps when relevant."""
 
 ApprovalCallback = Callable[[ToolCall, PermissionDecision], Awaitable[ApprovalDecision]]
 EventCallback = Callable[[str, dict], Awaitable[None]]
+UserInputCallback = Callable[[dict], Awaitable[dict]]
+PlanReviewCallback = Callable[[dict], Awaitable[PlanReviewResult]]
+
+
+async def _default_user_input(_: dict) -> dict:
+    return {"answer": ""}
+
+
+async def _default_plan_review(_: dict) -> PlanReviewResult:
+    return PlanReviewResult(decision=PlanDecision.CANCEL)
 
 
 @dataclass(slots=True)
@@ -52,6 +64,8 @@ class CodingAgent:
         permission_mode: PermissionMode,
         approve: ApprovalCallback,
         emit: EventCallback,
+        request_user_input: UserInputCallback | None = None,
+        review_plan: PlanReviewCallback | None = None,
         debug: bool = False,
         max_tool_steps: int = MAX_TOOL_STEPS,
         max_turns: int = MAX_TURNS,
@@ -65,6 +79,8 @@ class CodingAgent:
         self.permission_mode = permission_mode
         self.approve = approve
         self.emit = emit
+        self.request_user_input = request_user_input or _default_user_input
+        self.review_plan = review_plan or _default_plan_review
         self.debug = debug
         self.max_tool_steps = max_tool_steps
         self.max_turns = max_turns
@@ -89,10 +105,13 @@ class CodingAgent:
             run_config=self.run_config,
             emit_progress=self._emit_tool_progress,
             is_cancelled=self._is_cancelled,
+            request_user_input=self._request_user_input,
+            review_plan=self._review_plan,
             provider=provider,
             model=model,
         )
         self._cancel_requested = False
+        self._active_user_text = ""
 
     def set_permission_mode(self, mode: PermissionMode) -> None:
         self.permission_mode = mode
@@ -110,6 +129,7 @@ class CodingAgent:
         run_id = uuid4().hex
         run_state = RunState(run_id=run_id, user_text=user_text, status=RunStatus.STARTED)
         self._cancel_requested = False
+        self._active_user_text = user_text
         await self._emit_event("run_started", run_state, {"user_text": user_text, "model": self.model})
         self.session.append_message({"role": "user", "content": user_text})
 
@@ -240,6 +260,7 @@ class CodingAgent:
                     }
                     await self._emit_event("tool_finished", run_state, finished_payload)
                     await self._emit_task_event_if_needed(run_state, result)
+                    await self._emit_plan_event_if_needed(run_state, result, user_text)
                     self.session.append_message(
                         {
                             "role": "tool",
@@ -474,6 +495,60 @@ class CodingAgent:
             },
         )
 
+    async def _request_user_input(self, payload: dict) -> dict:
+        await self._emit_event("plan_question_requested", None, payload)
+        response = await self.request_user_input(payload)
+        await self._emit_event("plan_question_answered", None, {**payload, **response})
+        return response
+
+    async def _review_plan(self, payload: dict) -> dict:
+        proposed = dict(payload)
+        proposed.setdefault("run_id", str(proposed.get("run_id") or ""))
+        if not proposed.get("prompt"):
+            proposed["prompt"] = self._active_user_text
+        self.session.append_plan_event(proposed)
+        await self._emit_event("plan_proposed", None, proposed)
+        result = await self.review_plan(proposed)
+        if isinstance(result, dict):
+            try:
+                decision = PlanDecision(str(result.get("decision") or PlanDecision.CANCEL.value))
+            except ValueError:
+                decision = PlanDecision.CANCEL
+            result = PlanReviewResult(
+                decision=decision,
+                feedback=str(result.get("feedback") or ""),
+                next_permission_mode=str(result.get("next_permission_mode") or ""),
+            )
+        status = PlanStatus.APPROVED
+        if result.decision == PlanDecision.CONTINUE_PLANNING:
+            status = PlanStatus.FEEDBACK
+        elif result.decision == PlanDecision.CANCEL:
+            status = PlanStatus.CANCELLED
+        reviewed = {
+            **proposed,
+            "status": status.value,
+            "decision": result.decision.value,
+            "feedback": result.feedback,
+        }
+        self.session.append_plan_event(reviewed)
+        await self._emit_event("plan_reviewed", None, {**reviewed, "next_permission_mode": result.next_permission_mode})
+        if result.decision in {PlanDecision.APPROVE_DEFAULT, PlanDecision.APPROVE_ACCEPT_EDITS, PlanDecision.APPROVE_AUTO}:
+            mode = self._mode_for_plan_decision(result.decision, result.next_permission_mode)
+            self.set_permission_mode(mode)
+        return result.to_dict()
+
+    def _mode_for_plan_decision(self, decision: PlanDecision, fallback: str = "") -> PermissionMode:
+        if fallback:
+            try:
+                return PermissionMode(fallback)
+            except ValueError:
+                pass
+        if decision == PlanDecision.APPROVE_ACCEPT_EDITS:
+            return PermissionMode.ACCEPT_EDITS
+        if decision == PlanDecision.APPROVE_AUTO:
+            return PermissionMode.AUTO
+        return PermissionMode.DEFAULT
+
     def _is_context_overflow(self, exc: Exception) -> bool:
         text = str(exc).lower()
         markers = (
@@ -511,6 +586,16 @@ class CodingAgent:
             await self._emit_event("task_updated", run_state, {"task": result.metadata.get("task", {})})
         elif event == "task_listed":
             await self._emit_event("task_listed", run_state, {"tasks": result.metadata.get("tasks", [])})
+
+    async def _emit_plan_event_if_needed(self, run_state: RunState, result: ToolResult, user_text: str) -> None:
+        event = str(result.metadata.get("event") or "")
+        if event != "plan_reviewed":
+            return
+        payload = dict(result.metadata)
+        if not payload.get("prompt"):
+            payload["prompt"] = user_text
+        payload.setdefault("run_id", run_state.run_id)
+        await self._emit_event("plan_tool_result", run_state, payload)
 
     def _is_cancelled(self) -> bool:
         return self._cancel_requested

@@ -9,6 +9,7 @@ from agentlab.permissions import (
     PermissionDecision,
     PermissionMode,
     classify_shell_command,
+    classify_plan_shell_command,
     decide_tool_permission,
     resolve_workspace_path,
 )
@@ -52,7 +53,7 @@ def test_default_write_asks_but_read_allows(tmp_path: Path) -> None:
     )
 
 
-def test_plan_mode_denies_writes_and_shell(tmp_path: Path) -> None:
+def test_plan_mode_denies_writes_and_allows_safe_shell(tmp_path: Path) -> None:
     assert (
         decide_tool_permission(
             mode=PermissionMode.PLAN,
@@ -69,6 +70,16 @@ def test_plan_mode_denies_writes_and_shell(tmp_path: Path) -> None:
             tool_name="run_shell",
             tool_annotations=ToolAnnotations(read_only=False, side_effects=True),
             arguments={"command": "pytest"},
+            cwd=tmp_path,
+        )
+        == PermissionDecision.ALLOW
+    )
+    assert (
+        decide_tool_permission(
+            mode=PermissionMode.PLAN,
+            tool_name="run_shell",
+            tool_annotations=ToolAnnotations(read_only=False, side_effects=True),
+            arguments={"command": "npm install"},
             cwd=tmp_path,
         )
         == PermissionDecision.DENY
@@ -88,8 +99,26 @@ def test_plan_mode_allows_read_only_annotations(tmp_path: Path) -> None:
     )
 
 
+def test_plan_only_tools_denied_outside_plan(tmp_path: Path) -> None:
+    assert (
+        decide_tool_permission(
+            mode=PermissionMode.DEFAULT,
+            tool_name="propose_plan",
+            tool_annotations=ToolAnnotations(read_only=True, side_effects=False),
+            arguments={"title": "Plan"},
+            cwd=tmp_path,
+        )
+        == PermissionDecision.DENY
+    )
+
+
 def test_shell_classification() -> None:
     assert classify_shell_command("rg hello .") == PermissionDecision.ALLOW
     assert classify_shell_command("python -m pytest") == PermissionDecision.ALLOW
     assert classify_shell_command("npm install") == PermissionDecision.ASK
     assert classify_shell_command("rm -rf /") == PermissionDecision.DENY
+    assert classify_plan_shell_command("rg hello .") == PermissionDecision.ALLOW
+    assert classify_plan_shell_command("git diff") == PermissionDecision.ALLOW
+    assert classify_plan_shell_command("pytest") == PermissionDecision.ALLOW
+    assert classify_plan_shell_command("pytest > out.txt") == PermissionDecision.DENY
+    assert classify_plan_shell_command("npm install") == PermissionDecision.DENY

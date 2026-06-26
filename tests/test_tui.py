@@ -7,7 +7,7 @@ from textual.events import MouseScrollDown, MouseScrollUp
 
 from agentlab.permissions import PermissionMode
 from agentlab.providers import ToolCall
-from agentlab.tui.app import AgentLabApp, AssistantMessage, StatusBar, SystemMessage, ToolStepWidget, TranscriptView, UserMessage
+from agentlab.tui.app import AgentLabApp, AssistantMessage, PlanQuestionPrompt, PlanReviewPrompt, StatusBar, SystemMessage, ToolStepWidget, TranscriptView, UserMessage
 from agentlab.tui.models import MessageRole, ToolStepStatus, ToolStepViewModel
 from tests.conftest import FakeProvider, FakeTurn
 
@@ -457,6 +457,93 @@ async def test_task_events_render_in_run_block(tmp_path: Path) -> None:
         run = next(iter(transcript.runs.values()))
         assert run.todo_items
         assert run.todo_items[0].subject == "Inspect auth"
+
+
+@pytest.mark.asyncio
+async def test_plan_command_starts_plan_mode_run(tmp_path: Path) -> None:
+    provider = FakeProvider([FakeTurn(content="planned")])
+    async with AgentLabApp(cwd=tmp_path, provider=provider).run_test() as pilot:
+        await pilot.click("#prompt")
+        await pilot.press("/", "p", "l", "a", "n", " ", "d", "o")
+        await pilot.press("enter")
+        await pilot.pause()
+        assert pilot.app.permission_mode == PermissionMode.PLAN
+        assert provider.requests
+        exposed = {schema["function"]["name"] for schema in provider.requests[0]["tools"]}
+        assert "propose_plan" in exposed
+
+
+@pytest.mark.asyncio
+async def test_plan_review_card_can_continue_with_prompt_feedback(tmp_path: Path) -> None:
+    provider = FakeProvider(
+        [
+            FakeTurn(tool_calls=[ToolCall("plan-1", "propose_plan", {"title": "Plan", "markdown": "Do it"})]),
+            FakeTurn(content="revised"),
+        ]
+    )
+    async with AgentLabApp(cwd=tmp_path, provider=provider, permission_mode=PermissionMode.PLAN).run_test() as pilot:
+        await pilot.click("#prompt")
+        await pilot.press(*list("plan it"))
+        await pilot.press("enter")
+        await pilot.pause()
+        assert pilot.app.pending_plan_review is not None
+        assert pilot.app.query(PlanReviewPrompt)
+
+        await pilot.click("#prompt")
+        await pilot.press(*list("narrow scope"))
+        await pilot.press("enter")
+        await pilot.pause()
+
+        latest = pilot.app.store.latest_plan()
+        assert latest is not None
+        assert latest.status.value == "feedback"
+        assert latest.feedback == "narrow scope"
+
+
+@pytest.mark.asyncio
+async def test_plan_question_card_can_select_option(tmp_path: Path) -> None:
+    provider = FakeProvider(
+        [
+            FakeTurn(tool_calls=[ToolCall("ask-1", "ask_user_question", {"question": "Choose?", "options": ["A", "B"]})]),
+            FakeTurn(content="done"),
+        ]
+    )
+    async with AgentLabApp(cwd=tmp_path, provider=provider, permission_mode=PermissionMode.PLAN).run_test() as pilot:
+        await pilot.click("#prompt")
+        await pilot.press(*list("plan"))
+        await pilot.press("enter")
+        await pilot.pause()
+        assert pilot.app.pending_plan_question is not None
+        assert pilot.app.query(PlanQuestionPrompt)
+
+        prompt = pilot.app.query_one(PlanQuestionPrompt)
+        prompt.post_message(PlanQuestionPrompt.Resolved(pilot.app.pending_plan_question, "B", selected="B"))
+        await pilot.pause()
+
+        assert pilot.app.pending_plan_question is None
+        assert "B" in provider.requests[1]["messages"][-1]["content"]
+
+
+@pytest.mark.asyncio
+async def test_resume_restores_plan_artifact(tmp_path: Path) -> None:
+    async with AgentLabApp(cwd=tmp_path, provider=FakeProvider([])).run_test() as pilot:
+        pilot.app.store.append_plan_event(
+            {
+                "plan_id": "plan-1",
+                "run_id": "run-1",
+                "prompt": "plan",
+                "title": "Plan",
+                "markdown": "Do it",
+                "status": "proposed",
+            }
+        )
+        session_id = pilot.app.store.session_id
+
+    async with AgentLabApp(cwd=tmp_path, provider=FakeProvider([]), resume_session=session_id).run_test() as pilot:
+        transcript = pilot.app.query_one("#transcript", TranscriptView)
+        run = transcript.runs["run-1"]
+        assert run.plans
+        assert run.plans[0].title == "Plan"
 
 
 @pytest.mark.asyncio

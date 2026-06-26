@@ -13,9 +13,10 @@ AgentLab 是一个用 Python 实现的 Claude Code 风格终端编码代理。�
 - Slash command 菜单：输入 `/` 展示可过滤命令列表。
 - 权限模式快捷键：`Shift+Tab` / `Alt+M` 循环 `default -> acceptEdits -> plan -> auto`。
 - 内联审批：写文件和需要确认的 shell 命令在 tool step 内显示确认块，支持按钮、`y`、`n`、`Esc`。
+- Plan Mode V2：`plan` 模式下先只读探索，必要时用选项向用户提问，完成后用结构化计划卡片等待批准、继续规划或取消。
 - Diff 预览：`write_file` 和 `edit_file` 在审批前生成只读 unified diff。
 - Agent loop：模型回复、工具调用、权限判断、工具执行、结果回填上下文。
-- 内置工具：`read_file`、`list_dir`、`search_text`、`glob_files`、`edit_file`、`batch_replace`、`write_file`、`run_shell`、`delegate_task`、`task_create`、`task_update`、`task_list`、`task_get`。
+- 内置工具：`read_file`、`list_dir`、`search_text`、`glob_files`、`edit_file`、`batch_replace`、`write_file`、`run_shell`、`delegate_task`、`ask_user_question`、`propose_plan`、`task_create`、`task_update`、`task_list`、`task_get`。
 - 后端任务列表：复杂任务可通过 Task 工具维护 `pending/in_progress/completed/cancelled` 状态，写入 session 并在 TUI 中恢复显示。
 - 会话持久化：JSONL session 保存在 `.agentlab/sessions`，支持 `message`、`runtime_event`、`task_event`、旧 `ui_event`、`compaction`、旧 `context_summary` 和 checkpoint 恢复。
 - 快捷输入：`!cmd` 直接走 shell 工具审批；`@path` 将文件内容注入 prompt。
@@ -71,6 +72,7 @@ Slash commands 由 TUI 本地处理：
 /help
 /clear
 /mode plan
+/plan [prompt]
 /mode next
 /model deepseek-v4-pro
 /sessions
@@ -123,7 +125,7 @@ Slash commands 由 TUI 本地处理：
 
 - `default`：只读工具直接执行；写文件和大多数 shell 命令需要确认。
 - `acceptEdits`：工作区内普通文件编辑自动批准；shell 仍按风险判断。
-- `plan`：只暴露只读/无工作区副作用工具，当前包含 `read_file`、`list_dir`、`search_text`、`glob_files`、`delegate_task` 和 `task_*`；写入和 shell 被拒绝。
+- `plan`：暴露只读/无工作区副作用工具、`ask_user_question`、`propose_plan`，以及严格白名单的只读探索 shell；写文件、危险 shell、安装/格式化/迁移等命令被拒绝。
 - `auto`：低风险写入和安全 shell 命令可自动执行；高风险命令仍拒绝或询问。
 - `bypassPermissions`：仅保留为启动参数和本地实验入口，不参与 `Shift+Tab` 循环。
 
@@ -142,10 +144,10 @@ agentlab/
     subagent.py        只读 explore subagent
     tool_executor.py   工具执行和权限前置
   tui/
-    app.py             Textual UI、transcript、slash command、审批
+    app.py             Textual UI、transcript、slash command、审批和计划卡片
     models.py          TUI view model 和占位扩展字段
   providers/           模型 provider 抽象和 DeepSeek 实现
-  tools/               工具注册表、文件/shell 工具和任务状态工具
+  tools/               工具注册表、文件/shell 工具、计划工具和任务状态工具
   permissions.py       权限模式、shell 风险分类、路径保护
   session.py           JSONL session 和 checkpoint 元数据
   hooks.py             后续扩展用 hook 协议占位
@@ -158,9 +160,9 @@ agentlab/
 - `CodingAgent` 负责模型循环、权限判断、审批、结构化事件发送和工具结果回填。
 - `ToolExecutor` 负责批量工具调度、checkpoint 前置、审批记忆和读工具并发/写工具串行。
 - `ToolRegistry` 负责工具 schema、参数校验和执行分发。
-- TUI 只处理交互展示：输入、模式切换、slash command、审批、diff 展示和 transcript 更新。
-- `SessionStore` 负责 append-only event log、任务快照、compaction boundary、checkpoint 和 rewind。
-- `ContextManager` 把完整 transcript、任务快照、活跃 prompt window 和项目指令文件分开；项目指令和任务状态每轮重新注入，不进入压缩摘要。
+- TUI 只处理交互展示：输入、模式切换、slash command、审批、计划卡片、diff 展示和 transcript 更新。
+- `SessionStore` 负责 append-only event log、任务快照、plan artifact、compaction boundary、checkpoint 和 rewind。
+- `ContextManager` 把完整 transcript、任务快照、plan snapshot、活跃 prompt window 和项目指令文件分开；项目指令、任务状态和计划状态每轮重新注入，不进入压缩摘要。
 
 ## 结构化事件
 
@@ -176,6 +178,11 @@ permission_requested  # 兼容旧事件名 approval_requested
 tool_started
 tool_progress
 tool_finished
+plan_question_requested
+plan_question_answered
+plan_proposed
+plan_reviewed
+plan_tool_result
 task_created
 task_updated
 task_listed
@@ -226,9 +233,9 @@ uv run agentlab --help
 
 - 权限模式和路径保护。
 - 工具参数校验、文件工具行为和任务状态工具。
-- agent loop 的多轮工具调用、审批和拒绝路径、stream fallback、审批记忆、post-tool 压缩和 context overflow 压缩后重试。
+- agent loop 的多轮工具调用、审批和拒绝路径、plan mode 提问/审批/切模式、stream fallback、审批记忆、post-tool 压缩和 context overflow 压缩后重试。
 - diff preview 的新建、覆盖、替换和失败场景。
-- TUI prompt 提交、模式切换、slash command、内联审批、diff、streaming delta、任务列表、`/clear`、`/compact`、`/compact list/show`、`/rewind`、`/agents`、session 恢复。
+- TUI prompt 提交、模式切换、slash command、内联审批、计划卡片、diff、streaming delta、任务列表、`/clear`、`/plan`、`/compact`、`/compact list/show`、`/rewind`、`/agents`、session 恢复。
 - 鼠标滚动、键盘滚动、auto-follow、紧凑消息和工具折叠状态。
 - session checkpoint restore / rewind、task event、expanded compaction payload、压缩后新消息保留和 delegate_task。
 

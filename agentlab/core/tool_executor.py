@@ -64,6 +64,8 @@ class ToolExecutor:
         run_config: AgentRunConfig,
         emit_progress,
         is_cancelled,
+        request_user_input,
+        review_plan,
         provider=None,
         model: str = "",
     ) -> None:
@@ -77,6 +79,8 @@ class ToolExecutor:
         self.model = model
         self.emit_progress = emit_progress
         self.is_cancelled = is_cancelled
+        self.request_user_input = request_user_input
+        self.review_plan = review_plan
         self.session_permissions: dict[str, ApprovalDecision] = {}
 
     def set_permission_mode(self, mode: PermissionMode) -> None:
@@ -120,6 +124,8 @@ class ToolExecutor:
             output_limit=self.run_config.tool_output_limit,
             emit_progress=lambda payload: self.emit_progress(step, payload),
             is_cancelled=self.is_cancelled,
+            request_user_input=self.request_user_input,
+            review_plan=self.review_plan,
         )
         if tool is not None and tool.tool_annotations.needs_checkpoint:
             targets = tool.checkpoint_targets(tool.args_model.model_validate(tool_call.arguments))

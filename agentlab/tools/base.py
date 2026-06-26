@@ -17,6 +17,14 @@ async def _noop_progress(_: dict[str, Any]) -> None:
     return None
 
 
+async def _noop_user_input(_: dict[str, Any]) -> dict[str, Any]:
+    return {"answer": ""}
+
+
+async def _noop_plan_review(_: dict[str, Any]) -> dict[str, Any]:
+    return {"decision": "cancel", "feedback": ""}
+
+
 class ToolStatus(StrEnum):
     OK = "ok"
     ERROR = "error"
@@ -43,6 +51,8 @@ class ToolExecutionContext:
     output_limit: int = 80_000
     emit_progress: ProgressCallback = _noop_progress
     is_cancelled: Callable[[], bool] = lambda: False
+    request_user_input: Callable[[dict[str, Any]], Awaitable[dict[str, Any]]] = _noop_user_input
+    review_plan: Callable[[dict[str, Any]], Awaitable[dict[str, Any]]] = _noop_plan_review
 
 
 @dataclass(slots=True)

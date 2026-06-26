@@ -35,10 +35,16 @@ class PermissionDecision(StrEnum):
 
 
 READ_TOOLS = {"read_file", "list_dir", "search_text", "glob_files", "delegate_task", "task_create", "task_update", "task_list", "task_get"}
+PLAN_ONLY_TOOLS = {"ask_user_question", "propose_plan"}
 WRITE_TOOLS = {"edit_file", "write_file"}
 SHELL_TOOLS = {"run_shell"}
 
 SAFE_SHELL_RE = re.compile(r"^(ls|pwd|cat|sed|head|tail|rg|grep|find|git status|git diff|python -m pytest|pytest)(\s|$)")
+PLAN_SAFE_SHELL_RE = re.compile(r"^(pwd|ls|rg|grep|find|git status|git diff|git log|git show|python -m pytest|pytest)(\s|$)")
+PLAN_BLOCKED_SHELL_RE = re.compile(
+    r"(^|\s)(npm|pnpm|yarn|uv|pip|poetry|ruff\s+format|black|isort|prettier|eslint\s+--fix|mypy\s+--install-types|alembic|django-admin|python\s+.*manage\.py\s+migrate|cargo\s+fmt|go\s+fmt|git\s+commit|git\s+push|git\s+reset|git\s+checkout|git\s+clean|git\s+restore|rm|mv|cp|mkdir|touch|chmod|chown)(\s|$)|[>|;&`$()]",
+    re.IGNORECASE,
+)
 DANGEROUS_SHELL_RE = re.compile(
     r"(^|\s)(rm\s+-rf|sudo|chmod\s+777|chown|mkfs|dd\s+|shutdown|reboot|curl\s+.*\|\s*sh|wget\s+.*\|\s*sh|>\s*/dev/)",
     re.IGNORECASE,
@@ -94,6 +100,15 @@ def classify_shell_command(command: str) -> PermissionDecision:
     return PermissionDecision.ASK
 
 
+def classify_plan_shell_command(command: str) -> PermissionDecision:
+    stripped = command.strip()
+    if DANGEROUS_SHELL_RE.search(stripped) or PLAN_BLOCKED_SHELL_RE.search(stripped):
+        return PermissionDecision.DENY
+    if PLAN_SAFE_SHELL_RE.search(stripped):
+        return PermissionDecision.ALLOW
+    return PermissionDecision.DENY
+
+
 def decide_tool_permission(
     *,
     mode: PermissionMode,
@@ -107,6 +122,10 @@ def decide_tool_permission(
     read_only = bool(getattr(tool_annotations, "read_only", tool_name in READ_TOOLS))
     side_effects = bool(getattr(tool_annotations, "side_effects", tool_name not in READ_TOOLS))
 
+    if tool_name in PLAN_ONLY_TOOLS and mode != PermissionMode.PLAN:
+        return PermissionDecision.DENY
+    if mode == PermissionMode.PLAN and tool_name in SHELL_TOOLS:
+        return classify_plan_shell_command(str(arguments.get("command", "")))
     if mode == PermissionMode.PLAN and side_effects:
         return PermissionDecision.DENY
     if read_only:
