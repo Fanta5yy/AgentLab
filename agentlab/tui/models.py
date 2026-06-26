@@ -155,6 +155,29 @@ class RunViewModel:
     def add_message(self, role: MessageRole | str, content: str, *, streaming: bool = False) -> None:
         self.messages.append(MessageViewModel(MessageRole(role), content, streaming=streaming))
 
+    def append_assistant_delta(self, delta: str) -> None:
+        if self.messages and self.messages[-1].role == MessageRole.ASSISTANT and self.messages[-1].streaming:
+            self.messages[-1].content += delta
+            self.messages[-1].delta_buffer += delta
+            return
+        self.messages.append(
+            MessageViewModel(
+                role=MessageRole.ASSISTANT,
+                content=delta,
+                streaming=True,
+                delta_buffer=delta,
+            )
+        )
+
+    def finalize_streaming_assistant(self, content: str = "") -> None:
+        if self.messages and self.messages[-1].role == MessageRole.ASSISTANT and self.messages[-1].streaming:
+            self.messages[-1].streaming = False
+            if content:
+                self.messages[-1].content = content
+            return
+        if content:
+            self.add_message(MessageRole.ASSISTANT, content, streaming=False)
+
     def upsert_tool(self, step: ToolStepViewModel) -> ToolStepViewModel:
         existing = self.tool_steps.get(step.tool_call_id)
         if existing is None:

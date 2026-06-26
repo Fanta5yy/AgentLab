@@ -1,0 +1,173 @@
+"""Tool execution planning and dispatch."""
+
+from __future__ import annotations
+
+import asyncio
+from dataclasses import dataclass
+from time import monotonic
+from typing import Any
+
+from agentlab.core.models import AgentRunConfig, ApprovalDecision, ToolStepState
+from agentlab.permissions import PermissionDecision, PermissionMode, decide_tool_permission
+from agentlab.session import SessionStore
+from agentlab.tools import ToolRegistry, ToolResult, ToolStatus
+from agentlab.tools.base import ToolExecutionContext
+
+
+@dataclass(slots=True)
+class ToolExecutionOutcome:
+    step: ToolStepState
+    result: ToolResult
+    started_at: float
+    ended_at: float
+
+    @property
+    def duration_ms(self) -> int:
+        return int((self.ended_at - self.started_at) * 1000)
+
+
+@dataclass(slots=True)
+class PlannedToolCall:
+    step: ToolStepState
+    tool_call: Any
+    decision: PermissionDecision
+    result: ToolResult | None = None
+
+
+def _session_memory_key(tool_name: str, arguments: dict[str, Any], cwd) -> str | None:
+    if tool_name in {"write_file", "edit_file", "batch_replace", "read_file", "list_dir", "search_text", "glob_files"}:
+        path = arguments.get("path")
+        if not path:
+            return None
+        try:
+            normalized = str((cwd / path).resolve().relative_to(cwd.resolve()))
+        except ValueError:
+            normalized = str(path)
+        return f"{tool_name}:{normalized}"
+    if tool_name == "run_shell":
+        command = str(arguments.get("command", ""))
+        from agentlab.permissions import classify_shell_command
+
+        return f"{tool_name}:{classify_shell_command(command).value}"
+    return tool_name
+
+
+class ToolExecutor:
+    def __init__(
+        self,
+        *,
+        cwd,
+        registry: ToolRegistry,
+        session: SessionStore,
+        permission_mode: PermissionMode,
+        approve,
+        run_config: AgentRunConfig,
+        emit_progress,
+        is_cancelled,
+    ) -> None:
+        self.cwd = cwd
+        self.registry = registry
+        self.session = session
+        self.permission_mode = permission_mode
+        self.approve = approve
+        self.run_config = run_config
+        self.emit_progress = emit_progress
+        self.is_cancelled = is_cancelled
+        self.session_permissions: dict[str, ApprovalDecision] = {}
+
+    def set_permission_mode(self, mode: PermissionMode) -> None:
+        self.permission_mode = mode
+
+    def plan(self, run_id: str, tool_call) -> tuple[ToolStepState, PermissionDecision]:
+        step = ToolStepState(run_id=run_id, tool_call_id=tool_call.id, name=tool_call.name, arguments=tool_call.arguments)
+        tool = self.registry.get(tool_call.name)
+        decision = decide_tool_permission(
+            mode=self.permission_mode,
+            tool_name=tool_call.name,
+            tool_annotations=tool.tool_annotations if tool is not None else None,
+            arguments=tool_call.arguments,
+            cwd=self.cwd,
+        )
+        if decision == PermissionDecision.ASK:
+            cached = self.session_permissions.get(_session_memory_key(tool_call.name, tool_call.arguments, self.cwd) or "")
+            if cached is not None:
+                decision = PermissionDecision.ALLOW if cached.approved else PermissionDecision.DENY
+        step.permission_decision = decision.value
+        return step, decision
+
+    def remember_approval(self, tool_call, decision: ApprovalDecision) -> None:
+        if decision.remember != "session":
+            return
+        key = _session_memory_key(tool_call.name, tool_call.arguments, self.cwd)
+        if key:
+            self.session_permissions[key] = decision
+
+    async def execute(self, step: ToolStepState, tool_call) -> ToolResult:
+        step.status = "running"
+        started_at = monotonic()
+        tool = self.registry.get(tool_call.name)
+        ctx = ToolExecutionContext(
+            run_id=step.run_id,
+            session_id=self.session.session_id,
+            output_limit=self.run_config.tool_output_limit,
+            emit_progress=lambda payload: self.emit_progress(step, payload),
+            is_cancelled=self.is_cancelled,
+        )
+        if tool is not None and tool.tool_annotations.needs_checkpoint:
+            targets = tool.checkpoint_targets(tool.args_model.model_validate(tool_call.arguments))
+            if targets:
+                checkpoint_id = self.session.checkpoint(f"{tool_call.name}:{','.join(targets)}", targets)
+                step.checkpoint_id = checkpoint_id
+        try:
+            result = await self.registry.run_validated(tool_call.name, tool_call.arguments, ctx)
+        except asyncio.CancelledError:
+            ended_at = monotonic()
+            step.status = ToolStatus.CANCELLED.value
+            step.result = f"Tool cancelled: {tool_call.name}"
+            step.duration_ms = int((ended_at - started_at) * 1000)
+            step.error_type = "cancelled"
+            return ToolResult(ToolStatus.CANCELLED, step.result, {"duration_ms": step.duration_ms, "error_type": "cancelled", "checkpoint_id": step.checkpoint_id})
+        ended_at = monotonic()
+        step.status = result.status.value
+        step.result = result.content
+        step.duration_ms = int((ended_at - started_at) * 1000)
+        step.metadata = dict(result.metadata)
+        step.error_type = str(result.metadata.get("error_type")) if result.metadata.get("error_type") else None
+        result.metadata["duration_ms"] = step.duration_ms
+        result.metadata["checkpoint_id"] = step.checkpoint_id
+        return result
+
+    async def execute_many(self, planned: list[PlannedToolCall]) -> list[tuple[ToolStepState, ToolResult]]:
+        results: list[tuple[ToolStepState, ToolResult]] = []
+        index = 0
+        while index < len(planned):
+            current = planned[index]
+            tool = self.registry.get(current.tool_call.name)
+            if current.result is not None:
+                results.append((current.step, current.result))
+                index += 1
+                continue
+
+            if tool is not None and tool.tool_annotations.read_only:
+                read_segment: list[PlannedToolCall] = [current]
+                index += 1
+                while index < len(planned):
+                    next_item = planned[index]
+                    next_tool = self.registry.get(next_item.tool_call.name)
+                    if next_item.result is not None:
+                        break
+                    if next_tool is None or not next_tool.tool_annotations.read_only:
+                        break
+                    read_segment.append(next_item)
+                    index += 1
+
+                for chunk_start in range(0, len(read_segment), self.run_config.max_parallel_read_tools):
+                    batch = read_segment[chunk_start : chunk_start + self.run_config.max_parallel_read_tools]
+                    batch_results = await asyncio.gather(*(self.execute(item.step, item.tool_call) for item in batch))
+                    results.extend((item.step, result) for item, result in zip(batch, batch_results, strict=False))
+                continue
+
+            result = await self.execute(current.step, current.tool_call)
+            results.append((current.step, result))
+            index += 1
+        return results

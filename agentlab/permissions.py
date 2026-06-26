@@ -34,7 +34,7 @@ class PermissionDecision(StrEnum):
     DENY = "deny"
 
 
-READ_TOOLS = {"read_file", "list_dir", "search_text"}
+READ_TOOLS = {"read_file", "list_dir", "search_text", "glob_files", "delegate_task"}
 WRITE_TOOLS = {"edit_file", "write_file"}
 SHELL_TOOLS = {"run_shell"}
 
@@ -98,14 +98,18 @@ def decide_tool_permission(
     *,
     mode: PermissionMode,
     tool_name: str,
+    tool_annotations: object | None = None,
     arguments: dict,
     cwd: Path,
 ) -> PermissionDecision:
     """Classify whether a tool can run immediately, needs approval, or is denied."""
 
-    if mode == PermissionMode.PLAN and tool_name not in READ_TOOLS:
+    read_only = bool(getattr(tool_annotations, "read_only", tool_name in READ_TOOLS))
+    side_effects = bool(getattr(tool_annotations, "side_effects", tool_name not in READ_TOOLS))
+
+    if mode == PermissionMode.PLAN and side_effects:
         return PermissionDecision.DENY
-    if tool_name in READ_TOOLS:
+    if read_only:
         return PermissionDecision.ALLOW
     if mode == PermissionMode.BYPASS:
         return PermissionDecision.ALLOW
@@ -134,4 +138,3 @@ def decide_tool_permission(
         return PermissionDecision.ASK
 
     return PermissionDecision.ASK
-

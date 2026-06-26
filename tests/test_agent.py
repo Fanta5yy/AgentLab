@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 from agentlab.core.agent import CodingAgent
+from agentlab.core.models import ApprovalDecision
 from agentlab.permissions import PermissionMode
 from agentlab.providers import ToolCall
 from agentlab.session import SessionStore
@@ -12,16 +13,20 @@ from agentlab.tools import ToolRegistry, create_default_registry
 from tests.conftest import FakeProvider, FakeTurn
 
 
-async def approve_all(*_: object) -> bool:
-    return True
+async def approve_all(*_: object) -> ApprovalDecision:
+    return ApprovalDecision(approved=True, remember="none")
 
 
-async def deny_all(*_: object) -> bool:
-    return False
+async def deny_all(*_: object) -> ApprovalDecision:
+    return ApprovalDecision(approved=False, remember="none")
 
 
 async def emit_noop(*_: object) -> None:
     return None
+
+
+async def approve_once_session(*_: object) -> ApprovalDecision:
+    return ApprovalDecision(approved=True, remember="session")
 
 
 def make_agent(
@@ -80,7 +85,7 @@ async def test_plan_mode_exposes_only_read_tools_and_blocks_write(tmp_path: Path
     )
     await make_agent(tmp_path, provider, mode=PermissionMode.PLAN).run("make file")
     exposed = {schema["function"]["name"] for schema in provider.requests[0]["tools"]}
-    assert exposed == {"read_file", "list_dir", "search_text"}
+    assert exposed == {"read_file", "list_dir", "search_text", "glob_files", "delegate_task"}
     assert not (tmp_path / "hello.py").exists()
 
 
@@ -192,3 +197,39 @@ async def test_agent_approval_deny_skips_execution(tmp_path: Path) -> None:
     finished = [payload for event_type, payload in events if event_type == "tool_finished"]
     assert finished[-1]["status"] == "denied"
     assert not (tmp_path / "hello.py").exists()
+
+
+@pytest.mark.asyncio
+async def test_session_remember_skips_repeat_approval(tmp_path: Path) -> None:
+    approvals = 0
+
+    async def approve_remember(*_: object) -> ApprovalDecision:
+        nonlocal approvals
+        approvals += 1
+        return ApprovalDecision(approved=True, remember="session")
+
+    provider = FakeProvider(
+        [
+            FakeTurn(tool_calls=[ToolCall("call-1", "write_file", {"path": "hello.py", "content": "x"})]),
+            FakeTurn(tool_calls=[ToolCall("call-2", "write_file", {"path": "hello.py", "content": "y"})]),
+            FakeTurn(content="done"),
+        ]
+    )
+    agent = make_agent(tmp_path, provider, mode=PermissionMode.DEFAULT, approve=approve_remember)
+    result = await agent.run("update hello twice")
+    assert result.final_text == "done"
+    assert approvals == 1
+
+
+@pytest.mark.asyncio
+async def test_stream_failure_before_first_event_falls_back_to_complete(tmp_path: Path) -> None:
+    provider = FakeProvider([FakeTurn(content="fallback worked")], fail_before_first_event=True)
+    result = await make_agent(tmp_path, provider).run("say hi")
+    assert result.final_text == "fallback worked"
+
+
+@pytest.mark.asyncio
+async def test_stream_failure_after_delta_fails_run(tmp_path: Path) -> None:
+    provider = FakeProvider([FakeTurn(content="partial then fail")], fail_after_delta=True)
+    result = await make_agent(tmp_path, provider).run("say hi")
+    assert result.stop_reason.value == "error"

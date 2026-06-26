@@ -2,16 +2,20 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Awaitable, Callable
 from uuid import uuid4
 
-from agentlab.config import MAX_TOOL_STEPS
+from agentlab.config import MAX_TOOL_STEPS, MAX_TURNS
+from agentlab.core.context import ContextManager
 from agentlab.core.diff_preview import build_diff_preview
-from agentlab.permissions import PermissionDecision, PermissionMode, decide_tool_permission
-from agentlab.providers.base import LLMProvider, ToolCall
+from agentlab.core.models import AgentEvent, AgentRunConfig, ApprovalDecision, RunState, RunStatus, StopReason, UsageInfo
+from agentlab.core.tool_executor import PlannedToolCall, ToolExecutor
+from agentlab.permissions import PermissionDecision, PermissionMode
+from agentlab.providers.base import LLMProvider, ProviderEvent, ToolCall
 from agentlab.session import SessionStore
 from agentlab.tools import ToolRegistry, ToolResult, ToolStatus
 
@@ -21,7 +25,7 @@ When permission mode is plan, do not modify files or run commands; provide a cle
 Keep final answers concise and include verification steps when relevant."""
 
 
-ApprovalCallback = Callable[[ToolCall, PermissionDecision], Awaitable[bool]]
+ApprovalCallback = Callable[[ToolCall, PermissionDecision], Awaitable[ApprovalDecision]]
 EventCallback = Callable[[str, dict], Awaitable[None]]
 
 
@@ -29,6 +33,9 @@ EventCallback = Callable[[str, dict], Awaitable[None]]
 class AgentRunResult:
     final_text: str
     tool_steps: int
+    turns: int
+    stop_reason: StopReason
+    usage: UsageInfo
 
 
 class CodingAgent:
@@ -45,6 +52,8 @@ class CodingAgent:
         emit: EventCallback,
         debug: bool = False,
         max_tool_steps: int = MAX_TOOL_STEPS,
+        max_turns: int = MAX_TURNS,
+        run_config: AgentRunConfig | None = None,
     ) -> None:
         self.cwd = cwd.resolve()
         self.model = model
@@ -56,161 +65,259 @@ class CodingAgent:
         self.emit = emit
         self.debug = debug
         self.max_tool_steps = max_tool_steps
+        self.max_turns = max_turns
+        self.run_config = run_config or AgentRunConfig(max_turns=max_turns, max_tool_steps=max_tool_steps)
+        self.context = ContextManager(self.cwd, session, SYSTEM_PROMPT)
+        self.executor = ToolExecutor(
+            cwd=self.cwd,
+            registry=registry,
+            session=session,
+            permission_mode=permission_mode,
+            approve=approve,
+            run_config=self.run_config,
+            emit_progress=self._emit_tool_progress,
+            is_cancelled=self._is_cancelled,
+        )
+        self._cancel_requested = False
 
     def set_permission_mode(self, mode: PermissionMode) -> None:
         self.permission_mode = mode
+        self.executor.set_permission_mode(mode)
 
     async def run(self, user_text: str) -> AgentRunResult:
         run_id = uuid4().hex
-        messages = self._build_messages(user_text)
-        self.session.append("message", {"role": "user", "content": user_text})
-        self.session.append("ui_event", {"event": "run_started", "run_id": run_id, "user_text": user_text})
-        await self.emit("run_started", {"run_id": run_id, "user_text": user_text, "model": self.model})
+        run_state = RunState(run_id=run_id, user_text=user_text, status=RunStatus.STARTED)
+        self._cancel_requested = False
+        await self._emit_event("run_started", run_state, {"user_text": user_text, "model": self.model})
+        self.session.append_message({"role": "user", "content": user_text})
+
+        turns = 0
         tool_steps = 0
+        final_text = ""
+        usage = UsageInfo()
 
-        while tool_steps <= self.max_tool_steps:
-            await self.emit("model_start", {"run_id": run_id, "model": self.model, "user_text": user_text})
-            await self.emit("model_started", {"run_id": run_id, "model": self.model, "user_text": user_text})
-            response = await self.provider.complete(
-                messages=messages,
-                tools=self.registry.schemas(self.permission_mode),
-                model=self.model,
-            )
-            assistant_message = {"role": "assistant", "content": response.content}
-            if response.tool_calls:
-                assistant_message["tool_calls"] = [
-                    {
-                        "id": call.id,
-                        "type": "function",
-                        "function": {"name": call.name, "arguments": json.dumps(call.arguments)},
-                    }
-                    for call in response.tool_calls
-                ]
-            messages.append(assistant_message)
-            self.session.append("message", assistant_message)
+        try:
+            while turns < self.max_turns:
+                turns += 1
+                run_state.status = RunStatus.MODEL_STARTED
+                run_state.turns = turns
+                await self._emit_event("model_started", run_state, {"user_text": user_text, "turn": turns, "model": self.model})
+                messages = self.context.build_messages()
+                usage.context_percent = min(1.0, self.context.estimate_chars(messages) / max(1, self.run_config.context_window_chars))
+                if self.context.needs_compaction():
+                    compacted = self.context.compact()
+                    messages = compacted.messages
+                    usage.context_percent = min(1.0, compacted.estimated_chars / max(1, self.run_config.context_window_chars))
+                    self.session.append_context_summary({"run_id": run_id, "focus": "", "summary": compacted.summary})
+                    await self._emit_event("context_compacted", run_state, {"summary": compacted.summary, "estimated_chars": compacted.estimated_chars})
 
-            if response.content:
-                await self.emit("assistant_delta", {"run_id": run_id, "delta": response.content, "final": True})
-                await self.emit("assistant_message", {"run_id": run_id, "content": response.content})
-                self.session.append(
-                    "ui_event",
-                    {"event": "assistant_message", "run_id": run_id, "content": response.content},
-                )
+                provider_event = await self._consume_provider_stream(run_id, messages)
+                usage.merge(provider_event.usage)
+                usage.context_percent = min(1.0, self.context.estimate_chars(messages) / max(1, self.run_config.context_window_chars))
+                assistant_message = {"role": "assistant", "content": provider_event.content}
+                if provider_event.tool_calls:
+                    assistant_message["tool_calls"] = [
+                        {
+                            "id": call.id,
+                            "type": "function",
+                            "function": {"name": call.name, "arguments": json.dumps(call.arguments)},
+                        }
+                        for call in provider_event.tool_calls
+                    ]
+                self.session.append_message(assistant_message)
 
-            if not response.tool_calls:
-                await self.emit(
-                    "run_finished",
-                    {"run_id": run_id, "final_text": response.content, "tool_steps": tool_steps},
-                )
-                self.session.append(
-                    "ui_event",
-                    {"event": "run_finished", "run_id": run_id, "final_text": response.content, "tool_steps": tool_steps},
-                )
-                return AgentRunResult(response.content, tool_steps)
+                if provider_event.content:
+                    await self._emit_event("assistant_message", run_state, {"content": provider_event.content, "turn": turns})
 
-            for tool_call in response.tool_calls:
-                tool_steps += 1
-                if tool_steps > self.max_tool_steps:
-                    final_text = f"Stopped after reaching max tool steps ({self.max_tool_steps})."
-                    await self.emit("assistant_message", {"run_id": run_id, "content": final_text})
-                    self.session.append(
-                        "ui_event",
-                        {"event": "assistant_message", "run_id": run_id, "content": final_text},
-                    )
-                    await self.emit(
+                if not provider_event.tool_calls:
+                    final_text = provider_event.content
+                    run_state.status = RunStatus.FINISHED
+                    run_state.final_text = final_text
+                    run_state.turns = turns
+                    run_state.tool_steps = tool_steps
+                    run_state.stop_reason = StopReason.SUCCESS
+                    run_state.usage = usage
+                    await self._emit_event(
                         "run_finished",
-                        {"run_id": run_id, "final_text": final_text, "tool_steps": tool_steps},
+                        run_state,
+                        {
+                            "final_text": final_text,
+                            "tool_steps": tool_steps,
+                            "turns": turns,
+                            "stop_reason": StopReason.SUCCESS.value,
+                            "usage": usage.to_dict(),
+                        },
                     )
-                    self.session.append(
-                        "ui_event",
-                        {"event": "run_finished", "run_id": run_id, "final_text": final_text, "tool_steps": tool_steps},
+                    return AgentRunResult(final_text, tool_steps, turns, StopReason.SUCCESS, usage)
+
+                projected_steps = tool_steps + len(provider_event.tool_calls)
+                if projected_steps > self.max_tool_steps:
+                    final_text = f"Stopped after reaching max tool steps ({self.max_tool_steps})."
+                    run_state.status = RunStatus.FAILED
+                    run_state.stop_reason = StopReason.MAX_TOOL_STEPS
+                    await self._emit_event(
+                        "run_failed",
+                        run_state,
+                        {"error": final_text, "turns": turns, "tool_steps": tool_steps, "stop_reason": StopReason.MAX_TOOL_STEPS.value, "usage": usage.to_dict()},
                     )
-                    return AgentRunResult(final_text, tool_steps)
-                result = await self._handle_tool_call(run_id, tool_call)
-                messages.append(
-                    {
-                        "role": "tool",
+                    return AgentRunResult(final_text, tool_steps, turns, StopReason.MAX_TOOL_STEPS, usage)
+
+                planned_steps: list[tuple[ToolCall, dict, object, PermissionDecision]] = []
+                planned_calls: list[PlannedToolCall] = []
+                for tool_call in provider_event.tool_calls:
+                    diff_preview = build_diff_preview(self.cwd, tool_call.name, tool_call.arguments)
+                    preview_payload = None
+                    if diff_preview:
+                        preview_payload = {"path": diff_preview.path, "diff": diff_preview.diff, "error": diff_preview.error}
+                    step, decision = self.executor.plan(run_id, tool_call)
+                    payload = {
                         "tool_call_id": tool_call.id,
                         "name": tool_call.name,
-                        "content": result.to_model_content(),
+                        "arguments": tool_call.arguments,
+                        "decision": decision.value,
+                        "diff_preview": preview_payload,
                     }
-                )
-                self.session.append(
-                    "message",
-                    {
-                        "role": "tool",
-                        "tool_call_id": tool_call.id,
-                        "name": tool_call.name,
-                        "content": result.to_model_content(),
-                    },
-                )
+                    await self._emit_event("tool_requested", run_state, payload)
+                    if decision == PermissionDecision.ASK:
+                        await self._emit_event("approval_requested", run_state, payload)
+                        approval = await self.approve(tool_call, decision)
+                        if isinstance(approval, bool):
+                            approval = ApprovalDecision(approved=approval, remember="none")
+                        self.executor.remember_approval(tool_call, approval)
+                        if not approval.approved:
+                            step.status = ToolStatus.DENIED.value
+                            step.error_type = "user_denied"
+                            denied = ToolResult(ToolStatus.DENIED, f"User denied tool: {tool_call.name}", {"error_type": "user_denied"})
+                            planned = PlannedToolCall(step=step, tool_call=tool_call, decision=PermissionDecision.DENY, result=denied)
+                            planned_calls.append(planned)
+                            planned_steps.append((tool_call, payload, step, PermissionDecision.DENY))
+                            continue
+                        decision = PermissionDecision.ALLOW
+                        step.permission_decision = decision.value
+                    elif decision == PermissionDecision.DENY:
+                        step.status = ToolStatus.DENIED.value
+                        step.error_type = "permission_denied"
+                        denied = ToolResult(ToolStatus.DENIED, f"Permission denied for tool: {tool_call.name}", {"error_type": "permission_denied"})
+                        planned_calls.append(PlannedToolCall(step=step, tool_call=tool_call, decision=decision, result=denied))
+                        planned_steps.append((tool_call, payload, step, decision))
+                        continue
+                    planned_steps.append((tool_call, payload, step, decision))
+                    planned_calls.append(PlannedToolCall(step=step, tool_call=tool_call, decision=decision))
 
-        return AgentRunResult("Stopped unexpectedly.", tool_steps)
+                outcomes = await self.executor.execute_many(planned_calls)
+                for tool_call, payload, _, _ in planned_steps:
+                    matching = next((item for item in outcomes if item[0].tool_call_id == tool_call.id), None)
+                    if matching is None:
+                        continue
+                    step, result = matching
+                    tool_steps += 1
+                    run_state.tool_steps = tool_steps
+                    if result.status not in {ToolStatus.DENIED, ToolStatus.CANCELLED}:
+                        await self._emit_event("tool_started", run_state, payload)
 
-    def _build_messages(self, user_text: str) -> list[dict]:
-        history = self.session.messages()
-        if history and history[0].get("role") == "system":
-            messages = history
-        else:
-            messages = [{"role": "system", "content": SYSTEM_PROMPT}, *history]
-        messages.append({"role": "user", "content": user_text})
-        return messages
+                    finished_payload = {
+                        **payload,
+                        "result": result.content,
+                        "status": result.status.value,
+                        "metadata": result.metadata,
+                        "duration_ms": step.duration_ms,
+                        "checkpoint_id": step.checkpoint_id,
+                        "error_type": step.error_type,
+                    }
+                    await self._emit_event("tool_finished", run_state, finished_payload)
+                    self.session.append_message(
+                        {
+                            "role": "tool",
+                            "tool_call_id": tool_call.id,
+                            "name": tool_call.name,
+                            "content": result.to_model_content(),
+                        }
+                    )
 
-    async def _handle_tool_call(self, run_id: str, tool_call: ToolCall) -> ToolResult:
-        diff_preview = build_diff_preview(self.cwd, tool_call.name, tool_call.arguments)
-        preview_payload = None
-        if diff_preview:
-            preview_payload = {
-                "path": diff_preview.path,
-                "diff": diff_preview.diff,
-                "error": diff_preview.error,
-            }
-        base_payload = {
-            "run_id": run_id,
-            "tool_call_id": tool_call.id,
-            "name": tool_call.name,
-            "arguments": tool_call.arguments,
-            "diff_preview": preview_payload,
-        }
-        await self.emit("tool_requested", base_payload)
-        self.session.append("ui_event", {"event": "tool_requested", **base_payload})
-        if "_invalid_json" in tool_call.arguments:
-            result = ToolResult(ToolStatus.ERROR, f"Invalid tool JSON: {tool_call.arguments['_invalid_json']}")
-            finished_payload = {**base_payload, "result": result.content, "status": result.status}
-            await self.emit("tool_finished", finished_payload)
-            self.session.append("ui_event", {"event": "tool_finished", **finished_payload})
-            return result
+                if turns >= self.max_turns:
+                    break
 
-        decision = decide_tool_permission(
-            mode=self.permission_mode,
-            tool_name=tool_call.name,
-            arguments=tool_call.arguments,
-            cwd=self.cwd,
+            final_text = f"Stopped after reaching max turns ({self.max_turns})."
+            run_state.status = RunStatus.FAILED
+            run_state.stop_reason = StopReason.MAX_TURNS
+            await self._emit_event(
+                "run_failed",
+                run_state,
+                {"error": final_text, "turns": turns, "tool_steps": tool_steps, "stop_reason": StopReason.MAX_TURNS.value, "usage": usage.to_dict()},
+            )
+            return AgentRunResult(final_text, tool_steps, turns, StopReason.MAX_TURNS, usage)
+        except asyncio.CancelledError:
+            self._cancel_requested = True
+            run_state.status = RunStatus.CANCELLED
+            run_state.stop_reason = StopReason.CANCELLED
+            await self._emit_event(
+                "run_cancelled",
+                run_state,
+                {"turns": turns, "tool_steps": tool_steps, "stop_reason": StopReason.CANCELLED.value, "usage": usage.to_dict()},
+            )
+            raise
+        except Exception as exc:
+            run_state.status = RunStatus.FAILED
+            run_state.stop_reason = StopReason.ERROR
+            await self._emit_event(
+                "run_failed",
+                run_state,
+                {"error": str(exc), "turns": turns, "tool_steps": tool_steps, "stop_reason": StopReason.ERROR.value, "usage": usage.to_dict()},
+            )
+            return AgentRunResult(str(exc), tool_steps, turns, StopReason.ERROR, usage)
+
+    async def _consume_provider_stream(self, run_id: str, messages: list[dict]) -> ProviderEvent:
+        tools = self.registry.schemas(self.permission_mode)
+        content_parts: list[str] = []
+        tool_calls: list[ToolCall] = []
+        usage = UsageInfo()
+        emitted = False
+        try:
+            async for event in self.provider.stream(messages=messages, tools=tools, model=self.model, run_config=self.run_config):
+                if event.type == "content_delta" and event.content:
+                    emitted = True
+                    content_parts.append(event.content)
+                    await self._emit_event("assistant_delta", None, {"run_id": run_id, "delta": event.content, "final": False})
+                    continue
+                if event.usage:
+                    usage.merge(event.usage)
+                if event.tool_calls:
+                    emitted = True
+                    tool_calls = event.tool_calls
+                if event.type == "message_done":
+                    return ProviderEvent(
+                        type="message_done",
+                        content=event.content or "".join(content_parts),
+                        tool_calls=tool_calls or (event.tool_calls or []),
+                        usage=usage if usage.input_tokens or usage.output_tokens or usage.cost_usd else event.usage,
+                        raw=event.raw,
+                    )
+        except Exception:
+            if emitted:
+                raise
+            response = await self.provider.complete(messages=messages, tools=tools, model=self.model)
+            if response.content:
+                await self._emit_event("assistant_delta", None, {"run_id": run_id, "delta": response.content, "final": False})
+            return ProviderEvent(type="message_done", content=response.content, tool_calls=response.tool_calls, usage=response.usage, raw=response.raw)
+        return ProviderEvent(type="message_done", content="".join(content_parts), tool_calls=tool_calls, usage=usage)
+
+    async def _emit_event(self, event: str, run_state: RunState | None, payload: dict) -> None:
+        run_id = ""
+        if run_state is not None:
+            run_id = run_state.run_id
+            payload = {"run_id": run_state.run_id, **payload}
+        elif "run_id" in payload:
+            run_id = str(payload["run_id"])
+        if run_id:
+            self.session.append_runtime_event(AgentEvent(event=event, run_id=run_id, payload={key: value for key, value in payload.items() if key != "run_id"}))
+        await self.emit(event, payload)
+
+    async def _emit_tool_progress(self, step, payload: dict) -> None:
+        await self._emit_event(
+            "tool_progress",
+            RunState(run_id=step.run_id, user_text=""),
+            {"tool_call_id": step.tool_call_id, "name": step.name, "progress": payload, "arguments": step.arguments},
         )
-        if decision == PermissionDecision.DENY:
-            result = ToolResult(ToolStatus.DENIED, f"Permission denied for tool: {tool_call.name}")
-        else:
-            if decision == PermissionDecision.ASK:
-                approval_payload = {**base_payload, "decision": decision}
-                await self.emit("approval_requested", approval_payload)
-                await self.emit("permission_requested", approval_payload)
-                self.session.append("ui_event", {"event": "approval_requested", **approval_payload})
-                self.session.append("ui_event", {"event": "permission_requested", **approval_payload})
-                if not await self.approve(tool_call, decision):
-                    result = ToolResult(ToolStatus.DENIED, f"User denied tool: {tool_call.name}")
-                    finished_payload = {**base_payload, "result": result.content, "status": result.status}
-                    await self.emit("tool_finished", finished_payload)
-                    self.session.append("ui_event", {"event": "tool_finished", **finished_payload})
-                    return result
 
-            await self.emit("tool_started", base_payload)
-            self.session.append("ui_event", {"event": "tool_started", **base_payload})
-            result = await self.registry.run_validated(tool_call.name, tool_call.arguments)
-            if result.status == ToolStatus.OK and tool_call.name in {"edit_file", "write_file"}:
-                path = str(tool_call.arguments.get("path", ""))
-                self.session.checkpoint(f"{tool_call.name}:{path}", [path])
-
-        finished_payload = {**base_payload, "result": result.content, "status": result.status}
-        await self.emit("tool_finished", finished_payload)
-        self.session.append("ui_event", {"event": "tool_finished", **finished_payload})
-        return result
+    def _is_cancelled(self) -> bool:
+        return self._cancel_requested

@@ -7,12 +7,12 @@
 `CodingAgent` 负责：
 
 - 构造 system prompt 和历史上下文。
-- 调用 `LLMProvider.complete()`。
+- 调用 `LLMProvider.stream()`，必要时回退到 `complete()`。
 - 把 provider 返回的 tool calls 转成工具执行。
 - 在执行前调用权限策略。
 - 需要人工确认时调用 TUI 传入的 `approve` callback。
 - 通过 `emit` callback 向 TUI 发送结构化事件。
-- 把 message、ui_event 和 checkpoint 写入 `SessionStore`。
+- 把 `message`、`runtime_event`、`context_summary` 和 checkpoint 写入 `SessionStore`。
 
 它不负责：
 
@@ -28,22 +28,24 @@
 ```text
 用户输入
   -> _build_messages()
-  -> session 记录 user message 和 run_started
+  -> session 记录 user message、run_started 和 context_summary
   -> run_started event
-  -> model_start / model_started event
-  -> provider.complete(messages, tools, model)
+  -> model_started event
+  -> provider.stream(messages, tools, model)
   -> 记录 assistant message
-  -> assistant_delta 占位 event
+  -> assistant_delta event
   -> assistant_message event
   -> 如果没有 tool_calls，run_finished event，返回最终文本
-  -> 如果有 tool_calls，逐个处理：
-       build_diff_preview()
+  -> 如果有 tool_calls，先逐个做 preflight：
        tool_requested event
        decide_tool_permission()
-       DENY: 直接返回 denied tool result
-       ASK: approval_requested / permission_requested event -> 等待 approve callback
-       ALLOW/批准: tool_started event -> registry.run_validated()
-       tool_finished event
+       DENY: 直接生成 denied tool result
+       ASK: permission_requested / approval_requested event -> 等待 approve callback
+  -> ToolExecutor 批量执行：
+       连续只读工具按顺序分段并发
+       写工具始终串行
+       需要 checkpoint 的写工具在真正写入前先记录旧文件状态
+       tool_started / tool_progress / tool_finished event
        tool result 回填 messages
   -> 继续下一轮模型调用
 ```
@@ -52,7 +54,7 @@
 
 ## 为什么事件和消息都写 session
 
-`message` 是给模型恢复上下文用的语义记录，结构接近 chat completion messages。`ui_event` 是给 TUI 恢复结构化 transcript 用的展示记录，例如 run block、tool step、审批状态、diff preview 和最终 run 状态。
+`message` 是给模型恢复上下文用的语义记录，结构接近 chat completion messages。`runtime_event` 是给 TUI 恢复结构化 transcript 用的标准生命周期事件，例如 run block、tool step、审批状态、shell 输出进度和最终 run 状态。旧 `ui_event` 仍被兼容读取。`context_summary` 则记录 compaction 和 explore subagent 的摘要。
 
 两类记录分开，是因为模型上下文和 UI 生命周期不是同一种数据。模型只需要 user/assistant/tool 语义，TUI 需要更细的过程事件。
 
@@ -75,9 +77,9 @@ run_failed
 run_cancelled
 ```
 
-为了不破坏旧测试和已有 session，agent loop 仍保留 `model_start` 和 `approval_requested`。TUI 会把旧事件映射到 `model_started` 和 `permission_requested`，新 session 会同时保留足够的 `ui_event` 供结构化恢复。
+为了不破坏旧测试和已有 session，TUI 仍兼容 `model_start` 和 `approval_requested`，并把它们映射到 `model_started` 和 `permission_requested`。
 
-当前 provider 不是 streaming 接口，因此 `assistant_delta` 是占位事件，不承担真实 token 级渲染。后续补 streaming 时优先填充这个事件，而不是改 TUI 组件结构。
+当前实现已经优先走 streaming；若 provider 在首个 event 之前失败，会回退到 `complete()`。如果已经发出 delta 后再失败，则当前 run 以 provider error 收口。
 
 ## 工具结果回填
 
@@ -92,7 +94,7 @@ status=ok
 
 ## checkpoint 的当前位置
 
-当前 `checkpoint()` 只在 `edit_file` 和 `write_file` 成功后记录 label 和文件路径，尚未保存旧内容，也没有 `/undo` 实现。因此它是未来 undo 的元数据入口，不是完整回滚机制。
+`checkpoint()` 现在会在写工具真正执行前保存旧文件内容、存在状态和标签；`/rewind` 可以恢复代码文件或按 checkpoint 位置回退 conversation。shell 造成的文件变更仍然不纳入 checkpoint。
 
 ## 测试重点
 
@@ -100,7 +102,8 @@ status=ok
 
 - 模型请求 read tool 后继续对话。
 - 默认模式写文件需要审批。
-- plan 模式只暴露只读工具并阻止写入。
+- plan 模式按 tool annotation 只暴露只读工具并阻止写入。
 - acceptEdits 模式写入并产生 checkpoint。
+- stream fallback、session remember、`/compact`、`/rewind` 和 `/agents` 的命令行为。
 - 审批事件顺序。
 - 权限拒绝和用户拒绝都不会执行工具。

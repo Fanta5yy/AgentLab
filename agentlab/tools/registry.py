@@ -7,9 +7,12 @@ from pathlib import Path
 from pydantic import ValidationError
 
 from agentlab.permissions import PermissionMode, READ_TOOLS
-from agentlab.tools.base import Tool, ToolResult, ToolStatus
+from agentlab.tools.base import Tool, ToolExecutionContext, ToolResult, ToolStatus
 from agentlab.tools.filesystem import (
+    BatchReplaceTool,
     EditFileTool,
+    ExploreTool,
+    GlobFilesTool,
     ListDirTool,
     ReadFileTool,
     RunShellTool,
@@ -28,18 +31,18 @@ class ToolRegistry:
     def schemas(self, mode: PermissionMode) -> list[dict]:
         tools = self._tools.values()
         if mode == PermissionMode.PLAN:
-            tools = [tool for tool in tools if tool.name in READ_TOOLS]
+            tools = [tool for tool in tools if tool.tool_annotations.read_only]
         return [tool.schema() for tool in tools]
 
-    async def run_validated(self, name: str, arguments: dict) -> ToolResult:
+    async def run_validated(self, name: str, arguments: dict, ctx: ToolExecutionContext | None = None) -> ToolResult:
         tool = self.get(name)
         if tool is None:
-            return ToolResult(ToolStatus.ERROR, f"Unknown tool: {name}")
+            return ToolResult(ToolStatus.ERROR, f"Unknown tool: {name}", {"error_type": "tool_error"})
         try:
             args = tool.args_model.model_validate(arguments)
         except ValidationError as exc:
-            return ToolResult(ToolStatus.ERROR, f"Invalid arguments for {name}: {exc}")
-        return await tool.run(args)
+            return ToolResult(ToolStatus.ERROR, f"Invalid arguments for {name}: {exc}", {"error_type": "validation_error"})
+        return await tool.run(args, ctx or ToolExecutionContext())
 
 
 def create_default_registry(cwd: Path) -> ToolRegistry:
@@ -48,9 +51,11 @@ def create_default_registry(cwd: Path) -> ToolRegistry:
             ReadFileTool(cwd),
             ListDirTool(cwd),
             SearchTextTool(cwd),
+            GlobFilesTool(cwd),
             EditFileTool(cwd),
+            BatchReplaceTool(cwd),
             WriteFileTool(cwd),
             RunShellTool(cwd),
+            ExploreTool(cwd),
         ]
     )
-

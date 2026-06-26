@@ -25,6 +25,8 @@ from textual.widgets import Button, Footer, Input, Label, Static
 
 from agentlab.config import DEFAULT_MODEL
 from agentlab.core.agent import CodingAgent
+from agentlab.core.models import ApprovalDecision
+from agentlab.core.subagent import ExploreSubagent
 from agentlab.env import load_agentlab_env
 from agentlab.permissions import PermissionDecision, PermissionMode, classify_shell_command
 from agentlab.providers import DeepSeekProvider, LLMProvider, ToolCall
@@ -181,6 +183,7 @@ class RunBlock(Vertical):
     def __init__(self, model: RunViewModel, **kwargs: Any) -> None:
         self.model = model
         self._message_count = 0
+        self._message_widgets: list[Static] = []
         self._tool_widgets: dict[str, ToolStepWidget] = {}
         super().__init__(classes="run-block", **kwargs)
 
@@ -195,13 +198,22 @@ class RunBlock(Vertical):
 
     def refresh_from_model(self) -> None:
         messages = self.query_one(".run-messages", Vertical)
+        for index, message in enumerate(self.model.messages[: self._message_count]):
+            if index >= len(self._message_widgets):
+                continue
+            widget = self._message_widgets[index]
+            if message.role == MessageRole.ASSISTANT and isinstance(widget, AssistantMessage):
+                widget.raw_content = message.content
+                widget.update(message.content)
         for message in self.model.messages[self._message_count :]:
             if message.role == MessageRole.ASSISTANT:
-                messages.mount(AssistantMessage(message.content))
+                widget = AssistantMessage(message.content)
             elif message.role == MessageRole.USER:
-                messages.mount(UserMessage(message.content))
+                widget = UserMessage(message.content)
             else:
-                messages.mount(SystemMessage(message.content))
+                widget = SystemMessage(message.content)
+            self._message_widgets.append(widget)
+            messages.mount(widget)
         self._message_count = len(self.model.messages)
 
         tools = self.query_one(".run-tools", Vertical)
@@ -371,6 +383,8 @@ class StatusBar(Static):
         mode: PermissionMode,
         run_state: str = "idle",
         git_branch: str = "unknown",
+        context: str = "unknown",
+        cost: str = "unknown",
     ) -> None:
         view = StatusLineViewModel(
             cwd=cwd.name or str(cwd),
@@ -379,6 +393,8 @@ class StatusBar(Static):
             permission_mode=mode.value,
             run_state=run_state,
             session_id=session_id,
+            context=context,
+            cost=cost,
         )
         self.update(
             f" {view.cwd}  {view.git_branch}  |  {view.model}  |  {view.permission_mode}  |  "
@@ -615,6 +631,11 @@ class AgentLabApp(App):
         self.busy = False
         self.current_task: asyncio.Task[Any] | None = None
         self._run_started_by_model: dict[str, bool] = {}
+        self._active_checkpoint_id: str | None = None
+        self._context_summary: str = "unknown"
+        self._last_usage: str = "unknown"
+        self._last_run_turns: int = 0
+        self._last_tool_steps: int = 0
         self._register_commands()
 
     def compose(self) -> ComposeResult:
@@ -658,11 +679,19 @@ class AgentLabApp(App):
             await transcript.add_system("AgentLab ready. Type / for commands.")
             return
         await transcript.add_system(f"Restored session {self.store.session_id}")
+        runtime_events = self.store.load_runtime_events()
+        if runtime_events:
+            for event in runtime_events:
+                await self._restore_runtime_event(event)
+            transcript.scroll_transcript_end()
+            return
         run_lookup: dict[str, RunViewModel] = {}
         fallback_index = 0
         for event in events:
             if event.type == "ui_event":
                 await self._restore_ui_event(event.payload, run_lookup)
+            elif event.type == "context_summary":
+                self._context_summary = str(event.payload.get("summary", self._context_summary))
             elif event.type == "message":
                 role = event.payload.get("role")
                 content = str(event.payload.get("content", ""))
@@ -677,6 +706,9 @@ class AgentLabApp(App):
                     run.add_message(MessageRole.ASSISTANT, content)
                     transcript.refresh_run(run.run_id)
         transcript.scroll_transcript_end()
+
+    async def _restore_runtime_event(self, event) -> None:
+        await self._handle_agent_event(event.event, {"run_id": event.run_id, **event.payload})
 
     async def _restore_ui_event(self, payload: dict[str, Any], run_lookup: dict[str, RunViewModel]) -> None:
         event_type = str(payload.get("event", ""))
@@ -703,6 +735,9 @@ class AgentLabApp(App):
             step = run.tool_steps.get(str(payload.get("tool_call_id")))
             if step:
                 step.mark_finished(str(payload.get("status", "ok")), str(payload.get("result", "")))
+                if payload.get("checkpoint_id"):
+                    step.checkpoint_id = str(payload.get("checkpoint_id"))
+                    self._active_checkpoint_id = step.checkpoint_id
         transcript.refresh_run(run_id)
 
     async def on_input_changed(self, event: Input.Changed) -> None:
@@ -847,16 +882,32 @@ class AgentLabApp(App):
             return
         run = transcript.get_or_create_run(run_id, str(payload.get("user_text", "")))
         if canonical_type == "assistant_delta":
-            return
+            delta = str(payload.get("delta", ""))
+            if delta:
+                run.append_assistant_delta(delta)
         elif canonical_type == "assistant_message":
             content = str(payload.get("content", ""))
-            if content:
-                run.add_message(MessageRole.ASSISTANT, content)
+            run.finalize_streaming_assistant(content)
             run.finish(RunStatus.OK, content)
         elif canonical_type == "tool_requested":
             run.status = RunStatus.RUNNING
             step = self._step_from_payload(payload)
             run.upsert_tool(step)
+        elif canonical_type in {"permission_requested", "approval_requested"}:
+            canonical_type = "permission_requested"
+            run.status = RunStatus.AWAITING_APPROVAL
+            tool_call_id = str(payload.get("tool_call_id", ""))
+            step = run.tool_steps.get(tool_call_id) or run.upsert_tool(self._step_from_payload(payload))
+            approval = ApprovalViewModel(
+                run_id=run_id,
+                tool_call_id=tool_call_id,
+                tool_name=step.name,
+                arguments=step.arguments,
+                risk=self._risk_text(step.name, step.arguments),
+                decision=str(payload.get("decision", "ask")),
+            )
+            step.mark_awaiting_approval(approval)
+            self.pending_approval = approval
         elif canonical_type == "permission_requested":
             run.status = RunStatus.AWAITING_APPROVAL
             tool_call_id = str(payload.get("tool_call_id", ""))
@@ -871,6 +922,7 @@ class AgentLabApp(App):
             )
             step.mark_awaiting_approval(approval)
             self.pending_approval = approval
+            transcript.refresh_run(run_id)
         elif canonical_type == "tool_started":
             run.status = RunStatus.RUNNING
             tool_call_id = str(payload.get("tool_call_id", ""))
@@ -881,12 +933,28 @@ class AgentLabApp(App):
             tool_call_id = str(payload.get("tool_call_id", ""))
             step = run.tool_steps.get(tool_call_id)
             if step:
-                step.progress = str(payload.get("progress", ""))
+                progress = payload.get("progress", {})
+                step.progress = str(progress)
+                if isinstance(progress, dict):
+                    chunk = str(progress.get("chunk", ""))
+                    channel = str(progress.get("channel", "stdout"))
+                    if channel == "stderr":
+                        step.stderr += chunk
+                    else:
+                        step.stdout += chunk
+                    excerpt_text = (step.stdout + ("\nSTDERR:\n" + step.stderr if step.stderr else "")).strip()
+                    step.result_excerpt = excerpt(excerpt_text, 600)
         elif canonical_type == "tool_finished":
             tool_call_id = str(payload.get("tool_call_id", ""))
             step = run.tool_steps.get(tool_call_id)
             if step:
                 step.mark_finished(str(payload.get("status", "ok")), str(payload.get("result", "")))
+                metadata = dict(payload.get("metadata") or {})
+                step.stdout = str(metadata.get("stdout", step.stdout))
+                step.stderr = str(metadata.get("stderr", step.stderr))
+                if payload.get("checkpoint_id"):
+                    step.checkpoint_id = str(payload.get("checkpoint_id"))
+                    self._active_checkpoint_id = step.checkpoint_id
             if self.pending_approval and self.pending_approval.tool_call_id == tool_call_id:
                 self.pending_approval = None
         elif canonical_type == "run_failed":
@@ -896,10 +964,22 @@ class AgentLabApp(App):
             run.finish(RunStatus.CANCELLED)
         elif canonical_type == "run_finished":
             run.finish(RunStatus.OK, str(payload.get("final_text", "")))
+        usage = payload.get("usage")
+        if usage:
+            input_tokens = usage.get("input_tokens", 0)
+            output_tokens = usage.get("output_tokens", 0)
+            context_percent = usage.get("context_percent")
+            ctx_text = "unknown" if context_percent is None else f"{round(float(context_percent) * 100)}%"
+            self._context_summary = ctx_text
+            self._last_usage = f"in {input_tokens} / out {output_tokens}"
+        if "turns" in payload:
+            self._last_run_turns = int(payload.get("turns") or 0)
+        if "tool_steps" in payload:
+            self._last_tool_steps = int(payload.get("tool_steps") or 0)
         transcript.refresh_run(run_id)
         self._refresh_status()
 
-    async def _approve_tool(self, tool_call: ToolCall, decision: PermissionDecision) -> bool:
+    async def _approve_tool(self, tool_call: ToolCall, decision: PermissionDecision) -> ApprovalDecision:
         if self.pending_approval is None:
             approval = ApprovalViewModel(
                 run_id="unknown",
@@ -911,8 +991,8 @@ class AgentLabApp(App):
             )
             self.pending_approval = approval
         if self.pending_approval.resolved and self.pending_approval.approved is not None:
-            return self.pending_approval.approved
-        future: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
+            return ApprovalDecision(approved=bool(self.pending_approval.approved), remember="none")
+        future: asyncio.Future[ApprovalDecision] = asyncio.get_running_loop().create_future()
         self.pending_approval.future = future
         return await future
 
@@ -923,7 +1003,7 @@ class AgentLabApp(App):
         approval.resolved = True
         approval.approved = approved
         if approval.future is not None and not approval.future.done():
-            approval.future.set_result(approved)
+            approval.future.set_result(ApprovalDecision(approved=approved, remember="none"))
         self.pending_approval = None
         transcript = self.query_one("#transcript", TranscriptView)
         run = transcript.runs.get(approval.run_id)
@@ -985,10 +1065,11 @@ class AgentLabApp(App):
             )
             step.mark_awaiting_approval(approval)
             self.pending_approval = approval
-            future: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
+            future: asyncio.Future[ApprovalDecision] = asyncio.get_running_loop().create_future()
             approval.future = future
             transcript.refresh_run(run_id)
-            if not await future:
+            decision = await future
+            if not decision.approved:
                 step.mark_finished(ToolStepStatus.DENIED, f"User denied command: {command}")
                 run.finish(RunStatus.OK)
                 transcript.refresh_run(run_id)
@@ -1032,21 +1113,21 @@ class AgentLabApp(App):
         self.commands.register("resume", "Resume a session id", self._cmd_resume, argument_hint="<session_id>")
         self.commands.register("init", "Ask agent to create project instructions", self._cmd_init)
         self.commands.register("status", "Show runtime status", self._cmd_status)
+        self.commands.register("compact", "Compact transcript/context", self._cmd_compact, argument_hint="[focus]")
+        self.commands.register("rewind", "Rewind to checkpoint", self._cmd_rewind, argument_hint="[latest|checkpoint_id] [code|conversation|both]")
+        self.commands.register("agents", "Manage subagents", self._cmd_agents)
         self.commands.register("doctor", "Run local configuration checks", self._cmd_doctor)
         self.commands.register("exit", "Exit AgentLab", self._cmd_exit)
         for name, description in {
-            "compact": "Compact transcript/context",
             "memory": "Manage project memory",
             "hooks": "Inspect hooks",
             "mcp": "Inspect MCP servers",
-            "agents": "Manage subagents",
-            "rewind": "Rewind to checkpoint",
             "statusline": "Configure status line",
             "theme": "Configure theme",
             "config": "Open configuration",
         }.items():
             async def handler(rest: str, feature: str = name) -> None:
-                await placeholder(feature)
+                await self._add_system(f"{feature}: not available yet")
 
             self.commands.register(name, description, handler, implemented=False)
 
@@ -1112,8 +1193,44 @@ class AgentLabApp(App):
     async def _cmd_status(self, _: str) -> None:
         await self._add_system(
             f"cwd {self.cwd}\nmodel {self.model}\nmode {self.permission_mode.value}\nsession {self.store.session_id}\n"
-            "context unknown\ncost unknown\nhooks pending\nmcp not available yet"
+            f"context {self._context_summary}\nusage {self._last_usage}\nturns {self._last_run_turns}\ntool steps {self._last_tool_steps}\ncheckpoint {self._active_checkpoint_id or 'none'}\nhooks pending\nmcp not available yet"
         )
+
+    async def _cmd_compact(self, rest: str) -> None:
+        focus = rest.strip()
+        compacted = self._ensure_agent().context.compact(focus)
+        self.store.append_context_summary({"run_id": "local", "focus": focus, "summary": compacted.summary})
+        self._context_summary = f"{round((compacted.estimated_chars / max(1, self._ensure_agent().run_config.context_window_chars)) * 100)}%"
+        await self._add_system(f"compacted context{f' with focus {focus}' if focus else ''}")
+
+    async def _cmd_rewind(self, rest: str) -> None:
+        parts = rest.split()
+        target = parts[0] if parts else "latest"
+        scope = parts[1] if len(parts) > 1 else "both"
+        checkpoint = None
+        if target == "latest":
+            checkpoint = self.store.latest_checkpoint()
+        else:
+            checkpoint = self.store.get_checkpoint(target)
+        if checkpoint is None:
+            await self._add_system(f"checkpoint not found: {target}")
+            return
+        self.store.rewind(checkpoint.checkpoint_id, scope)
+        if scope in {"conversation", "both"}:
+            transcript = self.query_one("#transcript", TranscriptView)
+            transcript.clear_transcript()
+            await self._restore_session()
+        self._active_checkpoint_id = checkpoint.checkpoint_id
+        await self._add_system(f"rewound {checkpoint.checkpoint_id} ({scope})")
+
+    async def _cmd_agents(self, rest: str) -> None:
+        task = rest.strip() or "Explore the current workspace and summarize notable files."
+        result = await ExploreSubagent(self.cwd).run(task=task, focus="")
+        self._context_summary = result.summary
+        self.store.append_context_summary(
+            {"run_id": "local", "source": "explore", "task": task, "summary": result.summary, "files_read": result.files_read}
+        )
+        await self._add_system(result.summary)
 
     async def _cmd_doctor(self, _: str) -> None:
         checks = [
@@ -1148,6 +1265,8 @@ class AgentLabApp(App):
             mode=self.permission_mode,
             run_state=state,
             git_branch=self._git_branch(),
+            context=self._context_summary,
+            cost=self._last_usage,
         )
         self.query_one("#session-line", Static).update(
             f" AgentLab | {self.cwd} | shift+tab mode | / commands | mouse wheel scroll"

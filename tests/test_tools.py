@@ -31,5 +31,15 @@ async def test_plan_mode_schemas_are_read_only(tmp_path: Path) -> None:
 
     registry = create_default_registry(tmp_path)
     names = {schema["function"]["name"] for schema in registry.schemas(PermissionMode.PLAN)}
-    assert names == {"read_file", "list_dir", "search_text"}
+    assert names == {"read_file", "list_dir", "search_text", "glob_files", "delegate_task"}
 
+
+@pytest.mark.asyncio
+async def test_delegate_task_tool_returns_summary(tmp_path: Path) -> None:
+    (tmp_path / "notes.txt").write_text("hello", encoding="utf-8")
+    registry = create_default_registry(tmp_path)
+    result = await registry.run_validated("delegate_task", {"task": "inspect workspace"})
+    assert result.status == ToolStatus.OK
+    assert "explore task: inspect workspace" in result.content
+    assert result.metadata and result.metadata["source"] == "explore"
+    assert "files_read" in result.metadata

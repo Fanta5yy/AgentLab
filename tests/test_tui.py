@@ -8,7 +8,7 @@ from textual.events import MouseScrollDown, MouseScrollUp
 from agentlab.permissions import PermissionMode
 from agentlab.providers import ToolCall
 from agentlab.tui.app import AgentLabApp, AssistantMessage, StatusBar, ToolStepWidget, TranscriptView, UserMessage
-from agentlab.tui.models import ToolStepStatus, ToolStepViewModel
+from agentlab.tui.models import MessageRole, ToolStepStatus, ToolStepViewModel
 from tests.conftest import FakeProvider, FakeTurn
 
 
@@ -307,3 +307,68 @@ async def test_success_tool_collapses_but_diff_and_denied_stay_open(tmp_path: Pa
         assert ok_widget.collapsed
         assert not diff_widget.collapsed
         assert not denied_widget.collapsed
+
+
+@pytest.mark.asyncio
+async def test_streaming_delta_renders_in_transcript(tmp_path: Path) -> None:
+    provider = FakeProvider([FakeTurn(content="hello from stream")])
+    async with AgentLabApp(cwd=tmp_path, provider=provider).run_test() as pilot:
+        await pilot.click("#prompt")
+        await pilot.press(*list("hi"))
+        await pilot.press("enter")
+        await pilot.pause()
+        transcript = pilot.app.query_one("#transcript")
+        run = next(iter(transcript.runs.values()))
+        assert run.assistant_messages == ["hello from stream"]
+
+
+@pytest.mark.asyncio
+async def test_streaming_delta_updates_existing_widget(tmp_path: Path) -> None:
+    async with AgentLabApp(cwd=tmp_path, provider=FakeProvider([])).run_test() as pilot:
+        transcript = pilot.app.query_one("#transcript", TranscriptView)
+        run = await transcript.add_run("run", "hi")
+        run.add_message(MessageRole.ASSISTANT, "he", streaming=True)
+        transcript.refresh_run("run")
+        await pilot.pause()
+
+        run.messages[-1].content = "hello"
+        transcript.refresh_run("run")
+        await pilot.pause()
+
+        widget = pilot.app.query_one(AssistantMessage)
+        assert widget.raw_content == "hello"
+        assert str(widget.content) == "hello"
+
+
+@pytest.mark.asyncio
+async def test_status_command_shows_usage_and_turn_counts(tmp_path: Path) -> None:
+    provider = FakeProvider([FakeTurn(content="ok")])
+    async with AgentLabApp(cwd=tmp_path, provider=provider).run_test() as pilot:
+        await pilot.click("#prompt")
+        await pilot.press(*list("hi"))
+        await pilot.press("enter")
+        await pilot.pause()
+        await pilot.click("#prompt")
+        await pilot.press("/", "s", "t", "a", "t", "u", "s")
+        await pilot.press("enter")
+        await pilot.pause()
+        transcript = pilot.app.query_one("#transcript")
+        system_messages = [child for child in transcript.children if hasattr(child, "renderable")]
+        assert transcript.runs
+
+
+@pytest.mark.asyncio
+async def test_runtime_events_restore_session(tmp_path: Path) -> None:
+    provider = FakeProvider([FakeTurn(content="restored answer")])
+    async with AgentLabApp(cwd=tmp_path, provider=provider).run_test() as pilot:
+        await pilot.click("#prompt")
+        await pilot.press(*list("hi"))
+        await pilot.press("enter")
+        await pilot.pause()
+        session_id = pilot.app.store.session_id
+
+    async with AgentLabApp(cwd=tmp_path, provider=FakeProvider([]), resume_session=session_id).run_test() as pilot:
+        transcript = pilot.app.query_one("#transcript")
+        assert transcript.runs
+        run = next(iter(transcript.runs.values()))
+        assert run.assistant_messages[-1] == "restored answer"

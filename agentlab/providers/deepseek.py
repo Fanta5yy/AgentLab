@@ -4,13 +4,15 @@ from __future__ import annotations
 
 import json
 import os
+from collections.abc import AsyncIterator
 from typing import Any
 
 from openai import AsyncOpenAI
 
 from agentlab.config import DEFAULT_BASE_URL
+from agentlab.core.models import AgentRunConfig, UsageInfo
 from agentlab.env import load_agentlab_env
-from agentlab.providers.base import LLMProvider, ProviderResponse, ToolCall
+from agentlab.providers.base import LLMProvider, ProviderEvent, ProviderResponse, ToolCall
 
 
 class DeepSeekProvider(LLMProvider):
@@ -60,4 +62,79 @@ class DeepSeekProvider(LLMProvider):
             content=message.content or "",
             tool_calls=normalized_tool_calls,
             raw=response,
+            usage=_usage_from_response(response),
         )
+
+    async def stream(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]],
+        model: str,
+        run_config: AgentRunConfig | None = None,
+    ) -> AsyncIterator[ProviderEvent]:
+        request: dict[str, Any] = {
+            "model": model,
+            "messages": messages,
+            "stream": True,
+        }
+        if tools:
+            request["tools"] = tools
+            request["tool_choice"] = "auto"
+        emitted = False
+        try:
+            stream = await self._client.chat.completions.create(**request)
+            content_parts: list[str] = []
+            tool_buffers: dict[int, dict[str, Any]] = {}
+            async for chunk in stream:
+                choice = chunk.choices[0] if chunk.choices else None
+                if choice is None:
+                    continue
+                delta = choice.delta
+                if delta.content:
+                    emitted = True
+                    content_parts.append(delta.content)
+                    yield ProviderEvent("content_delta", content=delta.content, raw=chunk)
+                for tool_delta in delta.tool_calls or []:
+                    emitted = True
+                    index = tool_delta.index
+                    buffer = tool_buffers.setdefault(index, {"id": "", "name": "", "arguments": ""})
+                    if tool_delta.id:
+                        buffer["id"] += tool_delta.id
+                    if tool_delta.function:
+                        if tool_delta.function.name:
+                            buffer["name"] += tool_delta.function.name
+                        if tool_delta.function.arguments:
+                            buffer["arguments"] += tool_delta.function.arguments
+            tool_calls: list[ToolCall] = []
+            for index in sorted(tool_buffers):
+                raw = tool_buffers[index]
+                raw_args = raw["arguments"] or "{}"
+                try:
+                    args = json.loads(raw_args)
+                except json.JSONDecodeError:
+                    args = {"_invalid_json": raw_args}
+                tool_calls.append(
+                    ToolCall(
+                        id=raw["id"] or f"call-{index}",
+                        name=raw["name"],
+                        arguments=args,
+                    )
+                )
+            yield ProviderEvent("message_done", content="".join(content_parts), tool_calls=tool_calls)
+        except Exception:
+            if emitted:
+                raise
+            response = await self.complete(messages=messages, tools=tools, model=model)
+            if response.content:
+                yield ProviderEvent("content_delta", content=response.content, raw=response.raw)
+            yield ProviderEvent("message_done", content=response.content, tool_calls=response.tool_calls, usage=response.usage, raw=response.raw)
+
+
+def _usage_from_response(response: Any) -> UsageInfo | None:
+    usage = getattr(response, "usage", None)
+    if usage is None:
+        return None
+    return UsageInfo(
+        input_tokens=int(getattr(usage, "prompt_tokens", 0) or 0),
+        output_tokens=int(getattr(usage, "completion_tokens", 0) or 0),
+    )

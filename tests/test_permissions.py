@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 
+from agentlab.tools.base import ToolAnnotations
 from agentlab.permissions import (
     PermissionDecision,
     PermissionMode,
@@ -56,6 +57,7 @@ def test_plan_mode_denies_writes_and_shell(tmp_path: Path) -> None:
         decide_tool_permission(
             mode=PermissionMode.PLAN,
             tool_name="write_file",
+            tool_annotations=ToolAnnotations(read_only=False, side_effects=True),
             arguments={"path": "hello.py"},
             cwd=tmp_path,
         )
@@ -65,10 +67,24 @@ def test_plan_mode_denies_writes_and_shell(tmp_path: Path) -> None:
         decide_tool_permission(
             mode=PermissionMode.PLAN,
             tool_name="run_shell",
+            tool_annotations=ToolAnnotations(read_only=False, side_effects=True),
             arguments={"command": "pytest"},
             cwd=tmp_path,
         )
         == PermissionDecision.DENY
+    )
+
+
+def test_plan_mode_allows_read_only_annotations(tmp_path: Path) -> None:
+    assert (
+        decide_tool_permission(
+            mode=PermissionMode.PLAN,
+            tool_name="delegate_task",
+            tool_annotations=ToolAnnotations(read_only=True, side_effects=False),
+            arguments={"task": "inspect"},
+            cwd=tmp_path,
+        )
+        == PermissionDecision.ALLOW
     )
 
 
@@ -77,4 +93,3 @@ def test_shell_classification() -> None:
     assert classify_shell_command("python -m pytest") == PermissionDecision.ALLOW
     assert classify_shell_command("npm install") == PermissionDecision.ASK
     assert classify_shell_command("rm -rf /") == PermissionDecision.DENY
-

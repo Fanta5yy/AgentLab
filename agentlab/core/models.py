@@ -1,0 +1,126 @@
+"""Typed runtime models for AgentLab's agent loop."""
+
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass, field
+from enum import StrEnum
+from typing import Any, Literal
+
+
+class StopReason(StrEnum):
+    SUCCESS = "success"
+    MAX_TURNS = "max_turns"
+    MAX_TOOL_STEPS = "max_tool_steps"
+    CANCELLED = "cancelled"
+    ERROR = "error"
+
+
+class RunStatus(StrEnum):
+    STARTED = "started"
+    MODEL_STARTED = "model_started"
+    TOOL_RUNNING = "tool_running"
+    AWAITING_APPROVAL = "awaiting_approval"
+    FINISHED = "finished"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+
+
+@dataclass(slots=True)
+class UsageInfo:
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cost_usd: float = 0.0
+    context_percent: float | None = None
+
+    def merge(self, other: "UsageInfo | None") -> None:
+        if other is None:
+            return
+        self.input_tokens += other.input_tokens
+        self.output_tokens += other.output_tokens
+        self.cost_usd += other.cost_usd
+        if other.context_percent is not None:
+            self.context_percent = other.context_percent
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass(slots=True)
+class AgentRunConfig:
+    max_turns: int = 12
+    max_tool_steps: int = 40
+    max_parallel_read_tools: int = 4
+    tool_output_limit: int = 80_000
+    auto_compact_threshold: float = 0.75
+    context_window_chars: int = 120_000
+    explore_max_turns: int = 3
+    explore_max_tool_steps: int = 8
+
+
+@dataclass(slots=True)
+class ApprovalDecision:
+    approved: bool
+    remember: Literal["none", "session"] = "none"
+
+
+@dataclass(slots=True)
+class AgentEvent:
+    event: str
+    run_id: str
+    payload: dict[str, Any] = field(default_factory=dict)
+
+    def to_record(self) -> dict[str, Any]:
+        return {"event": self.event, "run_id": self.run_id, **self.payload}
+
+
+@dataclass(slots=True)
+class ToolStepState:
+    run_id: str
+    tool_call_id: str
+    name: str
+    arguments: dict[str, Any]
+    status: str = "requested"
+    permission_decision: str = "unknown"
+    result: str = ""
+    checkpoint_id: str | None = None
+    duration_ms: int | None = None
+    error_type: str | None = None
+    metadata: dict[str, Any] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass(slots=True)
+class TurnState:
+    index: int
+    assistant_content: str = ""
+    tool_call_count: int = 0
+    usage: UsageInfo = field(default_factory=UsageInfo)
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass(slots=True)
+class RunState:
+    run_id: str
+    user_text: str
+    status: RunStatus = RunStatus.STARTED
+    turns: int = 0
+    tool_steps: int = 0
+    final_text: str = ""
+    stop_reason: StopReason | None = None
+    usage: UsageInfo = field(default_factory=UsageInfo)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "run_id": self.run_id,
+            "user_text": self.user_text,
+            "status": self.status.value,
+            "turns": self.turns,
+            "tool_steps": self.tool_steps,
+            "final_text": self.final_text,
+            "stop_reason": self.stop_reason.value if self.stop_reason else None,
+            "usage": self.usage.to_dict(),
+        }

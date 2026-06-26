@@ -2,7 +2,7 @@
 
 AgentLab 是一个用 Python 实现的 Claude Code 风格终端编码代理。它参考 Claude Code 公开可观察的交互方式：fullscreen TUI、结构化 transcript、权限模式切换、slash command、工具链路展示和内联确认；不复制、兼容或声称使用 Claude Code 的内部实现。
 
-项目定位是学习型和展示型：代码规模足够小，可以完整讲清楚 agent loop、工具系统、权限控制、session 和 TUI 渲染；架构又保留了 provider、tool、hooks、MCP、subagent、streaming 等后续扩展入口。
+项目定位是学习型和展示型：代码规模足够小，可以完整讲清楚 agent loop、工具系统、权限控制、session 和 TUI 渲染；架构又保留了 provider、tool、hooks、MCP、subagent 等后续扩展入口。
 
 ## 当前能力
 
@@ -15,11 +15,14 @@ AgentLab 是一个用 Python 实现的 Claude Code 风格终端编码代理。�
 - 内联审批：写文件和需要确认的 shell 命令在 tool step 内显示确认块，支持按钮、`y`、`n`、`Esc`。
 - Diff 预览：`write_file` 和 `edit_file` 在审批前生成只读 unified diff。
 - Agent loop：模型回复、工具调用、权限判断、工具执行、结果回填上下文。
-- 内置工具：`read_file`、`list_dir`、`search_text`、`edit_file`、`write_file`、`run_shell`。
-- 会话持久化：JSONL session 保存在 `.agentlab/sessions`，支持 message 和结构化 `ui_event` 恢复。
+- 内置工具：`read_file`、`list_dir`、`search_text`、`glob_files`、`edit_file`、`batch_replace`、`write_file`、`run_shell`、`delegate_task`。
+- 会话持久化：JSONL session 保存在 `.agentlab/sessions`，支持 `message`、`runtime_event`、旧 `ui_event`、`context_summary` 和 checkpoint 恢复。
 - 快捷输入：`!cmd` 直接走 shell 工具审批；`@path` 将文件内容注入 prompt。
+- `/compact` 生成并记录上下文摘要。
+- `/rewind` 支持按 checkpoint 回滚代码和/或 conversation。
+- `/agents` 调用只读 explore subagent，输出 workspace 概览。
 
-以下入口已经在 TUI 中预留，但底层能力仍是占位：streaming、真实 undo、MCP、subagents、hooks 配置、状态栏脚本、theme editor、context/cost/token 统计。
+以下入口仍然是占位或后续增强：MCP、hooks 配置、状态栏脚本、theme editor、更细的 token/cost 统计和后台 subagent 调度。
 
 ## 安装和运行
 
@@ -72,6 +75,9 @@ Slash commands 由 TUI 本地处理：
 /resume SESSION_ID
 /init
 /status
+/compact [focus]
+/rewind [latest|checkpoint_id] [code|conversation|both]
+/agents [task]
 /doctor
 /exit
 ```
@@ -79,12 +85,9 @@ Slash commands 由 TUI 本地处理：
 占位命令也会出现在菜单里，便于后续扩展时不推翻 TUI 结构：
 
 ```text
-/compact
 /memory
 /hooks
 /mcp
-/agents
-/rewind
 /statusline
 /theme
 /config
@@ -113,9 +116,9 @@ Slash commands 由 TUI 本地处理：
 
 ## 权限模式
 
-- `default`：读文件、列目录、搜索可以直接执行；写文件和 shell 命令需要确认。
+- `default`：只读工具直接执行；写文件和大多数 shell 命令需要确认。
 - `acceptEdits`：工作区内普通文件编辑自动批准；shell 仍按风险判断。
-- `plan`：只暴露只读工具，写入和 shell 被拒绝。
+- `plan`：只暴露只读工具，当前包含 `read_file`、`list_dir`、`search_text`、`glob_files`、`delegate_task`；写入和 shell 被拒绝。
 - `auto`：低风险写入和安全 shell 命令可自动执行；高风险命令仍拒绝或询问。
 - `bypassPermissions`：仅保留为启动参数和本地实验入口，不参与 `Shift+Tab` 循环。
 
@@ -129,6 +132,10 @@ agentlab/
   core/
     agent.py           agent loop 和工具调用编排
     diff_preview.py    写文件类工具的只读 diff 预览
+    context.py         历史上下文装配和 compaction
+    models.py          typed runtime models
+    subagent.py        只读 explore subagent
+    tool_executor.py   工具执行和权限前置
   tui/
     app.py             Textual UI、transcript、slash command、审批
     models.py          TUI view model 和占位扩展字段
@@ -141,31 +148,33 @@ agentlab/
 
 核心边界：
 
-- `LLMProvider.complete()` 负责把 provider 响应归一化为文本和 tool calls。
-- `CodingAgent` 负责模型循环、权限判断、结构化事件发送和工具结果回填。
+- `LLMProvider.stream()` 是主接口；`complete()` 作为非 streaming 或回退路径。
+- `CodingAgent` 负责模型循环、权限判断、审批、结构化事件发送和工具结果回填。
+- `ToolExecutor` 负责批量工具调度、checkpoint 前置、审批记忆和读工具并发/写工具串行。
 - `ToolRegistry` 负责工具 schema、参数校验和执行分发。
 - TUI 只处理交互展示：输入、模式切换、slash command、审批、diff 展示和 transcript 更新。
+- `SessionStore` 负责 append-only event log、checkpoint、rewind 和上下文摘要记录。
 
 ## 结构化事件
 
-Agent loop 会发送结构化 UI 事件，TUI 根据 `run_id` 和 `tool_call_id` 更新同一个 run block：
+Agent loop 会发送结构化 runtime event，TUI 根据 `run_id` 和 `tool_call_id` 更新同一个 run block：
 
 ```text
 run_started
 model_started
-assistant_delta       # 当前为非 streaming 占位
+assistant_delta
 assistant_message
 tool_requested
-permission_requested
+permission_requested  # 兼容旧事件名 approval_requested
 tool_started
-tool_progress         # 当前为占位
+tool_progress
 tool_finished
 run_finished
 run_failed
 run_cancelled
 ```
 
-为兼容旧测试和旧 session，`model_start`、`approval_requested` 等旧事件仍可被 TUI 映射到新生命周期。
+为兼容旧测试和旧 session，`ui_event`、`model_start`、`approval_requested` 等旧记录仍可被 TUI 映射到新生命周期。
 
 ## 开发
 
@@ -185,17 +194,18 @@ uv run agentlab --help
 
 - 权限模式和路径保护。
 - 工具参数校验和文件工具行为。
-- agent loop 的多轮工具调用、审批和拒绝路径。
+- agent loop 的多轮工具调用、审批和拒绝路径、stream fallback、审批记忆。
 - diff preview 的新建、覆盖、替换和失败场景。
-- TUI prompt 提交、模式切换、slash command、内联审批、diff、`/clear`。
+- TUI prompt 提交、模式切换、slash command、内联审批、diff、streaming delta、`/clear`、`/compact`、`/rewind`、`/agents`、session 恢复。
 - 鼠标滚动、键盘滚动、auto-follow、紧凑消息和工具折叠状态。
+- session checkpoint restore / rewind 和 delegate_task。
 
 ## 后续路线
 
 后续未实现能力集中记录在 `future/`，不和 `notes/` 下的已实现设计说明混放。重点包括：
 
-- Provider streaming 和 token 级 UI 更新。
-- 真实 undo：checkpoint 保存旧文件内容并支持 `/rewind`。
+- 更细的 token/cost 预算和 provider 级 rate limit 展示。
+- 更完整的 undo/time travel 体验：当前 `/rewind` 已能恢复代码和 conversation，但还没有多 checkpoint 浏览和可视化历史。
 - Transcript mode：搜索、复制友好视图、跳转 user/assistant/tool block。
 - MCP、hooks 配置、subagents 和 command palette 增强。
 - 可配置 statusline、theme editor、context/cost/token 统计。

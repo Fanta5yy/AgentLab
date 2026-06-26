@@ -18,13 +18,13 @@ tui/
 - `ToolStepWidget`：可折叠、可更新的工具步骤。
 - `ApprovalPrompt`：内联审批按钮和 `y/n/Esc` 确认。
 - `SlashMenu`：输入 `/` 时显示的可过滤命令列表。
-- `StatusBar`：cwd、git branch、model、permission mode、busy/idle、session 和占位 usage。
+- `StatusBar`：cwd、git branch、model、permission mode、busy/idle、session、context summary 和占位 usage。
 
 ## 为什么保留占位字段
 
 `RunViewModel`、`ToolStepViewModel`、`StatusLineViewModel` 和 `SlashCommandViewModel` 预留了 streaming、token/cost/context、hook/MCP/subagent、checkpoint/undo 等字段。
 
-这些底层能力当前还没有完整实现，但 TUI 先固定展示位置和数据边界。这样后续补 streaming、MCP 或 undo 时，只需要填充已有字段，不需要重写 transcript 结构。
+这些底层能力当前还没有完全成熟，但 TUI 先固定展示位置和数据边界。这样后续补 streaming、MCP 或更精细的 undo 时，只需要填充已有字段，不需要重写 transcript 结构。
 
 ## 事件驱动渲染
 
@@ -35,7 +35,7 @@ Agent loop 通过 `emit(event_type, payload)` 向 TUI 发事件。TUI 把旧事�
 - `assistant_delta`：streaming 占位，当前非 streaming provider 不渲染 delta。
 - `assistant_message`：追加 assistant 文本。
 - `tool_requested`：创建 tool step，并附带 diff preview。
-- `permission_requested`：显示内联审批控件。
+- `approval_requested`：显示内联审批控件。
 - `tool_started`：标记运行中。
 - `tool_progress`：工具进度占位。
 - `tool_finished`：记录结果、耗时和最终状态。
@@ -74,17 +74,17 @@ Agent loop 通过 `emit(event_type, payload)` 向 TUI 发事件。TUI 把旧事�
 - `/resume SESSION_ID`
 - `/init`
 - `/status`
+- `/compact [focus]`
+- `/rewind [latest|checkpoint_id] [code|conversation|both]`
+- `/agents [task]`
 - `/doctor`
 - `/exit`
 
 占位命令：
 
-- `/compact`
 - `/memory`
 - `/hooks`
 - `/mcp`
-- `/agents`
-- `/rewind`
 - `/statusline`
 - `/theme`
 - `/config`
@@ -105,6 +105,7 @@ Agent loop 通过 `emit(event_type, payload)` 向 TUI 发事件。TUI 把旧事�
 - 内联审批批准/拒绝。
 - diff preview 展示。
 - `/clear`。
+- `/compact`、`/rewind`、`/agents`。
 - `!cmd` 权限流程。
 - transcript auto-follow、键盘滚动和鼠标滚动。
 - 消息紧凑布局和工具折叠策略。

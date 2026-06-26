@@ -2,29 +2,102 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any, Generic, TypeVar
 
 from pydantic import BaseModel
 
 ArgsT = TypeVar("ArgsT", bound=BaseModel)
+ProgressCallback = Callable[[dict[str, Any]], Awaitable[None]]
+
+
+async def _noop_progress(_: dict[str, Any]) -> None:
+    return None
 
 
 class ToolStatus(StrEnum):
     OK = "ok"
     ERROR = "error"
     DENIED = "denied"
+    CANCELLED = "cancelled"
+
+
+@dataclass(slots=True)
+class ToolAnnotations:
+    read_only: bool = False
+    side_effects: bool = True
+    needs_checkpoint: bool = False
+    result_limit: int = 80_000
+
+
+@dataclass(slots=True)
+class ToolExecutionContext:
+    run_id: str = ""
+    session_id: str = ""
+    output_limit: int = 80_000
+    emit_progress: ProgressCallback = _noop_progress
+    is_cancelled: Callable[[], bool] = lambda: False
 
 
 @dataclass(slots=True)
 class ToolResult:
     status: ToolStatus
     content: str
-    metadata: dict[str, Any] | None = None
+    metadata: dict[str, Any] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        metadata = dict(self.metadata or {})
+        metadata.setdefault("files_read", [])
+        metadata.setdefault("files_modified", [])
+        metadata.setdefault("stdout", "")
+        metadata.setdefault("stderr", "")
+        metadata.setdefault("truncated", False)
+        metadata.setdefault("duration_ms", None)
+        metadata.setdefault("checkpoint_id", None)
+        metadata.setdefault("error_type", None)
+        self.metadata = metadata
 
     def to_model_content(self) -> str:
         return f"status={self.status}\n{self.content}"
+
+    @property
+    def files_read(self) -> list[str]:
+        metadata = self.metadata or {}
+        return list(metadata.get("files_read") or [])
+
+    @property
+    def files_modified(self) -> list[str]:
+        metadata = self.metadata or {}
+        return list(metadata.get("files_modified") or [])
+
+    @property
+    def stdout(self) -> str:
+        metadata = self.metadata or {}
+        return str(metadata.get("stdout", ""))
+
+    @property
+    def stderr(self) -> str:
+        metadata = self.metadata or {}
+        return str(metadata.get("stderr", ""))
+
+    @property
+    def truncated(self) -> bool:
+        metadata = self.metadata or {}
+        return bool(metadata.get("truncated", False))
+
+    @property
+    def duration_ms(self) -> int | None:
+        metadata = self.metadata or {}
+        value = metadata.get("duration_ms")
+        return int(value) if value is not None else None
+
+    @property
+    def checkpoint_id(self) -> str | None:
+        metadata = self.metadata or {}
+        value = metadata.get("checkpoint_id")
+        return str(value) if value is not None else None
 
 
 class Tool(Generic[ArgsT]):
@@ -32,6 +105,7 @@ class Tool(Generic[ArgsT]):
     description: str
     args_model: type[ArgsT]
     read_only: bool = False
+    annotations: ToolAnnotations | None = None
 
     def schema(self) -> dict[str, Any]:
         return {
@@ -43,6 +117,14 @@ class Tool(Generic[ArgsT]):
             },
         }
 
-    async def run(self, args: ArgsT) -> ToolResult:
-        raise NotImplementedError
+    @property
+    def tool_annotations(self) -> ToolAnnotations:
+        if self.annotations is not None:
+            return self.annotations
+        return ToolAnnotations(read_only=self.read_only, side_effects=not self.read_only, needs_checkpoint=not self.read_only)
 
+    def checkpoint_targets(self, args: ArgsT) -> list[str]:
+        return []
+
+    async def run(self, args: ArgsT, ctx: ToolExecutionContext) -> ToolResult:
+        raise NotImplementedError

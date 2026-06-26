@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import asyncio
+import os
+import signal
+from contextlib import suppress
 from pathlib import Path
+from fnmatch import fnmatch
 
 from pydantic import BaseModel, Field, field_validator
 
 from agentlab.permissions import resolve_workspace_path
-from agentlab.tools.base import Tool, ToolResult, ToolStatus
+from agentlab.tools.base import Tool, ToolAnnotations, ToolExecutionContext, ToolResult, ToolStatus
 
 MAX_READ_BYTES = 80_000
 MAX_OUTPUT_BYTES = 80_000
@@ -32,16 +36,17 @@ class ReadFileTool(WorkspaceTool):
     description = "Read a UTF-8 text file within the current workspace."
     args_model = ReadFileArgs
     read_only = True
+    annotations = ToolAnnotations(read_only=True, side_effects=False)
 
-    async def run(self, args: ReadFileArgs) -> ToolResult:
+    async def run(self, args: ReadFileArgs, ctx: ToolExecutionContext) -> ToolResult:
         path = self.resolve(args.path)
         if not path.exists() or not path.is_file():
-            return ToolResult(ToolStatus.ERROR, f"File not found: {args.path}")
+            return ToolResult(ToolStatus.ERROR, f"File not found: {args.path}", {"error_type": "tool_error"})
         data = path.read_bytes()[: args.max_bytes]
         text = data.decode("utf-8", errors="replace")
         truncated = path.stat().st_size > args.max_bytes
         suffix = "\n[truncated]" if truncated else ""
-        return ToolResult(ToolStatus.OK, text + suffix, {"path": str(path)})
+        return ToolResult(ToolStatus.OK, text + suffix, {"files_read": [str(path)], "truncated": truncated})
 
 
 class ListDirArgs(BaseModel):
@@ -54,16 +59,18 @@ class ListDirTool(WorkspaceTool):
     description = "List files and directories under a workspace path."
     args_model = ListDirArgs
     read_only = True
+    annotations = ToolAnnotations(read_only=True, side_effects=False)
 
-    async def run(self, args: ListDirArgs) -> ToolResult:
+    async def run(self, args: ListDirArgs, ctx: ToolExecutionContext) -> ToolResult:
         path = self.resolve(args.path)
         if not path.exists() or not path.is_dir():
-            return ToolResult(ToolStatus.ERROR, f"Directory not found: {args.path}")
+            return ToolResult(ToolStatus.ERROR, f"Directory not found: {args.path}", {"error_type": "tool_error"})
         rows = []
         for child in sorted(path.iterdir(), key=lambda item: (not item.is_dir(), item.name.lower()))[: args.max_entries]:
             marker = "/" if child.is_dir() else ""
             rows.append(f"{child.relative_to(self.cwd)}{marker}")
-        return ToolResult(ToolStatus.OK, "\n".join(rows) or "[empty]", {"path": str(path)})
+        files = [str(child.relative_to(self.cwd)) for child in sorted(path.iterdir(), key=lambda item: (not item.is_dir(), item.name.lower()))[: args.max_entries]]
+        return ToolResult(ToolStatus.OK, "\n".join(rows) or "[empty]", {"files_read": files, "path": str(path)})
 
 
 class SearchTextArgs(BaseModel):
@@ -77,11 +84,12 @@ class SearchTextTool(WorkspaceTool):
     description = "Search workspace text files with ripgrep."
     args_model = SearchTextArgs
     read_only = True
+    annotations = ToolAnnotations(read_only=True, side_effects=False)
 
-    async def run(self, args: SearchTextArgs) -> ToolResult:
+    async def run(self, args: SearchTextArgs, ctx: ToolExecutionContext) -> ToolResult:
         path = self.resolve(args.path)
         if not path.exists():
-            return ToolResult(ToolStatus.ERROR, f"Path not found: {args.path}")
+            return ToolResult(ToolStatus.ERROR, f"Path not found: {args.path}", {"error_type": "tool_error"})
         process = await asyncio.create_subprocess_exec(
             "rg",
             "--line-number",
@@ -97,9 +105,10 @@ class SearchTextTool(WorkspaceTool):
         )
         stdout, stderr = await process.communicate()
         if process.returncode not in {0, 1}:
-            return ToolResult(ToolStatus.ERROR, stderr.decode("utf-8", errors="replace"))
+            return ToolResult(ToolStatus.ERROR, stderr.decode("utf-8", errors="replace"), {"error_type": "tool_error"})
         content = stdout.decode("utf-8", errors="replace") or "[no matches]"
-        return ToolResult(ToolStatus.OK, content[:MAX_OUTPUT_BYTES], {"returncode": process.returncode})
+        limit = min(MAX_OUTPUT_BYTES, ctx.output_limit)
+        return ToolResult(ToolStatus.OK, content[:limit], {"files_read": [str(path)], "returncode": process.returncode, "truncated": len(content) > limit})
 
 
 class WriteFileArgs(BaseModel):
@@ -111,12 +120,16 @@ class WriteFileTool(WorkspaceTool):
     name = "write_file"
     description = "Create or overwrite a UTF-8 text file in the workspace."
     args_model = WriteFileArgs
+    annotations = ToolAnnotations(read_only=False, side_effects=True, needs_checkpoint=True)
 
-    async def run(self, args: WriteFileArgs) -> ToolResult:
+    def checkpoint_targets(self, args: WriteFileArgs) -> list[str]:
+        return [args.path]
+
+    async def run(self, args: WriteFileArgs, ctx: ToolExecutionContext) -> ToolResult:
         path = self.resolve(args.path)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(args.content, encoding="utf-8")
-        return ToolResult(ToolStatus.OK, f"Wrote {len(args.content)} characters to {path.relative_to(self.cwd)}")
+        return ToolResult(ToolStatus.OK, f"Wrote {len(args.content)} characters to {path.relative_to(self.cwd)}", {"files_modified": [str(path)]})
 
 
 class EditFileArgs(BaseModel):
@@ -137,20 +150,24 @@ class EditFileTool(WorkspaceTool):
     name = "edit_file"
     description = "Replace exact text in a UTF-8 workspace file."
     args_model = EditFileArgs
+    annotations = ToolAnnotations(read_only=False, side_effects=True, needs_checkpoint=True)
 
-    async def run(self, args: EditFileArgs) -> ToolResult:
+    def checkpoint_targets(self, args: EditFileArgs) -> list[str]:
+        return [args.path]
+
+    async def run(self, args: EditFileArgs, ctx: ToolExecutionContext) -> ToolResult:
         path = self.resolve(args.path)
         if not path.exists() or not path.is_file():
-            return ToolResult(ToolStatus.ERROR, f"File not found: {args.path}")
+            return ToolResult(ToolStatus.ERROR, f"File not found: {args.path}", {"error_type": "tool_error"})
         text = path.read_text(encoding="utf-8", errors="replace")
         count = text.count(args.old)
         if count == 0:
-            return ToolResult(ToolStatus.ERROR, "old text not found")
+            return ToolResult(ToolStatus.ERROR, "old text not found", {"error_type": "tool_error"})
         if count > 1 and not args.replace_all:
-            return ToolResult(ToolStatus.ERROR, f"old text matched {count} times; set replace_all=true")
+            return ToolResult(ToolStatus.ERROR, f"old text matched {count} times; set replace_all=true", {"error_type": "tool_error"})
         updated = text.replace(args.old, args.new, -1 if args.replace_all else 1)
         path.write_text(updated, encoding="utf-8")
-        return ToolResult(ToolStatus.OK, f"Edited {path.relative_to(self.cwd)}; replacements={count if args.replace_all else 1}")
+        return ToolResult(ToolStatus.OK, f"Edited {path.relative_to(self.cwd)}; replacements={count if args.replace_all else 1}", {"files_modified": [str(path)]})
 
 
 class RunShellArgs(BaseModel):
@@ -162,22 +179,179 @@ class RunShellTool(WorkspaceTool):
     name = "run_shell"
     description = "Run a shell command inside the workspace and return stdout/stderr."
     args_model = RunShellArgs
+    annotations = ToolAnnotations(read_only=False, side_effects=True, needs_checkpoint=False)
 
-    async def run(self, args: RunShellArgs) -> ToolResult:
+    async def run(self, args: RunShellArgs, ctx: ToolExecutionContext) -> ToolResult:
         process = await asyncio.create_subprocess_shell(
             args.command,
             cwd=self.cwd,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
+            preexec_fn=os.setsid if hasattr(os, "setsid") else None,
         )
-        try:
-            stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=args.timeout_seconds)
-        except asyncio.TimeoutError:
-            process.kill()
-            await process.wait()
-            return ToolResult(ToolStatus.ERROR, f"Command timed out after {args.timeout_seconds}s")
-        out = stdout.decode("utf-8", errors="replace")
-        err = stderr.decode("utf-8", errors="replace")
-        content = f"$ {args.command}\nexit={process.returncode}\n\nSTDOUT:\n{out}\nSTDERR:\n{err}"
-        return ToolResult(ToolStatus.OK if process.returncode == 0 else ToolStatus.ERROR, content[:MAX_OUTPUT_BYTES])
+        stdout_chunks: list[str] = []
+        stderr_chunks: list[str] = []
 
+        async def read_stream(stream: asyncio.StreamReader | None, channel: str, bucket: list[str]) -> None:
+            if stream is None:
+                return
+            while True:
+                chunk = await stream.readline()
+                if not chunk:
+                    return
+                text = chunk.decode("utf-8", errors="replace")
+                bucket.append(text)
+                await ctx.emit_progress({"channel": channel, "chunk": text})
+
+        try:
+            stdout_task = asyncio.create_task(read_stream(process.stdout, "stdout", stdout_chunks))
+            stderr_task = asyncio.create_task(read_stream(process.stderr, "stderr", stderr_chunks))
+            await asyncio.wait_for(process.wait(), timeout=args.timeout_seconds)
+            await asyncio.gather(stdout_task, stderr_task)
+        except asyncio.TimeoutError:
+            _terminate_process(process)
+            await process.wait()
+            return ToolResult(
+                ToolStatus.ERROR,
+                f"Command timed out after {args.timeout_seconds}s",
+                {"timed_out": True, "stdout": "".join(stdout_chunks), "stderr": "".join(stderr_chunks), "error_type": "timeout"},
+            )
+        except asyncio.CancelledError:
+            _terminate_process(process)
+            await process.wait()
+            return ToolResult(
+                ToolStatus.CANCELLED,
+                f"Command cancelled: {args.command}",
+                {"stdout": "".join(stdout_chunks), "stderr": "".join(stderr_chunks), "error_type": "cancelled"},
+            )
+        if ctx.is_cancelled():
+            _terminate_process(process)
+            await process.wait()
+            return ToolResult(
+                ToolStatus.CANCELLED,
+                f"Command cancelled: {args.command}",
+                {"stdout": "".join(stdout_chunks), "stderr": "".join(stderr_chunks), "error_type": "cancelled"},
+            )
+        out = "".join(stdout_chunks)
+        err = "".join(stderr_chunks)
+        content = f"$ {args.command}\nexit={process.returncode}\n\nSTDOUT:\n{out}\nSTDERR:\n{err}"
+        limit = min(MAX_OUTPUT_BYTES, ctx.output_limit)
+        return ToolResult(
+            ToolStatus.OK if process.returncode == 0 else ToolStatus.ERROR,
+            content[:limit],
+            {
+                "returncode": process.returncode,
+                "stdout": out[:limit],
+                "stderr": err[:limit],
+                "truncated": len(content) > limit,
+                "error_type": None if process.returncode == 0 else "tool_error",
+            },
+        )
+
+
+class GlobFilesArgs(BaseModel):
+    pattern: str = Field(min_length=1)
+    path: str = "."
+    max_results: int = Field(default=200, ge=1, le=1000)
+
+
+class GlobFilesTool(WorkspaceTool):
+    name = "glob_files"
+    description = "Find workspace files by glob pattern."
+    args_model = GlobFilesArgs
+    read_only = True
+    annotations = ToolAnnotations(read_only=True, side_effects=False)
+
+    async def run(self, args: GlobFilesArgs, ctx: ToolExecutionContext) -> ToolResult:
+        path = self.resolve(args.path)
+        if not path.exists() or not path.is_dir():
+            return ToolResult(ToolStatus.ERROR, f"Directory not found: {args.path}", {"error_type": "tool_error"})
+        rows: list[str] = []
+        for child in sorted(path.rglob("*")):
+            if not child.is_file():
+                continue
+            rel = str(child.relative_to(self.cwd))
+            if fnmatch(child.name, args.pattern) or fnmatch(rel, args.pattern):
+                rows.append(rel)
+            if len(rows) >= args.max_results:
+                break
+        return ToolResult(ToolStatus.OK, "\n".join(rows) or "[no matches]", {"path": str(path), "files_read": rows})
+
+
+class BatchReplaceArgs(BaseModel):
+    path: str
+    replacements: list[dict[str, str]]
+
+
+class BatchReplaceTool(WorkspaceTool):
+    name = "batch_replace"
+    description = "Apply multiple exact text replacements to a workspace file."
+    args_model = BatchReplaceArgs
+    annotations = ToolAnnotations(read_only=False, side_effects=True, needs_checkpoint=True)
+
+    def checkpoint_targets(self, args: BatchReplaceArgs) -> list[str]:
+        return [args.path]
+
+    async def run(self, args: BatchReplaceArgs, ctx: ToolExecutionContext) -> ToolResult:
+        path = self.resolve(args.path)
+        if not path.exists() or not path.is_file():
+            return ToolResult(ToolStatus.ERROR, f"File not found: {args.path}", {"error_type": "tool_error"})
+        text = path.read_text(encoding="utf-8", errors="replace")
+        updated = text
+        applied = 0
+        for item in args.replacements:
+            old = item.get("old", "")
+            new = item.get("new", "")
+            replace_all = str(item.get("replace_all", "false")).lower() == "true"
+            if not old:
+                return ToolResult(ToolStatus.ERROR, "replacement old text cannot be empty", {"error_type": "tool_error"})
+            count = updated.count(old)
+            if count == 0:
+                continue
+            if count > 1 and not replace_all:
+                return ToolResult(ToolStatus.ERROR, f"old text matched {count} times; set replace_all=true", {"error_type": "tool_error"})
+            updated = updated.replace(old, new, -1 if replace_all else 1)
+            applied += 1
+        if updated == text:
+            return ToolResult(ToolStatus.ERROR, "no replacements applied", {"error_type": "tool_error"})
+        path.write_text(updated, encoding="utf-8")
+        return ToolResult(ToolStatus.OK, f"Edited {path.relative_to(self.cwd)}; replacements={applied}", {"files_modified": [str(path)]})
+
+
+class ExploreArgs(BaseModel):
+    task: str = Field(min_length=1)
+    focus: str = ""
+    max_turns: int = Field(default=3, ge=1, le=8)
+    max_tool_steps: int = Field(default=8, ge=1, le=20)
+
+
+class ExploreTool(WorkspaceTool):
+    name = "delegate_task"
+    description = "Delegate a read-only exploration task to a local explore subagent."
+    args_model = ExploreArgs
+    annotations = ToolAnnotations(read_only=True, side_effects=False)
+
+    async def run(self, args: ExploreArgs, ctx: ToolExecutionContext) -> ToolResult:
+        from agentlab.core.subagent import ExploreSubagent
+
+        subagent = ExploreSubagent(self.cwd, max_turns=args.max_turns, max_tool_steps=args.max_tool_steps)
+        result = await subagent.run(task=args.task, focus=args.focus)
+        return ToolResult(
+            ToolStatus.OK,
+            result.summary,
+            {
+                "source": "explore",
+                "turns": result.turns,
+                "tool_steps": result.tool_steps,
+                "files_read": result.files_read,
+            },
+        )
+
+
+def _terminate_process(process: asyncio.subprocess.Process) -> None:
+    with suppress(ProcessLookupError):
+        if hasattr(os, "killpg") and process.pid is not None:
+            os.killpg(process.pid, signal.SIGTERM)
+            return
+    with suppress(ProcessLookupError):
+        process.kill()
