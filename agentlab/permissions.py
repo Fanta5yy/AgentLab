@@ -51,7 +51,6 @@ READ_TOOLS = {
 PLAN_ONLY_TOOLS = {"ask_user_question", "propose_plan"}
 WRITE_TOOLS = {"edit_file", "write_file", "batch_replace"}
 SHELL_TOOLS = {"run_shell"}
-MCP_TOOLS = {"mcp_list_servers", "mcp_list_tools", "mcp_call_tool"}
 
 SAFE_SHELL_RE = re.compile(r"^(ls|pwd|cat|sed|head|tail|rg|grep|find|git status|git diff|python -m pytest|pytest)(\s|$)")
 PLAN_SAFE_SHELL_RE = re.compile(r"^(pwd|ls|rg|grep|find|git status|git diff|git log|git show|python -m pytest|pytest)(\s|$)")
@@ -107,20 +106,20 @@ def is_sensitive_path(path: Path, cwd: Path) -> bool:
 
 
 def classify_shell_command(command: str) -> PermissionDecision:
-    if DANGEROUS_SHELL_RE.search(command):
+    from agentlab.shell_policy import classify_shell_risk
+
+    risk, _, _, _ = classify_shell_risk(command)
+    if risk == "dangerous":
         return PermissionDecision.DENY
-    if SAFE_SHELL_RE.search(command.strip()):
+    if risk == "read_only":
         return PermissionDecision.ALLOW
     return PermissionDecision.ASK
 
 
 def classify_plan_shell_command(command: str) -> PermissionDecision:
-    stripped = command.strip()
-    if DANGEROUS_SHELL_RE.search(stripped) or PLAN_BLOCKED_SHELL_RE.search(stripped):
-        return PermissionDecision.DENY
-    if PLAN_SAFE_SHELL_RE.search(stripped):
-        return PermissionDecision.ALLOW
-    return PermissionDecision.DENY
+    from agentlab.shell_policy import is_plan_safe_shell
+
+    return PermissionDecision.ALLOW if is_plan_safe_shell(command) else PermissionDecision.DENY
 
 
 def decide_tool_permission(
@@ -130,18 +129,22 @@ def decide_tool_permission(
     tool_annotations: object | None = None,
     arguments: dict,
     cwd: Path,
+    run_config: object | None = None,
 ) -> PermissionDecision:
     """Classify whether a tool can run immediately, needs approval, or is denied."""
 
     read_only = bool(getattr(tool_annotations, "read_only", tool_name in READ_TOOLS))
     side_effects = bool(getattr(tool_annotations, "side_effects", tool_name not in READ_TOOLS))
 
-    if (tool_name in MCP_TOOLS or tool_name.startswith("mcp__")) and mode != PermissionMode.PLAN:
-        return PermissionDecision.DENY
     if tool_name in PLAN_ONLY_TOOLS and mode != PermissionMode.PLAN:
         return PermissionDecision.DENY
     if mode == PermissionMode.PLAN and tool_name in SHELL_TOOLS:
-        return classify_plan_shell_command(str(arguments.get("command", "")))
+        return shell_policy_report(
+            command=str(arguments.get("command", "")),
+            mode=mode,
+            cwd=cwd,
+            run_config=run_config,
+        ).permission_decision
     if mode == PermissionMode.PLAN and side_effects:
         return PermissionDecision.DENY
     if read_only:
@@ -164,12 +167,18 @@ def decide_tool_permission(
         return PermissionDecision.ASK
 
     if tool_name in SHELL_TOOLS:
-        command = str(arguments.get("command", ""))
-        shell_decision = classify_shell_command(command)
-        if shell_decision == PermissionDecision.DENY:
-            return PermissionDecision.DENY
-        if mode in {PermissionMode.ACCEPT_EDITS, PermissionMode.AUTO} and shell_decision == PermissionDecision.ALLOW:
-            return PermissionDecision.ALLOW
-        return PermissionDecision.ASK
+        return shell_policy_report(
+            command=str(arguments.get("command", "")),
+            mode=mode,
+            cwd=cwd,
+            run_config=run_config,
+        ).permission_decision
 
     return PermissionDecision.ASK
+
+
+def shell_policy_report(*, command: str, mode: PermissionMode, cwd: Path, run_config: object | None = None):
+    from agentlab.shell_config import shell_config_from_run_config
+    from agentlab.shell_policy import shell_policy_for_command
+
+    return shell_policy_for_command(command, mode=mode, cwd=cwd, config=shell_config_from_run_config(run_config))

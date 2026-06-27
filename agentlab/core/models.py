@@ -20,6 +20,7 @@ from agentlab.config import (
     TOOL_OUTPUT_LIMIT,
     TOOL_RESULT_TOKEN_LIMIT,
 )
+from agentlab.shell_config import ShellRuleConfig
 
 
 class StopReason(StrEnum):
@@ -130,6 +131,10 @@ class AgentRunConfig:
     recent_tool_results_to_keep: int = 3
     sandbox_verify_commands: tuple[str, ...] = ()
     sandbox_worktree_base: Literal["head"] = "head"
+    shell_sandbox_backend: Literal["auto", "seatbelt", "off"] = "auto"
+    shell_network_policy: Literal["deny", "ask", "allow"] = "deny"
+    shell_auto_allow_sandboxed: bool = True
+    shell_rules: ShellRuleConfig = field(default_factory=ShellRuleConfig)
 
 
 @dataclass(slots=True)

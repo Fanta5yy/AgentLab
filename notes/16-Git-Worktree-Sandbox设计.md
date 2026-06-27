@@ -58,7 +58,7 @@ worktree sandbox 改成每个 run 一个独立目录。模型可以在里面连�
 
 `auto` 也会自动 apply。如果配置了 `sandbox_verify_commands`，会先在 sandbox cwd 里运行验证命令；验证失败时不自动 apply，而是降级为人工确认最终 diff。
 
-`plan` 不创建 sandbox，不允许写工具。白名单探索 shell 仍在主 workspace 执行，因为它们按权限策略应当是只读探索命令。
+`plan` 不创建 worktree sandbox，不允许写工具。白名单探索 shell 仍在主 workspace 执行，但会跑在 read-only OS shell sandbox 里，防止命令写 workspace、读凭据或访问网络。
 
 ## 两阶段冲突检测
 
@@ -122,16 +122,16 @@ TUI 在 `default` 模式下会把最终 diff 渲染成一个合成的 `sandbox_a
 
 ## 安全边界
 
-worktree sandbox 不是 Docker。它不能限制：
+worktree sandbox 不是 OS 进程沙箱。它本身不能限制：
 
 - 进程访问网络。
 - 命令读写 workspace 外的绝对路径。
 - 系统调用、子进程和外部服务副作用。
 - 恶意命令对用户机器造成影响。
 
-所以权限层仍然必须存在。workspace path guard、敏感路径 ask/deny、危险 shell deny 都在 sandbox 之前发生。worktree 解决的是“写入不要直接落在主 workspace”和“最终 apply 前能看 diff、查冲突、记录 undo”，不是完整安全隔离。
+所以权限层和 OS shell sandbox 仍然必须存在。workspace path guard、敏感路径 ask/deny、危险 shell deny 都在 worktree 之前发生；`run_shell` 还会经过 macOS Seatbelt profile 限制文件读写和网络。worktree 解决的是“写入不要直接落在主 workspace”和“最终 apply 前能看 diff、查冲突、记录 undo”，OS shell sandbox 解决的是“命令运行时的进程权限”。
 
-未来如果要做更强隔离，可以在 worktree 外再套 Docker/容器/受限进程策略。那一层解决进程权限问题，worktree 仍然可以保留为代码 diff 和 apply transaction 的基础。
+未来如果要支持 Linux/Windows，可以在 worktree 外再套 bubblewrap、Docker、devcontainer 或 Windows/WSL 后端。那一层解决跨平台进程权限问题，worktree 仍然可以保留为代码 diff 和 apply transaction 的基础。
 
 ## 测试边界
 
@@ -145,6 +145,7 @@ worktree sandbox 不是 Docker。它不能限制：
 - `/undo latest` 恢复 apply 前状态，after hash 不匹配时拒绝。
 - 无关 dirty 文件允许，dirty target 文件执行前拒绝。
 - shell 造成的最终冲突在 apply 前拒绝。
+- 可变 shell 在 OS sandbox 中执行，只能写 worktree 和 runtime 临时目录。
 - `auto` verification 失败时降级为人工确认。
 - legacy `/rewind` 仍能处理旧 checkpoint。
 

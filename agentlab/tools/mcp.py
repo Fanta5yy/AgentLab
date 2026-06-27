@@ -88,7 +88,7 @@ class McpListToolsTool(McpTool):
 
 class McpCallToolTool(McpTool):
     name = "mcp_call_tool"
-    description = "Call an MCP tool by server and original tool name. Only plan-safe MCP tools are allowed in AgentLab v1."
+    description = "Call an MCP tool by server and original tool name. Only read-only/safe MCP tools are allowed."
     args_model = McpCallToolArgs
 
     async def run(self, args: McpCallToolArgs, ctx: ToolExecutionContext) -> ToolResult:
@@ -107,7 +107,7 @@ class McpCallToolTool(McpTool):
         if not tool_info.plan_safe or tool_info.destructive:
             return ToolResult(
                 ToolStatus.DENIED,
-                f"MCP tool is not plan-safe: {args.server}.{args.tool}",
+                f"MCP tool is not marked safe/read-only: {args.server}.{args.tool}",
                 _metadata(tool_info, error_type="permission_denied"),
             )
         return await call_mcp_tool(manager, tool_info, args.arguments, ctx)
@@ -120,7 +120,7 @@ async def call_mcp_direct_tool(manager: McpManager, direct_name: str, arguments:
     if tool_info is None:
         return ToolResult(ToolStatus.ERROR, f"Unknown MCP tool: {direct_name}", {"error_type": "tool_error", "mcp": True})
     if not tool_info.plan_safe or tool_info.destructive:
-        return ToolResult(ToolStatus.DENIED, f"MCP tool is not plan-safe: {direct_name}", _metadata(tool_info, error_type="permission_denied"))
+        return ToolResult(ToolStatus.DENIED, f"MCP tool is not marked safe/read-only: {direct_name}", _metadata(tool_info, error_type="permission_denied"))
     return await call_mcp_tool(manager, tool_info, arguments, ctx)
 
 

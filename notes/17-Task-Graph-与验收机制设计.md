@@ -28,6 +28,22 @@ Markdown checkbox 很难表达这些关系。它不能稳定恢复，不能被 T
 
 验收字段包括 `acceptance_criteria`、`verify_commands` 和 `evidence`。`acceptance_criteria` 是人和模型读的完成条件；`verify_commands` 是系统可执行的检查；`evidence` 是完成、失败、subagent 交接时留下的证据。
 
+## 为什么说它是轻量状态机
+
+Task Graph V2 不是一组给模型看的 checkbox，而是一套轻量状态机。它有明确的状态集合，也有由工具和 gate 触发的状态迁移：
+
+- `task_create` 根据依赖把任务放进 `ready` 或 `pending`。
+- `task_next` 只返回当前可执行的 `ready` 任务。
+- `task_update` 把任务推进到 `in_progress`、`completed`、`blocked` 或 `failed`，其中 `completed` 必须带 evidence 或 verify command。
+- 依赖任务完成后，系统会把下游任务从 `pending` 解锁到 `ready`。
+- verify command 失败时，任务从候选完成回到 `failed`，并留下 command evidence 和 next action。
+- `task_replan` 会把旧任务标成 `cancelled`，再创建 replacement tasks，用 `supersedes` 和 `replan_reason` 保留重规划历史。
+- `VerificationGate` 在模型想收尾时读取这些状态：有 `ready/in_progress/failed` 就继续执行，只有 `pending/blocked` 就进入 verifier 判断暂停或重规划，全部完成后才进入整体收口。
+
+所以它可以被描述为“Task Graph 状态机驱动的长任务闭环”：主 agent 不是凭一句自然语言判断任务有没有做完，而是看结构化状态、依赖、证据和验证结果来决定继续、暂停、重规划还是最终回答。
+
+但它还不是完整 workflow engine。当前没有后台 worker、跨 run 自动调度、持久化 WorkflowSpec 或独立 scheduler；状态迁移主要发生在前台 agent run 内，由主模型调用 task tools 推进。这个边界是有意保留的：MVP 阶段先把长任务闭环做清楚，后续如果要升级 Dynamic Workflow，可以在这套状态模型上继续扩展。
+
 ## 运行流程
 
 创建任务时，`task_create` 可以创建单个任务，也可以创建一个小 DAG。没有依赖的任务进入 `ready`；带依赖的任务进入 `pending`。`task_next` 返回创建顺序里第一个 `ready` 任务，让模型不必每次自己从完整列表里猜下一步。

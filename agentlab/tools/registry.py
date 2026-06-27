@@ -47,9 +47,9 @@ class ToolRegistry:
         if mode == PermissionMode.PLAN:
             tools = [tool for tool in tools if tool.tool_annotations.read_only or tool.name == "run_shell"]
         else:
-            tools = [tool for tool in tools if not getattr(tool, "plan_only", False) and not getattr(tool, "mcp_tool", False)]
+            tools = [tool for tool in tools if not getattr(tool, "plan_only", False)]
         schemas = [tool.schema() for tool in tools]
-        if mode == PermissionMode.PLAN and self.mcp_manager is not None:
+        if self.mcp_manager is not None:
             for tool in self.mcp_manager.cached_tools():
                 if tool.plan_safe and not tool.destructive:
                     schemas.append(mcp_direct_schema(tool))

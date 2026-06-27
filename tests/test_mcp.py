@@ -63,7 +63,7 @@ def test_mcp_config_reports_missing_env_without_secret_value(tmp_path: Path, mon
 
 
 @pytest.mark.asyncio
-async def test_mcp_tools_and_direct_schema_are_plan_only(tmp_path: Path) -> None:
+async def test_mcp_tools_and_safe_direct_schema_are_available_in_all_modes(tmp_path: Path) -> None:
     manager = FakeMcpManager(
         [
             McpToolInfo(
@@ -93,7 +93,8 @@ async def test_mcp_tools_and_direct_schema_are_plan_only(tmp_path: Path) -> None
 
     assert {"mcp_list_servers", "mcp_list_tools", "mcp_call_tool", "mcp__playwright__browser_snapshot"} <= plan_names
     assert "mcp__github__create_issue" not in plan_names
-    assert "mcp_list_tools" not in default_names
+    assert {"mcp_list_servers", "mcp_list_tools", "mcp_call_tool", "mcp__playwright__browser_snapshot"} <= default_names
+    assert "mcp__github__create_issue" not in default_names
 
 
 @pytest.mark.asyncio
@@ -137,7 +138,7 @@ async def test_mcp_non_plan_safe_call_is_denied(tmp_path: Path) -> None:
     result = await registry.run_validated("mcp_call_tool", {"server": "github", "tool": "create_issue", "arguments": {}})
 
     assert result.status == ToolStatus.DENIED
-    assert "not plan-safe" in result.content
+    assert "not marked safe/read-only" in result.content
 
 
 @pytest.mark.asyncio

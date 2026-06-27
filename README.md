@@ -19,15 +19,16 @@ AgentLab 是一个用 Python 实现的 Claude Code 风格终端编码代理。�
 - 内置工具：`read_file`、`list_dir`、`search_text`、`glob_files`、`edit_file`、`batch_replace`、`write_file`、`run_shell`、`dispatch_subagent`、`dispatch_parallel_subagents`、`ask_user_question`、`propose_plan`、`task_create`、`task_update`、`task_replan`、`task_list`、`task_next`、`task_get`。
 - Task Graph V2：复杂任务可维护 DAG 依赖、`ready/in_progress/blocked/failed/completed` 状态、验收条件、验证命令和 evidence，写入 session 并在 TUI 中恢复显示。
 - 会话持久化：JSONL session 保存在 `.agentlab/sessions`，支持 `message`、`runtime_event`、`task_event`、`session_meta`、`compaction`、apply transaction 和 legacy checkpoint 恢复。
-- 快捷输入：`!cmd` 直接走 shell 工具审批；`@path` 将文件内容注入 prompt。
+- 快捷输入：`!cmd` 直接走同一套 shell 工具审批、OS sandbox 和 worktree apply 链路；`@path` 将文件内容注入 prompt。
 - Token-native 上下文预算：默认有效窗口 `200k tokens`，DeepSeek v4 profile 记录 provider 最大 `1M tokens`，自动压缩在 70% 左右触发并尽量收敛到 `40k tokens`。
 - 长任务预算：默认 `24` 次主模型调用、`80` 个工具步骤；verification 单独计数，用来验收候选最终回答是否满足持久目标。
 - 智能压缩和可见 compaction：`/compact`、post-tool budget gate 和 context overflow retry 都会写入 compaction boundary；完整 transcript 留在 JSONL，TUI 会显示可展开阅读的压缩摘要。
+- macOS Shell OS sandbox：`run_shell` 默认通过 `sandbox-exec` 运行，清理敏感环境变量、默认禁网、拒绝读常见凭据，并限制写入范围。
 - Git worktree sandbox：写工具和可变 shell 先在 `.agentlab/worktrees/<session>/<run>/` 中修改，最终 diff 通过后才 apply 回主 workspace。
 - `/undo` 支持撤销最近一次 apply transaction；legacy `/rewind` 只服务旧 checkpoint session。
 - 状态栏 `ctx` 显示当前 active context token 估算，例如 `30k/200k (15%)`。
 - Claude Code 风格 subagent：内置 `explore`、`plan`、`general-purpose`，支持 `.agentlab/agents/*.md` 项目级自定义 agent；`dispatch_subagent` 会在独立上下文中执行子任务并只把摘要、文件引用和风险回传主上下文；`/parallel research` 或用户明确要求并行调研时，主 agent 可用 `dispatch_parallel_subagents` 把多个 ready task 派给只读 research subagents。
-- MCP plan-mode 集成：读取 `.agentlab/mcp.json`，支持 stdio 和 Streamable HTTP server；模型可在 `plan` 模式下用 `mcp_list_servers`、`mcp_list_tools`、`mcp_call_tool` 或 `mcp__server__tool` 做外部调研和制定计划。
+- MCP 集成：读取 `.agentlab/mcp.json`，支持 stdio 和 Streamable HTTP server；模型可在任意模式下用 `mcp_list_servers`、`mcp_list_tools`、`mcp_call_tool` 或 `mcp__server__tool` 获取外部上下文，但只允许 read-only / safe 工具。
 
 以下入口仍然是占位或后续增强：hooks 配置、状态栏脚本、theme editor、provider 精确 tokenizer/rate limit、后台 subagent 调度和 Dynamic Workflow。
 
@@ -59,6 +60,8 @@ uv run agentlab --model deepseek-v4-flash
 uv run agentlab --permission-mode default
 uv run agentlab --resume SESSION_ID
 uv run agentlab --debug
+uv run agentlab --shell-sandbox-backend auto
+uv run agentlab --shell-network-policy deny
 uv run agentlab --help
 ```
 
@@ -131,17 +134,31 @@ Slash commands 由 TUI 本地处理：
 
 ## 权限模式
 
-- `default`：只读工具直接执行；写文件和大多数 shell 命令需要确认。
-- `acceptEdits`：工作区内普通文件编辑自动批准；shell 仍按风险判断。
-- `plan`：暴露只读/无工作区副作用工具、`ask_user_question`、`propose_plan`，以及严格白名单的只读探索 shell；写文件、危险 shell、安装/格式化/迁移等命令被拒绝。
-- `auto`：低风险写入和安全 shell 命令可自动执行；高风险命令仍拒绝或询问。
+- `default`：只读工具直接执行；写文件和未知/可变 shell 命令需要确认。
+- `acceptEdits`：工作区内普通文件编辑自动批准；sandbox 能约束住的可变 shell 可自动运行，最终仍走 worktree apply。
+- `plan`：暴露只读/无工作区副作用工具、`ask_user_question`、`propose_plan`，以及严格白名单的只读探索 shell；写文件、危险 shell、网络、安装/格式化/迁移等命令被拒绝。
+- `auto`：低风险写入和 sandbox-contained shell 命令可自动执行；高风险命令仍拒绝或询问。
 - `bypassPermissions`：仅保留为启动参数和本地实验入口，不参与 `Shift+Tab` 循环。
 
 所有工具参数都通过 Pydantic 校验。文件路径必须位于当前 workspace 内。`.git`、`.agentlab`、`.env*`、私钥和 key 文件不会被自动批准编辑。
 
+Shell 配置可以放在 `~/.agentlab/config.toml`、`agentlab.toml` 或 `.agentlab/local.toml`：
+
+```toml
+[shell]
+sandbox_backend = "auto"   # auto | seatbelt | off
+network_policy = "deny"    # deny | ask | allow
+auto_allow_sandboxed = true
+allow = ["npm run lint"]
+ask = ["python scripts/"]
+deny = ["pytest --update-snapshots"]
+```
+
+`off` 只允许配合 `bypassPermissions`，普通模式会 fail closed。macOS v1 使用 Seatbelt；非 macOS 或缺少 `sandbox-exec` 时，需要 OS sandbox 的 shell 命令会拒绝执行。
+
 ## MCP 配置
 
-MCP server 放在 workspace 的 `.agentlab/mcp.json`。第一版只服务 plan mode：适合用 Playwright 看页面状态、用 GitHub 查 issue/文件、把外部证据纳入计划；不允许 MCP 修改外部服务。
+MCP server 放在 workspace 的 `.agentlab/mcp.json`。MCP 在所有权限模式都可用，适合用 Playwright 看页面状态、用 GitHub 查 issue/文件、用 Tavily 抓网页资料，把外部证据带入计划或执行过程；第一版仍不允许 MCP 修改外部服务。
 
 ```json
 {
@@ -165,7 +182,7 @@ MCP server 放在 workspace 的 `.agentlab/mcp.json`。第一版只服务 plan m
 }
 ```
 
-`toolDenylist` 永远拒绝；`toolAllowlist` 非空时只暴露名单内工具；MCP 自带 `readOnlyHint` 或项目配置里的 `planSafeTools` 才会作为 plan-safe 工具暴露给模型。`${ENV_VAR}` 会从环境变量展开，缺失变量只显示变量名，不打印真实 key。
+`toolDenylist` 永远拒绝；`toolAllowlist` 非空时只暴露名单内工具；MCP 自带 `readOnlyHint` 或项目配置里的 `planSafeTools` 才会作为 safe/read-only 工具暴露给模型。`planSafeTools` 是沿用第一版的字段名，现在语义是“项目明确认可可安全调用的 MCP 工具”。`${ENV_VAR}` 会从环境变量展开，缺失变量只显示变量名，不打印真实 key。
 
 ## 架构
 
@@ -185,7 +202,10 @@ agentlab/
   providers/           模型 provider 抽象和 DeepSeek 实现
   tools/               工具注册表、文件/shell 工具、计划工具和任务状态工具
   mcp/                 MCP 配置解析、客户端管理和工具发现
-  permissions.py       权限模式、shell 风险分类、路径保护
+  permissions.py       权限模式、shell policy、路径保护
+  shell_config.py      shell 配置加载
+  shell_policy.py      shell 风险分类和权限报告
+  shell_runner.py      macOS Seatbelt shell runner
   session.py           JSONL session、apply transaction 和 legacy checkpoint 元数据
   hooks.py             后续扩展用 hook 协议占位
 ```
@@ -197,10 +217,11 @@ agentlab/
 - `CodingAgent` 负责模型循环、权限判断、审批、结构化事件发送和工具结果回填。
 - `VerificationGate` 负责判断一次候选收尾是否需要验收；`RunVerifier` 只在持久目标场景做无工具验证，决定完成、继续、需要用户输入或暂停阻塞。
 - `ToolExecutor` 负责批量工具调度、worktree sandbox 启动、审批记忆和读工具并发/写工具串行。
-- `ToolRegistry` 负责工具 schema、参数校验和执行分发；MCP discovery 后会把 plan-safe 外部工具映射成 `mcp__server__tool` schema。
+- `ToolRegistry` 负责工具 schema、参数校验和执行分发；MCP discovery 后会把 safe/read-only 外部工具映射成 `mcp__server__tool` schema。
 - TUI 只处理交互展示：输入、模式切换、slash command、审批、计划卡片、diff 展示和 transcript 更新。
 - `SessionStore` 负责 append-only event log、任务快照、plan artifact、compaction boundary、apply transaction、`/undo` 和 legacy checkpoint/rewind。
 - `ContextManager` 把完整 transcript、任务快照、plan snapshot、活跃 prompt window 和项目指令文件分开；项目指令、任务状态和计划状态每轮重新注入，不进入压缩摘要。
+- 提示词工程采用分层装配：主 agent 保持短系统提示词，项目规则、subagent 快照、Task Graph、Plan Snapshot、compaction summary 和 recent tail 每轮动态注入；subagent、verifier 和 compaction summary 各自使用专门 prompt，避免把所有控制逻辑堆进一段巨型 system prompt。详见 `notes/20-提示词工程设计.md`。
 
 ## 结构化事件
 
@@ -258,7 +279,7 @@ Task Graph V2 支持 `pending`、`ready`、`in_progress`、`completed`、`blocke
 
 每轮模型调用前，主 agent 会看到一段轻量 `Available subagents` 列表，只包含 agent 名称、description、权限模式、来源类型和工具摘要，不注入自定义 agent 的完整 prompt。这样模型可以根据 description 主动选择 `dispatch_subagent`，但不会自动把每个 backend task 都派发出去；`dispatch_parallel_subagents` 也只能在用户显式要求并行时使用，防止普通任务被重型编排拖慢。
 
-`general-purpose` 可以改文件或运行 shell，但不会绕过主系统的权限、workspace path guard、审批和 worktree sandbox。主 run 中派发的写入型 subagent 会复用同一个 sandbox，最终仍由主 run 的 apply 策略决定是否落回 workspace。传入 `task_id` 时，subagent 会把对应 task 标为 `in_progress` 并写入 subagent evidence；成功返回不会直接 `completed`，最终完成仍由父 run 根据 evidence 和 verify commands 验收。第一版不做后台 worker、嵌套 subagent 或跨 run 自动调度。
+`general-purpose` 可以改文件或运行 shell，但不会绕过主系统的权限、workspace path guard、审批、OS shell sandbox 和 worktree sandbox。主 run 中派发的写入型 subagent 会复用同一个 sandbox，最终仍由主 run 的 apply 策略决定是否落回 workspace。传入 `task_id` 时，subagent 会把对应 task 标为 `in_progress` 并写入 subagent evidence；成功返回不会直接 `completed`，最终完成仍由父 run 根据 evidence 和 verify commands 验收。第一版不做后台 worker、嵌套 subagent 或跨 run 自动调度。
 
 ## Git Worktree Sandbox 和 Undo
 
@@ -279,7 +300,7 @@ AgentLab 的写入主流程不再先改主 workspace 再靠 checkpoint 回滚。
 
 apply 前会做第二阶段冲突检测：如果 sandbox 最终改动的同路径在主 workspace 中已经 dirty 或 untracked，就拒绝 apply，避免覆盖用户后续改动。apply 成功后写入 `.agentlab/apply_transactions/<session_id>/<tx_id>.json`，记录每个文件的 before/after 内容、存在状态和 hash。`/undo latest` 只撤销这些 apply transaction；如果当前文件已经不等于 transaction 的 after hash，会拒绝 undo，避免覆盖用户后来手动改的内容。
 
-注意：worktree sandbox 不是 Docker 安全沙箱。它隔离的是“写入落点”和“最终确认”，不是进程、网络、系统调用或恶意命令。权限判断、path guard、敏感路径 ask/deny 仍然是必要边界。
+注意：worktree sandbox 隔离的是“写入落点”和“最终确认”，不是进程权限。`run_shell` 另有 macOS Seatbelt OS sandbox，默认禁网、限制写入并拒绝读取常见凭据；权限判断、path guard、敏感路径 ask/deny 仍然是必要边界。
 
 更完整的设计说明见 `notes/16-Git-Worktree-Sandbox设计.md`。
 

@@ -280,6 +280,7 @@ class TaskUpdateTool(TaskTool):
                 tool_annotations=shell.tool_annotations,
                 arguments=tool_call.arguments,
                 cwd=self.cwd,
+                run_config=ctx.run_config,
             )
             if decision == PermissionDecision.ASK:
                 if ctx.approve is None:
@@ -291,10 +292,14 @@ class TaskUpdateTool(TaskTool):
                     if not approval.approved:
                         result = ToolResult(ToolStatus.DENIED, f"User denied verification command: {command}", {"error_type": "user_denied"})
                     else:
+                        if ctx.sandbox is not None:
+                            await ctx.sandbox.prepare_tool("run_shell", {"command": command}, permission_mode=ctx.permission_mode or PermissionMode.DEFAULT, run_config=ctx.run_config)
                         result = await shell.run(RunShellArgs(command=command), ctx)
             elif decision == PermissionDecision.DENY:
                 result = ToolResult(ToolStatus.DENIED, f"Permission denied for verification command: {command}", {"error_type": "permission_denied"})
             else:
+                if ctx.sandbox is not None:
+                    await ctx.sandbox.prepare_tool("run_shell", {"command": command}, permission_mode=ctx.permission_mode or PermissionMode.DEFAULT, run_config=ctx.run_config)
                 result = await shell.run(RunShellArgs(command=command), ctx)
             summary = _summarize_command_result(result)
             evidence.append(

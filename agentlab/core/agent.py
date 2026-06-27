@@ -31,6 +31,7 @@ from agentlab.core.tool_executor import PlannedToolCall, ToolExecutor
 from agentlab.permissions import PermissionDecision, PermissionMode
 from agentlab.providers.base import LLMProvider, ProviderEvent, ToolCall
 from agentlab.session import SessionStore
+from agentlab.shell_config import shell_config_from_run_config, validate_shell_config
 from agentlab.tools import ToolRegistry, ToolResult, ToolStatus
 
 SYSTEM_PROMPT = """You are AgentLab, a terminal coding assistant inspired by public Claude Code behavior.
@@ -42,7 +43,7 @@ For complex multi-step tasks, user-provided task lists, or work spanning several
 Use task_next to choose ready work. Mark exactly one active item in_progress before working on it.
 Only mark a task completed with concrete evidence; if the plan is wrong or blocked, use blocked/failed status or task_replan.
 Only call dispatch_parallel_subagents when the current user message explicitly asks for parallel subagents, parallel research, or 并行调研. Do not automatically parallelize every task graph.
-In plan mode, you may use MCP tools for external research and planning. Only call plan-safe/read-only MCP tools, and do not use MCP to modify external services or local workspace state.
+You may use MCP tools for external context in any permission mode. Only call safe/read-only MCP tools, and do not use MCP to modify external services or local workspace state.
 Keep final answers concise and include verification steps when relevant."""
 
 
@@ -110,6 +111,7 @@ class CodingAgent:
         self.max_tool_steps = max_tool_steps
         self.max_model_calls = max_model_calls
         self.run_config = run_config or AgentRunConfig(max_model_calls=max_model_calls, max_tool_steps=max_tool_steps)
+        validate_shell_config(shell_config_from_run_config(self.run_config), permission_mode)
         self.max_model_calls = self.run_config.max_model_calls
         self.max_tool_steps = self.run_config.max_tool_steps
         profile = self.provider.model_context_profile(self.model, self.run_config)
@@ -355,6 +357,7 @@ class CodingAgent:
                         "arguments": tool_call.arguments,
                         "decision": decision.value,
                         "diff_preview": preview_payload,
+                        "metadata": step.metadata,
                     }
                     await self._emit_event("tool_requested", run_state, payload)
                     if decision == PermissionDecision.ASK:
@@ -651,7 +654,7 @@ class CodingAgent:
         approved = self.permission_mode in {PermissionMode.ACCEPT_EDITS, PermissionMode.AUTO}
         if self.permission_mode == PermissionMode.AUTO and self.run_config.sandbox_verify_commands:
             try:
-                verify_output = await sandbox.verify(self.run_config.sandbox_verify_commands)
+                verify_output = await sandbox.verify(self.run_config.sandbox_verify_commands, run_config=self.run_config, permission_mode=self.permission_mode)
                 await self._emit_event("sandbox_verification_finished", run_state, {**payload, "status": "ok", "output": verify_output})
             except SandboxError as exc:
                 approved = False

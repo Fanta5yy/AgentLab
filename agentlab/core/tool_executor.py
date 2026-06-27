@@ -9,7 +9,7 @@ from typing import Any
 
 from agentlab.core.models import AgentRunConfig, ApprovalDecision, ToolStepState
 from agentlab.core.sandbox import GitWorktreeSandbox, SandboxError
-from agentlab.permissions import PermissionDecision, PermissionMode, decide_tool_permission
+from agentlab.permissions import PermissionDecision, PermissionMode, decide_tool_permission, shell_policy_report
 from agentlab.session import SessionStore
 from agentlab.tools import ToolRegistry, ToolResult, ToolStatus
 from agentlab.tools.base import ToolExecutionContext
@@ -35,7 +35,7 @@ class PlannedToolCall:
     result: ToolResult | None = None
 
 
-def _session_memory_key(tool_name: str, arguments: dict[str, Any], cwd) -> str | None:
+def _session_memory_key(tool_name: str, arguments: dict[str, Any], cwd, *, permission_mode: PermissionMode = PermissionMode.DEFAULT, run_config: AgentRunConfig | None = None) -> str | None:
     if tool_name in {"write_file", "edit_file", "batch_replace", "read_file", "list_dir", "search_text", "glob_files"}:
         path = arguments.get("path")
         if not path:
@@ -47,9 +47,10 @@ def _session_memory_key(tool_name: str, arguments: dict[str, Any], cwd) -> str |
         return f"{tool_name}:{normalized}"
     if tool_name == "run_shell":
         command = str(arguments.get("command", ""))
-        from agentlab.permissions import classify_shell_command
+        from agentlab.permissions import shell_policy_report
 
-        return f"{tool_name}:{classify_shell_command(command).value}"
+        report = shell_policy_report(command=command, mode=permission_mode, cwd=cwd, run_config=run_config)
+        return f"{tool_name}:{report.normalized_command}:network={report.network}:write={report.workspace_write}:backend={report.sandbox_backend}"
     return tool_name
 
 
@@ -98,18 +99,42 @@ class ToolExecutor:
             tool_annotations=tool.tool_annotations if tool is not None else None,
             arguments=tool_call.arguments,
             cwd=self.cwd,
+            run_config=self.run_config,
         )
         if decision == PermissionDecision.ASK:
-            cached = self.session_permissions.get(_session_memory_key(tool_call.name, tool_call.arguments, self.cwd) or "")
+            cached = self.session_permissions.get(
+                _session_memory_key(
+                    tool_call.name,
+                    tool_call.arguments,
+                    self.cwd,
+                    permission_mode=self.permission_mode,
+                    run_config=self.run_config,
+                )
+                or ""
+            )
             if cached is not None:
                 decision = PermissionDecision.ALLOW if cached.approved else PermissionDecision.DENY
         step.permission_decision = decision.value
+        if tool_call.name == "run_shell":
+            report = shell_policy_report(
+                command=str(tool_call.arguments.get("command", "")),
+                mode=self.permission_mode,
+                cwd=self.cwd,
+                run_config=self.run_config,
+            )
+            step.metadata.update(report.metadata())
         return step, decision
 
     def remember_approval(self, tool_call, decision: ApprovalDecision) -> None:
         if decision.remember != "session":
             return
-        key = _session_memory_key(tool_call.name, tool_call.arguments, self.cwd)
+        key = _session_memory_key(
+            tool_call.name,
+            tool_call.arguments,
+            self.cwd,
+            permission_mode=self.permission_mode,
+            run_config=self.run_config,
+        )
         if key:
             self.session_permissions[key] = decision
 
@@ -136,7 +161,7 @@ class ToolExecutor:
         try:
             if self.sandbox is not None and self.permission_mode != PermissionMode.PLAN:
                 was_active = self.sandbox.active
-                await self.sandbox.prepare_tool(tool_call.name, tool_call.arguments)
+                await self.sandbox.prepare_tool(tool_call.name, tool_call.arguments, permission_mode=self.permission_mode, run_config=self.run_config)
                 if self.sandbox.active and not was_active:
                     await ctx.emit_progress(
                         {

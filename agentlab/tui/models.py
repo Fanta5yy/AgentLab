@@ -175,6 +175,7 @@ class ToolStepViewModel:
     undo_available: bool = False
     usage: UsagePlaceholder = field(default_factory=UsagePlaceholder)
     duration_ms: int | None = None
+    metadata: dict[str, Any] = field(default_factory=dict)
 
     def mark_requested(self) -> None:
         self.status = ToolStepStatus.REQUESTED
@@ -324,6 +325,7 @@ class RunViewModel:
         existing.arguments = step.arguments
         existing.diff_preview = step.diff_preview
         existing.permission_decision = step.permission_decision
+        existing.metadata = dict(step.metadata)
         return existing
 
     def finish(self, status: RunStatus | str = RunStatus.OK, final_text: str = "") -> None:

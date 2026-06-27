@@ -9,6 +9,7 @@ import typer
 
 from agentlab.config import DEFAULT_MODEL
 from agentlab.permissions import PermissionMode
+from agentlab.shell_config import ShellNetworkPolicy, ShellSandboxBackend
 from agentlab.tui.app import AgentLabApp
 
 app = typer.Typer(
@@ -38,6 +39,9 @@ def main(
     ),
     resume: Optional[str] = typer.Option(None, "--resume", help="Resume a session id."),
     debug: bool = typer.Option(False, "--debug", help="Show provider/tool debug details in the transcript."),
+    shell_sandbox_backend: ShellSandboxBackend | None = typer.Option(None, "--shell-sandbox-backend", help="Shell sandbox backend override: auto, seatbelt, or off."),
+    shell_network_policy: ShellNetworkPolicy | None = typer.Option(None, "--shell-network-policy", help="Shell network policy override: deny, ask, or allow."),
+    shell_auto_allow_sandboxed: bool | None = typer.Option(None, "--shell-auto-allow-sandboxed/--no-shell-auto-allow-sandboxed", help="Auto-allow sandbox-contained shell commands in acceptEdits/auto."),
 ) -> None:
     """Launch the terminal UI."""
 
@@ -47,9 +51,11 @@ def main(
         permission_mode=permission_mode,
         resume_session=resume,
         debug=debug,
+        shell_sandbox_backend=shell_sandbox_backend,
+        shell_network_policy=shell_network_policy,
+        shell_auto_allow_sandboxed=shell_auto_allow_sandboxed,
     ).run()
 
 
 if __name__ == "__main__":
     app()
-

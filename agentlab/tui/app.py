@@ -26,13 +26,16 @@ from textual.widgets import Button, Footer, Input, Label, Static
 
 from agentlab.config import DEFAULT_MODEL
 from agentlab.core.agent import CodingAgent
-from agentlab.core.models import ApprovalDecision, PlanDecision, PlanReviewResult, PlanStatus, SandboxReviewDecision
+from agentlab.core.models import AgentRunConfig, ApprovalDecision, PlanDecision, PlanReviewResult, PlanStatus, SandboxReviewDecision
+from agentlab.core.sandbox import GitWorktreeSandbox
+from agentlab.core.tool_executor import PlannedToolCall
 from agentlab.core.subagent import SubagentRunner, effective_subagent_permission, load_subagent_registry
 from agentlab.env import load_agentlab_env
 from agentlab.mcp import McpManager
 from agentlab.permissions import PermissionDecision, PermissionMode, classify_plan_shell_command, classify_shell_command
 from agentlab.providers import DeepSeekProvider, LLMProvider, ToolCall
 from agentlab.session import CheckpointRecord, SessionStore, SessionSummary
+from agentlab.shell_config import ShellNetworkPolicy, ShellSandboxBackend, apply_shell_config_overrides, load_shell_config, validate_shell_config
 from agentlab.tools import ToolResult, ToolStatus, create_default_registry
 from agentlab.tui.models import (
     ApprovalViewModel,
@@ -314,6 +317,20 @@ class ToolStepWidget(Vertical):
         detail.mount(Static(Text(f"args {compact_arguments(self.step.name, self.step.arguments)}", style="dim"), classes="tool-detail-line"))
         if self.step.permission_decision != "unknown":
             detail.mount(Static(Text(f"permission {self.step.permission_decision}", style="dim"), classes="tool-detail-line"))
+        if self.step.name == "run_shell" and self.step.metadata:
+            detail.mount(
+                Static(
+                    Text(
+                        "shell "
+                        f"{self.step.metadata.get('shell_risk', 'unknown')} "
+                        f"backend={self.step.metadata.get('shell_sandbox_backend', 'unknown')} "
+                        f"network={self.step.metadata.get('shell_network', 'unknown')}/{self.step.metadata.get('shell_network_allowed', 'unknown')} "
+                        f"write={self.step.metadata.get('shell_workspace_write', 'unknown')}",
+                        style="dim",
+                    ),
+                    classes="tool-detail-line",
+                )
+            )
         if self.step.diff_preview:
             diff = str(self.step.diff_preview.get("diff") or "")
             error = self.step.diff_preview.get("error")
@@ -1096,12 +1113,28 @@ class AgentLabApp(App):
         debug: bool = False,
         provider: LLMProvider | None = None,
         mcp_manager: McpManager | None = None,
+        shell_sandbox_backend: ShellSandboxBackend | None = None,
+        shell_network_policy: ShellNetworkPolicy | None = None,
+        shell_auto_allow_sandboxed: bool | None = None,
     ) -> None:
         super().__init__()
         self.cwd = cwd.resolve()
         load_agentlab_env(self.cwd)
         self.model = model
         self.permission_mode = permission_mode
+        shell_config = apply_shell_config_overrides(
+            load_shell_config(self.cwd),
+            sandbox_backend=shell_sandbox_backend,
+            network_policy=shell_network_policy,
+            auto_allow_sandboxed=shell_auto_allow_sandboxed,
+        )
+        validate_shell_config(shell_config, self.permission_mode)
+        self.run_config = AgentRunConfig(
+            shell_sandbox_backend=shell_config.sandbox_backend,
+            shell_network_policy=shell_config.network_policy,
+            shell_auto_allow_sandboxed=shell_config.auto_allow_sandboxed,
+            shell_rules=shell_config.rules,
+        )
         self.debug_enabled = debug
         self.store = SessionStore(self.cwd, resume_session)
         self.mcp_manager = mcp_manager or McpManager(self.cwd)
@@ -1166,6 +1199,7 @@ class AgentLabApp(App):
                 review_plan=self._review_plan,
                 review_sandbox=self._review_sandbox,
                 debug=self.debug_enabled,
+                run_config=self.run_config,
             )
         return self.agent
 
@@ -1428,7 +1462,7 @@ class AgentLabApp(App):
                 tool_call_id=tool_call_id,
                 tool_name=step.name,
                 arguments=step.arguments,
-                risk=self._risk_text(step.name, step.arguments),
+                risk=self._risk_text(step.name, {**step.arguments, "_metadata": step.metadata}),
                 decision=str(payload.get("decision", "ask")),
             )
             step.mark_awaiting_approval(approval)
@@ -1461,6 +1495,7 @@ class AgentLabApp(App):
             if step:
                 step.mark_finished(str(payload.get("status", "ok")), str(payload.get("result", "")))
                 metadata = dict(payload.get("metadata") or {})
+                step.metadata.update(metadata)
                 step.stdout = str(metadata.get("stdout", step.stdout))
                 step.stderr = str(metadata.get("stderr", step.stderr))
                 if payload.get("checkpoint_id"):
@@ -1829,65 +1864,84 @@ class AgentLabApp(App):
             arguments=dict(payload.get("arguments") or {}),
             diff_preview=payload.get("diff_preview"),
             permission_decision=str(payload.get("decision", payload.get("permission_decision", "unknown"))),
+            metadata=dict(payload.get("metadata") or {}),
         )
         return step
 
     async def _run_shell_shortcut(self, command: str) -> None:
         if not command:
             return
+        from agentlab.core.models import RunState, RunStatus as CoreRunStatus
+
+        agent = self._ensure_agent()
         run_id = f"local-{uuid4().hex}"
         transcript = self.query_one("#transcript", TranscriptView)
         run = await transcript.add_run(run_id, f"!{command}")
-        tool_call_id = f"shell-{uuid4().hex[:8]}"
-        step = ToolStepViewModel(
+        run_state = RunState(run_id=run_id, user_text=f"!{command}", status=CoreRunStatus.STARTED)
+        sandbox = GitWorktreeSandbox(
+            cwd=self.cwd,
+            session=self.store,
             run_id=run_id,
-            tool_call_id=tool_call_id,
-            name="run_shell",
-            arguments={"command": command},
-            permission_decision=(classify_plan_shell_command(command) if self.permission_mode == PermissionMode.PLAN else classify_shell_command(command)).value,
-            source="tui",
+            worktree_base=agent.run_config.sandbox_worktree_base,
         )
-        run.upsert_tool(step)
-        transcript.refresh_run(run_id)
-        decision = self._ensure_agent().permission_mode
-        permission = PermissionDecision.ASK
-        if decision == PermissionMode.PLAN:
-            permission = classify_plan_shell_command(command)
-        elif decision in {PermissionMode.ACCEPT_EDITS, PermissionMode.AUTO} and classify_shell_command(command) == PermissionDecision.ALLOW:
-            permission = PermissionDecision.ALLOW
-        elif classify_shell_command(command) == PermissionDecision.DENY:
-            permission = PermissionDecision.DENY
-        if permission == PermissionDecision.DENY:
-            step.mark_finished(ToolStepStatus.DENIED, f"Permission denied for command: {command}")
-            run.finish(RunStatus.OK)
-            transcript.refresh_run(run_id)
-            return
-        if permission == PermissionDecision.ASK:
-            approval = ApprovalViewModel(
-                run_id=run_id,
-                tool_call_id=tool_call_id,
-                tool_name="run_shell",
-                arguments={"command": command},
-                risk=self._risk_text("run_shell", {"command": command}),
-                decision="ask",
+        previous_sandbox = agent.executor.sandbox
+        previous_active = agent._active_sandbox
+        agent.executor.sandbox = sandbox
+        agent._active_sandbox = sandbox
+        tool_call = ToolCall(f"shell-{uuid4().hex[:8]}", "run_shell", {"command": command})
+        try:
+            step, decision = agent.executor.plan(run_id, tool_call)
+            payload = {
+                "run_id": run_id,
+                "tool_call_id": tool_call.id,
+                "name": tool_call.name,
+                "arguments": tool_call.arguments,
+                "decision": decision.value,
+                "metadata": step.metadata,
+            }
+            await self._handle_agent_event("tool_requested", payload)
+            if decision == PermissionDecision.ASK:
+                await self._handle_agent_event("permission_requested", payload)
+                approval = await self._approve_tool(tool_call, decision)
+                if isinstance(approval, bool):
+                    approval = ApprovalDecision(approved=approval, remember="none")
+                agent.executor.remember_approval(tool_call, approval)
+                if not approval.approved:
+                    result = ToolResult(ToolStatus.DENIED, "User denied tool: run_shell", {"error_type": "user_denied"})
+                    step.status = ToolStatus.DENIED.value
+                else:
+                    decision = PermissionDecision.ALLOW
+                    step.permission_decision = decision.value
+                    result = (await agent.executor.execute_many([PlannedToolCall(step=step, tool_call=tool_call, decision=decision)]))[0][1]
+            elif decision == PermissionDecision.DENY:
+                result = ToolResult(ToolStatus.DENIED, "Permission denied for tool: run_shell", {"error_type": "permission_denied"})
+                step.status = ToolStatus.DENIED.value
+            else:
+                result = (await agent.executor.execute_many([PlannedToolCall(step=step, tool_call=tool_call, decision=decision)]))[0][1]
+            if result.status not in {ToolStatus.DENIED, ToolStatus.CANCELLED}:
+                await self._handle_agent_event("tool_started", payload)
+            await self._handle_agent_event(
+                "tool_finished",
+                {
+                    **payload,
+                    "result": result.content,
+                    "status": result.status.value,
+                    "metadata": result.metadata,
+                    "duration_ms": step.duration_ms,
+                    "checkpoint_id": step.checkpoint_id,
+                    "error_type": step.error_type,
+                },
             )
-            step.mark_awaiting_approval(approval)
-            self.pending_approval = approval
-            future: asyncio.Future[ApprovalDecision] = asyncio.get_running_loop().create_future()
-            approval.future = future
+            final_text = await agent._finalize_sandbox(run_state, "")
+            if final_text:
+                run.final_text = final_text
+            run.finish(RunStatus.OK, final_text)
+        finally:
+            if sandbox.active:
+                await sandbox.discard()
+            agent.executor.sandbox = previous_sandbox
+            agent._active_sandbox = previous_active
             transcript.refresh_run(run_id)
-            decision = await future
-            if not decision.approved:
-                step.mark_finished(ToolStepStatus.DENIED, f"User denied command: {command}")
-                run.finish(RunStatus.OK)
-                transcript.refresh_run(run_id)
-                return
-        step.mark_running()
-        transcript.refresh_run(run_id)
-        result = await self.registry.run_validated("run_shell", {"command": command})
-        step.mark_finished(result.status, result.content)
-        run.finish(RunStatus.OK)
-        transcript.refresh_run(run_id)
 
     def _expand_file_mentions(self, text: str) -> str:
         mentions = re.findall(r"@([A-Za-z0-9_./\\-]+)", text)
@@ -2492,6 +2546,13 @@ class AgentLabApp(App):
         if tool_name == "sandbox_apply":
             return f"will apply sandbox diff for {len(arguments.get('changed_files', []))} files"
         if tool_name == "run_shell":
+            metadata = arguments.get("_metadata")
+            if isinstance(metadata, dict) and metadata.get("shell_policy_reason"):
+                return (
+                    f"shell {metadata.get('shell_risk', 'unknown')} "
+                    f"via {metadata.get('shell_sandbox_backend', 'unknown')}: "
+                    f"{metadata.get('shell_policy_reason')}"
+                )
             command = str(arguments.get("command", ""))
             if self.permission_mode == PermissionMode.PLAN:
                 return f"plan shell risk: {classify_plan_shell_command(command).value}"

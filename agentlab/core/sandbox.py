@@ -9,7 +9,7 @@ import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from agentlab.permissions import PermissionDecision, classify_shell_command, resolve_workspace_path
+from agentlab.permissions import resolve_workspace_path, shell_policy_report
 from agentlab.session import ApplyTransactionFile, SessionStore
 
 
@@ -42,12 +42,14 @@ def tool_targets(tool_name: str, arguments: dict) -> list[str]:
     return []
 
 
-def should_use_sandbox(tool_name: str, arguments: dict | None = None) -> bool:
+def should_use_sandbox(tool_name: str, arguments: dict | None = None, *, permission_mode=None, run_config=None, cwd: Path | None = None) -> bool:
     if tool_name in WRITE_TOOLS:
         return True
     if tool_name == "run_shell":
         command = str((arguments or {}).get("command", ""))
-        return classify_shell_command(command) != PermissionDecision.ALLOW
+        if permission_mode is None or cwd is None:
+            return False
+        return shell_policy_report(command=command, mode=permission_mode, cwd=cwd, run_config=run_config).needs_worktree
     return False
 
 
@@ -79,8 +81,8 @@ class GitWorktreeSandbox:
             self._locked = False
         self.active = True
 
-    async def prepare_tool(self, tool_name: str, arguments: dict) -> None:
-        if should_use_sandbox(tool_name, arguments):
+    async def prepare_tool(self, tool_name: str, arguments: dict, *, permission_mode=None, run_config=None) -> None:
+        if should_use_sandbox(tool_name, arguments, permission_mode=permission_mode, run_config=run_config, cwd=self.cwd):
             self._assert_git_repository()
             for target in tool_targets(tool_name, arguments):
                 self._assert_clean_target(target)
@@ -156,25 +158,29 @@ class GitWorktreeSandbox:
             files.append(rel)
         return sorted(dict.fromkeys(files))
 
-    async def verify(self, commands: tuple[str, ...]) -> str:
+    async def verify(self, commands: tuple[str, ...], *, run_config=None, permission_mode=None) -> str:
         if not commands:
             return ""
+        from agentlab.tools.base import ToolExecutionContext
+        from agentlab.tools.base import ToolStatus
+        from agentlab.tools.filesystem import RunShellArgs, RunShellTool
+
         await self.ensure_started()
         outputs: list[str] = []
+        ctx = ToolExecutionContext(
+            run_id=self.run_id,
+            session_id=self.session.session_id,
+            session=self.session,
+            run_config=run_config,
+            permission_mode=permission_mode,
+            sandbox=self,
+        )
+        shell = RunShellTool(self.cwd)
         for command in commands:
-            process = await asyncio.create_subprocess_shell(
-                command,
-                cwd=self.path,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-            stdout, stderr = await process.communicate()
-            text = (
-                f"$ {command}\nexit={process.returncode}\n\nSTDOUT:\n"
-                f"{stdout.decode('utf-8', errors='replace')}\nSTDERR:\n{stderr.decode('utf-8', errors='replace')}"
-            )
+            result = await shell.run(RunShellArgs(command=command), ctx)
+            text = result.content
             outputs.append(text)
-            if process.returncode != 0:
+            if result.status != ToolStatus.OK:
                 raise SandboxError("sandbox verification failed\n" + "\n\n".join(outputs))
         return "\n\n".join(outputs)
 

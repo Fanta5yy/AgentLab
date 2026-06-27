@@ -14,7 +14,8 @@ from uuid import uuid4
 
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator
 
-from agentlab.permissions import resolve_workspace_path
+from agentlab.permissions import PermissionDecision, PermissionMode, resolve_workspace_path, shell_policy_report
+from agentlab.shell_runner import ShellRunRequest, ShellRunner
 from agentlab.tools.base import Tool, ToolAnnotations, ToolExecutionContext, ToolResult, ToolStatus
 
 MAX_READ_BYTES = 80_000
@@ -203,70 +204,22 @@ class RunShellTool(WorkspaceTool):
 
     async def run(self, args: RunShellArgs, ctx: ToolExecutionContext) -> ToolResult:
         cwd = self.effective_cwd(ctx)
-        process = await asyncio.create_subprocess_shell(
-            args.command,
-            cwd=cwd,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-            preexec_fn=os.setsid if hasattr(os, "setsid") else None,
-        )
-        stdout_chunks: list[str] = []
-        stderr_chunks: list[str] = []
-
-        async def read_stream(stream: asyncio.StreamReader | None, channel: str, bucket: list[str]) -> None:
-            if stream is None:
-                return
-            while True:
-                chunk = await stream.readline()
-                if not chunk:
-                    return
-                text = chunk.decode("utf-8", errors="replace")
-                bucket.append(text)
-                await ctx.emit_progress({"channel": channel, "chunk": text})
-
-        try:
-            stdout_task = asyncio.create_task(read_stream(process.stdout, "stdout", stdout_chunks))
-            stderr_task = asyncio.create_task(read_stream(process.stderr, "stderr", stderr_chunks))
-            await asyncio.wait_for(process.wait(), timeout=args.timeout_seconds)
-            await asyncio.gather(stdout_task, stderr_task)
-        except asyncio.TimeoutError:
-            _terminate_process(process)
-            await process.wait()
-            return ToolResult(
-                ToolStatus.ERROR,
-                f"Command timed out after {args.timeout_seconds}s",
-                {"timed_out": True, "stdout": "".join(stdout_chunks), "stderr": "".join(stderr_chunks), "error_type": "timeout"},
-            )
-        except asyncio.CancelledError:
-            _terminate_process(process)
-            await process.wait()
-            return ToolResult(
-                ToolStatus.CANCELLED,
-                f"Command cancelled: {args.command}",
-                {"stdout": "".join(stdout_chunks), "stderr": "".join(stderr_chunks), "error_type": "cancelled"},
-            )
-        if ctx.is_cancelled():
-            _terminate_process(process)
-            await process.wait()
-            return ToolResult(
-                ToolStatus.CANCELLED,
-                f"Command cancelled: {args.command}",
-                {"stdout": "".join(stdout_chunks), "stderr": "".join(stderr_chunks), "error_type": "cancelled"},
-            )
-        out = "".join(stdout_chunks)
-        err = "".join(stderr_chunks)
-        content = f"$ {args.command}\nexit={process.returncode}\n\nSTDOUT:\n{out}\nSTDERR:\n{err}"
-        limit = min(MAX_OUTPUT_BYTES, ctx.output_limit)
-        return ToolResult(
-            ToolStatus.OK if process.returncode == 0 else ToolStatus.ERROR,
-            content[:limit],
-            {
-                "returncode": process.returncode,
-                "stdout": out[:limit],
-                "stderr": err[:limit],
-                "truncated": len(content) > limit,
-                "error_type": None if process.returncode == 0 else "tool_error",
-            },
+        mode = ctx.permission_mode or PermissionMode.DEFAULT
+        policy = shell_policy_report(command=args.command, mode=mode, cwd=self.cwd, run_config=ctx.run_config)
+        if policy.permission_decision == PermissionDecision.DENY:
+            return ToolResult(ToolStatus.DENIED, f"Permission denied for command: {args.command}", {"error_type": "permission_denied", **policy.metadata()})
+        if policy.sandbox_backend != "off" and not policy.sandbox_available:
+            return ToolResult(ToolStatus.ERROR, "Shell sandbox backend is unavailable.", {"error_type": "sandbox_error", **policy.metadata()})
+        return await ShellRunner().run(
+            ShellRunRequest(
+                command=args.command,
+                cwd=cwd,
+                workspace=self.cwd,
+                timeout_seconds=args.timeout_seconds,
+                policy=policy,
+                permission_mode=mode,
+            ),
+            ctx,
         )
 
 
