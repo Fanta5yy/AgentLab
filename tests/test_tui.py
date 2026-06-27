@@ -711,6 +711,26 @@ async def test_plan_command_starts_plan_mode_run(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_parallel_research_command_starts_explicit_parallel_prompt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    async with AgentLabApp(cwd=tmp_path, provider=FakeProvider([])).run_test() as pilot:
+        prompts: list[str] = []
+
+        async def capture(prompt: str) -> None:
+            prompts.append(prompt)
+
+        monkeypatch.setattr(pilot.app, "_start_agent_run", capture)
+
+        await pilot.app._cmd_parallel('research task-a task-b --max 2 --focus "auth files"')
+
+        assert prompts
+        assert "explicitly requested parallel research subagents" in prompts[0]
+        assert "Use dispatch_parallel_subagents with mode=research." in prompts[0]
+        assert "max_agents=2" in prompts[0]
+        assert "task_ids=task-a, task-b" in prompts[0]
+        assert "focus=auth files" in prompts[0]
+
+
+@pytest.mark.asyncio
 async def test_plan_review_card_can_continue_with_prompt_feedback(tmp_path: Path) -> None:
     provider = FakeProvider(
         [
@@ -826,7 +846,7 @@ async def test_resume_restores_plan_artifact(tmp_path: Path) -> None:
 @pytest.mark.asyncio
 async def test_tasks_command_and_status_use_session_snapshot(tmp_path: Path) -> None:
     async with AgentLabApp(cwd=tmp_path, provider=FakeProvider([])).run_test() as pilot:
-        pilot.app.store.append_task_event({"id": "task-1", "subject": "Inspect", "status": "in_progress", "active_form": "Inspecting"})
+        pilot.app.store.append_task_event({"schema_version": 2, "id": "task-1", "subject": "Inspect", "status": "in_progress", "active_form": "Inspecting"})
         await pilot.app._cmd_tasks("")
         await pilot.pause()
 
@@ -840,9 +860,37 @@ async def test_tasks_command_and_status_use_session_snapshot(tmp_path: Path) -> 
 
 
 @pytest.mark.asyncio
+async def test_parallel_subagent_events_update_run_summary(tmp_path: Path) -> None:
+    async with AgentLabApp(cwd=tmp_path, provider=FakeProvider([])).run_test() as pilot:
+        await pilot.app._handle_agent_event(
+            "run_started",
+            {"run_id": "run-1", "user_text": "parallel"},
+        )
+        await pilot.app._handle_agent_event(
+            "parallel_subagents_started",
+            {"run_id": "run-1", "task_ids": ["task-a", "task-b"]},
+        )
+        await pilot.app._handle_agent_event(
+            "parallel_subagents_finished",
+            {
+                "run_id": "run-1",
+                "results": [
+                    {"task_id": "task-a", "status": "ok", "open_questions": []},
+                    {"task_id": "task-b", "status": "ok", "open_questions": ["Need input"]},
+                ],
+                "skipped": [],
+            },
+        )
+        await pilot.pause()
+
+        run = pilot.app.query_one("#transcript", TranscriptView).runs["run-1"]
+        assert run.parallel_batches[-1] == "parallel research 2/2 finished, 1 blocked"
+
+
+@pytest.mark.asyncio
 async def test_resume_restores_task_snapshot(tmp_path: Path) -> None:
     async with AgentLabApp(cwd=tmp_path, provider=FakeProvider([])).run_test() as pilot:
-        pilot.app.store.append_task_event({"id": "task-1", "subject": "Inspect", "status": "completed"})
+        pilot.app.store.append_task_event({"schema_version": 2, "id": "task-1", "subject": "Inspect", "status": "completed", "evidence": [{"type": "note", "summary": "done"}]})
         session_id = pilot.app.store.session_id
 
     async with AgentLabApp(cwd=tmp_path, provider=FakeProvider([]), resume_session=session_id).run_test() as pilot:

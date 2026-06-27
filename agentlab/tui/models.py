@@ -20,9 +20,12 @@ class ToolStepStatus(StrEnum):
 
 class TaskItemStatus(StrEnum):
     PENDING = "pending"
+    READY = "ready"
     IN_PROGRESS = "in_progress"
     COMPLETED = "completed"
+    BLOCKED = "blocked"
     CANCELLED = "cancelled"
+    FAILED = "failed"
 
 
 class MessageRole(StrEnum):
@@ -218,6 +221,13 @@ class TaskItemViewModel:
     status: TaskItemStatus = TaskItemStatus.PENDING
     active_form: str = ""
     owner: str = "main"
+    parent_id: str = ""
+    depends_on: list[str] = field(default_factory=list)
+    acceptance_criteria: list[str] = field(default_factory=list)
+    verify_commands: list[str] = field(default_factory=list)
+    evidence: list[dict[str, Any]] = field(default_factory=list)
+    blocker_reason: str = ""
+    next_action: str = ""
     created_at: str = ""
     updated_at: str = ""
 
@@ -235,6 +245,13 @@ class TaskItemViewModel:
             status=status,
             active_form=str(payload.get("active_form") or payload.get("activeForm") or ""),
             owner=str(payload.get("owner") or "main"),
+            parent_id=str(payload.get("parent_id") or payload.get("parentId") or ""),
+            depends_on=[str(item) for item in payload.get("depends_on", payload.get("dependsOn", [])) or []],
+            acceptance_criteria=[str(item) for item in payload.get("acceptance_criteria", payload.get("acceptanceCriteria", [])) or []],
+            verify_commands=[str(item) for item in payload.get("verify_commands", payload.get("verifyCommands", [])) or []],
+            evidence=[dict(item) for item in payload.get("evidence", []) or [] if isinstance(item, dict)],
+            blocker_reason=str(payload.get("blocker_reason") or payload.get("blockerReason") or ""),
+            next_action=str(payload.get("next_action") or payload.get("nextAction") or ""),
             created_at=str(payload.get("created_at") or ""),
             updated_at=str(payload.get("updated_at") or ""),
         )
@@ -260,6 +277,7 @@ class RunViewModel:
     plans: list[PlanReviewViewModel] = field(default_factory=list)
     background_tasks: list[str] = field(default_factory=list)
     subagents: list[str] = field(default_factory=list)
+    parallel_batches: list[str] = field(default_factory=list)
     hooks: list[str] = field(default_factory=list)
     mcp_sources: list[str] = field(default_factory=list)
     sandbox_review: SandboxReviewViewModel | None = None

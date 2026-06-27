@@ -34,7 +34,20 @@ class PermissionDecision(StrEnum):
     DENY = "deny"
 
 
-READ_TOOLS = {"read_file", "list_dir", "search_text", "glob_files", "dispatch_subagent", "task_create", "task_update", "task_list", "task_get"}
+READ_TOOLS = {
+    "read_file",
+    "list_dir",
+    "search_text",
+    "glob_files",
+    "dispatch_subagent",
+    "dispatch_parallel_subagents",
+    "task_create",
+    "task_update",
+    "task_replan",
+    "task_list",
+    "task_next",
+    "task_get",
+}
 PLAN_ONLY_TOOLS = {"ask_user_question", "propose_plan"}
 WRITE_TOOLS = {"edit_file", "write_file", "batch_replace"}
 SHELL_TOOLS = {"run_shell"}

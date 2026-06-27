@@ -11,7 +11,7 @@ from typing import Any
 from uuid import uuid4
 
 from agentlab.config import DEFAULT_SESSION_DIR
-from agentlab.core.models import AgentEvent, PlanArtifact, PlanDecision, PlanStatus, TaskItem, TaskStatus
+from agentlab.core.models import AgentEvent, PlanArtifact, PlanDecision, PlanStatus, TaskEvidence, TaskItem, TaskStatus
 
 CHECKPOINT_DIR = ".agentlab/checkpoints"
 APPLY_TRANSACTION_DIR = ".agentlab/apply_transactions"
@@ -345,6 +345,7 @@ class SessionStore:
             if task.id not in tasks:
                 order.append(task.id)
             tasks[task.id] = task
+        self._refresh_task_graph_statuses(tasks)
         return [tasks[task_id] for task_id in order if task_id in tasks]
 
     def get_task(self, task_id: str) -> TaskItem | None:
@@ -626,6 +627,9 @@ class SessionStore:
         )
 
     def _task_from_payload(self, payload: dict[str, Any], *, created_at: str = "") -> TaskItem:
+        schema_version = int(payload.get("schema_version") or payload.get("schemaVersion") or 0)
+        if schema_version != 2:
+            return TaskItem(id="", subject="")
         status_value = str(payload.get("status", TaskStatus.PENDING.value))
         try:
             status = TaskStatus(status_value)
@@ -635,13 +639,42 @@ class SessionStore:
         return TaskItem(
             id=str(payload.get("id") or payload.get("task_id") or ""),
             subject=str(payload.get("subject", "")),
+            schema_version=schema_version,
             description=str(payload.get("description", "")),
             status=status,
             active_form=str(payload.get("active_form") or payload.get("activeForm") or ""),
             owner=str(payload.get("owner") or "main"),
+            parent_id=str(payload.get("parent_id") or payload.get("parentId") or ""),
+            depends_on=[str(item) for item in payload.get("depends_on", payload.get("dependsOn", [])) or []],
+            blocks=[str(item) for item in payload.get("blocks", []) or []],
+            plan_id=str(payload.get("plan_id") or payload.get("planId") or ""),
+            run_id=str(payload.get("run_id") or payload.get("runId") or ""),
+            acceptance_criteria=[str(item) for item in payload.get("acceptance_criteria", payload.get("acceptanceCriteria", [])) or []],
+            verify_commands=[str(item) for item in payload.get("verify_commands", payload.get("verifyCommands", [])) or []],
+            evidence=[
+                TaskEvidence.from_payload(dict(item))
+                for item in payload.get("evidence", []) or []
+                if isinstance(item, dict)
+            ],
+            blocker_reason=str(payload.get("blocker_reason") or payload.get("blockerReason") or ""),
+            blocked_by=[str(item) for item in payload.get("blocked_by", payload.get("blockedBy", [])) or []],
+            next_action=str(payload.get("next_action") or payload.get("nextAction") or ""),
+            attempts=int(payload.get("attempts") or 0),
+            supersedes=[str(item) for item in payload.get("supersedes", []) or []],
+            replan_reason=str(payload.get("replan_reason") or payload.get("replanReason") or ""),
             created_at=str(payload.get("created_at") or created_at or timestamp),
             updated_at=timestamp,
+            completed_at=str(payload.get("completed_at") or payload.get("completedAt") or ""),
         )
+
+    def _refresh_task_graph_statuses(self, tasks: dict[str, TaskItem]) -> None:
+        completed = {task_id for task_id, task in tasks.items() if task.status == TaskStatus.COMPLETED}
+        for task in tasks.values():
+            if task.status not in {TaskStatus.PENDING, TaskStatus.READY}:
+                continue
+            missing = [dep for dep in task.depends_on if dep not in completed]
+            task.status = TaskStatus.READY if not missing else TaskStatus.PENDING
+            task.blocked_by = missing
 
     def _plan_from_payload(self, payload: dict[str, Any], *, created_at: str = "") -> PlanArtifact:
         data = dict(payload)

@@ -16,8 +16,8 @@ AgentLab 是一个用 Python 实现的 Claude Code 风格终端编码代理。�
 - Plan Mode V2：`plan` 模式下先只读探索，必要时用选项向用户提问，完成后用结构化计划卡片等待批准、继续规划或取消。
 - Diff 预览：`write_file` 和 `edit_file` 在审批前生成只读 unified diff。
 - 选择性目标驱动 Agent loop：简单问答和一次性工具任务自然收尾；只有 task list、已批准 plan 或显式 `always` 模式才进入 verification，预算用尽会暂停而不是直接失败。
-- 内置工具：`read_file`、`list_dir`、`search_text`、`glob_files`、`edit_file`、`batch_replace`、`write_file`、`run_shell`、`dispatch_subagent`、`ask_user_question`、`propose_plan`、`task_create`、`task_update`、`task_list`、`task_get`。
-- 后端任务列表：复杂任务可通过 Task 工具维护 `pending/in_progress/completed/cancelled` 状态，写入 session 并在 TUI 中恢复显示。
+- 内置工具：`read_file`、`list_dir`、`search_text`、`glob_files`、`edit_file`、`batch_replace`、`write_file`、`run_shell`、`dispatch_subagent`、`dispatch_parallel_subagents`、`ask_user_question`、`propose_plan`、`task_create`、`task_update`、`task_replan`、`task_list`、`task_next`、`task_get`。
+- Task Graph V2：复杂任务可维护 DAG 依赖、`ready/in_progress/blocked/failed/completed` 状态、验收条件、验证命令和 evidence，写入 session 并在 TUI 中恢复显示。
 - 会话持久化：JSONL session 保存在 `.agentlab/sessions`，支持 `message`、`runtime_event`、`task_event`、`session_meta`、`compaction`、apply transaction 和 legacy checkpoint 恢复。
 - 快捷输入：`!cmd` 直接走 shell 工具审批；`@path` 将文件内容注入 prompt。
 - Token-native 上下文预算：默认有效窗口 `200k tokens`，DeepSeek v4 profile 记录 provider 最大 `1M tokens`，自动压缩在 70% 左右触发并尽量收敛到 `40k tokens`。
@@ -26,7 +26,7 @@ AgentLab 是一个用 Python 实现的 Claude Code 风格终端编码代理。�
 - Git worktree sandbox：写工具和可变 shell 先在 `.agentlab/worktrees/<session>/<run>/` 中修改，最终 diff 通过后才 apply 回主 workspace。
 - `/undo` 支持撤销最近一次 apply transaction；legacy `/rewind` 只服务旧 checkpoint session。
 - 状态栏 `ctx` 显示当前 active context token 估算，例如 `30k/200k (15%)`。
-- Claude Code 风格 subagent：内置 `explore`、`plan`、`general-purpose`，支持 `.agentlab/agents/*.md` 项目级自定义 agent；`dispatch_subagent` 会在独立上下文中执行子任务并只把摘要、文件引用和风险回传主上下文。
+- Claude Code 风格 subagent：内置 `explore`、`plan`、`general-purpose`，支持 `.agentlab/agents/*.md` 项目级自定义 agent；`dispatch_subagent` 会在独立上下文中执行子任务并只把摘要、文件引用和风险回传主上下文；`/parallel research` 或用户明确要求并行调研时，主 agent 可用 `dispatch_parallel_subagents` 把多个 ready task 派给只读 research subagents。
 
 以下入口仍然是占位或后续增强：MCP、hooks 配置、状态栏脚本、theme editor、provider 精确 tokenizer/rate limit、后台 subagent 调度和 Dynamic Workflow。
 
@@ -216,13 +216,17 @@ run_cancelled
 
 ## 任务列表和 subagent
 
-任务列表不是从 assistant 的 markdown checkbox 解析出来的 UI 装饰，而是 agent loop 可读写的后端状态。模型通过 `task_create`、`task_update`、`task_list` 和 `task_get` 更新状态；`SessionStore` 以 `task_event` 追加保存；`ContextManager` 每轮把最新 task snapshot 和可用 subagent snapshot 注入模型上下文；TUI 只负责展示同一份状态。
+任务列表不是从 assistant 的 markdown checkbox 解析出来的 UI 装饰，而是 agent loop 可读写的后端 Task Graph。模型通过 `task_create`、`task_update`、`task_replan`、`task_next`、`task_list` 和 `task_get` 更新状态；`SessionStore` 只重放 `schema_version=2` 的 `task_event`；`ContextManager` 每轮注入精简 task graph snapshot；TUI 只负责展示同一份状态。
+
+Task Graph V2 支持 `pending`、`ready`、`in_progress`、`completed`、`blocked`、`cancelled`、`failed`。无依赖任务默认进入 `ready`；带依赖任务在依赖完成前保持 `pending`。任务完成必须带 evidence，或配置 `verify_commands` 由系统通过现有 `run_shell` 权限链路执行并记录 command evidence。验证失败时任务进入 `failed`，模型需要修复或用 `task_replan` 替换任务。
 
 `dispatch_subagent` 会启动一个独立 subagent。内置 profile 包括只读 `explore`、plan mode 专用 `plan` 和受控写入的 `general-purpose`；项目也可以在 `.agentlab/agents/*.md` 中用 Markdown frontmatter 定义自定义 agent。每个 subagent 都有独立 session/context window、工具白名单、权限模式和预算。中间工具结果留在子上下文里，主上下文只接收 summary、`files_read`、`files_modified`、risk/open question 等结构化结果。
 
-每轮模型调用前，主 agent 会看到一段轻量 `Available subagents` 列表，只包含 agent 名称、description、权限模式、来源类型和工具摘要，不注入自定义 agent 的完整 prompt。这样模型可以根据 description 主动选择 `dispatch_subagent`，但不会自动把每个 backend task 都派发出去。
+并行 subagents 是显式 opt-in，不是 Task Graph 的默认调度器。只有用户当前消息明确要求 parallel subagents/parallel research/并行调研，或使用 `/parallel research [task_id ...] [--max N] [--focus TEXT]`，主 agent 才能调用 `dispatch_parallel_subagents`。第一版只支持 `mode=research`，只派发 `ready` task 给只读 research subagents；子 agent 只写回 evidence、blocked/failed 信号，不能直接完成 task，最终验收和重规划仍由主 agent 负责。
 
-`general-purpose` 可以改文件或运行 shell，但不会绕过主系统的权限、workspace path guard、审批和 worktree sandbox。主 run 中派发的写入型 subagent 会复用同一个 sandbox，最终仍由主 run 的 apply 策略决定是否落回 workspace。传入 `task_id` 时，subagent 会把对应 backend task 标为 `in_progress`，结束后标为 `completed` 并把 owner 更新为 `subagent:<name>:<sub_run_id>`。第一版不做后台 subagent、嵌套 subagent 或 Dynamic Workflow；这些留作后续更重的编排层。
+每轮模型调用前，主 agent 会看到一段轻量 `Available subagents` 列表，只包含 agent 名称、description、权限模式、来源类型和工具摘要，不注入自定义 agent 的完整 prompt。这样模型可以根据 description 主动选择 `dispatch_subagent`，但不会自动把每个 backend task 都派发出去；`dispatch_parallel_subagents` 也只能在用户显式要求并行时使用，防止普通任务被重型编排拖慢。
+
+`general-purpose` 可以改文件或运行 shell，但不会绕过主系统的权限、workspace path guard、审批和 worktree sandbox。主 run 中派发的写入型 subagent 会复用同一个 sandbox，最终仍由主 run 的 apply 策略决定是否落回 workspace。传入 `task_id` 时，subagent 会把对应 task 标为 `in_progress` 并写入 subagent evidence；成功返回不会直接 `completed`，最终完成仍由父 run 根据 evidence 和 verify commands 验收。第一版不做后台 worker、嵌套 subagent 或跨 run 自动调度。
 
 ## Git Worktree Sandbox 和 Undo
 

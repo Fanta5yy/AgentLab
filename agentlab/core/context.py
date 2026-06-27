@@ -219,6 +219,7 @@ class ContextManager:
         lines = [
             "Available subagents:",
             "Use dispatch_subagent with agent=<name> when a subtask should run in an isolated context.",
+            "Use dispatch_parallel_subagents only when the user explicitly asks for parallel research/subagents; it dispatches ready tasks to read-only research subagents and leaves completion to the parent agent.",
         ]
         for profile in registry.list_profiles():
             source = "builtin" if profile.source == "builtin" else "project"
@@ -242,13 +243,44 @@ class ContextManager:
         tasks = self.session.latest_tasks()
         if not tasks:
             return ""
-        lines = ["Current backend task list:"]
-        for task in tasks:
-            label = task.active_form if task.status.value == "in_progress" and task.active_form else task.subject
-            lines.append(f"- [{task.status.value}] {task.id} ({task.owner}): {label}")
-            if task.description:
-                lines.append(f"  {task.description[:240]}")
+        lines = ["Current backend task graph:"]
+        current = [task for task in tasks if task.status.value == "in_progress"]
+        ready = [task for task in tasks if task.status.value == "ready"]
+        failed = [task for task in tasks if task.status.value == "failed"]
+        blocked = [task for task in tasks if task.status.value in {"pending", "blocked"}]
+        completed = sum(1 for task in tasks if task.status.value == "completed")
+        lines.append(f"Progress: {completed}/{len(tasks)} completed; ready={len(ready)} blocked={len(blocked)} failed={len(failed)}")
+        for title, group, limit in [
+            ("In progress", current, 2),
+            ("Ready next", ready, 3),
+            ("Failed", failed, 2),
+            ("Blocked/pending", blocked, 3),
+        ]:
+            if not group:
+                continue
+            lines.append(f"{title}:")
+            for task in group[:limit]:
+                lines.extend(self._format_task_snapshot_item(task))
+        recent_evidence = [(task, task.evidence[-1]) for task in tasks if task.evidence][-3:]
+        if recent_evidence:
+            lines.append("Recent task evidence:")
+            for task, evidence in recent_evidence:
+                lines.append(f"- {task.id}: {evidence.type} {evidence.status or ''} {evidence.summary[:180]}")
         return "\n".join(lines)
+
+    def _format_task_snapshot_item(self, task: Any) -> list[str]:
+        label = task.active_form if task.status.value == "in_progress" and task.active_form else task.subject
+        dep_text = f" deps={','.join(task.depends_on)}" if task.depends_on else ""
+        lines = [f"- [{task.status.value}] {task.id} ({task.owner}){dep_text}: {label}"]
+        if task.acceptance_criteria:
+            lines.append(f"  acceptance: {'; '.join(task.acceptance_criteria[:3])[:240]}")
+        if task.verify_commands:
+            lines.append(f"  verify: {' && '.join(task.verify_commands[:2])[:200]}")
+        if task.blocker_reason:
+            lines.append(f"  blocked: {task.blocker_reason[:200]}")
+        if task.next_action:
+            lines.append(f"  next: {task.next_action[:200]}")
+        return lines
 
     def _format_plan_snapshot(self) -> str:
         latest = self.session.latest_plan()

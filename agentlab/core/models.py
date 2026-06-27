@@ -11,6 +11,7 @@ from agentlab.config import (
     COMPACT_TARGET_TOKENS,
     MAX_MODEL_CALLS,
     MAX_PARALLEL_READ_TOOLS,
+    MAX_PARALLEL_SUBAGENTS,
     MAX_TOOL_STEPS,
     MODEL_CONTEXT_WINDOW_TOKENS,
     RECENT_TAIL_TOKENS,
@@ -44,9 +45,12 @@ class RunStatus(StrEnum):
 
 class TaskStatus(StrEnum):
     PENDING = "pending"
+    READY = "ready"
     IN_PROGRESS = "in_progress"
     COMPLETED = "completed"
+    BLOCKED = "blocked"
     CANCELLED = "cancelled"
+    FAILED = "failed"
 
 
 class PlanStatus(StrEnum):
@@ -104,6 +108,7 @@ class AgentRunConfig:
     max_model_calls: int = MAX_MODEL_CALLS
     max_tool_steps: int = MAX_TOOL_STEPS
     max_parallel_read_tools: int = MAX_PARALLEL_READ_TOOLS
+    max_parallel_subagents: int = MAX_PARALLEL_SUBAGENTS
     tool_output_limit: int = TOOL_OUTPUT_LIMIT
     auto_compact_threshold: float = AUTO_COMPACT_THRESHOLD
     context_window_chars: int | None = None
@@ -163,26 +168,92 @@ class AgentEvent:
 
 
 @dataclass(slots=True)
-class TaskItem:
-    id: str
-    subject: str
-    description: str = ""
-    status: TaskStatus = TaskStatus.PENDING
-    active_form: str = ""
-    owner: str = "main"
+class TaskEvidence:
+    type: str
+    summary: str
+    command: str = ""
+    path: str = ""
+    tool_call_id: str = ""
+    status: str = ""
     created_at: str = ""
-    updated_at: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
+            "type": self.type,
+            "summary": self.summary,
+            "command": self.command,
+            "path": self.path,
+            "tool_call_id": self.tool_call_id,
+            "status": self.status,
+            "created_at": self.created_at,
+        }
+
+    @classmethod
+    def from_payload(cls, payload: dict[str, Any]) -> "TaskEvidence":
+        return cls(
+            type=str(payload.get("type") or "note"),
+            summary=str(payload.get("summary") or ""),
+            command=str(payload.get("command") or ""),
+            path=str(payload.get("path") or ""),
+            tool_call_id=str(payload.get("tool_call_id") or payload.get("toolCallId") or ""),
+            status=str(payload.get("status") or ""),
+            created_at=str(payload.get("created_at") or payload.get("createdAt") or ""),
+        )
+
+
+@dataclass(slots=True)
+class TaskItem:
+    id: str
+    subject: str
+    schema_version: int = 2
+    description: str = ""
+    status: TaskStatus = TaskStatus.READY
+    active_form: str = ""
+    owner: str = "main"
+    parent_id: str = ""
+    depends_on: list[str] = field(default_factory=list)
+    blocks: list[str] = field(default_factory=list)
+    plan_id: str = ""
+    run_id: str = ""
+    acceptance_criteria: list[str] = field(default_factory=list)
+    verify_commands: list[str] = field(default_factory=list)
+    evidence: list[TaskEvidence] = field(default_factory=list)
+    blocker_reason: str = ""
+    blocked_by: list[str] = field(default_factory=list)
+    next_action: str = ""
+    attempts: int = 0
+    supersedes: list[str] = field(default_factory=list)
+    replan_reason: str = ""
+    created_at: str = ""
+    updated_at: str = ""
+    completed_at: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "schema_version": self.schema_version,
             "id": self.id,
             "subject": self.subject,
             "description": self.description,
             "status": self.status.value,
             "active_form": self.active_form,
             "owner": self.owner,
+            "parent_id": self.parent_id,
+            "depends_on": list(self.depends_on),
+            "blocks": list(self.blocks),
+            "plan_id": self.plan_id,
+            "run_id": self.run_id,
+            "acceptance_criteria": list(self.acceptance_criteria),
+            "verify_commands": list(self.verify_commands),
+            "evidence": [item.to_dict() for item in self.evidence],
+            "blocker_reason": self.blocker_reason,
+            "blocked_by": list(self.blocked_by),
+            "next_action": self.next_action,
+            "attempts": self.attempts,
+            "supersedes": list(self.supersedes),
+            "replan_reason": self.replan_reason,
             "created_at": self.created_at,
             "updated_at": self.updated_at,
+            "completed_at": self.completed_at,
         }
 
 

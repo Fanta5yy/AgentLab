@@ -12,7 +12,7 @@ from uuid import uuid4
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from agentlab.core.context import ContextManager
-from agentlab.core.models import AgentRunConfig, ApprovalDecision
+from agentlab.core.models import AgentRunConfig, ApprovalDecision, TaskEvidence, TaskStatus
 from agentlab.core.sandbox import GitWorktreeSandbox, SandboxError
 from agentlab.core.tool_executor import PlannedToolCall, ToolExecutor
 from agentlab.permissions import PermissionDecision, PermissionMode
@@ -20,7 +20,7 @@ from agentlab.providers.base import LLMProvider, ToolCall
 from agentlab.session import SessionStore, now_iso
 from agentlab.tools import ToolResult, ToolStatus, create_default_registry
 
-READ_ONLY_TOOLS = {"read_file", "list_dir", "search_text", "glob_files", "task_update", "task_list"}
+READ_ONLY_TOOLS = {"read_file", "list_dir", "search_text", "glob_files", "task_update", "task_replan", "task_list", "task_next"}
 PLAN_TOOLS = READ_ONLY_TOOLS | {"task_create", "task_get", "ask_user_question", "propose_plan"}
 GENERAL_PURPOSE_TOOLS = {
     "read_file",
@@ -33,7 +33,9 @@ GENERAL_PURPOSE_TOOLS = {
     "run_shell",
     "task_create",
     "task_update",
+    "task_replan",
     "task_list",
+    "task_next",
     "task_get",
 }
 PERMISSION_RANK = {
@@ -209,6 +211,8 @@ class SubagentRunner:
         max_tool_steps: int | None = None,
         sub_run_id: str | None = None,
         task_id: str = "",
+        task_owner_prefix: str = "subagent",
+        task_owner: str = "",
         record_lifecycle_events: bool = True,
         parent_sandbox: GitWorktreeSandbox | None = None,
     ) -> None:
@@ -221,6 +225,8 @@ class SubagentRunner:
         self.max_tool_steps = max_tool_steps or profile.max_tool_steps
         self.sub_run_id = sub_run_id or f"subrun-{uuid4().hex[:10]}"
         self.task_id = task_id
+        self.task_owner_prefix = task_owner_prefix or "subagent"
+        self.task_owner = task_owner
         self.record_lifecycle_events = record_lifecycle_events
         self.parent_session = parent_session
         self.session = SessionStore(self.cwd, None)
@@ -332,6 +338,7 @@ class SubagentRunner:
         if not final_text:
             final_text = f"Subagent stopped after reaching max turns ({self.max_turns})."
         final_text = final_text.strip()
+        self._record_open_question_from_text(final_text)
         self.session.append_context_summary(
             {
                 "source": "subagent",
@@ -453,7 +460,9 @@ class SubagentRunner:
 
     def _record_finished(self, result: SubagentResult) -> None:
         if result.status == "ok":
-            self._update_parent_task("completed")
+            self._record_parent_task_result(result)
+        elif result.status == "error":
+            self._record_parent_task_result(result, forced_status=TaskStatus.FAILED)
         if self.parent_session is None or not self.record_lifecycle_events:
             return
         event_name = "subagent_failed" if result.status == "error" else "subagent_finished"
@@ -465,29 +474,71 @@ class SubagentRunner:
         existing = self.parent_session.get_task(self.task_id)
         if existing is None:
             return
-        owner = f"subagent:{self.profile.name}:{self.sub_run_id}"
+        owner = self._task_owner()
         self.parent_session.append_task_event(
             {
-                "id": existing.id,
-                "subject": existing.subject,
-                "description": existing.description,
+                **existing.to_dict(),
                 "status": status,
-                "active_form": existing.active_form or existing.subject,
                 "owner": owner,
-                "created_at": existing.created_at,
+                "active_form": existing.active_form or existing.subject,
                 "updated_at": now_iso(),
-                "run_id": self.sub_run_id,
+                "run_id": existing.run_id or self.sub_run_id,
             }
         )
+
+    def _record_parent_task_result(self, result: SubagentResult, forced_status: TaskStatus | None = None) -> None:
+        if self.parent_session is None or not self.task_id:
+            return
+        existing = self.parent_session.get_task(self.task_id)
+        if existing is None:
+            return
+        owner = self._task_owner()
+        status = forced_status or (TaskStatus.BLOCKED if result.open_questions else TaskStatus.IN_PROGRESS)
+        summary_parts = [result.summary]
+        if result.files_read:
+            summary_parts.append("files_read=" + ", ".join(result.files_read[:8]))
+        if result.files_modified:
+            summary_parts.append("files_modified=" + ", ".join(result.files_modified[:8]))
+        if result.risks:
+            summary_parts.append("risks=" + " | ".join(result.risks[:3]))
+        if result.open_questions:
+            summary_parts.append("open_questions=" + " | ".join(result.open_questions[:3]))
+        evidence = TaskEvidence(
+            type="subagent",
+            summary="; ".join(part for part in summary_parts if part)[:1200],
+            tool_call_id=self.sub_run_id,
+            status=result.status,
+            created_at=now_iso(),
+        )
+        self.parent_session.append_task_event(
+            {
+                **existing.to_dict(),
+                "status": status.value,
+                "owner": owner,
+                "evidence": [item.to_dict() for item in [*existing.evidence, evidence]],
+                "blocker_reason": "Subagent returned open questions." if result.open_questions else existing.blocker_reason,
+                "next_action": "Resolve subagent open questions, then update or replan the task." if result.open_questions else existing.next_action,
+                "updated_at": now_iso(),
+                "run_id": existing.run_id or self.sub_run_id,
+            }
+        )
+
+    def _task_owner(self) -> str:
+        if self.task_owner:
+            return self.task_owner
+        return f"{self.task_owner_prefix}:{self.profile.name}:{self.sub_run_id}"
 
     def _merge_tool_metadata(self, result: ToolResult) -> None:
         self.files_read.extend(path for path in result.files_read if path not in self.files_read)
         self.files_modified.extend(path for path in result.files_modified if path not in self.files_modified)
         if result.status in {ToolStatus.ERROR, ToolStatus.DENIED, ToolStatus.CANCELLED}:
             self.risks.append(result.content[:300])
-        content = result.content.lower()
-        if "open question" in content or "needs input" in content:
-            self.open_questions.append(result.content[:300])
+        self._record_open_question_from_text(result.content)
+
+    def _record_open_question_from_text(self, content: str) -> None:
+        text = content.lower()
+        if "open question" in text or "needs input" in text:
+            self.open_questions.append(content[:300])
 
     def _discover_files(self) -> list[str]:
         files: list[str] = []

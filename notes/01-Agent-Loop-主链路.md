@@ -77,13 +77,15 @@
 
 ## 任务列表在主链路中的位置
 
-复杂任务不能只靠 assistant 文本里的 markdown checkbox，因为那种列表很难恢复、很难被后续模型轮次可靠读取，也无法和 TUI 状态同步。AgentLab 把任务列表做成后端状态工具：
+复杂任务不能只靠 assistant 文本里的 markdown checkbox，因为那种列表很难恢复、很难被后续模型轮次可靠读取，也无法和 TUI 状态同步。AgentLab 把任务列表升级成后端 Task Graph：
 
-- `task_create` 创建 `pending` 任务。
-- `task_update` 更新 `in_progress`、`completed` 或 `cancelled`。
-- `task_list` 和 `task_get` 让模型读回当前状态。
-- `SessionStore.latest_tasks()` 从 `task_event` 重放最新快照。
-- `ContextManager` 每轮把 task snapshot 作为 system message 注入上下文。
+- `task_create` 创建单个任务或带依赖的任务图，无依赖任务默认 `ready`。
+- `task_next` 让模型读到当前最适合推进的 ready task。
+- `task_update` 更新 `in_progress`、`blocked`、`failed`、`completed` 等状态；完成必须带 evidence，或通过 `verify_commands` 生成命令证据。
+- `task_replan` 用新任务替换坏掉的未完成任务，保留 supersedes 和 replan reason。
+- `task_list` 和 `task_get` 让模型读回当前图状态。
+- `SessionStore.latest_tasks()` 只从 `schema_version=2` 的 `task_event` 重放最新快照，旧事件作为 legacy 历史处理。
+- `ContextManager` 每轮把精简 task graph snapshot 作为 system message 注入上下文。
 
 这些工具被标记为 read-only，是因为它们不会修改 workspace 文件或运行命令；它们只修改 AgentLab 自己的 session 状态。因此 plan 模式下也允许使用 task 工具。
 

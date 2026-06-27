@@ -237,9 +237,9 @@ def test_messages_get_stable_metadata_for_old_payloads(tmp_path: Path) -> None:
 
 def test_task_events_replay_latest_snapshot(tmp_path: Path) -> None:
     store = SessionStore(tmp_path)
-    store.append_task_event({"id": "task-1", "subject": "Inspect", "status": "pending", "owner": "main"})
-    store.append_task_event({"id": "task-1", "subject": "Inspect", "status": "completed", "owner": "main"})
-    store.append_task_event({"id": "task-2", "subject": "Review", "status": "cancelled", "owner": "explore:one"})
+    store.append_task_event({"schema_version": 2, "id": "task-1", "subject": "Inspect", "status": "ready", "owner": "main"})
+    store.append_task_event({"schema_version": 2, "id": "task-1", "subject": "Inspect", "status": "completed", "owner": "main", "evidence": [{"summary": "done"}]})
+    store.append_task_event({"schema_version": 2, "id": "task-2", "subject": "Review", "status": "cancelled", "owner": "explore:one"})
 
     restored = SessionStore(tmp_path, store.session_id)
     tasks = restored.latest_tasks()
@@ -247,3 +247,12 @@ def test_task_events_replay_latest_snapshot(tmp_path: Path) -> None:
     assert [task.id for task in tasks] == ["task-1", "task-2"]
     assert tasks[0].status.value == "completed"
     assert tasks[1].owner == "explore:one"
+
+
+def test_legacy_task_events_are_ignored_by_v2_snapshot(tmp_path: Path) -> None:
+    store = SessionStore(tmp_path)
+    store.append_task_event({"id": "legacy", "subject": "Old task", "status": "pending"})
+
+    restored = SessionStore(tmp_path, store.session_id)
+
+    assert restored.latest_tasks() == []

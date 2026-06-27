@@ -39,7 +39,9 @@ When permission mode is plan, investigate before proposing changes. You may use 
 In plan mode, do not modify files. If requirements are unclear, call ask_user_question with 2-4 meaningful options.
 Only call propose_plan when the plan is specific enough to implement without further decisions.
 For complex multi-step tasks, user-provided task lists, or work spanning several turns, create backend tasks with task_create.
-Mark exactly one active item in_progress before working on it, and mark items completed as soon as they are done.
+Use task_next to choose ready work. Mark exactly one active item in_progress before working on it.
+Only mark a task completed with concrete evidence; if the plan is wrong or blocked, use blocked/failed status or task_replan.
+Only call dispatch_parallel_subagents when the current user message explicitly asks for parallel subagents, parallel research, or 并行调研. Do not automatically parallelize every task graph.
 Keep final answers concise and include verification steps when relevant."""
 
 
@@ -403,7 +405,7 @@ class CodingAgent:
                     await self._emit_event("tool_finished", run_state, finished_payload)
                     await self._emit_task_event_if_needed(run_state, result)
                     await self._emit_plan_event_if_needed(run_state, result, user_text)
-                    if str(result.metadata.get("event") or "") in {"task_created", "task_updated"}:
+                    if str(result.metadata.get("event") or "") in {"task_created", "task_graph_created", "task_updated", "task_replanned", "parallel_subagents_finished"}:
                         has_run_task_activity = True
                     self.session.append_message(
                         {
@@ -514,8 +516,8 @@ class CodingAgent:
         if decision.status == "complete" and self.run_verifier.has_unfinished_tasks():
             decision = VerificationDecision(
                 status="continue",
-                reason="Backend task list still has pending or in-progress items.",
-                next_action="Continue by finishing the pending or in-progress backend tasks, then verify the result.",
+                reason="Backend task graph still has unfinished items.",
+                next_action="Continue by calling task_next, resolving ready/failed/blocked tasks, or using task_replan before verifying the result.",
             )
         await self._emit_event(
             "verification_finished",
@@ -977,7 +979,7 @@ class CodingAgent:
 
     async def _emit_tool_progress(self, step, payload: dict) -> None:
         event = str(payload.get("event") or "")
-        if event in {"subagent_started", "subagent_finished", "subagent_failed", "sandbox_started"}:
+        if event in {"subagent_started", "subagent_finished", "subagent_failed", "parallel_subagents_started", "parallel_subagents_finished", "sandbox_started"}:
             await self._emit_event(
                 event,
                 RunState(run_id=step.run_id, user_text=""),
@@ -994,10 +996,22 @@ class CodingAgent:
         event = str(result.metadata.get("event") or "")
         if event == "task_created":
             await self._emit_event("task_created", run_state, {"task": result.metadata.get("task", {})})
+        elif event == "task_graph_created":
+            await self._emit_event("task_created", run_state, {"task": result.metadata.get("task", {})})
+            await self._emit_event("task_listed", run_state, {"tasks": result.metadata.get("tasks", [])})
         elif event == "task_updated":
             await self._emit_event("task_updated", run_state, {"task": result.metadata.get("task", {})})
+        elif event == "task_replanned":
+            await self._emit_event("task_updated", run_state, {"task": result.metadata.get("task", {})})
+            await self._emit_event("task_listed", run_state, {"tasks": result.metadata.get("tasks", [])})
         elif event == "task_listed":
             await self._emit_event("task_listed", run_state, {"tasks": result.metadata.get("tasks", [])})
+        elif event == "task_next" and result.metadata.get("task"):
+            await self._emit_event("task_updated", run_state, {"task": result.metadata.get("task", {})})
+        elif event == "parallel_subagents_finished":
+            tasks = result.metadata.get("tasks", [])
+            if tasks:
+                await self._emit_event("task_listed", run_state, {"tasks": tasks})
 
     async def _emit_plan_event_if_needed(self, run_state: RunState, result: ToolResult, user_text: str) -> None:
         event = str(result.metadata.get("event") or "")

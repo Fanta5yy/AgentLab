@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import signal
 from contextlib import suppress
 from pathlib import Path
+from typing import Literal
 from fnmatch import fnmatch
 from uuid import uuid4
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator
 
 from agentlab.permissions import resolve_workspace_path
 from agentlab.tools.base import Tool, ToolAnnotations, ToolExecutionContext, ToolResult, ToolStatus
@@ -351,6 +353,18 @@ class DispatchSubagentArgs(BaseModel):
     max_tool_steps: int = Field(default=0, ge=0, le=40)
 
 
+class DispatchParallelSubagentsArgs(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    task_ids: list[str] = Field(default_factory=list, validation_alias=AliasChoices("task_ids", "taskIds"))
+    mode: Literal["research"] = "research"
+    agent: str = "explore"
+    max_agents: int = Field(default=3, ge=1, le=12, validation_alias=AliasChoices("max_agents", "maxAgents"))
+    focus: str = ""
+    max_turns: int = Field(default=0, ge=0, le=12, validation_alias=AliasChoices("max_turns", "maxTurns"))
+    max_tool_steps: int = Field(default=0, ge=0, le=40, validation_alias=AliasChoices("max_tool_steps", "maxToolSteps"))
+
+
 class DispatchSubagentTool(WorkspaceTool):
     name = "dispatch_subagent"
     description = "Dispatch an isolated AgentLab subagent such as explore, plan, general-purpose, or a project custom agent."
@@ -414,6 +428,174 @@ class DispatchSubagentTool(WorkspaceTool):
             result.summary,
             metadata,
         )
+
+
+class DispatchParallelSubagentsTool(WorkspaceTool):
+    name = "dispatch_parallel_subagents"
+    description = "Explicitly dispatch multiple ready backend tasks to read-only research subagents in parallel."
+    args_model = DispatchParallelSubagentsArgs
+    annotations = ToolAnnotations(read_only=True, side_effects=False)
+
+    async def run(self, args: DispatchParallelSubagentsArgs, ctx: ToolExecutionContext) -> ToolResult:
+        from agentlab.core.models import AgentRunConfig, TaskStatus
+        from agentlab.core.subagent import SubagentRunner, effective_subagent_permission, load_subagent_registry
+        from agentlab.permissions import PermissionMode
+
+        session = ctx.session
+        if session is None:
+            return ToolResult(ToolStatus.ERROR, "dispatch_parallel_subagents requires an active session.", {"error_type": "tool_error"})
+        run_config = ctx.run_config or AgentRunConfig()
+        parent_mode = ctx.permission_mode or PermissionMode.DEFAULT
+        registry = load_subagent_registry(self.cwd)
+        profile = registry.get(args.agent or "explore")
+        if profile is None:
+            return ToolResult(ToolStatus.ERROR, f"Unknown subagent: {args.agent}", {"error_type": "tool_error", "agent_errors": registry.errors})
+        if profile.permission_mode != PermissionMode.PLAN:
+            return ToolResult(
+                ToolStatus.ERROR,
+                "dispatch_parallel_subagents research mode only supports read-only plan-permission subagents.",
+                {"error_type": "validation_error", "agent": profile.name},
+            )
+        allowed_tools = {"read_file", "list_dir", "search_text", "glob_files", "task_list", "task_get"}
+        if not set(profile.tools).issubset({"read_file", "list_dir", "search_text", "glob_files", "task_list", "task_get", "task_update", "task_replan", "task_next"}):
+            return ToolResult(
+                ToolStatus.ERROR,
+                "dispatch_parallel_subagents research mode only supports read-only research tools.",
+                {"error_type": "validation_error", "agent": profile.name},
+            )
+        limit = max(1, min(args.max_agents, run_config.max_parallel_subagents))
+        selected, skipped = self._select_ready_tasks(args.task_ids, session.latest_tasks(), limit)
+        dispatch_id = f"pdispatch-{uuid4().hex[:8]}"
+        await ctx.emit_progress(
+            {
+                "event": "parallel_subagents_started",
+                "dispatch_id": dispatch_id,
+                "mode": args.mode,
+                "agent": profile.name,
+                "task_ids": [task.id for task in selected],
+                "skipped": skipped,
+            }
+        )
+        if not selected:
+            metadata = {
+                "event": "parallel_subagents_finished",
+                "dispatch_id": dispatch_id,
+                "mode": args.mode,
+                "agent": profile.name,
+                "results": [],
+                "skipped": skipped,
+                "no_ready_tasks": True,
+                "agent_errors": registry.errors,
+            }
+            await ctx.emit_progress(metadata)
+            return ToolResult(ToolStatus.OK, "No ready tasks available for parallel research subagents.", metadata)
+
+        semaphore = asyncio.Semaphore(limit)
+        effective_mode = effective_subagent_permission(parent_mode, profile.permission_mode)
+
+        async def run_one(task) -> dict:
+            async with semaphore:
+                sub_run_id = f"subrun-{uuid4().hex[:10]}"
+                await ctx.emit_progress(
+                    {
+                        "event": "subagent_started",
+                        "agent": profile.name,
+                        "sub_run_id": sub_run_id,
+                        "task_id": task.id,
+                        "dispatch_id": dispatch_id,
+                        "task": task.subject,
+                        "focus": args.focus,
+                        "tools": sorted(allowed_tools),
+                    }
+                )
+                runner = SubagentRunner(
+                    self.cwd,
+                    profile=profile,
+                    provider=ctx.provider,
+                    model=ctx.model,
+                    parent_session=session,
+                    run_config=run_config,
+                    allowed_tools=allowed_tools,
+                    permission_mode=effective_mode,
+                    apply_permission_mode=parent_mode,
+                    approve=ctx.approve,
+                    request_user_input=ctx.request_user_input,
+                    review_plan=ctx.review_plan,
+                    max_turns=args.max_turns or None,
+                    max_tool_steps=args.max_tool_steps or None,
+                    sub_run_id=sub_run_id,
+                    task_id=task.id,
+                    task_owner=f"parallel:{profile.name}:{dispatch_id}:{sub_run_id}",
+                    record_lifecycle_events=False,
+                    parent_sandbox=ctx.sandbox,
+                )
+                result = await runner.run(task=self._task_text(task), focus=args.focus)
+                metadata = result.to_metadata()
+                metadata.update({"task_id": task.id, "dispatch_id": dispatch_id})
+                await ctx.emit_progress({"event": "subagent_failed" if result.status == "error" else "subagent_finished", **metadata})
+                return {
+                    "task_id": task.id,
+                    "sub_run_id": result.sub_run_id,
+                    "status": result.status,
+                    "summary": result.summary,
+                    "files_read": result.files_read,
+                    "risks": result.risks,
+                    "open_questions": result.open_questions,
+                }
+
+        results = await asyncio.gather(*(run_one(task) for task in selected))
+        metadata = {
+            "event": "parallel_subagents_finished",
+            "dispatch_id": dispatch_id,
+            "mode": args.mode,
+            "agent": profile.name,
+            "results": results,
+            "skipped": skipped,
+            "tasks": [task.to_dict() for task in session.latest_tasks() if task.id in {item["task_id"] for item in results}],
+            "no_ready_tasks": False,
+            "agent_errors": registry.errors,
+        }
+        await ctx.emit_progress(metadata)
+        content = json.dumps({"dispatch_id": dispatch_id, "results": results, "skipped": skipped}, ensure_ascii=False)
+        return ToolResult(ToolStatus.OK, content, metadata)
+
+    def _select_ready_tasks(self, task_ids: list[str], tasks: list, limit: int) -> tuple[list, list[dict[str, str]]]:
+        from agentlab.core.models import TaskStatus
+
+        by_id = {task.id: task for task in tasks}
+        selected = []
+        skipped: list[dict[str, str]] = []
+        if task_ids:
+            for task_id in task_ids:
+                task = by_id.get(task_id)
+                if task is None:
+                    skipped.append({"task_id": task_id, "reason": "not_found"})
+                    continue
+                if task.status != TaskStatus.READY:
+                    skipped.append({"task_id": task_id, "reason": f"status:{task.status.value}"})
+                    continue
+                if len(selected) >= limit:
+                    skipped.append({"task_id": task_id, "reason": "max_agents_limit"})
+                    continue
+                selected.append(task)
+            return selected, skipped
+        ready = []
+        for task in tasks:
+            if task.status == TaskStatus.READY:
+                ready.append(task)
+                continue
+            skipped.append({"task_id": task.id, "reason": f"status:{task.status.value}"})
+        selected = ready[:limit]
+        skipped.extend({"task_id": task.id, "reason": "max_agents_limit"} for task in ready[limit:])
+        return selected, skipped
+
+    def _task_text(self, task) -> str:
+        parts = [task.subject]
+        if task.description:
+            parts.append(task.description)
+        if task.acceptance_criteria:
+            parts.append("Acceptance criteria: " + "; ".join(task.acceptance_criteria))
+        return "\n".join(parts)
 
 
 def _terminate_process(process: asyncio.subprocess.Process) -> None:

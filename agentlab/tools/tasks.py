@@ -1,4 +1,4 @@
-"""Structured task-state tools for agent progress tracking."""
+"""Structured task graph tools for agent progress tracking and verification."""
 
 from __future__ import annotations
 
@@ -8,18 +8,71 @@ from uuid import uuid4
 
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator
 
-from agentlab.core.models import TaskItem, TaskStatus
+from agentlab.core.models import ApprovalDecision, TaskEvidence, TaskItem, TaskStatus
+from agentlab.permissions import PermissionDecision, PermissionMode, decide_tool_permission
+from agentlab.providers.base import ToolCall
 from agentlab.session import SessionStore, now_iso
 from agentlab.tools.base import Tool, ToolAnnotations, ToolExecutionContext, ToolResult, ToolStatus
+from agentlab.tools.filesystem import RunShellArgs, RunShellTool
+
+
+class TaskEvidenceArgs(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    type: str = Field(default="note", min_length=1)
+    summary: str = Field(min_length=1)
+    command: str = ""
+    path: str = ""
+    tool_call_id: str = Field(default="", validation_alias=AliasChoices("tool_call_id", "toolCallId"))
+    status: str = ""
+
+    def to_evidence(self) -> TaskEvidence:
+        return TaskEvidence(
+            type=self.type,
+            summary=self.summary,
+            command=self.command,
+            path=self.path,
+            tool_call_id=self.tool_call_id,
+            status=self.status,
+            created_at=now_iso(),
+        )
+
+
+class TaskSpecArgs(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    id: str = ""
+    subject: str = Field(min_length=1)
+    description: str = ""
+    active_form: str = Field(default="", validation_alias=AliasChoices("active_form", "activeForm"))
+    owner: str = "main"
+    parent_id: str = Field(default="", validation_alias=AliasChoices("parent_id", "parentId"))
+    depends_on: list[str] = Field(default_factory=list, validation_alias=AliasChoices("depends_on", "dependsOn"))
+    plan_id: str = Field(default="", validation_alias=AliasChoices("plan_id", "planId"))
+    run_id: str = Field(default="", validation_alias=AliasChoices("run_id", "runId"))
+    acceptance_criteria: list[str] = Field(default_factory=list, validation_alias=AliasChoices("acceptance_criteria", "acceptanceCriteria"))
+    verify_commands: list[str] = Field(default_factory=list, validation_alias=AliasChoices("verify_commands", "verifyCommands"))
+
+    @field_validator("owner")
+    @classmethod
+    def owner_must_not_be_empty(cls, value: str) -> str:
+        return value or "main"
 
 
 class TaskCreateArgs(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
-    subject: str = Field(min_length=1)
+    subject: str = ""
     description: str = ""
     active_form: str = Field(default="", validation_alias=AliasChoices("active_form", "activeForm"))
     owner: str = "main"
+    parent_id: str = Field(default="", validation_alias=AliasChoices("parent_id", "parentId"))
+    depends_on: list[str] = Field(default_factory=list, validation_alias=AliasChoices("depends_on", "dependsOn"))
+    plan_id: str = Field(default="", validation_alias=AliasChoices("plan_id", "planId"))
+    run_id: str = Field(default="", validation_alias=AliasChoices("run_id", "runId"))
+    acceptance_criteria: list[str] = Field(default_factory=list, validation_alias=AliasChoices("acceptance_criteria", "acceptanceCriteria"))
+    verify_commands: list[str] = Field(default_factory=list, validation_alias=AliasChoices("verify_commands", "verifyCommands"))
+    tasks: list[TaskSpecArgs] = Field(default_factory=list)
 
     @field_validator("owner")
     @classmethod
@@ -36,6 +89,24 @@ class TaskUpdateArgs(BaseModel):
     description: str | None = None
     active_form: str | None = Field(default=None, validation_alias=AliasChoices("active_form", "activeForm"))
     owner: str | None = None
+    parent_id: str | None = Field(default=None, validation_alias=AliasChoices("parent_id", "parentId"))
+    depends_on: list[str] | None = Field(default=None, validation_alias=AliasChoices("depends_on", "dependsOn"))
+    plan_id: str | None = Field(default=None, validation_alias=AliasChoices("plan_id", "planId"))
+    acceptance_criteria: list[str] | None = Field(default=None, validation_alias=AliasChoices("acceptance_criteria", "acceptanceCriteria"))
+    verify_commands: list[str] | None = Field(default=None, validation_alias=AliasChoices("verify_commands", "verifyCommands"))
+    evidence: list[TaskEvidenceArgs] = Field(default_factory=list)
+    blocker_reason: str | None = Field(default=None, validation_alias=AliasChoices("blocker_reason", "blockerReason"))
+    blocked_by: list[str] | None = Field(default=None, validation_alias=AliasChoices("blocked_by", "blockedBy"))
+    next_action: str | None = Field(default=None, validation_alias=AliasChoices("next_action", "nextAction"))
+
+
+class TaskReplanArgs(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    task_id: str = Field(min_length=1, validation_alias=AliasChoices("task_id", "taskId", "id"))
+    reason: str = Field(min_length=1)
+    replacements: list[TaskSpecArgs] = Field(min_length=1)
+    evidence: list[TaskEvidenceArgs] = Field(default_factory=list)
 
 
 class TaskGetArgs(BaseModel):
@@ -47,6 +118,11 @@ class TaskGetArgs(BaseModel):
 class TaskListArgs(BaseModel):
     owner: str = ""
     include_completed: bool = True
+    include_blocked: bool = True
+
+
+class TaskNextArgs(BaseModel):
+    owner: str = ""
 
 
 class TaskTool(Tool):
@@ -62,39 +138,77 @@ class TaskTool(Tool):
 
     def _task_payload(self, task: TaskItem, *, run_id: str = "") -> dict:
         payload = task.to_dict()
-        payload["run_id"] = run_id
+        if run_id:
+            payload["run_id"] = task.run_id or run_id
         return payload
+
+    def _new_task(self, spec: TaskSpecArgs, *, run_id: str, task_id: str | None = None, timestamp: str | None = None) -> TaskItem:
+        created = timestamp or now_iso()
+        return TaskItem(
+            id=task_id or spec.id or f"task-{uuid4().hex[:8]}",
+            subject=spec.subject,
+            description=spec.description,
+            status=TaskStatus.PENDING if spec.depends_on else TaskStatus.READY,
+            active_form=spec.active_form,
+            owner=spec.owner or "main",
+            parent_id=spec.parent_id,
+            depends_on=list(spec.depends_on),
+            plan_id=spec.plan_id,
+            run_id=spec.run_id or run_id,
+            acceptance_criteria=list(spec.acceptance_criteria),
+            verify_commands=list(spec.verify_commands),
+            created_at=created,
+            updated_at=created,
+        )
+
+    def _append_task(self, ctx: ToolExecutionContext, task: TaskItem) -> None:
+        self._session(ctx).append_task_event(self._task_payload(task, run_id=ctx.run_id))
 
 
 class TaskCreateTool(TaskTool):
     name = "task_create"
-    description = "Create a backend task item for complex multi-step work."
+    description = "Create one v2 backend task or a small dependency task graph for complex work."
     args_model = TaskCreateArgs
 
     async def run(self, args: TaskCreateArgs, ctx: ToolExecutionContext) -> ToolResult:
         timestamp = now_iso()
-        task = TaskItem(
-            id=f"task-{uuid4().hex[:8]}",
-            subject=args.subject,
-            description=args.description,
-            status=TaskStatus.PENDING,
-            active_form=args.active_form,
-            owner=args.owner or "main",
-            created_at=timestamp,
-            updated_at=timestamp,
-        )
-        payload = self._task_payload(task, run_id=ctx.run_id)
-        self._session(ctx).append_task_event(payload)
+        if not args.tasks and not args.subject.strip():
+            return ToolResult(ToolStatus.ERROR, "task_create requires subject or tasks.", {"error_type": "validation_error"})
+        specs = args.tasks or [
+            TaskSpecArgs(
+                subject=args.subject,
+                description=args.description,
+                active_form=args.active_form,
+                owner=args.owner,
+                parent_id=args.parent_id,
+                depends_on=args.depends_on,
+                plan_id=args.plan_id,
+                run_id=args.run_id,
+                acceptance_criteria=args.acceptance_criteria,
+                verify_commands=args.verify_commands,
+            )
+        ]
+        tasks = [self._new_task(spec, run_id=ctx.run_id, timestamp=timestamp) for spec in specs]
+        task_ids = {task.id for task in tasks}
+        for task in tasks:
+            task.blocks = [other.id for other in tasks if task.id in other.depends_on]
+            missing = [dep for dep in task.depends_on if dep not in task_ids and self._session(ctx).get_task(dep) is None]
+            if missing:
+                task.blocked_by = missing
+                task.status = TaskStatus.PENDING
+            self._append_task(ctx, task)
+        payload = [task.to_dict() for task in tasks]
+        event_name = "task_graph_created" if len(payload) > 1 else "task_created"
         return ToolResult(
             ToolStatus.OK,
-            json.dumps({"task": task.to_dict()}, ensure_ascii=False),
-            {"task": task.to_dict(), "event": "task_created"},
+            json.dumps({"tasks": payload, "task": payload[0]}, ensure_ascii=False),
+            {"task": payload[0], "tasks": payload, "event": event_name},
         )
 
 
 class TaskUpdateTool(TaskTool):
     name = "task_update"
-    description = "Update one backend task item status or text fields."
+    description = "Update one v2 backend task. Completed tasks require evidence and run configured verification commands."
     args_model = TaskUpdateArgs
 
     async def run(self, args: TaskUpdateArgs, ctx: ToolExecutionContext) -> ToolResult:
@@ -102,28 +216,194 @@ class TaskUpdateTool(TaskTool):
         existing = session.get_task(args.task_id)
         if existing is None:
             return ToolResult(ToolStatus.ERROR, f"Task not found: {args.task_id}", {"error_type": "tool_error"})
+        status = args.status if args.status is not None else existing.status
+        evidence = [*existing.evidence, *(item.to_evidence() for item in args.evidence)]
+        verify_commands = list(args.verify_commands) if args.verify_commands is not None else list(existing.verify_commands)
+        if status == TaskStatus.COMPLETED and not evidence and not verify_commands:
+            return ToolResult(
+                ToolStatus.ERROR,
+                "Completing a v2 task requires evidence or verify_commands.",
+                {"error_type": "validation_error"},
+            )
+        timestamp = now_iso()
+        attempts = existing.attempts + (1 if status in {TaskStatus.IN_PROGRESS, TaskStatus.FAILED} else 0)
         task = TaskItem(
             id=existing.id,
             subject=args.subject if args.subject is not None else existing.subject,
             description=args.description if args.description is not None else existing.description,
-            status=args.status if args.status is not None else existing.status,
+            status=status,
             active_form=args.active_form if args.active_form is not None else existing.active_form,
             owner=args.owner if args.owner is not None else existing.owner,
+            parent_id=args.parent_id if args.parent_id is not None else existing.parent_id,
+            depends_on=list(args.depends_on) if args.depends_on is not None else list(existing.depends_on),
+            blocks=list(existing.blocks),
+            plan_id=args.plan_id if args.plan_id is not None else existing.plan_id,
+            run_id=existing.run_id or ctx.run_id,
+            acceptance_criteria=list(args.acceptance_criteria) if args.acceptance_criteria is not None else list(existing.acceptance_criteria),
+            verify_commands=verify_commands,
+            evidence=evidence,
+            blocker_reason=args.blocker_reason if args.blocker_reason is not None else existing.blocker_reason,
+            blocked_by=list(args.blocked_by) if args.blocked_by is not None else list(existing.blocked_by),
+            next_action=args.next_action if args.next_action is not None else existing.next_action,
+            attempts=attempts,
+            supersedes=list(existing.supersedes),
+            replan_reason=existing.replan_reason,
             created_at=existing.created_at,
-            updated_at=now_iso(),
+            updated_at=timestamp,
+            completed_at=timestamp if status == TaskStatus.COMPLETED else existing.completed_at,
         )
-        payload = self._task_payload(task, run_id=ctx.run_id)
-        session.append_task_event(payload)
+        if status == TaskStatus.COMPLETED and task.verify_commands:
+            verification = await self._run_verify_commands(task, ctx)
+            task.evidence.extend(verification)
+            failed = [item for item in verification if item.status != "ok"]
+            if failed:
+                task.status = TaskStatus.FAILED
+                task.completed_at = ""
+                task.next_action = task.next_action or "Fix the task or replan after the verification command failure."
+        self._append_task(ctx, task)
+        if task.status == TaskStatus.COMPLETED:
+            self._unlock_dependents(ctx, task.id)
         return ToolResult(
             ToolStatus.OK,
             json.dumps({"task": task.to_dict()}, ensure_ascii=False),
             {"task": task.to_dict(), "event": "task_updated"},
         )
 
+    async def _run_verify_commands(self, task: TaskItem, ctx: ToolExecutionContext) -> list[TaskEvidence]:
+        evidence: list[TaskEvidence] = []
+        shell = RunShellTool(self.cwd)
+        for command in task.verify_commands:
+            tool_call = ToolCall(f"verify-{uuid4().hex[:8]}", "run_shell", {"command": command})
+            decision = decide_tool_permission(
+                mode=ctx.permission_mode or PermissionMode.DEFAULT,
+                tool_name="run_shell",
+                tool_annotations=shell.tool_annotations,
+                arguments=tool_call.arguments,
+                cwd=self.cwd,
+            )
+            if decision == PermissionDecision.ASK:
+                if ctx.approve is None:
+                    result = ToolResult(ToolStatus.DENIED, f"Verification command requires approval: {command}", {"error_type": "permission_denied"})
+                else:
+                    approval = await ctx.approve(tool_call, decision)
+                    if isinstance(approval, bool):
+                        approval = ApprovalDecision(approved=approval, remember="none")
+                    if not approval.approved:
+                        result = ToolResult(ToolStatus.DENIED, f"User denied verification command: {command}", {"error_type": "user_denied"})
+                    else:
+                        result = await shell.run(RunShellArgs(command=command), ctx)
+            elif decision == PermissionDecision.DENY:
+                result = ToolResult(ToolStatus.DENIED, f"Permission denied for verification command: {command}", {"error_type": "permission_denied"})
+            else:
+                result = await shell.run(RunShellArgs(command=command), ctx)
+            summary = _summarize_command_result(result)
+            evidence.append(
+                TaskEvidence(
+                    type="command",
+                    summary=summary,
+                    command=command,
+                    tool_call_id=tool_call.id,
+                    status="ok" if result.status == ToolStatus.OK else "failed",
+                    created_at=now_iso(),
+                )
+            )
+        return evidence
+
+    def _unlock_dependents(self, ctx: ToolExecutionContext, completed_task_id: str) -> None:
+        session = self._session(ctx)
+        completed = {task.id for task in session.latest_tasks() if task.status == TaskStatus.COMPLETED}
+        completed.add(completed_task_id)
+        for task in session.latest_tasks():
+            if completed_task_id not in task.depends_on or task.status != TaskStatus.PENDING:
+                continue
+            missing = [dep for dep in task.depends_on if dep not in completed]
+            if missing:
+                continue
+            unlocked = TaskItem(
+                id=task.id,
+                subject=task.subject,
+                description=task.description,
+                status=TaskStatus.READY,
+                active_form=task.active_form,
+                owner=task.owner,
+                parent_id=task.parent_id,
+                depends_on=list(task.depends_on),
+                blocks=list(task.blocks),
+                plan_id=task.plan_id,
+                run_id=task.run_id,
+                acceptance_criteria=list(task.acceptance_criteria),
+                verify_commands=list(task.verify_commands),
+                evidence=list(task.evidence),
+                blocker_reason=task.blocker_reason,
+                blocked_by=[],
+                next_action=task.next_action,
+                attempts=task.attempts,
+                supersedes=list(task.supersedes),
+                replan_reason=task.replan_reason,
+                created_at=task.created_at,
+                updated_at=now_iso(),
+                completed_at=task.completed_at,
+            )
+            self._append_task(ctx, unlocked)
+
+
+class TaskReplanTool(TaskTool):
+    name = "task_replan"
+    description = "Supersede one unfinished v2 task with replacement tasks and a replan reason."
+    args_model = TaskReplanArgs
+
+    async def run(self, args: TaskReplanArgs, ctx: ToolExecutionContext) -> ToolResult:
+        session = self._session(ctx)
+        existing = session.get_task(args.task_id)
+        if existing is None:
+            return ToolResult(ToolStatus.ERROR, f"Task not found: {args.task_id}", {"error_type": "tool_error"})
+        timestamp = now_iso()
+        replacements = [
+            self._new_task(spec, run_id=ctx.run_id, timestamp=timestamp)
+            for spec in args.replacements
+        ]
+        cancelled = TaskItem(
+            id=existing.id,
+            subject=existing.subject,
+            description=existing.description,
+            status=TaskStatus.CANCELLED,
+            active_form=existing.active_form,
+            owner=existing.owner,
+            parent_id=existing.parent_id,
+            depends_on=list(existing.depends_on),
+            blocks=list(existing.blocks),
+            plan_id=existing.plan_id,
+            run_id=existing.run_id or ctx.run_id,
+            acceptance_criteria=list(existing.acceptance_criteria),
+            verify_commands=list(existing.verify_commands),
+            evidence=[*existing.evidence, *(item.to_evidence() for item in args.evidence)],
+            blocker_reason=existing.blocker_reason,
+            blocked_by=list(existing.blocked_by),
+            next_action="Use replacement task graph.",
+            attempts=existing.attempts,
+            supersedes=list(existing.supersedes),
+            replan_reason=args.reason,
+            created_at=existing.created_at,
+            updated_at=timestamp,
+            completed_at=existing.completed_at,
+        )
+        cancelled.supersedes = [task.id for task in replacements]
+        self._append_task(ctx, cancelled)
+        for task in replacements:
+            task.supersedes = [existing.id]
+            task.replan_reason = args.reason
+            self._append_task(ctx, task)
+        payload = [task.to_dict() for task in replacements]
+        return ToolResult(
+            ToolStatus.OK,
+            json.dumps({"superseded": cancelled.to_dict(), "tasks": payload}, ensure_ascii=False),
+            {"task": cancelled.to_dict(), "tasks": payload, "event": "task_replanned"},
+        )
+
 
 class TaskListTool(TaskTool):
     name = "task_list"
-    description = "List backend task items for the current session."
+    description = "List v2 backend task graph items for the current session."
     args_model = TaskListArgs
 
     async def run(self, args: TaskListArgs, ctx: ToolExecutionContext) -> ToolResult:
@@ -131,7 +411,9 @@ class TaskListTool(TaskTool):
         if args.owner:
             tasks = [task for task in tasks if task.owner == args.owner]
         if not args.include_completed:
-            tasks = [task for task in tasks if task.status != TaskStatus.COMPLETED]
+            tasks = [task for task in tasks if task.status not in {TaskStatus.COMPLETED, TaskStatus.CANCELLED}]
+        if not args.include_blocked:
+            tasks = [task for task in tasks if task.status != TaskStatus.BLOCKED]
         payload = [task.to_dict() for task in tasks]
         return ToolResult(
             ToolStatus.OK,
@@ -140,9 +422,28 @@ class TaskListTool(TaskTool):
         )
 
 
+class TaskNextTool(TaskTool):
+    name = "task_next"
+    description = "Return the next ready v2 task to work on, ordered by dependency readiness and creation order."
+    args_model = TaskNextArgs
+
+    async def run(self, args: TaskNextArgs, ctx: ToolExecutionContext) -> ToolResult:
+        tasks = self._session(ctx).latest_tasks()
+        if args.owner:
+            tasks = [task for task in tasks if task.owner == args.owner]
+        ready = [task for task in tasks if task.status == TaskStatus.READY]
+        task = ready[0] if ready else None
+        payload = task.to_dict() if task else None
+        return ToolResult(
+            ToolStatus.OK,
+            json.dumps({"task": payload}, ensure_ascii=False),
+            {"task": payload, "event": "task_next"},
+        )
+
+
 class TaskGetTool(TaskTool):
     name = "task_get"
-    description = "Read one backend task item by id."
+    description = "Read one v2 backend task item by id."
     args_model = TaskGetArgs
 
     async def run(self, args: TaskGetArgs, ctx: ToolExecutionContext) -> ToolResult:
@@ -154,3 +455,16 @@ class TaskGetTool(TaskTool):
             json.dumps({"task": task.to_dict()}, ensure_ascii=False),
             {"task": task.to_dict(), "event": "task_read"},
         )
+
+
+def _summarize_command_result(result: ToolResult) -> str:
+    stdout = " ".join(str(result.metadata.get("stdout") or "").split())[:300]
+    stderr = " ".join(str(result.metadata.get("stderr") or "").split())[:300]
+    parts = [f"verification {result.status.value}"]
+    if stdout:
+        parts.append(f"stdout: {stdout}")
+    if stderr:
+        parts.append(f"stderr: {stderr}")
+    if not stdout and not stderr:
+        parts.append(result.content[:300])
+    return " | ".join(parts)

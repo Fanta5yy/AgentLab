@@ -21,11 +21,14 @@ READ_ONLY_SCHEMA_NAMES = {
     "glob_files",
     "run_shell",
     "dispatch_subagent",
+    "dispatch_parallel_subagents",
     "ask_user_question",
     "propose_plan",
     "task_create",
     "task_update",
+    "task_replan",
     "task_list",
+    "task_next",
     "task_get",
 }
 
@@ -150,10 +153,10 @@ async def test_unfinished_tasks_block_premature_completion(tmp_path: Path) -> No
 @pytest.mark.asyncio
 async def test_completed_run_tasks_trigger_verification(tmp_path: Path) -> None:
     session = SessionStore(tmp_path)
-    session.append_task_event({"id": "task-known", "subject": "Inspect auth", "status": "pending"})
+    session.append_task_event({"schema_version": 2, "id": "task-known", "subject": "Inspect auth", "status": "ready"})
     provider = FakeProvider(
         [
-            FakeTurn(tool_calls=[ToolCall("task-1", "task_update", {"task_id": "task-known", "status": "completed"})]),
+            FakeTurn(tool_calls=[ToolCall("task-1", "task_update", {"task_id": "task-known", "status": "completed", "evidence": [{"summary": "auth inspected"}]})]),
             FakeTurn(content="auth inspected"),
         ],
         verification_turns=[
@@ -172,10 +175,10 @@ async def test_completed_run_tasks_trigger_verification(tmp_path: Path) -> None:
 @pytest.mark.asyncio
 async def test_verification_mode_off_skips_verifier_after_completed_tasks(tmp_path: Path) -> None:
     session = SessionStore(tmp_path)
-    session.append_task_event({"id": "task-known", "subject": "Inspect auth", "status": "pending"})
+    session.append_task_event({"schema_version": 2, "id": "task-known", "subject": "Inspect auth", "status": "ready"})
     provider = FakeProvider(
         [
-            FakeTurn(tool_calls=[ToolCall("task-1", "task_update", {"task_id": "task-known", "status": "completed"})]),
+            FakeTurn(tool_calls=[ToolCall("task-1", "task_update", {"task_id": "task-known", "status": "completed", "evidence": [{"summary": "auth inspected"}]})]),
             FakeTurn(content="auth inspected"),
         ],
         verification_turns=[
@@ -189,6 +192,35 @@ async def test_verification_mode_off_skips_verifier_after_completed_tasks(tmp_pa
     assert result.final_text == "auth inspected"
     assert result.verifications == 0
     assert not provider.verification_requests
+
+
+@pytest.mark.asyncio
+async def test_blocked_task_without_ready_work_pauses_for_input(tmp_path: Path) -> None:
+    session = SessionStore(tmp_path)
+    session.append_task_event(
+        {
+            "schema_version": 2,
+            "id": "task-blocked",
+            "subject": "Choose target branch",
+            "status": "blocked",
+            "blocker_reason": "missing target branch",
+            "next_action": "Ask the user which branch to update.",
+        }
+    )
+    provider = FakeProvider(
+        [FakeTurn(content="candidate")],
+        verification_turns=[
+            FakeTurn(
+                content='{"status":"needs_input","reason":"missing target branch","final_text":"Which branch should I update?","next_action":""}'
+            )
+        ],
+    )
+
+    result = await make_agent(tmp_path, provider, session=session).run("update branch-specific config")
+
+    assert result.stop_reason == StopReason.NEEDS_INPUT
+    assert "Which branch" in result.final_text
+    assert result.verifications == 1
 
 
 @pytest.mark.asyncio
@@ -972,7 +1004,7 @@ async def test_agent_task_tools_emit_events_and_snapshot_context(tmp_path: Path)
     tasks = agent.session.latest_tasks()
     assert tasks and tasks[0].subject == "Inspect auth"
     second_request_messages = provider.requests[1]["messages"]
-    assert any("Current backend task list" in message["content"] for message in second_request_messages)
+    assert any("Current backend task graph" in message["content"] for message in second_request_messages)
     assert any("Available subagents:" in message["content"] for message in provider.requests[0]["messages"])
     assert any("Use dispatch_subagent with agent=<name>" in message["content"] for message in provider.requests[0]["messages"])
 
@@ -999,7 +1031,7 @@ async def test_dispatch_subagent_uses_read_only_subagent_tools(tmp_path: Path) -
     assert result.status.value == "ok"
     assert result.content == "README says hello."
     exposed = {schema["function"]["name"] for schema in provider.requests[0]["tools"]}
-    assert exposed == {"read_file", "list_dir", "search_text", "glob_files", "task_update", "task_list"}
+    assert exposed == {"read_file", "list_dir", "search_text", "glob_files", "task_update", "task_replan", "task_list", "task_next"}
 
 
 @pytest.mark.asyncio
@@ -1068,7 +1100,7 @@ async def test_dispatch_subagent_updates_parent_task_owner(tmp_path: Path) -> No
     provider = FakeProvider([FakeTurn(content="done")])
     registry = create_default_registry(tmp_path)
     session = SessionStore(tmp_path)
-    session.append_task_event({"id": "task-1", "subject": "Inspect", "status": "pending", "owner": "main"})
+    session.append_task_event({"schema_version": 2, "id": "task-1", "subject": "Inspect", "status": "ready", "owner": "main"})
     from agentlab.tools.base import ToolExecutionContext
 
     result = await registry.run_validated(
@@ -1080,5 +1112,41 @@ async def test_dispatch_subagent_updates_parent_task_owner(tmp_path: Path) -> No
     task = session.get_task("task-1")
     assert result.status.value == "ok"
     assert task is not None
-    assert task.status.value == "completed"
+    assert task.status.value == "in_progress"
+    assert task.evidence and task.evidence[-1].type == "subagent"
     assert task.owner.startswith("subagent:explore:")
+
+
+@pytest.mark.asyncio
+async def test_agent_can_explicitly_dispatch_parallel_subagents_and_gate_continues(tmp_path: Path) -> None:
+    (tmp_path / "README.md").write_text("hello", encoding="utf-8")
+    provider = FakeProvider(
+        [
+            FakeTurn(
+                tool_calls=[
+                    ToolCall(
+                        "parallel-1",
+                        "dispatch_parallel_subagents",
+                        {"taskIds": ["task-a"], "maxAgents": 1, "focus": "readme"},
+                    )
+                ]
+            ),
+            FakeTurn(tool_calls=[ToolCall("read-1", "read_file", {"path": "README.md"})]),
+            FakeTurn(content="parallel finding"),
+            FakeTurn(content="done"),
+        ]
+    )
+    session = SessionStore(tmp_path)
+    session.append_task_event({"schema_version": 2, "id": "task-a", "subject": "Inspect README", "status": "ready", "owner": "main"})
+    config = AgentRunConfig(max_model_calls=2)
+    agent = make_agent(tmp_path, provider, session=session, run_config=config)
+
+    result = await agent.run("并行调研 ready task")
+
+    task = session.get_task("task-a")
+    assert result.stop_reason == StopReason.PAUSED_MODEL_BUDGET
+    assert task is not None
+    assert task.status.value == "in_progress"
+    assert task.owner.startswith("parallel:explore:")
+    assert task.evidence[-1].type == "subagent"
+    assert any(event.type == "runtime_event" and event.payload.get("event") == "parallel_subagents_finished" for event in session.load())

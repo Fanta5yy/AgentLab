@@ -74,7 +74,7 @@ Agent loop 通过 `emit(event_type, payload)` 向 TUI 发当前生命周期事�
 
 用户消息使用 `> text`，assistant 回复使用轻量文本块，不再用大 Panel 包裹。tool step 默认一行 summary，成功后折叠；审批、运行中、错误、拒绝和带 diff 的工具保持展开。
 
-如果当前 run 有后端任务列表，`RunBlock` 会在用户消息下方显示 `completed/total`、当前 `in_progress` 项和任务明细。TUI 不从 assistant markdown 里解析 checkbox，而是只渲染 `task_event` 重放得到的结构化状态。
+如果当前 run 有后端 Task Graph，`RunBlock` 会在用户消息下方显示完成数、`ready/blocked/failed` 计数、当前 `in_progress` 项和任务明细。TUI 不从 assistant markdown 里解析 checkbox，而是只渲染 `schema_version=2` 的 `task_event` 重放得到的结构化状态；legacy task_event 只作为历史记录，不参与新快照。
 
 `TranscriptView` 默认 auto-follow 到底部。用户向上滚动会暂停 auto-follow，避免读历史时被新输出拉走；向下滚到底部或按 `Ctrl+End` 后恢复。
 
@@ -125,6 +125,7 @@ plan 模式下，TUI 额外承担两类用户输入：
 - `/init`
 - `/status`
 - `/tasks`
+- `/parallel research [task_id ...] [--max N] [--focus TEXT]`
 - `/compact [focus]`
 - `/compact list`
 - `/compact show [latest|compaction_id]`

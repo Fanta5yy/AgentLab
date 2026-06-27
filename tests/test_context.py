@@ -17,6 +17,7 @@ def test_context_injects_builtin_subagent_registry(tmp_path: Path) -> None:
 
     assert "Available subagents:" in text
     assert "Use dispatch_subagent with agent=<name>" in text
+    assert "Use dispatch_parallel_subagents only when the user explicitly asks for parallel research/subagents" in text
     assert "- explore [builtin, plan]:" in text
     assert "- plan [builtin, plan]:" in text
     assert "- general-purpose [builtin, default]:" in text

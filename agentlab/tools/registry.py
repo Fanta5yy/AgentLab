@@ -11,6 +11,7 @@ from agentlab.tools.base import Tool, ToolExecutionContext, ToolResult, ToolStat
 from agentlab.tools.filesystem import (
     BatchReplaceTool,
     EditFileTool,
+    DispatchParallelSubagentsTool,
     DispatchSubagentTool,
     GlobFilesTool,
     ListDirTool,
@@ -20,7 +21,7 @@ from agentlab.tools.filesystem import (
     WriteFileTool,
 )
 from agentlab.tools.planning import AskUserQuestionTool, ProposePlanTool
-from agentlab.tools.tasks import TaskCreateTool, TaskGetTool, TaskListTool, TaskUpdateTool
+from agentlab.tools.tasks import TaskCreateTool, TaskGetTool, TaskListTool, TaskNextTool, TaskReplanTool, TaskUpdateTool
 
 
 class ToolRegistry:
@@ -61,11 +62,14 @@ def create_default_registry(cwd: Path) -> ToolRegistry:
             WriteFileTool(cwd),
             RunShellTool(cwd),
             DispatchSubagentTool(cwd),
+            DispatchParallelSubagentsTool(cwd),
             AskUserQuestionTool(cwd),
             ProposePlanTool(cwd),
             TaskCreateTool(cwd),
             TaskUpdateTool(cwd),
+            TaskReplanTool(cwd),
             TaskListTool(cwd),
+            TaskNextTool(cwd),
             TaskGetTool(cwd),
         ]
     )

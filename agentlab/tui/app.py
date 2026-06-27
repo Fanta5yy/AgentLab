@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import os
 import re
+import shlex
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -447,30 +448,51 @@ class RunBlock(Vertical):
         return Text("")
 
     def _task_text(self) -> Text:
-        if not self.model.todo_items and not self.model.subagents:
+        if not self.model.todo_items and not self.model.subagents and not self.model.parallel_batches:
             return Text("")
         total = len(self.model.todo_items)
         completed = sum(1 for item in self.model.todo_items if item.status == TaskItemStatus.COMPLETED)
         current = next((item for item in self.model.todo_items if item.status == TaskItemStatus.IN_PROGRESS), None)
         text = Text()
         if self.model.todo_items:
-            text.append(f"tasks {completed}/{total}", style="bold")
+            ready = sum(1 for item in self.model.todo_items if item.status == TaskItemStatus.READY)
+            blocked = sum(1 for item in self.model.todo_items if item.status == TaskItemStatus.BLOCKED)
+            failed = sum(1 for item in self.model.todo_items if item.status == TaskItemStatus.FAILED)
+            text.append(f"tasks {completed}/{total} done r{ready} b{blocked} f{failed}", style="bold")
         if current:
             active = current.active_form or current.subject
             text.append(f" | now {active}", style="blue")
         if self.model.subagents:
             prefix = " | " if text.plain else ""
             text.append(f"{prefix}subagents {', '.join(self.model.subagents)}", style="magenta")
+        if self.model.parallel_batches:
+            prefix = " | " if text.plain else ""
+            text.append(f"{prefix}{self.model.parallel_batches[-1]}", style="cyan")
         for item in self.model.todo_items:
-            marker = {"pending": "[ ]", "in_progress": "[>]", "completed": "[x]", "cancelled": "[-]"}[item.status.value]
+            marker = {
+                "pending": "[.]",
+                "ready": "[ ]",
+                "in_progress": "[>]",
+                "completed": "[x]",
+                "blocked": "[!]",
+                "cancelled": "[-]",
+                "failed": "[x!]",
+            }[item.status.value]
             style = {
                 TaskItemStatus.PENDING: "dim",
+                TaskItemStatus.READY: "white",
                 TaskItemStatus.IN_PROGRESS: "blue",
                 TaskItemStatus.COMPLETED: "green",
+                TaskItemStatus.BLOCKED: "yellow",
                 TaskItemStatus.CANCELLED: "yellow",
+                TaskItemStatus.FAILED: "red",
             }[item.status]
             label = item.active_form if item.status == TaskItemStatus.IN_PROGRESS and item.active_form else item.subject
             text.append(f"\n{marker} {label}", style=style)
+            if item.blocker_reason:
+                text.append(f" | blocked {item.blocker_reason[:80]}", style="yellow")
+            elif item.next_action:
+                text.append(f" | next {item.next_action[:80]}", style="dim")
         return text
 
 
@@ -1514,6 +1536,24 @@ class AgentLabApp(App):
             agent_name = str(payload.get("agent") or "subagent")
             if agent_name not in run.subagents:
                 run.subagents.append(agent_name)
+        elif canonical_type == "parallel_subagents_started":
+            total = len(payload.get("task_ids", []) or [])
+            run.parallel_batches.append(f"parallel research 0/{total} finished")
+        elif canonical_type == "parallel_subagents_finished":
+            results = payload.get("results", []) or []
+            skipped = payload.get("skipped", []) or []
+            finished = len(results)
+            blocked = sum(1 for item in results if isinstance(item, dict) and item.get("open_questions"))
+            failed = sum(1 for item in results if isinstance(item, dict) and str(item.get("status") or "") == "error")
+            total = len(results) + len(skipped)
+            summary = f"parallel research {finished}/{total} finished"
+            if blocked:
+                summary += f", {blocked} blocked"
+            if failed:
+                summary += f", {failed} failed"
+            if skipped:
+                summary += f", {len(skipped)} skipped"
+            run.parallel_batches.append(summary)
         elif canonical_type == "task_listed":
             for item in payload.get("tasks", []) or []:
                 task = TaskItemViewModel.from_payload(dict(item))
@@ -1930,6 +1970,7 @@ class AgentLabApp(App):
         self.commands.register("init", "Ask agent to create project instructions", self._cmd_init)
         self.commands.register("status", "Show runtime status", self._cmd_status)
         self.commands.register("tasks", "Show backend task list", self._cmd_tasks)
+        self.commands.register("parallel", "Run explicit parallel research subagents", self._cmd_parallel, argument_hint="research [task_id ...] [--max N] [--focus TEXT]")
         self.commands.register("compact", "Compact transcript/context", self._cmd_compact, argument_hint="[focus]")
         self.commands.register("undo", "Undo applied sandbox transaction", self._cmd_undo, argument_hint="[latest|transaction_id]")
         self.commands.register("rewind", "Legacy rewind to checkpoint", self._cmd_rewind, argument_hint="[latest|checkpoint_id] [code|conversation|both]")
@@ -2092,7 +2133,72 @@ class AgentLabApp(App):
         for task in tasks:
             label = task.active_form if task.status.value == "in_progress" and task.active_form else task.subject
             lines.append(f"- [{task.status.value}] {task.id} ({task.owner}) {label}")
+            if task.depends_on:
+                lines.append(f"  depends_on: {', '.join(task.depends_on)}")
+            if task.acceptance_criteria:
+                lines.append(f"  acceptance: {'; '.join(task.acceptance_criteria[:3])}")
+            if task.verify_commands:
+                lines.append(f"  verify: {' && '.join(task.verify_commands[:2])}")
+            if task.evidence:
+                latest = task.evidence[-1]
+                lines.append(f"  evidence: {latest.type} {latest.status} {latest.summary[:160]}")
+            if task.blocker_reason:
+                lines.append(f"  blocked: {task.blocker_reason}")
+            if task.next_action:
+                lines.append(f"  next: {task.next_action}")
         await self._add_system("\n".join(lines))
+
+    async def _cmd_parallel(self, rest: str) -> None:
+        try:
+            args = shlex.split(rest)
+        except ValueError as exc:
+            await self._add_system(f"parallel parse failed: {exc}")
+            return
+        if not args or args[0] != "research":
+            await self._add_system("usage: /parallel research [task_id ...] [--max N] [--focus TEXT]")
+            return
+        task_ids: list[str] = []
+        max_agents = 3
+        focus = ""
+        index = 1
+        while index < len(args):
+            item = args[index]
+            if item == "--max":
+                if index + 1 >= len(args):
+                    await self._add_system("usage: /parallel research [task_id ...] [--max N] [--focus TEXT]")
+                    return
+                try:
+                    max_agents = int(args[index + 1])
+                except ValueError:
+                    await self._add_system(f"invalid --max value: {args[index + 1]}")
+                    return
+                index += 2
+                continue
+            if item == "--focus":
+                if index + 1 >= len(args):
+                    await self._add_system("usage: /parallel research [task_id ...] [--max N] [--focus TEXT]")
+                    return
+                focus = args[index + 1]
+                index += 2
+                continue
+            task_ids.append(item)
+            index += 1
+        if max_agents < 1:
+            await self._add_system("invalid --max value: must be >= 1")
+            return
+        prompt_lines = [
+            "The user explicitly requested parallel research subagents.",
+            "Use dispatch_parallel_subagents with mode=research.",
+            f"max_agents={max_agents}",
+        ]
+        if task_ids:
+            prompt_lines.append("task_ids=" + ", ".join(task_ids))
+        else:
+            prompt_lines.append("task_ids=auto-ready")
+        if focus:
+            prompt_lines.append(f"focus={focus}")
+        prompt_lines.append("After the parallel results return, summarize findings and update or replan backend tasks; do not mark tasks completed without evidence.")
+        await self._start_agent_run("\n".join(prompt_lines))
 
     async def _cmd_compact(self, rest: str) -> None:
         args = rest.strip().split(maxsplit=1)
@@ -2344,9 +2450,12 @@ class AgentLabApp(App):
         if not tasks:
             return "none"
         completed = sum(1 for task in tasks if task.status == TaskItemStatus.COMPLETED)
+        ready = sum(1 for task in tasks if task.status == TaskItemStatus.READY)
+        blocked = sum(1 for task in tasks if task.status == TaskItemStatus.BLOCKED)
+        failed = sum(1 for task in tasks if task.status == TaskItemStatus.FAILED)
         current = next((task for task in tasks if task.status == TaskItemStatus.IN_PROGRESS), None)
         suffix = f", current {current.active_form or current.subject}" if current else ""
-        return f"{completed}/{len(tasks)} completed{suffix}"
+        return f"{completed}/{len(tasks)} completed, ready {ready}, blocked {blocked}, failed {failed}{suffix}"
 
     def _session_flow_item(self, summary: SessionSummary) -> CommandFlowItem:
         timestamp = short_timestamp(summary.updated_at)

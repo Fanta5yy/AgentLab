@@ -7,7 +7,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, ValidationError
 
-from agentlab.core.models import PlanStatus, UsageInfo
+from agentlab.core.models import PlanStatus, TaskStatus, UsageInfo
 from agentlab.core.context import ContextManager
 from agentlab.providers.base import LLMProvider
 from agentlab.session import SessionStore
@@ -16,6 +16,13 @@ from agentlab.session import SessionStore
 VerificationStatus = Literal["complete", "continue", "needs_input", "blocked"]
 VerificationMode = Literal["auto", "always", "off"]
 VerificationGateAction = Literal["finish", "verify", "continue"]
+_UNFINISHED_TASK_STATUSES = {
+    TaskStatus.PENDING,
+    TaskStatus.READY,
+    TaskStatus.IN_PROGRESS,
+    TaskStatus.BLOCKED,
+    TaskStatus.FAILED,
+}
 
 
 class VerificationDecision(BaseModel):
@@ -45,15 +52,17 @@ class VerificationGate:
         has_run_task_activity: bool,
         has_verifier_continuation: bool,
     ) -> VerificationGateDecision:
-        if self.has_unfinished_tasks():
+        if self.has_actionable_tasks():
             return VerificationGateDecision(
                 action="continue",
                 reason="task_guard_continue",
                 next_action=(
-                    "Continue by finishing or updating the pending and in-progress backend tasks. "
-                    "Only provide a final answer after the task list no longer has unfinished items."
+                    "Continue by calling task_next, then work on the ready or failed backend task. "
+                    "Update task evidence, status, or replan before giving a final answer."
                 ),
             )
+        if self.has_blocked_tasks():
+            return VerificationGateDecision(action="verify", reason="blocked_task")
         if mode == "off":
             return VerificationGateDecision(action="finish", reason="mode_off")
         if mode == "always":
@@ -67,7 +76,13 @@ class VerificationGate:
         return VerificationGateDecision(action="finish", reason="no_durable_objective")
 
     def has_unfinished_tasks(self) -> bool:
-        return any(task.status.value in {"pending", "in_progress"} for task in self.session.latest_tasks())
+        return any(task.status in _UNFINISHED_TASK_STATUSES for task in self.session.latest_tasks())
+
+    def has_actionable_tasks(self) -> bool:
+        return any(task.status in {TaskStatus.READY, TaskStatus.IN_PROGRESS, TaskStatus.FAILED} for task in self.session.latest_tasks())
+
+    def has_blocked_tasks(self) -> bool:
+        return any(task.status in {TaskStatus.PENDING, TaskStatus.BLOCKED} for task in self.session.latest_tasks())
 
     def has_approved_plan_for_run(self, run_id: str) -> bool:
         return any(plan.run_id == run_id and plan.status == PlanStatus.APPROVED for plan in self.session.latest_plans())
@@ -89,10 +104,15 @@ class VerificationGate:
     def unfinished_task_summary(self) -> str:
         lines: list[str] = []
         for task in self.session.latest_tasks():
-            if task.status.value not in {"pending", "in_progress"}:
+            if task.status not in _UNFINISHED_TASK_STATUSES:
                 continue
             label = task.active_form if task.status.value == "in_progress" and task.active_form else task.subject
-            lines.append(f"- [{task.status.value}] {task.id}: {label}")
+            suffix = ""
+            if task.next_action:
+                suffix = f" | next: {task.next_action}"
+            elif task.blocker_reason:
+                suffix = f" | blocked: {task.blocker_reason}"
+            lines.append(f"- [{task.status.value}] {task.id}: {label}{suffix}")
         return "\n".join(lines)
 
 
@@ -148,19 +168,19 @@ class RunVerifier:
                 status="continue",
                 reason=reason,
                 next_action=(
-                    "Continue the current task. Inspect the backend task list, finish pending or in-progress items, "
+                    "Continue the current task graph. Call task_next, resolve ready/failed/blocked items, "
                     "and only provide a final answer after verification."
                 ),
             )
         return VerificationDecision(status="complete", reason=error or "verifier unavailable; no unfinished tasks remain", final_text=candidate_final)
 
     def has_unfinished_tasks(self) -> bool:
-        return any(task.status.value in {"pending", "in_progress"} for task in self.session.latest_tasks())
+        return any(task.status in _UNFINISHED_TASK_STATUSES for task in self.session.latest_tasks())
 
     def unfinished_task_summary(self) -> str:
         lines: list[str] = []
         for task in self.session.latest_tasks():
-            if task.status.value not in {"pending", "in_progress"}:
+            if task.status not in _UNFINISHED_TASK_STATUSES:
                 continue
             label = task.active_form if task.status.value == "in_progress" and task.active_form else task.subject
             lines.append(f"- [{task.status.value}] {task.id}: {label}")
