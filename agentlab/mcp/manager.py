@@ -17,6 +17,7 @@ from agentlab.mcp.config import (
     McpConfig,
     McpServerConfig,
     expand_env_mapping,
+    expand_env_value,
     load_mcp_config,
     normalize_tool_segment,
     safe_config_summary,
@@ -30,6 +31,9 @@ class McpToolInfo:
     direct_name: str
     description: str
     input_schema: dict[str, Any]
+    scope: str = ""
+    transport: str = ""
+    config_path: str = ""
     read_only: bool = False
     destructive: bool = False
     plan_safe: bool = False
@@ -41,6 +45,9 @@ class McpToolInfo:
             "direct_name": self.direct_name,
             "description": self.description,
             "input_schema": self.input_schema,
+            "scope": self.scope,
+            "transport": self.transport,
+            "config_path": self.config_path,
             "read_only": self.read_only,
             "destructive": self.destructive,
             "plan_safe": self.plan_safe,
@@ -86,8 +93,59 @@ class McpManager:
                 )
             )
         for error in self.config.errors:
-            rows.append({"name": "config", "transport": "", "disabled": True, "cached_tools": 0, "error": error})
+            rows.append({"name": "config", "scope": "config", "config_path": "", "transport": "", "disabled": True, "cached_tools": 0, "error": error})
+        for warning in self.config.warnings:
+            rows.append({"name": "config", "scope": "config", "config_path": "", "transport": "", "disabled": True, "cached_tools": 0, "warning": warning, "error": ""})
         return rows
+
+    def runtime_snapshot(self) -> list[dict[str, Any]]:
+        """Return redacted MCP runtime state suitable for system context."""
+
+        return self.server_statuses()
+
+    def snapshot_text(self) -> str:
+        """Render configured MCP servers as a concise system prompt block."""
+
+        statuses = self.runtime_snapshot()
+        servers = [item for item in statuses if item.get("name") != "config"]
+        diagnostics = [item for item in statuses if item.get("name") == "config"]
+        if not servers and not diagnostics:
+            return "Available MCP servers: none configured."
+        lines = [
+            "Available MCP servers:",
+            "If the user asks what MCP services are available, answer from this list. If exact tool names or schemas are needed, call mcp_list_tools.",
+        ]
+        for item in servers:
+            name = str(item.get("name") or "unknown")
+            scope = str(item.get("scope") or "unknown")
+            transport = str(item.get("transport") or "unknown")
+            state = "disabled" if item.get("disabled") else "enabled"
+            cached = int(item.get("cached_tools") or 0)
+            always = ", alwaysLoad" if item.get("always_load") else ""
+            error = str(item.get("error") or "")
+            suffix = f", error={error}" if error else ""
+            lines.append(f"- {name}: {state}, scope={scope}, transport={transport}, cached_tools={cached}{always}{suffix}")
+        warnings = [str(item.get("warning") or item.get("error") or "") for item in diagnostics if item.get("warning") or item.get("error")]
+        if warnings:
+            lines.append("MCP config notes:")
+            lines.extend(f"- {warning}" for warning in warnings[:5])
+        return "\n".join(lines)
+
+    async def preload_always_load(self) -> list[McpToolInfo]:
+        """Discover tools for alwaysLoad servers before the first model turn."""
+
+        tools: list[McpToolInfo] = []
+        for name in self.server_names():
+            server = self.config.servers[name]
+            if server.disabled or not server.always_load:
+                continue
+            try:
+                runtime = await self._connect(name)
+            except Exception as exc:
+                self._errors[name] = _safe_error(exc)
+                continue
+            tools.extend(runtime.tools.values())
+        return tools
 
     def cached_tools(self, server: str = "") -> list[McpToolInfo]:
         tools: list[McpToolInfo] = []
@@ -197,11 +255,13 @@ class McpManager:
                 read_stream, write_stream = await stack.enter_async_context(stdio_client(params))
             else:
                 headers, missing = expand_env_mapping(server.headers)
+                url, url_missing = expand_env_value(server.url)
+                missing = sorted(set(missing + url_missing))
                 if missing:
                     raise ValueError(f"{name}: missing env vars: {', '.join(missing)}")
                 read_stream, write_stream, _ = await stack.enter_async_context(
                     streamablehttp_client(
-                        server.url,
+                        url,
                         headers=headers,
                         timeout=server.timeout,
                         sse_read_timeout=server.sse_read_timeout,
@@ -233,6 +293,9 @@ class McpManager:
                 direct_name=direct_name,
                 description=str(raw_tool.description or raw_tool.title or f"MCP tool {server_name}.{name}"),
                 input_schema=dict(raw_tool.inputSchema or {"type": "object", "properties": {}}),
+                scope=server.scope,
+                transport=server.transport,
+                config_path=server.config_path,
                 read_only=read_only,
                 destructive=destructive,
                 plan_safe=plan_safe,

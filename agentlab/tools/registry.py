@@ -51,7 +51,7 @@ class ToolRegistry:
         schemas = [tool.schema() for tool in tools]
         if self.mcp_manager is not None:
             for tool in self.mcp_manager.cached_tools():
-                if tool.plan_safe and not tool.destructive:
+                if mode != PermissionMode.PLAN or (tool.plan_safe and not tool.destructive):
                     schemas.append(mcp_direct_schema(tool))
         return schemas
 

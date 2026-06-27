@@ -8,23 +8,20 @@ from pathlib import Path
 
 
 class PermissionMode(StrEnum):
-    DEFAULT = "default"
-    ACCEPT_EDITS = "acceptEdits"
+    ASK = "ask"
     PLAN = "plan"
     AUTO = "auto"
-    BYPASS = "bypassPermissions"
 
     def next_interactive(self) -> "PermissionMode":
         order = [
-            PermissionMode.DEFAULT,
-            PermissionMode.ACCEPT_EDITS,
+            PermissionMode.ASK,
             PermissionMode.PLAN,
             PermissionMode.AUTO,
         ]
         try:
             index = order.index(self)
         except ValueError:
-            return PermissionMode.DEFAULT
+            return PermissionMode.ASK
         return order[(index + 1) % len(order)]
 
 
@@ -149,9 +146,6 @@ def decide_tool_permission(
         return PermissionDecision.DENY
     if read_only:
         return PermissionDecision.ALLOW
-    if mode == PermissionMode.BYPASS:
-        return PermissionDecision.ALLOW
-
     if tool_name in WRITE_TOOLS:
         path_value = arguments.get("path")
         if not path_value:
@@ -162,7 +156,7 @@ def decide_tool_permission(
             return PermissionDecision.DENY
         if is_sensitive_path(resolved, cwd):
             return PermissionDecision.ASK
-        if mode in {PermissionMode.ACCEPT_EDITS, PermissionMode.AUTO}:
+        if mode == PermissionMode.AUTO:
             return PermissionDecision.ALLOW
         return PermissionDecision.ASK
 

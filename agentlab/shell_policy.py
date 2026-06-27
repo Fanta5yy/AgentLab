@@ -150,12 +150,9 @@ def shell_policy_for_command(
         config=config,
         normalized=normalized,
     )
-    if backend != "off" and not available and (workspace_write or network or mode == PermissionMode.PLAN):
+    if not available and (workspace_write or network or mode == PermissionMode.PLAN):
         decision = PermissionDecision.DENY
         reason = "shell sandbox backend is unavailable"
-    if mode != PermissionMode.BYPASS and backend == "off":
-        decision = PermissionDecision.DENY
-        reason = "shell sandbox backend off requires bypassPermissions"
     network_allowed = bool(network and config.network_policy in {"ask", "allow"} and decision != PermissionDecision.DENY)
     return ShellPolicyReport(
         risk=risk,
@@ -172,8 +169,6 @@ def shell_policy_for_command(
 
 
 def resolve_shell_backend(configured: ShellSandboxBackend) -> tuple[ShellSandboxBackend, bool]:
-    if configured == "off":
-        return "off", True
     if configured == "seatbelt":
         return "seatbelt", _seatbelt_available()
     if sys.platform == "darwin" and _seatbelt_available():
@@ -254,14 +249,12 @@ def _decision_for(
             return PermissionDecision.DENY
         if config.network_policy == "ask":
             return PermissionDecision.ASK
-    if mode == PermissionMode.BYPASS:
-        return PermissionDecision.ALLOW
     if mode == PermissionMode.PLAN:
         if risk == "read_only" and not workspace_write and not network and not PLAN_BLOCKED_RE.search(normalized):
             return PermissionDecision.ALLOW
         return PermissionDecision.DENY
     if risk == "read_only" and not workspace_write and not network:
         return PermissionDecision.ALLOW
-    if mode in {PermissionMode.ACCEPT_EDITS, PermissionMode.AUTO} and config.auto_allow_sandboxed and backend != "off" and sandbox_available:
+    if mode == PermissionMode.AUTO and config.auto_allow_sandboxed and sandbox_available:
         return PermissionDecision.ALLOW
     return PermissionDecision.ASK

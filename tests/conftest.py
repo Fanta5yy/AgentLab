@@ -104,19 +104,30 @@ class FakeProvider(LLMProvider):
 
 
 class FakeMcpManager:
-    def __init__(self, tools: list[McpToolInfo] | None = None, *, call_result: dict[str, Any] | None = None) -> None:
+    def __init__(
+        self,
+        tools: list[McpToolInfo] | None = None,
+        *,
+        call_result: dict[str, Any] | None = None,
+        statuses: list[dict[str, Any]] | None = None,
+    ) -> None:
         self.tools = tools or []
         self.call_result = call_result or {"content": [{"type": "text", "text": "mcp result"}], "structuredContent": None, "isError": False}
+        self.statuses = statuses
         self.refresh_calls: list[str] = []
         self.list_calls: list[str] = []
+        self.preload_calls = 0
         self.call_tool_calls: list[tuple[str, str, dict[str, Any]]] = []
         self.closed = False
 
     def server_statuses(self) -> list[dict[str, Any]]:
+        if self.statuses is not None:
+            return self.statuses
         servers = sorted({tool.server for tool in self.tools})
         return [
             {
                 "name": server,
+                "scope": next((tool.scope for tool in self.tools if tool.server == server), "") or "project",
                 "transport": "stdio",
                 "disabled": False,
                 "cached_tools": len([tool for tool in self.tools if tool.server == server]),
@@ -124,6 +135,24 @@ class FakeMcpManager:
             }
             for server in servers
         ]
+
+    def snapshot_text(self) -> str:
+        statuses = self.server_statuses()
+        if not statuses:
+            return "Available MCP servers: none configured."
+        lines = ["Available MCP servers:"]
+        for item in statuses:
+            if item.get("name") == "config":
+                continue
+            lines.append(
+                f"- {item.get('name')}: enabled, scope={item.get('scope', 'project')}, "
+                f"transport={item.get('transport', 'stdio')}, cached_tools={item.get('cached_tools', 0)}"
+            )
+        return "\n".join(lines)
+
+    async def preload_always_load(self) -> list[McpToolInfo]:
+        self.preload_calls += 1
+        return self.tools
 
     def cached_tools(self, server: str = "") -> list[McpToolInfo]:
         return [tool for tool in self.tools if not server or tool.server == server]

@@ -40,7 +40,7 @@ async def test_seatbelt_read_only_profile_blocks_workspace_write(tmp_path: Path)
 async def test_seatbelt_blocks_sensitive_file_reads(tmp_path: Path) -> None:
     (tmp_path / ".env").write_text("SECRET=1\n", encoding="utf-8")
     config = AgentRunConfig(shell_sandbox_backend="seatbelt")
-    policy = shell_policy_report(command="cat .env", mode=PermissionMode.DEFAULT, cwd=tmp_path, run_config=config)
+    policy = shell_policy_report(command="cat .env", mode=PermissionMode.ASK, cwd=tmp_path, run_config=config)
 
     result = await ShellRunner().run(
         ShellRunRequest(
@@ -49,9 +49,9 @@ async def test_seatbelt_blocks_sensitive_file_reads(tmp_path: Path) -> None:
             workspace=tmp_path,
             timeout_seconds=5,
             policy=policy,
-            permission_mode=PermissionMode.DEFAULT,
+            permission_mode=PermissionMode.ASK,
         ),
-        ToolExecutionContext(run_config=config, permission_mode=PermissionMode.DEFAULT),
+        ToolExecutionContext(run_config=config, permission_mode=PermissionMode.ASK),
     )
 
     assert result.status == ToolStatus.ERROR
@@ -61,7 +61,7 @@ async def test_seatbelt_blocks_sensitive_file_reads(tmp_path: Path) -> None:
 @pytest.mark.asyncio
 async def test_seatbelt_default_network_denied(tmp_path: Path) -> None:
     config = AgentRunConfig(shell_sandbox_backend="seatbelt", shell_network_policy="deny")
-    policy = shell_policy_report(command="curl https://example.com", mode=PermissionMode.BYPASS, cwd=tmp_path, run_config=config)
+    policy = shell_policy_report(command="curl https://example.com", mode=PermissionMode.AUTO, cwd=tmp_path, run_config=config)
     assert policy.network
 
     result = await ShellRunner().run(
@@ -71,9 +71,9 @@ async def test_seatbelt_default_network_denied(tmp_path: Path) -> None:
             workspace=tmp_path,
             timeout_seconds=5,
             policy=policy,
-            permission_mode=PermissionMode.BYPASS,
+            permission_mode=PermissionMode.AUTO,
         ),
-        ToolExecutionContext(run_config=config, permission_mode=PermissionMode.BYPASS),
+        ToolExecutionContext(run_config=config, permission_mode=PermissionMode.AUTO),
     )
 
     assert result.status == ToolStatus.ERROR

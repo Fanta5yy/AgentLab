@@ -20,7 +20,7 @@ def test_context_injects_builtin_subagent_registry(tmp_path: Path) -> None:
     assert "Use dispatch_parallel_subagents only when the user explicitly asks for parallel research/subagents" in text
     assert "- explore [builtin, plan]:" in text
     assert "- plan [builtin, plan]:" in text
-    assert "- general-purpose [builtin, default]:" in text
+    assert "- general-purpose [builtin, ask]:" in text
 
 
 def test_context_injects_custom_subagent_without_prompt_body(tmp_path: Path) -> None:

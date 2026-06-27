@@ -88,7 +88,7 @@ class McpListToolsTool(McpTool):
 
 class McpCallToolTool(McpTool):
     name = "mcp_call_tool"
-    description = "Call an MCP tool by server and original tool name. Only read-only/safe MCP tools are allowed."
+    description = "Call an MCP tool by server and original tool name. Non-read-only MCP tools require normal AgentLab approval."
     args_model = McpCallToolArgs
 
     async def run(self, args: McpCallToolArgs, ctx: ToolExecutionContext) -> ToolResult:
@@ -104,12 +104,6 @@ class McpCallToolTool(McpTool):
             tool_info = manager.cached_tool(args.server, args.tool)
         if tool_info is None:
             return ToolResult(ToolStatus.ERROR, f"Unknown MCP tool: {args.server}.{args.tool}", {"error_type": "tool_error", "mcp": True})
-        if not tool_info.plan_safe or tool_info.destructive:
-            return ToolResult(
-                ToolStatus.DENIED,
-                f"MCP tool is not marked safe/read-only: {args.server}.{args.tool}",
-                _metadata(tool_info, error_type="permission_denied"),
-            )
         return await call_mcp_tool(manager, tool_info, args.arguments, ctx)
 
 
@@ -119,8 +113,6 @@ async def call_mcp_direct_tool(manager: McpManager, direct_name: str, arguments:
         tool_info = await manager.tool_by_direct_name(direct_name)
     if tool_info is None:
         return ToolResult(ToolStatus.ERROR, f"Unknown MCP tool: {direct_name}", {"error_type": "tool_error", "mcp": True})
-    if not tool_info.plan_safe or tool_info.destructive:
-        return ToolResult(ToolStatus.DENIED, f"MCP tool is not marked safe/read-only: {direct_name}", _metadata(tool_info, error_type="permission_denied"))
     return await call_mcp_tool(manager, tool_info, arguments, ctx)
 
 
@@ -144,15 +136,15 @@ def mcp_direct_schema(tool: McpToolInfo) -> dict[str, Any]:
         "type": "function",
         "function": {
             "name": tool.direct_name,
-            "description": f"MCP {tool.server}.{tool.name}: {tool.description}",
+            "description": f"MCP {tool.server}.{tool.name} [{tool.scope or 'unknown'}, {tool.transport or 'unknown'}]: {tool.description}",
             "parameters": parameters,
         },
     }
 
 
 def mcp_tool_annotations(tool: McpToolInfo | None) -> ToolAnnotations:
-    allowed = bool(tool and tool.plan_safe and not tool.destructive)
-    return ToolAnnotations(read_only=allowed, side_effects=not allowed)
+    read_only = bool(tool and tool.plan_safe and not tool.destructive)
+    return ToolAnnotations(read_only=read_only, side_effects=not read_only)
 
 
 def _metadata(tool: McpToolInfo, *, error_type: str | None = None) -> dict[str, Any]:
@@ -161,6 +153,9 @@ def _metadata(tool: McpToolInfo, *, error_type: str | None = None) -> dict[str, 
         "mcp_server": tool.server,
         "mcp_tool": tool.name,
         "mcp_direct_name": tool.direct_name,
+        "mcp_scope": tool.scope,
+        "mcp_transport": tool.transport,
+        "mcp_config_path": tool.config_path,
         "mcp_read_only": tool.read_only,
         "mcp_plan_safe": tool.plan_safe,
         "mcp_destructive": tool.destructive,

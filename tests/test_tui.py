@@ -55,10 +55,13 @@ def sample_mcp_manager() -> FakeMcpManager:
 @pytest.mark.asyncio
 async def test_shift_tab_cycles_permission_mode(tmp_path: Path) -> None:
     async with AgentLabApp(cwd=tmp_path, provider=FakeProvider([])).run_test() as pilot:
-        assert pilot.app.permission_mode == PermissionMode.DEFAULT
+        assert pilot.app.permission_mode == PermissionMode.ASK
         await pilot.press("shift+tab")
-        assert pilot.app.permission_mode == PermissionMode.ACCEPT_EDITS
-        assert pilot.app.screen.has_class("mode-acceptedits")
+        assert pilot.app.permission_mode == PermissionMode.PLAN
+        assert pilot.app.screen.has_class("mode-plan")
+        await pilot.press("shift+tab")
+        assert pilot.app.permission_mode == PermissionMode.AUTO
+        assert pilot.app.screen.has_class("mode-auto")
 
 
 @pytest.mark.asyncio
@@ -483,7 +486,7 @@ async def test_mcp_command_lists_servers_and_tools(tmp_path: Path) -> None:
 
         text = transcript_system_text(pilot.app.query_one("#transcript", TranscriptView))
         assert "MCP servers:" in text
-        assert "playwright [enabled, stdio] cached_tools=1" in text
+        assert "playwright [enabled, stdio, project] cached_tools=1" in text
         assert "mcp__playwright__browser_snapshot -> playwright.browser_snapshot [read-only, plan-safe]" in text
         assert manager.list_calls == ["playwright"]
         assert manager.refresh_calls == ["playwright"]
@@ -650,7 +653,7 @@ async def test_undo_command_restores_latest_apply_transaction(tmp_path: Path) ->
             FakeTurn(content="done"),
         ]
     )
-    async with AgentLabApp(cwd=tmp_path, provider=provider, permission_mode=PermissionMode.ACCEPT_EDITS).run_test() as pilot:
+    async with AgentLabApp(cwd=tmp_path, provider=provider, permission_mode=PermissionMode.AUTO).run_test() as pilot:
         await pilot.click("#prompt")
         await pilot.press(*list("write"))
         await pilot.press("enter")

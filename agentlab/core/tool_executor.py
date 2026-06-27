@@ -35,7 +35,7 @@ class PlannedToolCall:
     result: ToolResult | None = None
 
 
-def _session_memory_key(tool_name: str, arguments: dict[str, Any], cwd, *, permission_mode: PermissionMode = PermissionMode.DEFAULT, run_config: AgentRunConfig | None = None) -> str | None:
+def _session_memory_key(tool_name: str, arguments: dict[str, Any], cwd, *, permission_mode: PermissionMode = PermissionMode.ASK, run_config: AgentRunConfig | None = None) -> str | None:
     if tool_name in {"write_file", "edit_file", "batch_replace", "read_file", "list_dir", "search_text", "glob_files"}:
         path = arguments.get("path")
         if not path:
@@ -101,6 +101,8 @@ class ToolExecutor:
             cwd=self.cwd,
             run_config=self.run_config,
         )
+        if tool_call.name == "mcp_call_tool":
+            decision = self._mcp_call_permission_decision(tool_call.arguments, fallback=decision)
         if decision == PermissionDecision.ASK:
             cached = self.session_permissions.get(
                 _session_memory_key(
@@ -123,7 +125,55 @@ class ToolExecutor:
                 run_config=self.run_config,
             )
             step.metadata.update(report.metadata())
+        if str(tool_call.name).startswith("mcp__") or tool_call.name == "mcp_call_tool":
+            step.metadata.update(self._mcp_permission_metadata(tool_call.name, tool_call.arguments))
         return step, decision
+
+    def _mcp_call_permission_decision(self, arguments: dict, *, fallback: PermissionDecision) -> PermissionDecision:
+        manager = getattr(self.registry, "mcp_manager", None)
+        lookup = getattr(manager, "cached_tool", None)
+        tool_info = None
+        if lookup is not None:
+            server = str(arguments.get("server") or "")
+            tool = str(arguments.get("tool") or "")
+            if server and tool:
+                tool_info = lookup(server, tool)
+        if tool_info is not None and getattr(tool_info, "plan_safe", False) and not getattr(tool_info, "destructive", False):
+            return PermissionDecision.ALLOW
+        if self.permission_mode == PermissionMode.PLAN:
+            return PermissionDecision.DENY
+        if self.permission_mode == PermissionMode.AUTO and fallback != PermissionDecision.DENY:
+            return PermissionDecision.ALLOW
+        if tool_info is None:
+            return PermissionDecision.ASK
+        return PermissionDecision.ASK if fallback != PermissionDecision.DENY else fallback
+
+    def _mcp_permission_metadata(self, tool_name: str, arguments: dict) -> dict[str, object]:
+        manager = getattr(self.registry, "mcp_manager", None)
+        tool_info = None
+        if manager is not None and str(tool_name).startswith("mcp__"):
+            lookup = getattr(manager, "cached_tool_by_direct_name", None)
+            if lookup is not None:
+                tool_info = lookup(tool_name)
+        if manager is not None and tool_name == "mcp_call_tool":
+            server = str(arguments.get("server") or "")
+            original_tool = str(arguments.get("tool") or "")
+            lookup = getattr(manager, "cached_tool", None)
+            if lookup is not None and server and original_tool:
+                tool_info = lookup(server, original_tool)
+        if tool_info is None:
+            return {"mcp": True}
+        return {
+            "mcp": True,
+            "mcp_server": getattr(tool_info, "server", ""),
+            "mcp_tool": getattr(tool_info, "name", ""),
+            "mcp_direct_name": getattr(tool_info, "direct_name", ""),
+            "mcp_scope": getattr(tool_info, "scope", ""),
+            "mcp_transport": getattr(tool_info, "transport", ""),
+            "mcp_read_only": getattr(tool_info, "read_only", False),
+            "mcp_plan_safe": getattr(tool_info, "plan_safe", False),
+            "mcp_destructive": getattr(tool_info, "destructive", False),
+        }
 
     def remember_approval(self, tool_call, decision: ApprovalDecision) -> None:
         if decision.remember != "session":

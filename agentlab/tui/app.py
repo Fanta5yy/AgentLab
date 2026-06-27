@@ -69,19 +69,12 @@ class ModeTheme:
 
 
 MODE_THEMES = {
-    PermissionMode.DEFAULT: ModeTheme(
-        label="default",
+    PermissionMode.ASK: ModeTheme(
+        label="ask",
         accent="#7dd3fc",
         badge_style="bold white on #0e7490",
         text_style="bold #67e8f9",
         hint="asks before writes",
-    ),
-    PermissionMode.ACCEPT_EDITS: ModeTheme(
-        label="acceptEdits",
-        accent="#86efac",
-        badge_style="bold black on #86efac",
-        text_style="bold #86efac",
-        hint="edits flow faster",
     ),
     PermissionMode.PLAN: ModeTheme(
         label="plan",
@@ -97,13 +90,6 @@ MODE_THEMES = {
         text_style="bold #fde047",
         hint="guarded autonomy",
     ),
-    PermissionMode.BYPASS: ModeTheme(
-        label="bypass",
-        accent="#fb7185",
-        badge_style="bold white on #be123c",
-        text_style="bold #fb7185",
-        hint="full access",
-    ),
 }
 
 
@@ -111,7 +97,7 @@ def mode_theme(mode: PermissionMode | str) -> ModeTheme:
     try:
         parsed = mode if isinstance(mode, PermissionMode) else PermissionMode(str(mode))
     except ValueError:
-        parsed = PermissionMode.DEFAULT
+        parsed = PermissionMode.ASK
     return MODE_THEMES[parsed]
 
 
@@ -221,8 +207,7 @@ class PlanReviewPrompt(Static):
             self.feedback = feedback
 
     ACTIONS = [
-        ("Approve manually", PlanDecision.APPROVE_DEFAULT),
-        ("Approve acceptEdits", PlanDecision.APPROVE_ACCEPT_EDITS),
+        ("Approve with approval", PlanDecision.APPROVE_ASK),
         ("Approve auto", PlanDecision.APPROVE_AUTO),
         ("Keep planning", PlanDecision.CONTINUE_PLANNING),
         ("Cancel", PlanDecision.CANCEL),
@@ -1038,28 +1023,16 @@ class AgentLabApp(App):
         color: $text;
     }
 
-    Screen.mode-default #session-line {
+    Screen.mode-ask #session-line {
         color: #67e8f9;
     }
 
-    Screen.mode-default #prompt {
+    Screen.mode-ask #prompt {
         border: tall #0e7490;
     }
 
-    Screen.mode-default #status {
+    Screen.mode-ask #status {
         background: #06202a;
-    }
-
-    Screen.mode-acceptedits #session-line {
-        color: #86efac;
-    }
-
-    Screen.mode-acceptedits #prompt {
-        border: tall #15803d;
-    }
-
-    Screen.mode-acceptedits #status {
-        background: #052e16;
     }
 
     Screen.mode-plan #session-line {
@@ -1108,7 +1081,7 @@ class AgentLabApp(App):
         *,
         cwd: Path,
         model: str = DEFAULT_MODEL,
-        permission_mode: PermissionMode = PermissionMode.DEFAULT,
+        permission_mode: PermissionMode = PermissionMode.ASK,
         resume_session: str | None = None,
         debug: bool = False,
         provider: LLMProvider | None = None,
@@ -1515,7 +1488,7 @@ class AgentLabApp(App):
                 diff=diff,
                 changed_files=changed,
             )
-            if self.permission_mode == PermissionMode.DEFAULT:
+            if self.permission_mode == PermissionMode.ASK:
                 self._ensure_sandbox_apply_prompt(run)
         elif canonical_type == "sandbox_apply_requested":
             run.status = RunStatus.AWAITING_APPROVAL
@@ -1832,8 +1805,7 @@ class AgentLabApp(App):
         else:
             plan.status = PlanCardStatus.APPROVED
             next_mode = {
-                PlanDecision.APPROVE_DEFAULT: PermissionMode.DEFAULT,
-                PlanDecision.APPROVE_ACCEPT_EDITS: PermissionMode.ACCEPT_EDITS,
+                PlanDecision.APPROVE_ASK: PermissionMode.ASK,
                 PlanDecision.APPROVE_AUTO: PermissionMode.AUTO,
             }[decision]
             self.permission_mode = next_mode
@@ -2022,7 +1994,7 @@ class AgentLabApp(App):
 
         self.commands.register("help", "Show available commands", self._cmd_help)
         self.commands.register("clear", "Clear transcript", self._cmd_clear)
-        self.commands.register("mode", "Set or cycle permission mode", self._cmd_mode, argument_hint="[default|acceptEdits|plan|auto|next]")
+        self.commands.register("mode", "Set or cycle permission mode", self._cmd_mode, argument_hint="[ask|plan|auto|next]")
         self.commands.register("plan", "Enter plan mode or plan one prompt", self._cmd_plan, argument_hint="[prompt]")
         self.commands.register("model", "Show or set model", self._cmd_model, argument_hint="[name]")
         self.commands.register("resume", "Resume from local session history", self._cmd_resume, argument_hint="[session_id]")
@@ -2063,9 +2035,8 @@ class AgentLabApp(App):
             await self._add_system(f"mode {self.permission_mode.value}")
             return
         aliases = {mode.value.lower(): mode for mode in PermissionMode}
-        aliases.update({"acceptedits": PermissionMode.ACCEPT_EDITS})
         mode = aliases.get(rest.lower())
-        if mode is None or mode == PermissionMode.BYPASS:
+        if mode is None:
             await self._add_system(f"unknown interactive mode: {rest}")
             return
         self.permission_mode = mode
@@ -2494,9 +2465,12 @@ class AgentLabApp(App):
         if not statuses:
             return "none"
         errors = sum(1 for item in statuses if item.get("error"))
+        warnings = sum(1 for item in statuses if item.get("warning"))
         enabled = sum(1 for item in statuses if not item.get("disabled") and item.get("name") != "config")
         cached = sum(int(item.get("cached_tools") or 0) for item in statuses)
         suffix = f", errors={errors}" if errors else ""
+        if warnings:
+            suffix += f", warnings={warnings}"
         return f"servers={enabled}, cached_tools={cached}{suffix}"
 
     def _mcp_servers_text(self) -> str:
@@ -2507,14 +2481,19 @@ class AgentLabApp(App):
         for item in statuses:
             name = str(item.get("name") or "unknown")
             if name == "config":
-                lines.append(f"- config error: {item.get('error')}")
+                if item.get("warning"):
+                    lines.append(f"- config warning: {item.get('warning')}")
+                elif item.get("error"):
+                    lines.append(f"- config error: {item.get('error')}")
                 continue
             state = "disabled" if item.get("disabled") else "enabled"
             transport = str(item.get("transport") or "unknown")
+            scope = str(item.get("scope") or "unknown")
             cached = int(item.get("cached_tools") or 0)
+            always = ", alwaysLoad" if item.get("always_load") else ""
             error = str(item.get("error") or "")
             suffix = f" error={error}" if error else ""
-            lines.append(f"- {name} [{state}, {transport}] cached_tools={cached}{suffix}")
+            lines.append(f"- {name} [{state}, {transport}, {scope}{always}] cached_tools={cached}{suffix}")
         return "\n".join(lines)
 
     def _mcp_tools_text(self, tools: list[object]) -> str:
@@ -2557,6 +2536,14 @@ class AgentLabApp(App):
             if self.permission_mode == PermissionMode.PLAN:
                 return f"plan shell risk: {classify_plan_shell_command(command).value}"
             return f"shell command risk: {classify_shell_command(command).value}"
+        metadata = arguments.get("_metadata")
+        if isinstance(metadata, dict) and metadata.get("mcp"):
+            server = metadata.get("mcp_server") or arguments.get("server") or "unknown"
+            tool = metadata.get("mcp_tool") or arguments.get("tool") or tool_name
+            scope = metadata.get("mcp_scope") or "unknown"
+            transport = metadata.get("mcp_transport") or "unknown"
+            destructive = ", destructive" if metadata.get("mcp_destructive") else ""
+            return f"MCP {server}.{tool} [{scope}, {transport}{destructive}] may affect external state"
         return "tool requires approval"
 
     def _refresh_status(self) -> None:

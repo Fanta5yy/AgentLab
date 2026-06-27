@@ -64,7 +64,7 @@ def make_agent(
     tmp_path: Path,
     provider: FakeProvider,
     registry: ToolRegistry | None = None,
-    mode: PermissionMode = PermissionMode.DEFAULT,
+    mode: PermissionMode = PermissionMode.ASK,
     approve=approve_all,
     run_config: AgentRunConfig | None = None,
     request_user_input=None,
@@ -388,7 +388,7 @@ async def test_plan_approval_switches_mode_and_allows_same_run_write(tmp_path: P
     init_git_repo(tmp_path)
 
     async def review(_: dict) -> PlanReviewResult:
-        return PlanReviewResult(decision=PlanDecision.APPROVE_ACCEPT_EDITS)
+        return PlanReviewResult(decision=PlanDecision.APPROVE_AUTO)
 
     provider = FakeProvider(
         [
@@ -401,7 +401,7 @@ async def test_plan_approval_switches_mode_and_allows_same_run_write(tmp_path: P
     agent = make_agent(tmp_path, provider, mode=PermissionMode.PLAN, review_plan=review)
     result = await agent.run("plan then write")
     assert result.final_text == "done"
-    assert agent.permission_mode == PermissionMode.ACCEPT_EDITS
+    assert agent.permission_mode == PermissionMode.AUTO
     assert (tmp_path / "hello.py").read_text(encoding="utf-8") == "x"
     assert agent.session.latest_approved_plan() is not None
     assert result.verifications == 1
@@ -417,7 +417,7 @@ async def test_accept_edits_writes_and_records_transaction(tmp_path: Path) -> No
             FakeTurn(content="done"),
         ]
     )
-    agent = make_agent(tmp_path, provider, mode=PermissionMode.ACCEPT_EDITS)
+    agent = make_agent(tmp_path, provider, mode=PermissionMode.AUTO)
     await agent.run("create hello.py")
     assert (tmp_path / "hello.py").read_text(encoding="utf-8") == "print('hi')"
     transaction = agent.session.latest_apply_transaction()
@@ -451,7 +451,7 @@ async def test_batch_replace_uses_sandbox_and_apply_transaction(tmp_path: Path) 
             FakeTurn(content="done"),
         ]
     )
-    agent = make_agent(tmp_path, provider, mode=PermissionMode.ACCEPT_EDITS)
+    agent = make_agent(tmp_path, provider, mode=PermissionMode.AUTO)
 
     await agent.run("batch edit hello.py")
 
@@ -469,7 +469,7 @@ async def test_write_in_non_git_repo_fails_closed(tmp_path: Path) -> None:
             FakeTurn(content="done"),
         ]
     )
-    agent = make_agent(tmp_path, provider, mode=PermissionMode.ACCEPT_EDITS)
+    agent = make_agent(tmp_path, provider, mode=PermissionMode.AUTO)
 
     await agent.run("create hello.py")
 
@@ -487,7 +487,7 @@ async def test_default_mode_requires_final_sandbox_review(tmp_path: Path) -> Non
             FakeTurn(content="done"),
         ]
     )
-    agent = make_agent(tmp_path, provider, mode=PermissionMode.DEFAULT, approve=approve_all, review_sandbox=deny_sandbox)
+    agent = make_agent(tmp_path, provider, mode=PermissionMode.ASK, approve=approve_all, review_sandbox=deny_sandbox)
 
     result = await agent.run("create hello.py")
 
@@ -507,7 +507,7 @@ async def test_undo_latest_apply_transaction_restores_prior_state(tmp_path: Path
             FakeTurn(content="done"),
         ]
     )
-    agent = make_agent(tmp_path, provider, mode=PermissionMode.ACCEPT_EDITS)
+    agent = make_agent(tmp_path, provider, mode=PermissionMode.AUTO)
 
     await agent.run("edit hello.py")
     transaction = agent.session.latest_apply_transaction()
@@ -529,7 +529,7 @@ async def test_undo_refuses_when_after_hash_changed(tmp_path: Path) -> None:
             FakeTurn(content="done"),
         ]
     )
-    agent = make_agent(tmp_path, provider, mode=PermissionMode.ACCEPT_EDITS)
+    agent = make_agent(tmp_path, provider, mode=PermissionMode.AUTO)
 
     await agent.run("edit hello.py")
     transaction = agent.session.latest_apply_transaction()
@@ -551,7 +551,7 @@ async def test_dirty_unrelated_file_allows_sandbox_apply(tmp_path: Path) -> None
             FakeTurn(content="done"),
         ]
     )
-    agent = make_agent(tmp_path, provider, mode=PermissionMode.ACCEPT_EDITS)
+    agent = make_agent(tmp_path, provider, mode=PermissionMode.AUTO)
 
     await agent.run("create hello.py")
 
@@ -571,7 +571,7 @@ async def test_dirty_target_file_refuses_before_tool_execution(tmp_path: Path) -
             FakeTurn(content="done"),
         ]
     )
-    agent = make_agent(tmp_path, provider, mode=PermissionMode.ACCEPT_EDITS)
+    agent = make_agent(tmp_path, provider, mode=PermissionMode.AUTO)
 
     await agent.run("create hello.py")
 
@@ -603,7 +603,7 @@ async def test_final_apply_refuses_when_shell_conflicts_with_workspace_change(tm
         provider=provider,
         registry=create_default_registry(tmp_path),
         session=SessionStore(tmp_path),
-        permission_mode=PermissionMode.DEFAULT,
+        permission_mode=PermissionMode.ASK,
         approve=approve_all,
         emit=capture,
         review_sandbox=approve_sandbox,
@@ -661,7 +661,7 @@ async def test_agent_emits_structured_tool_event_order_for_approval(tmp_path: Pa
         provider=provider,
         registry=create_default_registry(tmp_path),
         session=SessionStore(tmp_path),
-        permission_mode=PermissionMode.DEFAULT,
+        permission_mode=PermissionMode.ASK,
         approve=approve_all,
         emit=capture,
         review_sandbox=approve_sandbox,
@@ -726,7 +726,7 @@ async def test_agent_approval_deny_skips_execution(tmp_path: Path) -> None:
         provider=provider,
         registry=create_default_registry(tmp_path),
         session=SessionStore(tmp_path),
-        permission_mode=PermissionMode.DEFAULT,
+        permission_mode=PermissionMode.ASK,
         approve=deny_all,
         emit=capture,
     ).run("create hello.py")
@@ -756,7 +756,7 @@ async def test_session_remember_skips_repeat_approval(tmp_path: Path) -> None:
             FakeTurn(content="done"),
         ]
     )
-    agent = make_agent(tmp_path, provider, mode=PermissionMode.DEFAULT, approve=approve_remember, review_sandbox=approve_sandbox)
+    agent = make_agent(tmp_path, provider, mode=PermissionMode.ASK, approve=approve_remember, review_sandbox=approve_sandbox)
     result = await agent.run("update hello twice")
     assert result.final_text == "done"
     assert approvals == 1
@@ -1059,7 +1059,7 @@ async def test_dispatch_subagent_general_purpose_uses_permission_and_transaction
             provider=provider,
             model="fake-model",
             run_config=AgentRunConfig(),
-            permission_mode=PermissionMode.ACCEPT_EDITS,
+            permission_mode=PermissionMode.AUTO,
             approve=approve_all,
         ),
     )

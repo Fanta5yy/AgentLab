@@ -275,7 +275,7 @@ class TaskUpdateTool(TaskTool):
         for command in task.verify_commands:
             tool_call = ToolCall(f"verify-{uuid4().hex[:8]}", "run_shell", {"command": command})
             decision = decide_tool_permission(
-                mode=ctx.permission_mode or PermissionMode.DEFAULT,
+                mode=ctx.permission_mode or PermissionMode.ASK,
                 tool_name="run_shell",
                 tool_annotations=shell.tool_annotations,
                 arguments=tool_call.arguments,
@@ -293,13 +293,13 @@ class TaskUpdateTool(TaskTool):
                         result = ToolResult(ToolStatus.DENIED, f"User denied verification command: {command}", {"error_type": "user_denied"})
                     else:
                         if ctx.sandbox is not None:
-                            await ctx.sandbox.prepare_tool("run_shell", {"command": command}, permission_mode=ctx.permission_mode or PermissionMode.DEFAULT, run_config=ctx.run_config)
+                            await ctx.sandbox.prepare_tool("run_shell", {"command": command}, permission_mode=ctx.permission_mode or PermissionMode.ASK, run_config=ctx.run_config)
                         result = await shell.run(RunShellArgs(command=command), ctx)
             elif decision == PermissionDecision.DENY:
                 result = ToolResult(ToolStatus.DENIED, f"Permission denied for verification command: {command}", {"error_type": "permission_denied"})
             else:
                 if ctx.sandbox is not None:
-                    await ctx.sandbox.prepare_tool("run_shell", {"command": command}, permission_mode=ctx.permission_mode or PermissionMode.DEFAULT, run_config=ctx.run_config)
+                    await ctx.sandbox.prepare_tool("run_shell", {"command": command}, permission_mode=ctx.permission_mode or PermissionMode.ASK, run_config=ctx.run_config)
                 result = await shell.run(RunShellArgs(command=command), ctx)
             summary = _summarize_command_result(result)
             evidence.append(

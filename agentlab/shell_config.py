@@ -10,7 +10,7 @@ from typing import Literal
 from agentlab.permissions import PermissionMode
 
 
-ShellSandboxBackend = Literal["auto", "seatbelt", "off"]
+ShellSandboxBackend = Literal["auto", "seatbelt"]
 ShellNetworkPolicy = Literal["deny", "ask", "allow"]
 
 
@@ -53,8 +53,7 @@ def load_shell_config(cwd: Path, *, home: Path | None = None) -> ShellConfig:
 
 
 def validate_shell_config(config: ShellConfig, mode: PermissionMode) -> None:
-    if config.sandbox_backend == "off" and mode != PermissionMode.BYPASS:
-        raise ValueError("shell_sandbox_backend=off requires bypassPermissions mode")
+    return None
 
 
 def apply_shell_config_overrides(
@@ -128,7 +127,7 @@ def _merge_shell_config(base: ShellConfig, override: _LoadedShellConfig | None) 
 
 def _parse_backend(value: object) -> ShellSandboxBackend:
     text = str(value)
-    if text not in {"auto", "seatbelt", "off"}:
+    if text not in {"auto", "seatbelt"}:
         raise ValueError(f"unsupported shell sandbox backend: {text}")
     return text  # type: ignore[return-value]
 

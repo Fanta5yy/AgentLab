@@ -10,7 +10,6 @@ import typer
 from agentlab.config import DEFAULT_MODEL
 from agentlab.permissions import PermissionMode
 from agentlab.shell_config import ShellNetworkPolicy, ShellSandboxBackend
-from agentlab.tui.app import AgentLabApp
 
 app = typer.Typer(
     name="agentlab",
@@ -32,18 +31,30 @@ def main(
     ),
     model: str = typer.Option(DEFAULT_MODEL, "--model", "-m", help="DeepSeek model name."),
     permission_mode: PermissionMode = typer.Option(
-        PermissionMode.DEFAULT,
+        PermissionMode.ASK,
         "--permission-mode",
         help="Initial permission mode.",
         case_sensitive=False,
     ),
     resume: Optional[str] = typer.Option(None, "--resume", help="Resume a session id."),
     debug: bool = typer.Option(False, "--debug", help="Show provider/tool debug details in the transcript."),
-    shell_sandbox_backend: ShellSandboxBackend | None = typer.Option(None, "--shell-sandbox-backend", help="Shell sandbox backend override: auto, seatbelt, or off."),
+    shell_sandbox_backend: ShellSandboxBackend | None = typer.Option(None, "--shell-sandbox-backend", help="Shell sandbox backend override: auto or seatbelt."),
     shell_network_policy: ShellNetworkPolicy | None = typer.Option(None, "--shell-network-policy", help="Shell network policy override: deny, ask, or allow."),
-    shell_auto_allow_sandboxed: bool | None = typer.Option(None, "--shell-auto-allow-sandboxed/--no-shell-auto-allow-sandboxed", help="Auto-allow sandbox-contained shell commands in acceptEdits/auto."),
+    shell_auto_allow_sandboxed: bool | None = typer.Option(None, "--shell-auto-allow-sandboxed/--no-shell-auto-allow-sandboxed", help="Auto-allow sandbox-contained shell commands in auto mode."),
 ) -> None:
     """Launch the terminal UI."""
+
+    try:
+        from agentlab.tui.app import AgentLabApp
+    except ModuleNotFoundError as exc:
+        if exc.name == "mcp":
+            typer.echo(
+                "AgentLab is missing the Python package 'mcp'.\n"
+                "Run from the project with `uv run agentlab`, or reinstall/sync dependencies with `uv sync`.",
+                err=True,
+            )
+            raise typer.Exit(1) from exc
+        raise
 
     AgentLabApp(
         cwd=cwd,

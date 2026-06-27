@@ -62,8 +62,7 @@ class PlanStatus(StrEnum):
 
 
 class PlanDecision(StrEnum):
-    APPROVE_DEFAULT = "approve_default"
-    APPROVE_ACCEPT_EDITS = "approve_acceptEdits"
+    APPROVE_ASK = "approve_ask"
     APPROVE_AUTO = "approve_auto"
     CONTINUE_PLANNING = "continue_planning"
     CANCEL = "cancel"

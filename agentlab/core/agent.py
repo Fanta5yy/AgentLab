@@ -43,7 +43,7 @@ For complex multi-step tasks, user-provided task lists, or work spanning several
 Use task_next to choose ready work. Mark exactly one active item in_progress before working on it.
 Only mark a task completed with concrete evidence; if the plan is wrong or blocked, use blocked/failed status or task_replan.
 Only call dispatch_parallel_subagents when the current user message explicitly asks for parallel subagents, parallel research, or 并行调研. Do not automatically parallelize every task graph.
-You may use MCP tools for external context in any permission mode. Only call safe/read-only MCP tools, and do not use MCP to modify external services or local workspace state.
+You may use MCP tools for external context in any permission mode. Safe/read-only MCP tools can run automatically; MCP tools that may affect external services require approval and are denied in plan mode.
 Keep final answers concise and include verification steps when relevant."""
 
 
@@ -124,6 +124,7 @@ class CodingAgent:
             context_window_tokens=profile.effective_context_window_tokens,
             auto_compact_threshold=self.run_config.auto_compact_threshold,
             run_config=self.run_config,
+            mcp_snapshot=self._mcp_snapshot_text,
         )
         self.executor = ToolExecutor(
             cwd=self.cwd,
@@ -163,6 +164,19 @@ class CodingAgent:
             self.run_config.model_context_window_tokens = profile.effective_context_window_tokens
             self.context.context_window_tokens = profile.effective_context_window_tokens
 
+    def _mcp_snapshot_text(self) -> str:
+        manager = getattr(self.registry, "mcp_manager", None)
+        if manager is None or not hasattr(manager, "snapshot_text"):
+            return ""
+        return str(manager.snapshot_text())
+
+    async def _preload_mcp_always_load(self) -> None:
+        manager = getattr(self.registry, "mcp_manager", None)
+        preload = getattr(manager, "preload_always_load", None)
+        if preload is None:
+            return
+        await preload()
+
     async def run(self, user_text: str) -> AgentRunResult:
         run_id = uuid4().hex
         run_state = RunState(run_id=run_id, user_text=user_text, status=RunStatus.STARTED)
@@ -178,6 +192,7 @@ class CodingAgent:
         self._active_user_text = user_text
         await self._emit_event("run_started", run_state, {"user_text": user_text, "model": self.model})
         self.session.append_message({"role": "user", "content": user_text})
+        await self._preload_mcp_always_load()
 
         model_calls = 0
         verifications = 0
@@ -651,7 +666,7 @@ class CodingAgent:
             await self._emit_event("sandbox_apply_failed", run_state, {**payload, "error": "binary files are not supported"})
             await sandbox.discard()
             return final_text + "\n\nSandbox changes were not applied because binary files are not supported."
-        approved = self.permission_mode in {PermissionMode.ACCEPT_EDITS, PermissionMode.AUTO}
+        approved = self.permission_mode == PermissionMode.AUTO
         if self.permission_mode == PermissionMode.AUTO and self.run_config.sandbox_verify_commands:
             try:
                 verify_output = await sandbox.verify(self.run_config.sandbox_verify_commands, run_config=self.run_config, permission_mode=self.permission_mode)
@@ -942,7 +957,7 @@ class CodingAgent:
         }
         self.session.append_plan_event(reviewed)
         await self._emit_event("plan_reviewed", None, {**reviewed, "next_permission_mode": result.next_permission_mode})
-        if result.decision in {PlanDecision.APPROVE_DEFAULT, PlanDecision.APPROVE_ACCEPT_EDITS, PlanDecision.APPROVE_AUTO}:
+        if result.decision in {PlanDecision.APPROVE_ASK, PlanDecision.APPROVE_AUTO}:
             mode = self._mode_for_plan_decision(result.decision, result.next_permission_mode)
             self.set_permission_mode(mode)
         return result.to_dict()
@@ -953,11 +968,9 @@ class CodingAgent:
                 return PermissionMode(fallback)
             except ValueError:
                 pass
-        if decision == PlanDecision.APPROVE_ACCEPT_EDITS:
-            return PermissionMode.ACCEPT_EDITS
         if decision == PlanDecision.APPROVE_AUTO:
             return PermissionMode.AUTO
-        return PermissionMode.DEFAULT
+        return PermissionMode.ASK
 
     def _is_context_overflow(self, exc: Exception) -> bool:
         text = str(exc).lower()

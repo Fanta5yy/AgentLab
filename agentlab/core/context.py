@@ -6,7 +6,7 @@ import hashlib
 import json
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from agentlab.config import AUTO_COMPACT_THRESHOLD, MODEL_CONTEXT_WINDOW_TOKENS
 from agentlab.core.models import AgentRunConfig, UsageInfo
@@ -58,6 +58,7 @@ class ContextManager:
     context_window_tokens: int = MODEL_CONTEXT_WINDOW_TOKENS
     auto_compact_threshold: float = AUTO_COMPACT_THRESHOLD
     run_config: AgentRunConfig = field(default_factory=AgentRunConfig)
+    mcp_snapshot: Callable[[], str] | None = None
 
     def build_messages(self, *, include_project_files: bool = True) -> list[dict[str, Any]]:
         messages = self._base_messages(include_project_files=include_project_files)
@@ -208,6 +209,9 @@ class ContextManager:
         plan_snapshot = self._format_plan_snapshot()
         if plan_snapshot:
             messages.append({"role": "system", "content": plan_snapshot})
+        mcp_snapshot = self.mcp_snapshot() if self.mcp_snapshot is not None else ""
+        if mcp_snapshot:
+            messages.append({"role": "system", "content": mcp_snapshot})
         return messages
 
     def _format_subagent_registry_snapshot(self) -> str:

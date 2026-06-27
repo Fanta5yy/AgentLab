@@ -204,11 +204,11 @@ class RunShellTool(WorkspaceTool):
 
     async def run(self, args: RunShellArgs, ctx: ToolExecutionContext) -> ToolResult:
         cwd = self.effective_cwd(ctx)
-        mode = ctx.permission_mode or PermissionMode.DEFAULT
+        mode = ctx.permission_mode or PermissionMode.ASK
         policy = shell_policy_report(command=args.command, mode=mode, cwd=self.cwd, run_config=ctx.run_config)
         if policy.permission_decision == PermissionDecision.DENY:
             return ToolResult(ToolStatus.DENIED, f"Permission denied for command: {args.command}", {"error_type": "permission_denied", **policy.metadata()})
-        if policy.sandbox_backend != "off" and not policy.sandbox_available:
+        if not policy.sandbox_available:
             return ToolResult(ToolStatus.ERROR, "Shell sandbox backend is unavailable.", {"error_type": "sandbox_error", **policy.metadata()})
         return await ShellRunner().run(
             ShellRunRequest(
@@ -328,7 +328,7 @@ class DispatchSubagentTool(WorkspaceTool):
         from agentlab.core.subagent import SubagentRunner, choose_subagent_profile, effective_subagent_permission, load_subagent_registry
         from agentlab.permissions import PermissionMode
 
-        parent_mode = ctx.permission_mode or PermissionMode.DEFAULT
+        parent_mode = ctx.permission_mode or PermissionMode.ASK
         registry = load_subagent_registry(self.cwd)
         try:
             profile = choose_subagent_profile(
@@ -398,7 +398,7 @@ class DispatchParallelSubagentsTool(WorkspaceTool):
         if session is None:
             return ToolResult(ToolStatus.ERROR, "dispatch_parallel_subagents requires an active session.", {"error_type": "tool_error"})
         run_config = ctx.run_config or AgentRunConfig()
-        parent_mode = ctx.permission_mode or PermissionMode.DEFAULT
+        parent_mode = ctx.permission_mode or PermissionMode.ASK
         registry = load_subagent_registry(self.cwd)
         profile = registry.get(args.agent or "explore")
         if profile is None:

@@ -36,8 +36,6 @@ class ShellRunner:
 
         runtime_dir = Path(tempfile.mkdtemp(prefix="agentlab-shell-")).resolve()
         try:
-            if request.policy.sandbox_backend == "off":
-                return await self._run_plain(request, ctx, runtime_dir)
             if request.policy.sandbox_backend == "seatbelt":
                 return await self._run_seatbelt(request, ctx, runtime_dir)
             return ToolResult(

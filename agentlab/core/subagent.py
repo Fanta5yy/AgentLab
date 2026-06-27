@@ -40,10 +40,8 @@ GENERAL_PURPOSE_TOOLS = {
 }
 PERMISSION_RANK = {
     PermissionMode.PLAN: 0,
-    PermissionMode.DEFAULT: 1,
-    PermissionMode.ACCEPT_EDITS: 2,
-    PermissionMode.AUTO: 3,
-    PermissionMode.BYPASS: 4,
+    PermissionMode.ASK: 1,
+    PermissionMode.AUTO: 2,
 }
 
 EXPLORE_PROMPT = """You are AgentLab Explore, a read-only codebase research subagent.
@@ -186,8 +184,8 @@ def choose_subagent_profile(
 def effective_subagent_permission(parent_mode: PermissionMode, profile_mode: PermissionMode) -> PermissionMode:
     """Return the most restrictive permission mode between the parent run and profile."""
 
-    parent_rank = PERMISSION_RANK.get(parent_mode, PERMISSION_RANK[PermissionMode.DEFAULT])
-    profile_rank = PERMISSION_RANK.get(profile_mode, PERMISSION_RANK[PermissionMode.DEFAULT])
+    parent_rank = PERMISSION_RANK.get(parent_mode, PERMISSION_RANK[PermissionMode.ASK])
+    profile_rank = PERMISSION_RANK.get(profile_mode, PERMISSION_RANK[PermissionMode.ASK])
     return parent_mode if parent_rank <= profile_rank else profile_mode
 
 
@@ -403,7 +401,7 @@ class SubagentRunner:
         if diff is None or not diff.changed_files:
             await self.sandbox.discard()
             return result
-        if self.apply_permission_mode not in {PermissionMode.ACCEPT_EDITS, PermissionMode.AUTO}:
+        if self.apply_permission_mode != PermissionMode.AUTO:
             self.risks.append("Subagent sandbox changes were discarded because permission mode does not auto-apply.")
             await self.sandbox.discard()
             return result
@@ -651,7 +649,7 @@ def _builtin_profiles() -> dict[str, SubagentProfile]:
             description="General coding subagent with controlled workspace tools.",
             system_prompt=GENERAL_PURPOSE_PROMPT,
             tools=set(GENERAL_PURPOSE_TOOLS),
-            permission_mode=PermissionMode.DEFAULT,
+            permission_mode=PermissionMode.ASK,
             max_turns=5,
             max_tool_steps=16,
         ),
