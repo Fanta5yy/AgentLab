@@ -42,14 +42,17 @@ TUI 会把权限模式映射成一组轻量主题色，而不是只在状态栏�
 
 ## 事件驱动渲染
 
-Agent loop 通过 `emit(event_type, payload)` 向 TUI 发事件。TUI 把旧事件名映射到新的生命周期：
+Agent loop 通过 `emit(event_type, payload)` 向 TUI 发当前生命周期事件：
 
 - `run_started`：创建 run block。
 - `model_started`：显示模型调用开始。
 - `assistant_delta`：streaming 占位，当前非 streaming provider 不渲染 delta。
-- `assistant_message`：追加 assistant 文本。
+- `assistant_message`：追加候选 assistant 文本，但不直接结束 run；真正完成以 `run_finished` 为准。
+- `verification_started` / `verification_finished`：更新 verifier 调用计数。
+- `verification_skipped`：普通 run 或 task guard 没有调用 verifier，但仍更新 stop gate 状态。
+- `run_continued`：verification gate 或 verifier 要求继续时保持 run 运行中。
 - `tool_requested`：创建 tool step，并附带 diff preview。
-- `approval_requested`：显示内联审批控件。
+- `permission_requested`：显示内联审批控件。
 - `tool_started`：标记运行中。
 - `tool_progress`：工具进度占位。
 - `tool_finished`：记录结果、耗时和最终状态。
@@ -57,9 +60,9 @@ Agent loop 通过 `emit(event_type, payload)` 向 TUI 发事件。TUI 把旧事�
 - `task_created` / `task_updated` / `task_listed`：更新 run block 中的后端任务列表。
 - `plan_question_requested` / `plan_question_answered`：展示 plan 澄清问题，并把选择或自由输入回填给模型。
 - `plan_proposed` / `plan_reviewed` / `plan_tool_result`：展示计划卡片，记录批准、继续规划或取消后的状态。
-- `run_finished` / `run_failed` / `run_cancelled`：收束 run 状态。
+- `run_finished` / `run_paused` / `run_failed` / `run_cancelled`：收束 run 状态，其中 paused 表示进度已保存但还没完成。
 
-这套事件也写入 session，供恢复 transcript 使用。旧 session 如果只有 `message` 事件，会降级为 message-only transcript。
+这套事件也写入 session，供恢复 transcript 使用。如果 session 只有 `message` 事件，会降级为 message-only transcript。
 
 ## Transcript 行为
 
@@ -143,6 +146,7 @@ plan 模式下，TUI 额外承担两类用户输入：
 - `/compact`、`/compact list/show`、`/rewind`、`/agents`、`/tasks`。
 - `/plan`、计划提问、计划审批和 plan artifact 恢复。
 - task event 渲染和 session 恢复。
+- assistant 候选回答不提前完成 run、`run_paused` 状态、`verification_skipped` 事件和 `/status` 中的 verification mode / model calls / verifications。
 - `!cmd` 权限流程。
 - transcript auto-follow、键盘滚动和鼠标滚动。
 - 消息紧凑布局和工具折叠策略。

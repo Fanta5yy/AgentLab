@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from agentlab.core.agent import CodingAgent
-from agentlab.core.models import AgentRunConfig, ApprovalDecision, PlanDecision, PlanReviewResult
+from agentlab.core.models import AgentRunConfig, ApprovalDecision, PlanDecision, PlanReviewResult, StopReason
 from agentlab.permissions import PermissionMode
 from agentlab.providers import ProviderCompaction, ToolCall
 from agentlab.providers.deepseek import DeepSeekProvider
@@ -55,13 +55,14 @@ def make_agent(
     run_config: AgentRunConfig | None = None,
     request_user_input=None,
     review_plan=None,
+    session: SessionStore | None = None,
 ) -> CodingAgent:
     return CodingAgent(
         cwd=tmp_path,
         model="fake-model",
         provider=provider,
         registry=registry or create_default_registry(tmp_path),
-        session=SessionStore(tmp_path),
+        session=session or SessionStore(tmp_path),
         permission_mode=mode,
         approve=approve,
         emit=emit_noop,
@@ -83,6 +84,194 @@ async def test_agent_reads_file_with_tool_call(tmp_path: Path) -> None:
     result = await make_agent(tmp_path, provider).run("read README")
     assert result.final_text == "README says hello."
     assert provider.requests[0]["tools"]
+    assert result.model_calls == 2
+    assert result.verifications == 0
+    assert not provider.verification_requests
+
+
+@pytest.mark.asyncio
+async def test_verification_mode_always_continues_before_final_answer(tmp_path: Path) -> None:
+    (tmp_path / "README.md").write_text("hello", encoding="utf-8")
+    provider = FakeProvider(
+        [
+            FakeTurn(content="I think this is done."),
+            FakeTurn(tool_calls=[ToolCall("read-1", "read_file", {"path": "README.md"})]),
+            FakeTurn(content="README says hello."),
+        ],
+        verification_turns=[
+            FakeTurn(content='{"status":"continue","reason":"README was not inspected","final_text":"","next_action":"Read README.md before answering."}'),
+            FakeTurn(content='{"status":"complete","reason":"README inspected","final_text":"README says hello.","next_action":""}'),
+        ],
+    )
+
+    result = await make_agent(tmp_path, provider, run_config=AgentRunConfig(verification_mode="always")).run("read README")
+
+    assert result.stop_reason == StopReason.SUCCESS
+    assert result.final_text == "README says hello."
+    assert result.model_calls == 3
+    assert result.verifications == 2
+    assert len(provider.verification_requests) == 2
+    sent_messages = provider.requests[1]["messages"]
+    assert any("Read README.md before answering." in message["content"] for message in sent_messages)
+
+
+@pytest.mark.asyncio
+async def test_unfinished_tasks_block_premature_completion(tmp_path: Path) -> None:
+    provider = FakeProvider(
+        [
+            FakeTurn(tool_calls=[ToolCall("task-1", "task_create", {"subject": "Inspect auth"})]),
+            FakeTurn(content="done"),
+        ],
+    )
+    config = AgentRunConfig(max_model_calls=2)
+    agent = make_agent(tmp_path, provider, run_config=config)
+    result = await agent.run("track auth task")
+
+    assert result.stop_reason == StopReason.PAUSED_MODEL_BUDGET
+    assert "Inspect auth" in result.final_text
+    assert result.verifications == 0
+    assert not provider.verification_requests
+    assert any(
+        event.type == "message" and event.payload.get("metadata", {}).get("source") == "run_pause"
+        for event in agent.session.load()
+    )
+
+
+@pytest.mark.asyncio
+async def test_completed_run_tasks_trigger_verification(tmp_path: Path) -> None:
+    session = SessionStore(tmp_path)
+    session.append_task_event({"id": "task-known", "subject": "Inspect auth", "status": "pending"})
+    provider = FakeProvider(
+        [
+            FakeTurn(tool_calls=[ToolCall("task-1", "task_update", {"task_id": "task-known", "status": "completed"})]),
+            FakeTurn(content="auth inspected"),
+        ],
+        verification_turns=[
+            FakeTurn(content='{"status":"complete","reason":"task completed","final_text":"auth inspected","next_action":""}'),
+        ],
+    )
+
+    result = await make_agent(tmp_path, provider, session=session).run("track auth task")
+
+    assert result.stop_reason == StopReason.SUCCESS
+    assert result.final_text == "auth inspected"
+    assert result.verifications == 1
+    assert provider.verification_requests
+
+
+@pytest.mark.asyncio
+async def test_verification_mode_off_skips_verifier_after_completed_tasks(tmp_path: Path) -> None:
+    session = SessionStore(tmp_path)
+    session.append_task_event({"id": "task-known", "subject": "Inspect auth", "status": "pending"})
+    provider = FakeProvider(
+        [
+            FakeTurn(tool_calls=[ToolCall("task-1", "task_update", {"task_id": "task-known", "status": "completed"})]),
+            FakeTurn(content="auth inspected"),
+        ],
+        verification_turns=[
+            FakeTurn(content='{"status":"blocked","reason":"should not run","final_text":"no","next_action":""}'),
+        ],
+    )
+
+    result = await make_agent(tmp_path, provider, run_config=AgentRunConfig(verification_mode="off"), session=session).run("track auth task")
+
+    assert result.stop_reason == StopReason.SUCCESS
+    assert result.final_text == "auth inspected"
+    assert result.verifications == 0
+    assert not provider.verification_requests
+
+
+@pytest.mark.asyncio
+async def test_model_budget_pauses_with_resume_state(tmp_path: Path) -> None:
+    provider = FakeProvider(
+        [FakeTurn(content="not done yet")],
+        verification_turns=[FakeTurn(content='{"status":"continue","reason":"needs more work","final_text":"","next_action":"Run the next verification step."}')],
+    )
+    agent = make_agent(tmp_path, provider, run_config=AgentRunConfig(max_model_calls=1, verification_mode="always"))
+
+    result = await agent.run("do a longer task")
+
+    assert result.stop_reason == StopReason.PAUSED_MODEL_BUDGET
+    assert "model-call budget" in result.final_text
+    assert any(
+        event.type == "message" and event.payload.get("metadata", {}).get("source") == "run_pause"
+        for event in agent.session.load()
+    )
+
+
+@pytest.mark.asyncio
+async def test_tool_budget_pauses_and_cancels_whole_batch(tmp_path: Path) -> None:
+    provider = FakeProvider(
+        [FakeTurn(tool_calls=[ToolCall("read-1", "read_file", {"path": "a.txt"}), ToolCall("read-2", "read_file", {"path": "b.txt"})])]
+    )
+    (tmp_path / "a.txt").write_text("a", encoding="utf-8")
+    (tmp_path / "b.txt").write_text("b", encoding="utf-8")
+    agent = make_agent(tmp_path, provider, run_config=AgentRunConfig(max_tool_steps=1))
+
+    result = await agent.run("read both files")
+
+    assert result.stop_reason == StopReason.PAUSED_TOOL_BUDGET
+    tool_messages = [event.payload for event in agent.session.load() if event.type == "message" and event.payload.get("role") == "tool"]
+    assert len(tool_messages) == 2
+    assert all("status=cancelled" in message["content"] for message in tool_messages)
+
+
+@pytest.mark.asyncio
+async def test_run_verifier_needs_input_pauses(tmp_path: Path) -> None:
+    provider = FakeProvider(
+        [FakeTurn(content="I need a decision.")],
+        verification_turns=[
+            FakeTurn(content='{"status":"needs_input","reason":"missing target branch","final_text":"Which branch should I use?","next_action":""}')
+        ],
+    )
+
+    result = await make_agent(tmp_path, provider, run_config=AgentRunConfig(verification_mode="always")).run("update branch-specific config")
+
+    assert result.stop_reason == StopReason.NEEDS_INPUT
+    assert result.final_text == "Which branch should I use?"
+
+
+@pytest.mark.asyncio
+async def test_run_verifier_blocked_pauses(tmp_path: Path) -> None:
+    provider = FakeProvider(
+        [FakeTurn(content="cannot continue")],
+        verification_turns=[
+            FakeTurn(content='{"status":"blocked","reason":"dependency missing","final_text":"Blocked because dependency is missing.","next_action":""}')
+        ],
+    )
+
+    result = await make_agent(tmp_path, provider, run_config=AgentRunConfig(verification_mode="always")).run("run missing dependency")
+
+    assert result.stop_reason == StopReason.BLOCKED
+    assert result.final_text == "Blocked because dependency is missing."
+
+
+@pytest.mark.asyncio
+async def test_run_verifier_invalid_json_falls_back_to_complete_without_tasks(tmp_path: Path) -> None:
+    provider = FakeProvider([FakeTurn(content="plain answer")], verification_turns=[FakeTurn(content="not json")])
+
+    result = await make_agent(tmp_path, provider, run_config=AgentRunConfig(verification_mode="always")).run("answer plainly")
+
+    assert result.stop_reason == StopReason.SUCCESS
+    assert result.final_text == "plain answer"
+
+
+@pytest.mark.asyncio
+async def test_run_verifier_invalid_json_continues_with_unfinished_tasks(tmp_path: Path) -> None:
+    provider = FakeProvider(
+        [
+            FakeTurn(tool_calls=[ToolCall("task-1", "task_create", {"subject": "Inspect auth"})]),
+            FakeTurn(content="done"),
+        ],
+    )
+    agent = make_agent(tmp_path, provider, run_config=AgentRunConfig(max_model_calls=2))
+
+    result = await agent.run("track auth task")
+
+    assert result.stop_reason == StopReason.PAUSED_MODEL_BUDGET
+    assert "Inspect auth" in result.final_text
+    assert result.verifications == 0
+    assert not provider.verification_requests
 
 
 @pytest.mark.asyncio
@@ -159,7 +348,8 @@ async def test_plan_approval_switches_mode_and_allows_same_run_write(tmp_path: P
             FakeTurn(tool_calls=[ToolCall("plan-1", "propose_plan", {"title": "Plan", "markdown": "Write file"})]),
             FakeTurn(tool_calls=[ToolCall("write-1", "write_file", {"path": "hello.py", "content": "x"})]),
             FakeTurn(content="done"),
-        ]
+        ],
+        verification_turns=[FakeTurn(content='{"status":"complete","reason":"approved plan completed","final_text":"done","next_action":""}')],
     )
     agent = make_agent(tmp_path, provider, mode=PermissionMode.PLAN, review_plan=review)
     result = await agent.run("plan then write")
@@ -167,6 +357,8 @@ async def test_plan_approval_switches_mode_and_allows_same_run_write(tmp_path: P
     assert agent.permission_mode == PermissionMode.ACCEPT_EDITS
     assert (tmp_path / "hello.py").read_text(encoding="utf-8") == "x"
     assert agent.session.latest_approved_plan() is not None
+    assert result.verifications == 1
+    assert provider.verification_requests
 
 
 @pytest.mark.asyncio
@@ -209,8 +401,8 @@ async def test_agent_emits_structured_tool_event_order_for_approval(tmp_path: Pa
 
     await agent.run("create hello.py")
 
-    tool_events = [event_type for event_type, _ in events if event_type.startswith("tool_") or event_type == "approval_requested"]
-    assert tool_events == ["tool_requested", "approval_requested", "tool_started", "tool_finished"]
+    tool_events = [event_type for event_type, _ in events if event_type.startswith("tool_") or event_type == "permission_requested"]
+    assert tool_events == ["tool_requested", "permission_requested", "tool_started", "tool_finished"]
     payload = next(payload for event_type, payload in events if event_type == "tool_requested")
     assert payload["run_id"]
     assert payload["tool_call_id"] == "call-1"
@@ -242,7 +434,7 @@ async def test_agent_permission_deny_skips_approval_and_execution(tmp_path: Path
     ).run("write env")
 
     assert "tool_requested" in events
-    assert "approval_requested" not in events
+    assert "permission_requested" not in events
     assert "tool_started" not in events
     assert not (tmp_path / ".env").exists()
 
@@ -271,8 +463,8 @@ async def test_agent_approval_deny_skips_execution(tmp_path: Path) -> None:
         emit=capture,
     ).run("create hello.py")
 
-    assert [event_type for event_type, _ in events if event_type in {"approval_requested", "tool_started"}] == [
-        "approval_requested"
+    assert [event_type for event_type, _ in events if event_type in {"permission_requested", "tool_started"}] == [
+        "permission_requested"
     ]
     finished = [payload for event_type, payload in events if event_type == "tool_finished"]
     assert finished[-1]["status"] == "denied"

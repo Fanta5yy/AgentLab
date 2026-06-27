@@ -21,9 +21,18 @@ class FakeStreamError(RuntimeError):
 
 
 class FakeProvider(LLMProvider):
-    def __init__(self, turns: list[FakeTurn], *, fail_before_first_event: bool = False, fail_after_delta: bool = False) -> None:
+    def __init__(
+        self,
+        turns: list[FakeTurn],
+        *,
+        verification_turns: list[FakeTurn] | None = None,
+        fail_before_first_event: bool = False,
+        fail_after_delta: bool = False,
+    ) -> None:
         self.turns = turns
+        self.verification_turns = verification_turns
         self.requests: list[dict[str, Any]] = []
+        self.verification_requests: list[dict[str, Any]] = []
         self.compaction_requests: list[dict[str, Any]] = []
         self.compaction_result: ProviderCompaction | None = None
         self.fail_before_first_event = fail_before_first_event
@@ -36,6 +45,12 @@ class FakeProvider(LLMProvider):
         tools: list[dict[str, Any]],
         model: str,
     ) -> ProviderResponse:
+        if not tools and self._is_verification(messages):
+            self.verification_requests.append({"messages": messages, "tools": tools, "model": model})
+            if self.verification_turns:
+                turn = self.verification_turns.pop(0)
+                return ProviderResponse(turn.content, turn.tool_calls or [], usage=turn.usage)
+            return ProviderResponse('{"status":"complete","reason":"done","final_text":"","next_action":""}', [])
         self.requests.append({"messages": messages, "tools": tools, "model": model})
         if self.fail_next_context_overflow:
             self.fail_next_context_overflow = False
@@ -44,6 +59,9 @@ class FakeProvider(LLMProvider):
             return ProviderResponse("done", [])
         turn = self.turns.pop(0)
         return ProviderResponse(turn.content, turn.tool_calls or [], usage=turn.usage)
+
+    def _is_verification(self, messages: list[dict[str, Any]]) -> bool:
+        return any("AgentLab's verifier" in str(message.get("content", "")) for message in messages)
 
     async def stream(
         self,

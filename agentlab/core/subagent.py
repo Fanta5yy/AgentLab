@@ -26,7 +26,7 @@ Return a concise summary with key findings, relevant files, and open risks. Do n
 @dataclass(slots=True)
 class ExploreResult:
     summary: str
-    turns: int
+    model_calls: int
     tool_steps: int
     files_read: list[str] = field(default_factory=list)
 
@@ -47,7 +47,7 @@ class ExploreSubagent:
         self.cwd = cwd.resolve()
         self.provider = provider
         self.model = model
-        self.run_config = run_config or AgentRunConfig(max_turns=max_turns, max_tool_steps=max_tool_steps)
+        self.run_config = run_config or AgentRunConfig(max_model_calls=max_turns, max_tool_steps=max_tool_steps)
         self.max_turns = max_turns
         self.max_tool_steps = max_tool_steps
         self.owner = owner or f"explore:{uuid4().hex[:8]}"
@@ -72,12 +72,12 @@ class ExploreSubagent:
         return await self._run_model_loop()
 
     async def _run_model_loop(self) -> ExploreResult:
-        turns = 0
+        model_calls = 0
         tool_steps = 0
         files_read: list[str] = []
         final_text = ""
-        while turns < self.max_turns:
-            turns += 1
+        while model_calls < self.max_turns:
+            model_calls += 1
             messages = self.context.build_messages()
             response = await self.provider.complete(
                 messages=messages,
@@ -119,9 +119,9 @@ class ExploreSubagent:
         if not final_text:
             final_text = f"Explore stopped after reaching max turns ({self.max_turns})."
         self.session.append_context_summary(
-            {"source": "explore", "summary": final_text, "files_read": files_read, "turns": turns, "tool_steps": tool_steps}
+            {"source": "explore", "summary": final_text, "files_read": files_read, "model_calls": model_calls, "tool_steps": tool_steps}
         )
-        return ExploreResult(summary=final_text, turns=turns, tool_steps=tool_steps, files_read=files_read)
+        return ExploreResult(summary=final_text, model_calls=model_calls, tool_steps=tool_steps, files_read=files_read)
 
     async def _run_read_only_tool(self, tool_call: ToolCall):
         tool = self.registry.get(tool_call.name)
@@ -152,7 +152,7 @@ class ExploreSubagent:
                 "summary": summary,
             }
         )
-        return ExploreResult(summary=summary, turns=1, tool_steps=len(files_read), files_read=files_read)
+        return ExploreResult(summary=summary, model_calls=1, tool_steps=len(files_read), files_read=files_read)
 
     def _discover_files(self) -> list[str]:
         files: list[str] = []

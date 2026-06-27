@@ -36,6 +36,7 @@ class RunStatus(StrEnum):
     RUNNING = "running"
     AWAITING_APPROVAL = "awaiting_approval"
     OK = "ok"
+    PAUSED = "paused"
     ERROR = "error"
     CANCELLED = "cancelled"
 
@@ -239,6 +240,9 @@ class RunViewModel:
     ended_at: float | None = None
     final_text: str = ""
     error: str = ""
+    pause_reason: str = ""
+    next_action: str = ""
+    verifications: int = 0
     todo_items: list[TaskItemViewModel] = field(default_factory=list)
     plan_questions: list[PlanQuestionViewModel] = field(default_factory=list)
     plans: list[PlanReviewViewModel] = field(default_factory=list)

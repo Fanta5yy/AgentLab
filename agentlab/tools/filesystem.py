@@ -349,7 +349,7 @@ class ExploreTool(WorkspaceTool):
             result.summary,
             {
                 "source": "explore",
-                "turns": result.turns,
+                "model_calls": result.model_calls,
                 "tool_steps": result.tool_steps,
                 "files_read": result.files_read,
             },

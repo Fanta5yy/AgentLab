@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from agentlab.core.models import AgentEvent
 from agentlab.session import SessionStore
 
 
@@ -33,12 +34,12 @@ def test_checkpoint_restore_and_rewind(tmp_path: Path) -> None:
 
 def test_rewind_keeps_non_message_events(tmp_path: Path) -> None:
     store = SessionStore(tmp_path)
-    store.append("ui_event", {"event": "run_started", "run_id": "r1"})
+    store.append_runtime_event(AgentEvent(event="run_started", run_id="r1"))
     store.append("message", {"role": "user", "content": "one"})
     store.append("message", {"role": "assistant", "content": "two"})
     store.rewind_conversation(1)
     events = store.load()
-    assert any(event.type == "ui_event" for event in events)
+    assert any(event.type == "runtime_event" for event in events)
     assert [event.payload["content"] for event in events if event.type == "message"] == ["one"]
 
 

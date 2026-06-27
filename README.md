@@ -15,12 +15,13 @@ AgentLab 是一个用 Python 实现的 Claude Code 风格终端编码代理。�
 - 内联审批：写文件和需要确认的 shell 命令在 tool step 内显示确认块，支持按钮、`y`、`n`、`Esc`。
 - Plan Mode V2：`plan` 模式下先只读探索，必要时用选项向用户提问，完成后用结构化计划卡片等待批准、继续规划或取消。
 - Diff 预览：`write_file` 和 `edit_file` 在审批前生成只读 unified diff。
-- Agent loop：模型回复、工具调用、权限判断、工具执行、结果回填上下文。
+- 选择性目标驱动 Agent loop：简单问答和一次性工具任务自然收尾；只有 task list、已批准 plan 或显式 `always` 模式才进入 verification，预算用尽会暂停而不是直接失败。
 - 内置工具：`read_file`、`list_dir`、`search_text`、`glob_files`、`edit_file`、`batch_replace`、`write_file`、`run_shell`、`delegate_task`、`ask_user_question`、`propose_plan`、`task_create`、`task_update`、`task_list`、`task_get`。
 - 后端任务列表：复杂任务可通过 Task 工具维护 `pending/in_progress/completed/cancelled` 状态，写入 session 并在 TUI 中恢复显示。
-- 会话持久化：JSONL session 保存在 `.agentlab/sessions`，支持 `message`、`runtime_event`、`task_event`、旧 `ui_event`、`compaction`、旧 `context_summary` 和 checkpoint 恢复。
+- 会话持久化：JSONL session 保存在 `.agentlab/sessions`，支持 `message`、`runtime_event`、`task_event`、`compaction` 和 checkpoint 恢复。
 - 快捷输入：`!cmd` 直接走 shell 工具审批；`@path` 将文件内容注入 prompt。
 - Token-native 上下文预算：默认有效窗口 `200k tokens`，DeepSeek v4 profile 记录 provider 最大 `1M tokens`，自动压缩在 70% 左右触发并尽量收敛到 `40k tokens`。
+- 长任务预算：默认 `24` 次主模型调用、`80` 个工具步骤；verification 单独计数，用来验收候选最终回答是否满足持久目标。
 - 智能压缩和可见 compaction：`/compact`、post-tool budget gate 和 context overflow retry 都会写入 compaction boundary；完整 transcript 留在 JSONL，TUI 会显示可展开阅读的压缩摘要。
 - `/rewind` 支持按 checkpoint 回滚代码和/或 conversation。
 - `/agents` 调用只读 explore subagent，输出 workspace 概览。
@@ -158,6 +159,7 @@ agentlab/
 - `LLMProvider.stream()` 是主接口；`complete()` 作为非 streaming、摘要生成或回退路径。
 - `LLMProvider.model_context_profile()` 返回 provider 最大窗口、AgentLab 有效窗口和最大输出限制；`count_tokens()` 和 `compact_context()` 是 provider 可选扩展点。
 - `CodingAgent` 负责模型循环、权限判断、审批、结构化事件发送和工具结果回填。
+- `VerificationGate` 负责判断一次候选收尾是否需要验收；`RunVerifier` 只在持久目标场景做无工具验证，决定完成、继续、需要用户输入或暂停阻塞。
 - `ToolExecutor` 负责批量工具调度、checkpoint 前置、审批记忆和读工具并发/写工具串行。
 - `ToolRegistry` 负责工具 schema、参数校验和执行分发。
 - TUI 只处理交互展示：输入、模式切换、slash command、审批、计划卡片、diff 展示和 transcript 更新。
@@ -173,8 +175,12 @@ run_started
 model_started
 assistant_delta
 assistant_message
+verification_started
+verification_finished
+verification_skipped
+run_continued
 tool_requested
-permission_requested  # 兼容旧事件名 approval_requested
+permission_requested
 tool_started
 tool_progress
 tool_finished
@@ -187,11 +193,12 @@ task_created
 task_updated
 task_listed
 run_finished
+run_paused
 run_failed
 run_cancelled
 ```
 
-为兼容旧测试和旧 session，`ui_event`、`model_start`、`approval_requested` 等旧记录仍可被 TUI 映射到新生命周期。
+这些 runtime event 是 TUI 恢复结构化 transcript 的主要来源；本版已清理旧 session，不再维护旧 lifecycle 事件兼容层。
 
 ## 任务列表和 subagent
 
@@ -234,6 +241,7 @@ uv run agentlab --help
 - 权限模式和路径保护。
 - 工具参数校验、文件工具行为和任务状态工具。
 - agent loop 的多轮工具调用、审批和拒绝路径、plan mode 提问/审批/切模式、stream fallback、审批记忆、post-tool 压缩和 context overflow 压缩后重试。
+- verification gate 的跳过/继续、RunVerifier 的完成/继续/需要输入/阻塞、预算暂停和异常 fallback。
 - diff preview 的新建、覆盖、替换和失败场景。
 - TUI prompt 提交、模式切换、slash command、内联审批、计划卡片、diff、streaming delta、任务列表、`/clear`、`/plan`、`/compact`、`/compact list/show`、`/rewind`、`/agents`、session 恢复。
 - 鼠标滚动、键盘滚动、auto-follow、紧凑消息和工具折叠状态。

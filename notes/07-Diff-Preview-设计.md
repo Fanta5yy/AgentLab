@@ -19,7 +19,7 @@ diff preview 必须不产生副作用。它只读取当前文件内容、根据�
 
 ```text
 build_diff_preview()
-  -> approval_requested
+  -> permission_requested
   -> 用户批准
   -> registry.run_validated()
   -> WriteFileTool/EditFileTool.run()

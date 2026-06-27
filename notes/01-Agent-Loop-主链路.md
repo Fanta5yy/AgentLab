@@ -9,6 +9,7 @@
 - 构造 system prompt 和历史上下文。
 - 调用 `LLMProvider.stream()`，必要时回退到 `complete()`。
 - 把 provider 返回的 tool calls 转成工具执行。
+- 在模型想结束时先经过 `VerificationGate`，只有持久目标场景才调用 `RunVerifier` 做无工具验收。
 - 在执行前调用权限策略。
 - 需要人工确认时调用 TUI 传入的 `approve` callback。
 - 通过 `emit` callback 向 TUI 发送结构化事件。
@@ -36,12 +37,18 @@
   -> 记录 assistant message
   -> assistant_delta event
   -> assistant_message event
-  -> 如果没有 tool_calls，run_finished event，返回最终文本
+  -> 如果没有 tool_calls，先进入 stop gate：
+       普通 run: verification_skipped event -> run_finished event
+       未完成 task: verification_skipped event -> 写入 synthetic system message -> run_continued event
+       持久目标可验收: verification_started / verification_finished event
+          complete: run_finished event，返回最终文本
+          continue: 写入 synthetic system message，run_continued event，继续下一次主模型调用
+          needs_input / blocked: run_paused event，保存暂停说明
   -> 如果有 tool_calls，先逐个做 preflight：
        tool_requested event
        decide_tool_permission()
        DENY: 直接生成 denied tool result
-       ASK: permission_requested / approval_requested event -> 等待 approve callback
+       ASK: permission_requested event -> 等待 approve callback
   -> ToolExecutor 批量执行：
        连续只读工具按顺序分段并发
        写工具始终串行
@@ -50,14 +57,14 @@
        task 工具额外触发 task_created / task_updated / task_listed event
        tool result 回填 messages
        post-tool budget guard：工具结果让窗口超预算时先 compact
-  -> 继续下一轮模型调用
+  -> 继续下一次主模型调用
 ```
 
-循环上限由 `MAX_TOOL_STEPS` 控制，避免模型反复请求工具导致无限循环。
+主模型调用上限由 `MAX_MODEL_CALLS` 控制，默认 `24`；工具步骤上限由 `MAX_TOOL_STEPS` 控制，默认 `80`。这两个值是保险丝，不是正常完成条件。普通 run 可以直接自然完成；持久目标则由 task 状态和 verification 共同判断目标是否满足。预算用尽时 run 会进入 `run_paused`，把下一步和未完成任务写回 session，方便用户恢复后继续。
 
 ## 为什么事件和消息都写 session
 
-`message` 是给模型恢复上下文用的语义记录，结构接近 chat completion messages。`runtime_event` 是给 TUI 恢复结构化 transcript 用的标准生命周期事件，例如 run block、tool step、审批状态、shell 输出进度和最终 run 状态。`task_event` 是任务列表的后端状态账本，每次创建或更新任务都追加一条记录，恢复时重放成最新快照。旧 `ui_event` 仍被兼容读取。`compaction` 则记录上下文压缩边界；旧 `context_summary` 继续作为兼容格式读取。
+`message` 是给模型恢复上下文用的语义记录，结构接近 chat completion messages。`runtime_event` 是给 TUI 恢复结构化 transcript 用的标准生命周期事件，例如 run block、tool step、审批状态、shell 输出进度和最终 run 状态。`task_event` 是任务列表的后端状态账本，每次创建或更新任务都追加一条记录，恢复时重放成最新快照。`compaction` 则记录上下文压缩边界。
 
 这些记录分开，是因为模型上下文、UI 生命周期和任务状态不是同一种数据。模型需要 user/assistant/tool 语义和最新 task snapshot，TUI 需要更细的过程事件，任务列表需要可恢复、可审计的状态变化。
 
@@ -101,6 +108,10 @@ run_started
 model_started
 assistant_delta
 assistant_message
+verification_started
+verification_finished
+verification_skipped
+run_continued
 tool_requested
 permission_requested
 tool_started
@@ -110,11 +121,12 @@ task_created
 task_updated
 task_listed
 run_finished
+run_paused
 run_failed
 run_cancelled
 ```
 
-为了不破坏旧测试和已有 session，TUI 仍兼容 `model_start` 和 `approval_requested`，并把它们映射到 `model_started` 和 `permission_requested`。
+旧 session 已清理，本版事件命名不再兼容旧 lifecycle 字段。
 
 当前实现已经优先走 streaming；若 provider 在首个 event 之前失败，会回退到 `complete()`。如果是 context overflow，会穿透 fallback 逻辑，进入 compact + retry。若已经发出 delta 后再失败，则当前 run 以 provider error 收口。
 
@@ -142,5 +154,6 @@ status=ok
 - plan 模式按 tool annotation 只暴露只读工具并阻止写入。
 - acceptEdits 模式写入并产生 checkpoint。
 - stream fallback、context overflow retry、session remember、任务状态事件、自动 compaction、post-tool compaction、`/compact`、`/compact list/show`、`/rewind` 和 `/agents` 的命令行为。
+- verification gate 的普通跳过、未完成任务保护、RunVerifier 的 complete / continue / needs_input / blocked、model-call budget 暂停、tool budget 暂停和 JSON 失败 fallback。
 - 审批事件顺序。
 - 权限拒绝和用户拒绝都不会执行工具。

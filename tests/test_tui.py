@@ -8,7 +8,7 @@ from textual.events import MouseScrollDown, MouseScrollUp
 from agentlab.permissions import PermissionMode
 from agentlab.providers import ToolCall
 from agentlab.tui.app import AgentLabApp, AssistantMessage, PlanQuestionPrompt, PlanReviewPrompt, PlanSummary, StatusBar, SystemMessage, ToolStepWidget, TranscriptView, UserMessage
-from agentlab.tui.models import MessageRole, PlanCardStatus, PlanQuestionViewModel, PlanReviewViewModel, ToolStepStatus, ToolStepViewModel
+from agentlab.tui.models import MessageRole, PlanCardStatus, PlanQuestionViewModel, PlanReviewViewModel, RunStatus, ToolStepStatus, ToolStepViewModel
 from tests.conftest import FakeProvider, FakeTurn
 
 
@@ -346,6 +346,45 @@ async def test_streaming_delta_renders_in_transcript(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_assistant_message_does_not_finish_run_before_run_finished(tmp_path: Path) -> None:
+    async with AgentLabApp(cwd=tmp_path, provider=FakeProvider([])).run_test() as pilot:
+        await pilot.app._handle_agent_event("run_started", {"run_id": "run-1", "user_text": "hi"})
+        await pilot.app._handle_agent_event("assistant_message", {"run_id": "run-1", "content": "candidate"})
+
+        transcript = pilot.app.query_one("#transcript", TranscriptView)
+        run = transcript.runs["run-1"]
+        assert run.status == RunStatus.RUNNING
+        assert run.assistant_messages == ["candidate"]
+
+        await pilot.app._handle_agent_event("run_finished", {"run_id": "run-1", "final_text": "candidate"})
+        assert run.status == RunStatus.OK
+
+
+@pytest.mark.asyncio
+async def test_run_paused_event_marks_run_paused(tmp_path: Path) -> None:
+    async with AgentLabApp(cwd=tmp_path, provider=FakeProvider([])).run_test() as pilot:
+        await pilot.app._handle_agent_event("run_started", {"run_id": "run-1", "user_text": "hi"})
+        await pilot.app._handle_agent_event(
+            "run_paused",
+            {
+                "run_id": "run-1",
+                "final_text": "Paused for input.",
+                "reason": "missing branch",
+                "next_action": "Ask which branch to use.",
+                "model_calls": 2,
+                "verifications": 1,
+            },
+        )
+
+        run = pilot.app.query_one("#transcript", TranscriptView).runs["run-1"]
+        assert run.status == RunStatus.PAUSED
+        assert run.final_text == "Paused for input."
+        assert run.pause_reason == "missing branch"
+        assert pilot.app._last_model_calls == 2
+        assert pilot.app._last_verifications == 1
+
+
+@pytest.mark.asyncio
 async def test_streaming_delta_updates_existing_widget(tmp_path: Path) -> None:
     async with AgentLabApp(cwd=tmp_path, provider=FakeProvider([])).run_test() as pilot:
         transcript = pilot.app.query_one("#transcript", TranscriptView)
@@ -364,7 +403,7 @@ async def test_streaming_delta_updates_existing_widget(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_status_command_shows_usage_and_turn_counts(tmp_path: Path) -> None:
+async def test_status_command_shows_usage_and_model_call_counts(tmp_path: Path) -> None:
     provider = FakeProvider([FakeTurn(content="ok")])
     async with AgentLabApp(cwd=tmp_path, provider=provider).run_test() as pilot:
         await pilot.click("#prompt")
@@ -376,8 +415,11 @@ async def test_status_command_shows_usage_and_turn_counts(tmp_path: Path) -> Non
         await pilot.press("enter")
         await pilot.pause()
         transcript = pilot.app.query_one("#transcript")
-        system_messages = [child for child in transcript.children if hasattr(child, "renderable")]
         assert transcript.runs
+        text = transcript_system_text(transcript)
+        assert "model calls 1" in text
+        assert "verification mode auto" in text
+        assert "verifications 0" in text
 
 
 @pytest.mark.asyncio

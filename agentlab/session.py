@@ -197,7 +197,7 @@ class SessionStore:
     def load_runtime_events(self) -> list[AgentEvent]:
         events: list[AgentEvent] = []
         for item in self.load():
-            if item.type not in {"runtime_event", "ui_event"}:
+            if item.type != "runtime_event":
                 continue
             payload = dict(item.payload)
             run_id = str(payload.pop("run_id", ""))

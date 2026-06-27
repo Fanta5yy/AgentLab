@@ -439,6 +439,8 @@ class RunBlock(Vertical):
             return Text("waiting for confirmation", style="yellow")
         if self.model.status == RunStatus.ERROR:
             return Text(self.model.error or "run failed", style="red")
+        if self.model.status == RunStatus.PAUSED:
+            return Text(self.model.pause_reason or "paused", style="yellow")
         if self.model.status == RunStatus.CANCELLED:
             return Text("cancelled", style="yellow")
         return Text("")
@@ -992,7 +994,8 @@ class AgentLabApp(App):
         self._active_checkpoint_id: str | None = None
         self._context_summary: str = "unknown"
         self._last_usage: str = "unknown"
-        self._last_run_turns: int = 0
+        self._last_model_calls: int = 0
+        self._last_verifications: int = 0
         self._last_tool_steps: int = 0
         self._tasks: dict[str, TaskItemViewModel] = {}
         self._register_commands()
@@ -1047,19 +1050,14 @@ class AgentLabApp(App):
                 await self._restore_runtime_event(event)
             transcript.scroll_transcript_end()
             return
-        run_lookup: dict[str, RunViewModel] = {}
         fallback_index = 0
         for event in events:
-            if event.type == "ui_event":
-                await self._restore_ui_event(event.payload, run_lookup)
-            elif event.type == "compaction":
+            if event.type == "compaction":
                 self._context_summary = self._format_compaction_status(event.payload)
                 await transcript.add_compaction(
                     self._format_compaction_title(event.payload),
                     str(event.payload.get("summary_markdown") or event.payload.get("summary") or ""),
                 )
-            elif event.type == "context_summary":
-                self._context_summary = str(event.payload.get("summary", self._context_summary))
             elif event.type == "plan_event":
                 plan = PlanReviewViewModel.from_payload(event.payload)
                 run = transcript.get_or_create_run(plan.run_id or f"plan-{plan.plan_id}", plan.prompt or "(restored plan)")
@@ -1071,47 +1069,17 @@ class AgentLabApp(App):
                 if role == "user":
                     fallback_index += 1
                     run_id = f"restored-{fallback_index}"
-                    run_lookup[run_id] = await transcript.add_run(run_id, content)
-                    run_lookup[run_id].finish(RunStatus.OK)
+                    run = await transcript.add_run(run_id, content)
+                    run.finish(RunStatus.OK)
                     transcript.refresh_run(run_id)
-                elif role == "assistant" and run_lookup:
-                    run = list(run_lookup.values())[-1]
+                elif role == "assistant" and transcript.runs:
+                    run = list(transcript.runs.values())[-1]
                     run.add_message(MessageRole.ASSISTANT, content)
                     transcript.refresh_run(run.run_id)
         transcript.scroll_transcript_end()
 
     async def _restore_runtime_event(self, event) -> None:
         await self._handle_agent_event(event.event, {"run_id": event.run_id, **event.payload})
-
-    async def _restore_ui_event(self, payload: dict[str, Any], run_lookup: dict[str, RunViewModel]) -> None:
-        event_type = str(payload.get("event", ""))
-        run_id = str(payload.get("run_id", ""))
-        if not run_id:
-            return
-        transcript = self.query_one("#transcript", TranscriptView)
-        if event_type in {"run_started", "model_start", "model_started"}:
-            user_text = str(payload.get("user_text", ""))
-            run_lookup[run_id] = transcript.get_or_create_run(run_id, user_text)
-            return
-        run = transcript.get_or_create_run(run_id)
-        run_lookup[run_id] = run
-        if event_type == "assistant_message":
-            run.add_message(MessageRole.ASSISTANT, str(payload.get("content", "")))
-        elif event_type == "tool_requested":
-            step = self._step_from_payload(payload)
-            run.upsert_tool(step)
-        elif event_type == "tool_started":
-            step = run.tool_steps.get(str(payload.get("tool_call_id")))
-            if step:
-                step.mark_running()
-        elif event_type == "tool_finished":
-            step = run.tool_steps.get(str(payload.get("tool_call_id")))
-            if step:
-                step.mark_finished(str(payload.get("status", "ok")), str(payload.get("result", "")))
-                if payload.get("checkpoint_id"):
-                    step.checkpoint_id = str(payload.get("checkpoint_id"))
-                    self._active_checkpoint_id = step.checkpoint_id
-        transcript.refresh_run(run_id)
 
     async def on_input_changed(self, event: Input.Changed) -> None:
         if self.pending_approval and event.value.lower() in {"y", "n"}:
@@ -1242,7 +1210,12 @@ class AgentLabApp(App):
     async def _run_agent_task(self, text: str) -> None:
         try:
             result = await self._ensure_agent().run(text)
-            await self._add_system(f"run complete | tool steps {result.tool_steps}")
+            if result.stop_reason.value == "success":
+                await self._add_system(f"run complete | model calls {result.model_calls} | verifications {result.verifications} | tool steps {result.tool_steps}")
+            else:
+                await self._add_system(
+                    f"run paused ({result.stop_reason.value}) | model calls {result.model_calls} | verifications {result.verifications} | tool steps {result.tool_steps}"
+                )
         except asyncio.CancelledError:
             await self._mark_current_cancelled()
             await self._add_system("run cancelled")
@@ -1281,26 +1254,18 @@ class AgentLabApp(App):
         elif canonical_type == "assistant_message":
             content = str(payload.get("content", ""))
             run.finalize_streaming_assistant(content)
-            run.finish(RunStatus.OK, content)
+            run.status = RunStatus.RUNNING
+        elif canonical_type == "verification_started":
+            run.status = RunStatus.RUNNING
+            run.verifications = int(payload.get("verifications") or run.verifications)
+        elif canonical_type == "verification_finished":
+            run.verifications = int(payload.get("verifications") or run.verifications)
+        elif canonical_type == "verification_skipped":
+            run.verifications = int(payload.get("verifications") or run.verifications)
         elif canonical_type == "tool_requested":
             run.status = RunStatus.RUNNING
             step = self._step_from_payload(payload)
             run.upsert_tool(step)
-        elif canonical_type in {"permission_requested", "approval_requested"}:
-            canonical_type = "permission_requested"
-            run.status = RunStatus.AWAITING_APPROVAL
-            tool_call_id = str(payload.get("tool_call_id", ""))
-            step = run.tool_steps.get(tool_call_id) or run.upsert_tool(self._step_from_payload(payload))
-            approval = ApprovalViewModel(
-                run_id=run_id,
-                tool_call_id=tool_call_id,
-                tool_name=step.name,
-                arguments=step.arguments,
-                risk=self._risk_text(step.name, step.arguments),
-                decision=str(payload.get("decision", "ask")),
-            )
-            step.mark_awaiting_approval(approval)
-            self.pending_approval = approval
         elif canonical_type == "permission_requested":
             run.status = RunStatus.AWAITING_APPROVAL
             tool_call_id = str(payload.get("tool_call_id", ""))
@@ -1357,6 +1322,11 @@ class AgentLabApp(App):
             run.finish(RunStatus.CANCELLED)
         elif canonical_type == "run_finished":
             run.finish(RunStatus.OK, str(payload.get("final_text", "")))
+        elif canonical_type == "run_paused":
+            run.status = RunStatus.PAUSED
+            run.final_text = str(payload.get("final_text", ""))
+            run.pause_reason = str(payload.get("reason") or payload.get("stop_reason") or "paused")
+            run.next_action = str(payload.get("next_action") or "")
         elif canonical_type == "context_compacted":
             self._context_summary = self._format_compaction_status(payload)
             title = self._format_compaction_title(payload)
@@ -1411,8 +1381,10 @@ class AgentLabApp(App):
             ctx_text = "unknown" if context_percent is None else f"{round(float(context_percent) * 100)}%"
             self._context_summary = ctx_text
             self._last_usage = f"in {input_tokens} / out {output_tokens}"
-        if "turns" in payload:
-            self._last_run_turns = int(payload.get("turns") or 0)
+        if "model_calls" in payload:
+            self._last_model_calls = int(payload.get("model_calls") or 0)
+        if "verifications" in payload:
+            self._last_verifications = int(payload.get("verifications") or 0)
         if "tool_steps" in payload:
             self._last_tool_steps = int(payload.get("tool_steps") or 0)
         transcript.refresh_run(run_id)
@@ -1762,7 +1734,7 @@ class AgentLabApp(App):
             )
         await self._add_system(
             f"cwd {self.cwd}\nmodel {self.model}\nmode {self.permission_mode.value}\nsession {self.store.session_id}\n"
-            f"context {self._context_summary}\ncompaction {compaction_text}\nusage {self._last_usage}\nturns {self._last_run_turns}\ntool steps {self._last_tool_steps}\ncheckpoint {self._active_checkpoint_id or 'none'}\nhooks pending\nmcp not available yet"
+            f"context {self._context_summary}\ncompaction {compaction_text}\nusage {self._last_usage}\nverification mode {self._ensure_agent().run_config.verification_mode}\nmodel calls {self._last_model_calls}\nverifications {self._last_verifications}\ntool steps {self._last_tool_steps}\ncheckpoint {self._active_checkpoint_id or 'none'}\nhooks pending\nmcp not available yet"
             f"\ntasks {self._task_status_text()}"
         )
 
@@ -2003,11 +1975,7 @@ def run_state_style(state: str) -> str:
 
 
 def canonical_event_name(event_type: str) -> str:
-    aliases = {
-        "model_start": "model_started",
-        "approval_requested": "permission_requested",
-    }
-    return aliases.get(event_type, event_type)
+    return event_type
 
 
 def has_deepseek_key() -> bool:

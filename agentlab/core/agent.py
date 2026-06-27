@@ -9,7 +9,8 @@ from pathlib import Path
 from typing import Awaitable, Callable
 from uuid import uuid4
 
-from agentlab.config import MAX_TOOL_STEPS, MAX_TURNS
+from agentlab.config import MAX_MODEL_CALLS, MAX_TOOL_STEPS
+from agentlab.core.verification import RunVerifier, VerificationDecision, VerificationGate
 from agentlab.core.context import CompactedContext, ContextManager
 from agentlab.core.diff_preview import build_diff_preview
 from agentlab.core.models import AgentEvent, AgentRunConfig, ApprovalDecision, PlanDecision, PlanReviewResult, PlanStatus, RunState, RunStatus, StopReason, UsageInfo
@@ -47,7 +48,8 @@ async def _default_plan_review(_: dict) -> PlanReviewResult:
 class AgentRunResult:
     final_text: str
     tool_steps: int
-    turns: int
+    model_calls: int
+    verifications: int
     stop_reason: StopReason
     usage: UsageInfo
 
@@ -68,7 +70,7 @@ class CodingAgent:
         review_plan: PlanReviewCallback | None = None,
         debug: bool = False,
         max_tool_steps: int = MAX_TOOL_STEPS,
-        max_turns: int = MAX_TURNS,
+        max_model_calls: int = MAX_MODEL_CALLS,
         run_config: AgentRunConfig | None = None,
     ) -> None:
         self.cwd = cwd.resolve()
@@ -83,8 +85,10 @@ class CodingAgent:
         self.review_plan = review_plan or _default_plan_review
         self.debug = debug
         self.max_tool_steps = max_tool_steps
-        self.max_turns = max_turns
-        self.run_config = run_config or AgentRunConfig(max_turns=max_turns, max_tool_steps=max_tool_steps)
+        self.max_model_calls = max_model_calls
+        self.run_config = run_config or AgentRunConfig(max_model_calls=max_model_calls, max_tool_steps=max_tool_steps)
+        self.max_model_calls = self.run_config.max_model_calls
+        self.max_tool_steps = self.run_config.max_tool_steps
         profile = self.provider.model_context_profile(self.model, self.run_config)
         if self.run_config.context_window_chars is None:
             self.run_config.model_context_window_tokens = profile.effective_context_window_tokens
@@ -110,6 +114,13 @@ class CodingAgent:
             provider=provider,
             model=model,
         )
+        self.run_verifier = RunVerifier(
+            provider=provider,
+            model=model,
+            session=session,
+            context=self.context,
+        )
+        self.verification_gate = VerificationGate(session=session)
         self._cancel_requested = False
         self._active_user_text = ""
 
@@ -120,6 +131,7 @@ class CodingAgent:
     def set_model(self, model: str) -> None:
         self.model = model
         self.executor.model = model
+        self.run_verifier.model = model
         profile = self.provider.model_context_profile(self.model, self.run_config)
         if self.run_config.context_window_chars is None:
             self.run_config.model_context_window_tokens = profile.effective_context_window_tokens
@@ -133,17 +145,22 @@ class CodingAgent:
         await self._emit_event("run_started", run_state, {"user_text": user_text, "model": self.model})
         self.session.append_message({"role": "user", "content": user_text})
 
-        turns = 0
+        model_calls = 0
+        verifications = 0
+        verify_continuations = 0
+        stop_guard_continuations = 0
+        has_run_task_activity = False
+        has_verifier_continuation = False
         tool_steps = 0
-        final_text = ""
         usage = UsageInfo()
 
         try:
-            while turns < self.max_turns:
-                turns += 1
+            while model_calls < self.max_model_calls:
+                model_calls += 1
                 run_state.status = RunStatus.MODEL_STARTED
-                run_state.turns = turns
-                await self._emit_event("model_started", run_state, {"user_text": user_text, "turn": turns, "model": self.model})
+                run_state.model_calls = model_calls
+                run_state.verifications = verifications
+                await self._emit_event("model_started", run_state, {"user_text": user_text, "model_call": model_calls, "model": self.model})
                 messages = await self._messages_for_model(run_id, run_state, usage, trigger_reason="auto", phase="pre_model")
                 provider_event = await self._consume_with_context_retry(run_id, run_state, messages, usage)
                 usage.merge(provider_event.usage)
@@ -161,40 +178,136 @@ class CodingAgent:
                 self.session.append_message(assistant_message)
 
                 if provider_event.content:
-                    await self._emit_event("assistant_message", run_state, {"content": provider_event.content, "turn": turns})
+                    await self._emit_event("assistant_message", run_state, {"content": provider_event.content, "model_call": model_calls})
 
                 if not provider_event.tool_calls:
-                    final_text = provider_event.content
-                    run_state.status = RunStatus.FINISHED
-                    run_state.final_text = final_text
-                    run_state.turns = turns
-                    run_state.tool_steps = tool_steps
-                    run_state.stop_reason = StopReason.SUCCESS
-                    run_state.usage = usage
-                    await self._emit_event(
-                        "run_finished",
-                        run_state,
-                        {
-                            "final_text": final_text,
-                            "tool_steps": tool_steps,
-                            "turns": turns,
-                            "stop_reason": StopReason.SUCCESS.value,
-                            "usage": usage.to_dict(),
-                        },
+                    gate = self.verification_gate.decide(
+                        mode=self.run_config.verification_mode,
+                        run_id=run_id,
+                        has_run_task_activity=has_run_task_activity,
+                        has_verifier_continuation=has_verifier_continuation,
                     )
-                    return AgentRunResult(final_text, tool_steps, turns, StopReason.SUCCESS, usage)
+                    if gate.action == "finish":
+                        await self._emit_verification_skipped(
+                            run_state,
+                            gate,
+                            model_calls=model_calls,
+                            verifications=verifications,
+                            tool_steps=tool_steps,
+                        )
+                        return await self._finish_run(run_state, provider_event.content, tool_steps, usage)
+                    if gate.action == "continue":
+                        await self._emit_verification_skipped(
+                            run_state,
+                            gate,
+                            model_calls=model_calls,
+                            verifications=verifications,
+                            tool_steps=tool_steps,
+                        )
+                        stop_guard_continuations += 1
+                        if stop_guard_continuations > self.run_config.max_stop_guard_continuations:
+                            blocked = VerificationDecision(
+                                status="blocked",
+                                reason=f"Stop gate requested continuation more than {self.run_config.max_stop_guard_continuations} times.",
+                                final_text="Paused because the model repeatedly tried to stop while durable task state was still unfinished.",
+                                next_action=gate.next_action,
+                            )
+                            return await self._pause_run(run_state, blocked, StopReason.BLOCKED, tool_steps, usage)
+                        if model_calls >= self.max_model_calls:
+                            paused = VerificationDecision(
+                                status="continue",
+                                reason="Model-call budget reached before the stop gate continuation could run.",
+                                final_text="Paused after reaching the model-call budget. The task state has been saved and can be resumed.",
+                                next_action=gate.next_action,
+                            )
+                            return await self._pause_run(run_state, paused, StopReason.PAUSED_MODEL_BUDGET, tool_steps, usage)
+                        self.session.append_message(
+                            {
+                                "role": "system",
+                                "content": self.verification_gate.continuation_message(gate),
+                                "metadata": {"synthetic": True, "source": "verification_gate", "status": gate.action, "reason": gate.reason},
+                            }
+                        )
+                        await self._emit_event(
+                            "run_continued",
+                            run_state,
+                            {
+                                "reason": gate.reason,
+                                "next_action": gate.next_action,
+                                "model_calls": model_calls,
+                                "verifications": verifications,
+                                "tool_steps": tool_steps,
+                                "usage": usage.to_dict(),
+                            },
+                        )
+                        continue
+                    verifications += 1
+                    run_state.verifications = verifications
+                    decision = await self._verify_stop(
+                        run_id=run_id,
+                        run_state=run_state,
+                        user_text=user_text,
+                        candidate_final=provider_event.content,
+                        model_calls=model_calls,
+                        verifications=verifications,
+                        tool_steps=tool_steps,
+                        usage=usage,
+                    )
+                    if decision.status == "complete":
+                        final_text = decision.final_text.strip() or provider_event.content
+                        return await self._finish_run(run_state, final_text, tool_steps, usage)
+                    if decision.status == "continue":
+                        verify_continuations += 1
+                        if verify_continuations > self.run_config.max_verify_continuations:
+                            blocked = VerificationDecision(
+                                status="blocked",
+                                reason=f"Verifier requested continuation more than {self.run_config.max_verify_continuations} times.",
+                                final_text="Paused because the model repeatedly tried to stop before the task was complete.",
+                                next_action=decision.next_action,
+                            )
+                            return await self._pause_run(run_state, blocked, StopReason.BLOCKED, tool_steps, usage)
+                        if model_calls >= self.max_model_calls:
+                            paused = VerificationDecision(
+                                status="continue",
+                                reason="Model-call budget reached before the next continuation could run.",
+                                final_text="Paused after reaching the model-call budget. The task state has been saved and can be resumed.",
+                                next_action=decision.next_action,
+                            )
+                            return await self._pause_run(run_state, paused, StopReason.PAUSED_MODEL_BUDGET, tool_steps, usage)
+                        self.session.append_message(
+                            {
+                                "role": "system",
+                                "content": self.run_verifier.continuation_message(decision),
+                                "metadata": {"synthetic": True, "source": "verification", "status": decision.status},
+                            }
+                        )
+                        has_verifier_continuation = True
+                        await self._emit_event(
+                            "run_continued",
+                            run_state,
+                            {
+                                "reason": decision.reason,
+                                "next_action": decision.next_action,
+                                "model_calls": model_calls,
+                                "verifications": verifications,
+                                "tool_steps": tool_steps,
+                                "usage": usage.to_dict(),
+                            },
+                        )
+                        continue
+                    stop_reason = StopReason.NEEDS_INPUT if decision.status == "needs_input" else StopReason.BLOCKED
+                    return await self._pause_run(run_state, decision, stop_reason, tool_steps, usage)
 
                 projected_steps = tool_steps + len(provider_event.tool_calls)
                 if projected_steps > self.max_tool_steps:
-                    final_text = f"Stopped after reaching max tool steps ({self.max_tool_steps})."
-                    run_state.status = RunStatus.FAILED
-                    run_state.stop_reason = StopReason.MAX_TOOL_STEPS
-                    await self._emit_event(
-                        "run_failed",
-                        run_state,
-                        {"error": final_text, "turns": turns, "tool_steps": tool_steps, "stop_reason": StopReason.MAX_TOOL_STEPS.value, "usage": usage.to_dict()},
+                    await self._cancel_tool_batch_for_budget(run_state, provider_event.tool_calls)
+                    paused = VerificationDecision(
+                        status="continue",
+                        reason=f"Tool batch would exceed max tool steps ({self.max_tool_steps}).",
+                        final_text="Paused before running the requested tool batch because it would exceed the tool-step budget.",
+                        next_action="Resume with a smaller next step, or increase the tool-step budget.",
                     )
-                    return AgentRunResult(final_text, tool_steps, turns, StopReason.MAX_TOOL_STEPS, usage)
+                    return await self._pause_run(run_state, paused, StopReason.PAUSED_TOOL_BUDGET, tool_steps, usage)
 
                 planned_steps: list[tuple[ToolCall, dict, object, PermissionDecision]] = []
                 planned_calls: list[PlannedToolCall] = []
@@ -213,7 +326,7 @@ class CodingAgent:
                     }
                     await self._emit_event("tool_requested", run_state, payload)
                     if decision == PermissionDecision.ASK:
-                        await self._emit_event("approval_requested", run_state, payload)
+                        await self._emit_event("permission_requested", run_state, payload)
                         approval = await self.approve(tool_call, decision)
                         if isinstance(approval, bool):
                             approval = ApprovalDecision(approved=approval, remember="none")
@@ -261,6 +374,8 @@ class CodingAgent:
                     await self._emit_event("tool_finished", run_state, finished_payload)
                     await self._emit_task_event_if_needed(run_state, result)
                     await self._emit_plan_event_if_needed(run_state, result, user_text)
+                    if str(result.metadata.get("event") or "") in {"task_created", "task_updated"}:
+                        has_run_task_activity = True
                     self.session.append_message(
                         {
                             "role": "tool",
@@ -280,18 +395,16 @@ class CodingAgent:
                         usage.merge(self.context.window_status(messages=compacted.messages).usage())
                         await self._record_compaction(run_id, run_state, compacted)
 
-                if turns >= self.max_turns:
-                    break
+                verify_continuations = 0
+                stop_guard_continuations = 0
 
-            final_text = f"Stopped after reaching max turns ({self.max_turns})."
-            run_state.status = RunStatus.FAILED
-            run_state.stop_reason = StopReason.MAX_TURNS
-            await self._emit_event(
-                "run_failed",
-                run_state,
-                {"error": final_text, "turns": turns, "tool_steps": tool_steps, "stop_reason": StopReason.MAX_TURNS.value, "usage": usage.to_dict()},
+            paused = VerificationDecision(
+                status="continue",
+                reason=f"Reached max model calls ({self.max_model_calls}) before the run produced a verified final answer.",
+                final_text="Paused after reaching the model-call budget. The current progress has been saved.",
+                next_action="Resume the session and continue from the latest tool results and task list.",
             )
-            return AgentRunResult(final_text, tool_steps, turns, StopReason.MAX_TURNS, usage)
+            return await self._pause_run(run_state, paused, StopReason.PAUSED_MODEL_BUDGET, tool_steps, usage)
         except asyncio.CancelledError:
             self._cancel_requested = True
             run_state.status = RunStatus.CANCELLED
@@ -299,7 +412,13 @@ class CodingAgent:
             await self._emit_event(
                 "run_cancelled",
                 run_state,
-                {"turns": turns, "tool_steps": tool_steps, "stop_reason": StopReason.CANCELLED.value, "usage": usage.to_dict()},
+                {
+                    "model_calls": model_calls,
+                    "verifications": verifications,
+                    "tool_steps": tool_steps,
+                    "stop_reason": StopReason.CANCELLED.value,
+                    "usage": usage.to_dict(),
+                },
             )
             raise
         except Exception as exc:
@@ -308,9 +427,187 @@ class CodingAgent:
             await self._emit_event(
                 "run_failed",
                 run_state,
-                {"error": str(exc), "turns": turns, "tool_steps": tool_steps, "stop_reason": StopReason.ERROR.value, "usage": usage.to_dict()},
+                {
+                    "error": str(exc),
+                    "model_calls": model_calls,
+                    "verifications": verifications,
+                    "tool_steps": tool_steps,
+                    "stop_reason": StopReason.ERROR.value,
+                    "usage": usage.to_dict(),
+                },
             )
-            return AgentRunResult(str(exc), tool_steps, turns, StopReason.ERROR, usage)
+            return AgentRunResult(str(exc), tool_steps, model_calls, verifications, StopReason.ERROR, usage)
+
+    async def _verify_stop(
+        self,
+        *,
+        run_id: str,
+        run_state: RunState,
+        user_text: str,
+        candidate_final: str,
+        model_calls: int,
+        verifications: int,
+        tool_steps: int,
+        usage: UsageInfo,
+    ) -> VerificationDecision:
+        payload = {
+            "candidate_final": candidate_final,
+            "model_calls": model_calls,
+            "verifications": verifications,
+            "tool_steps": tool_steps,
+        }
+        await self._emit_event("verification_started", run_state, payload)
+        warning = ""
+        try:
+            decision, verification_usage, raw = await self.run_verifier.verify(
+                objective=user_text,
+                candidate_final=candidate_final,
+                model_calls=model_calls,
+                max_model_calls=self.max_model_calls,
+                tool_steps=tool_steps,
+                max_tool_steps=self.max_tool_steps,
+            )
+            usage.merge(verification_usage)
+        except Exception as exc:
+            warning = str(exc)
+            decision = self.run_verifier.fallback(candidate_final=candidate_final, error=warning)
+            raw = ""
+        if decision.status == "complete" and self.run_verifier.has_unfinished_tasks():
+            decision = VerificationDecision(
+                status="continue",
+                reason="Backend task list still has pending or in-progress items.",
+                next_action="Continue by finishing the pending or in-progress backend tasks, then verify the result.",
+            )
+        await self._emit_event(
+            "verification_finished",
+            run_state,
+            {
+                **payload,
+                "status": decision.status,
+                "reason": decision.reason,
+                "final_text": decision.final_text,
+                "next_action": decision.next_action,
+                "warning": warning,
+                "raw": raw,
+                "usage": usage.to_dict(),
+            },
+        )
+        return decision
+
+    async def _emit_verification_skipped(
+        self,
+        run_state: RunState,
+        gate: object,
+        *,
+        model_calls: int,
+        verifications: int,
+        tool_steps: int,
+    ) -> None:
+        await self._emit_event(
+            "verification_skipped",
+            run_state,
+            {
+                "reason": str(getattr(gate, "reason", "")),
+                "action": str(getattr(gate, "action", "")),
+                "next_action": str(getattr(gate, "next_action", "")),
+                "mode": self.run_config.verification_mode,
+                "model_calls": model_calls,
+                "verifications": verifications,
+                "tool_steps": tool_steps,
+            },
+        )
+
+    async def _finish_run(self, run_state: RunState, final_text: str, tool_steps: int, usage: UsageInfo) -> AgentRunResult:
+        run_state.status = RunStatus.FINISHED
+        run_state.final_text = final_text
+        run_state.tool_steps = tool_steps
+        run_state.stop_reason = StopReason.SUCCESS
+        run_state.usage = usage
+        await self._emit_event(
+            "run_finished",
+            run_state,
+            {
+                "final_text": final_text,
+                "tool_steps": tool_steps,
+                "model_calls": run_state.model_calls,
+                "verifications": run_state.verifications,
+                "stop_reason": StopReason.SUCCESS.value,
+                "usage": usage.to_dict(),
+            },
+        )
+        return AgentRunResult(final_text, tool_steps, run_state.model_calls, run_state.verifications, StopReason.SUCCESS, usage)
+
+    async def _pause_run(
+        self,
+        run_state: RunState,
+        decision: VerificationDecision,
+        stop_reason: StopReason,
+        tool_steps: int,
+        usage: UsageInfo,
+    ) -> AgentRunResult:
+        pause_text = self.run_verifier.pause_message(decision, reason=stop_reason.value)
+        self.session.append_message(
+            {
+                "role": "system",
+                "content": f"AgentLab paused this run. Stop reason: {stop_reason.value}\n\n{pause_text}",
+                "metadata": {"synthetic": True, "source": "run_pause", "stop_reason": stop_reason.value},
+            }
+        )
+        run_state.status = RunStatus.PAUSED
+        run_state.final_text = pause_text
+        run_state.tool_steps = tool_steps
+        run_state.stop_reason = stop_reason
+        run_state.usage = usage
+        await self._emit_event(
+            "run_paused",
+            run_state,
+            {
+                "final_text": pause_text,
+                "reason": decision.reason,
+                "next_action": decision.next_action,
+                "tool_steps": tool_steps,
+                "model_calls": run_state.model_calls,
+                "verifications": run_state.verifications,
+                "stop_reason": stop_reason.value,
+                "usage": usage.to_dict(),
+            },
+        )
+        return AgentRunResult(pause_text, tool_steps, run_state.model_calls, run_state.verifications, stop_reason, usage)
+
+    async def _cancel_tool_batch_for_budget(self, run_state: RunState, tool_calls: list[ToolCall]) -> None:
+        for tool_call in tool_calls:
+            payload = {
+                "tool_call_id": tool_call.id,
+                "name": tool_call.name,
+                "arguments": tool_call.arguments,
+                "decision": PermissionDecision.DENY.value,
+                "diff_preview": None,
+            }
+            await self._emit_event("tool_requested", run_state, payload)
+            result = ToolResult(
+                ToolStatus.CANCELLED,
+                "Tool batch was not executed because it would exceed the tool-step budget.",
+                {"error_type": "tool_budget_exceeded"},
+            )
+            finished_payload = {
+                **payload,
+                "result": result.content,
+                "status": result.status.value,
+                "metadata": result.metadata,
+                "duration_ms": None,
+                "checkpoint_id": None,
+                "error_type": "tool_budget_exceeded",
+            }
+            await self._emit_event("tool_finished", run_state, finished_payload)
+            self.session.append_message(
+                {
+                    "role": "tool",
+                    "tool_call_id": tool_call.id,
+                    "name": tool_call.name,
+                    "content": result.to_model_content(),
+                    "metadata": result.metadata,
+                }
+            )
 
     async def _consume_provider_stream(self, run_id: str, messages: list[dict]) -> ProviderEvent:
         tools = self.registry.schemas(self.permission_mode)

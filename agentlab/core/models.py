@@ -9,9 +9,9 @@ from typing import Any, Literal
 from agentlab.config import (
     AUTO_COMPACT_THRESHOLD,
     COMPACT_TARGET_TOKENS,
+    MAX_MODEL_CALLS,
     MAX_PARALLEL_READ_TOOLS,
     MAX_TOOL_STEPS,
-    MAX_TURNS,
     MODEL_CONTEXT_WINDOW_TOKENS,
     RECENT_TAIL_TOKENS,
     RESERVED_OUTPUT_TOKENS,
@@ -23,8 +23,10 @@ from agentlab.config import (
 
 class StopReason(StrEnum):
     SUCCESS = "success"
-    MAX_TURNS = "max_turns"
-    MAX_TOOL_STEPS = "max_tool_steps"
+    PAUSED_MODEL_BUDGET = "paused_model_budget"
+    PAUSED_TOOL_BUDGET = "paused_tool_budget"
+    NEEDS_INPUT = "needs_input"
+    BLOCKED = "blocked"
     CANCELLED = "cancelled"
     ERROR = "error"
 
@@ -35,6 +37,7 @@ class RunStatus(StrEnum):
     TOOL_RUNNING = "tool_running"
     AWAITING_APPROVAL = "awaiting_approval"
     FINISHED = "finished"
+    PAUSED = "paused"
     FAILED = "failed"
     CANCELLED = "cancelled"
 
@@ -98,7 +101,7 @@ class UsageInfo:
 
 @dataclass(slots=True)
 class AgentRunConfig:
-    max_turns: int = MAX_TURNS
+    max_model_calls: int = MAX_MODEL_CALLS
     max_tool_steps: int = MAX_TOOL_STEPS
     max_parallel_read_tools: int = MAX_PARALLEL_READ_TOOLS
     tool_output_limit: int = TOOL_OUTPUT_LIMIT
@@ -110,6 +113,9 @@ class AgentRunConfig:
     single_item_token_limit: int = SINGLE_ITEM_TOKEN_LIMIT
     tool_result_token_limit: int = TOOL_RESULT_TOKEN_LIMIT
     reserved_output_tokens: int = RESERVED_OUTPUT_TOKENS
+    verification_mode: Literal["auto", "always", "off"] = "auto"
+    max_verify_continuations: int = 8
+    max_stop_guard_continuations: int = 8
     explore_max_turns: int = 3
     explore_max_tool_steps: int = 8
     compaction_strategy: Literal["auto", "local", "openai_responses", "anthropic_context_editing", "off"] = "auto"
@@ -260,7 +266,8 @@ class RunState:
     run_id: str
     user_text: str
     status: RunStatus = RunStatus.STARTED
-    turns: int = 0
+    model_calls: int = 0
+    verifications: int = 0
     tool_steps: int = 0
     final_text: str = ""
     stop_reason: StopReason | None = None
@@ -271,7 +278,8 @@ class RunState:
             "run_id": self.run_id,
             "user_text": self.user_text,
             "status": self.status.value,
-            "turns": self.turns,
+            "model_calls": self.model_calls,
+            "verifications": self.verifications,
             "tool_steps": self.tool_steps,
             "final_text": self.final_text,
             "stop_reason": self.stop_reason.value if self.stop_reason else None,
