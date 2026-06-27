@@ -319,7 +319,7 @@ class BatchReplaceTool(WorkspaceTool):
         return ToolResult(ToolStatus.OK, f"Edited {path.relative_to(self.cwd)}; replacements={applied}", {"files_modified": [str(path)]})
 
 
-class ExploreArgs(BaseModel):
+class DispatchSubagentArgs(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
     task: str = Field(min_length=1)
@@ -331,13 +331,13 @@ class ExploreArgs(BaseModel):
     max_tool_steps: int = Field(default=0, ge=0, le=40)
 
 
-class ExploreTool(WorkspaceTool):
+class DispatchSubagentTool(WorkspaceTool):
     name = "dispatch_subagent"
-    description = "Delegate a task to an isolated AgentLab subagent such as explore, plan, general-purpose, or a project custom agent."
-    args_model = ExploreArgs
+    description = "Dispatch an isolated AgentLab subagent such as explore, plan, general-purpose, or a project custom agent."
+    args_model = DispatchSubagentArgs
     annotations = ToolAnnotations(read_only=True, side_effects=False)
 
-    async def run(self, args: ExploreArgs, ctx: ToolExecutionContext) -> ToolResult:
+    async def run(self, args: DispatchSubagentArgs, ctx: ToolExecutionContext) -> ToolResult:
         from agentlab.core.subagent import SubagentRunner, choose_subagent_profile, effective_subagent_permission, load_subagent_registry
         from agentlab.permissions import PermissionMode
 

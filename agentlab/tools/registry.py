@@ -11,7 +11,7 @@ from agentlab.tools.base import Tool, ToolExecutionContext, ToolResult, ToolStat
 from agentlab.tools.filesystem import (
     BatchReplaceTool,
     EditFileTool,
-    ExploreTool,
+    DispatchSubagentTool,
     GlobFilesTool,
     ListDirTool,
     ReadFileTool,
@@ -60,7 +60,7 @@ def create_default_registry(cwd: Path) -> ToolRegistry:
             BatchReplaceTool(cwd),
             WriteFileTool(cwd),
             RunShellTool(cwd),
-            ExploreTool(cwd),
+            DispatchSubagentTool(cwd),
             AskUserQuestionTool(cwd),
             ProposePlanTool(cwd),
             TaskCreateTool(cwd),
