@@ -13,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from agentlab.core.context import ContextManager
 from agentlab.core.models import AgentRunConfig, ApprovalDecision
+from agentlab.core.sandbox import GitWorktreeSandbox, SandboxError
 from agentlab.core.tool_executor import PlannedToolCall, ToolExecutor
 from agentlab.permissions import PermissionDecision, PermissionMode
 from agentlab.providers.base import LLMProvider, ToolCall
@@ -52,7 +53,7 @@ Investigate the delegated planning task in your own context window. You may ask 
 Return a concise planning summary with decisions, risks, and the recommended next step."""
 
 GENERAL_PURPOSE_PROMPT = """You are AgentLab General Purpose, an isolated coding subagent.
-Complete only the delegated task. Use tools as needed, but respect the workspace, permission, and checkpoint policy.
+Complete only the delegated task. Use tools as needed, but respect the workspace, permission, and sandbox policy.
 Keep intermediate exploration inside your context. Return a concise summary with files read, files modified, tests or shell checks run, risks, and open questions."""
 
 
@@ -200,6 +201,7 @@ class SubagentRunner:
         run_config: AgentRunConfig | None = None,
         allowed_tools: set[str] | None = None,
         permission_mode: PermissionMode | None = None,
+        apply_permission_mode: PermissionMode | None = None,
         approve: Callable[[ToolCall, PermissionDecision], Awaitable[ApprovalDecision]] | None = None,
         request_user_input: Callable[[dict[str, Any]], Awaitable[dict[str, Any]]] | None = None,
         review_plan: Callable[[dict[str, Any]], Awaitable[dict[str, Any]]] | None = None,
@@ -208,6 +210,7 @@ class SubagentRunner:
         sub_run_id: str | None = None,
         task_id: str = "",
         record_lifecycle_events: bool = True,
+        parent_sandbox: GitWorktreeSandbox | None = None,
     ) -> None:
         self.cwd = cwd.resolve()
         self.profile = profile
@@ -225,6 +228,7 @@ class SubagentRunner:
         self.registry = create_default_registry(self.cwd)
         self.allowed_tools = set(allowed_tools or profile.tools)
         self.permission_mode = permission_mode or profile.permission_mode
+        self.apply_permission_mode = apply_permission_mode or self.permission_mode
         self.approve = approve or _deny_approval
         self.request_user_input = request_user_input or _noop_user_input
         self.review_plan = review_plan or _noop_plan_review
@@ -233,6 +237,13 @@ class SubagentRunner:
         self.files_modified: list[str] = []
         self.risks: list[str] = []
         self.open_questions: list[str] = []
+        self.sandbox = parent_sandbox or GitWorktreeSandbox(
+            cwd=self.cwd,
+            session=self.parent_session or self.session,
+            run_id=self.sub_run_id,
+            worktree_base=self.run_config.sandbox_worktree_base,
+        )
+        self._owns_sandbox = parent_sandbox is None
 
     async def run(self, task: str, focus: str = "") -> SubagentResult:
         self.session.append_message({"role": "user", "content": self._task_prompt(task, focus)})
@@ -257,6 +268,8 @@ class SubagentRunner:
         try:
             result = await self._run_model_loop()
         except Exception as exc:
+            if self._owns_sandbox and self.sandbox.active:
+                await self.sandbox.discard()
             result = SubagentResult(
                 summary=f"Subagent {self.profile.name} failed: {exc}",
                 agent=self.profile.name,
@@ -270,6 +283,7 @@ class SubagentRunner:
             )
             self._record_finished(result)
             return result
+        result = await self._finalize_sandbox(result)
         self._record_finished(result)
         return result
 
@@ -358,6 +372,7 @@ class SubagentRunner:
             review_plan=self.review_plan,
             provider=self.provider,
             model=self.model,
+            sandbox=self.sandbox,
         )
         step, decision = executor.plan(self.sub_run_id, tool_call)
         if decision == PermissionDecision.ASK:
@@ -371,6 +386,40 @@ class SubagentRunner:
             return ToolResult(ToolStatus.DENIED, f"Permission denied for tool: {tool_call.name}", {"error_type": "permission_denied"})
         outcomes = await executor.execute_many([PlannedToolCall(step=step, tool_call=tool_call, decision=decision)])
         return outcomes[0][1]
+
+    async def _finalize_sandbox(self, result: SubagentResult) -> SubagentResult:
+        if not self.sandbox.active:
+            return result
+        if not self._owns_sandbox:
+            return result
+        diff = await self.sandbox.diff()
+        if diff is None or not diff.changed_files:
+            await self.sandbox.discard()
+            return result
+        if self.apply_permission_mode not in {PermissionMode.ACCEPT_EDITS, PermissionMode.AUTO}:
+            self.risks.append("Subagent sandbox changes were discarded because permission mode does not auto-apply.")
+            await self.sandbox.discard()
+            return result
+        try:
+            applied = await self.sandbox.apply(f"subagent:{self.profile.name}:{self.sub_run_id}")
+        except SandboxError as exc:
+            await self.sandbox.discard()
+            self.risks.append(str(exc))
+            return SubagentResult(
+                summary=result.summary,
+                agent=result.agent,
+                sub_run_id=result.sub_run_id,
+                model_calls=result.model_calls,
+                tool_steps=result.tool_steps,
+                files_read=result.files_read,
+                files_modified=result.files_modified,
+                risks=[*result.risks, str(exc)],
+                open_questions=result.open_questions,
+                status="error",
+            )
+        await self.sandbox.discard()
+        result.files_modified.extend(file for file in applied.changed_files if file not in result.files_modified)
+        return result
 
     def _schemas(self) -> list[dict[str, Any]]:
         schemas = []

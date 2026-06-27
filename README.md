@@ -10,7 +10,7 @@ AgentLab 是一个用 Python 实现的 Claude Code 风格终端编码代理。�
 - Claude Code 风格 transcript：用户消息为 `> text`，assistant 回复为轻量文本块，tool step 可折叠并按状态更新。
 - 鼠标滚轮/触控板滚动：App 层全局捕获滚动事件，转发到 transcript。
 - Auto-follow：默认跟随到底部；用户向上滚动后暂停；回到底部后恢复。
-- Slash command 菜单：输入 `/` 展示可过滤命令列表，`/resume`、`/rename`、`/rewind` 支持二级交互。
+- Slash command 菜单：输入 `/` 展示可过滤命令列表，`/resume`、`/rename`、legacy `/rewind` 支持二级交互。
 - 权限模式快捷键：`Shift+Tab` / `Alt+M` 循环 `default -> acceptEdits -> plan -> auto`。
 - 内联审批：写文件和需要确认的 shell 命令在 tool step 内显示确认块，支持按钮、`y`、`n`、`Esc`。
 - Plan Mode V2：`plan` 模式下先只读探索，必要时用选项向用户提问，完成后用结构化计划卡片等待批准、继续规划或取消。
@@ -18,12 +18,13 @@ AgentLab 是一个用 Python 实现的 Claude Code 风格终端编码代理。�
 - 选择性目标驱动 Agent loop：简单问答和一次性工具任务自然收尾；只有 task list、已批准 plan 或显式 `always` 模式才进入 verification，预算用尽会暂停而不是直接失败。
 - 内置工具：`read_file`、`list_dir`、`search_text`、`glob_files`、`edit_file`、`batch_replace`、`write_file`、`run_shell`、`dispatch_subagent`、`ask_user_question`、`propose_plan`、`task_create`、`task_update`、`task_list`、`task_get`。
 - 后端任务列表：复杂任务可通过 Task 工具维护 `pending/in_progress/completed/cancelled` 状态，写入 session 并在 TUI 中恢复显示。
-- 会话持久化：JSONL session 保存在 `.agentlab/sessions`，支持 `message`、`runtime_event`、`task_event`、`session_meta`、`compaction` 和 checkpoint 恢复。
+- 会话持久化：JSONL session 保存在 `.agentlab/sessions`，支持 `message`、`runtime_event`、`task_event`、`session_meta`、`compaction`、apply transaction 和 legacy checkpoint 恢复。
 - 快捷输入：`!cmd` 直接走 shell 工具审批；`@path` 将文件内容注入 prompt。
 - Token-native 上下文预算：默认有效窗口 `200k tokens`，DeepSeek v4 profile 记录 provider 最大 `1M tokens`，自动压缩在 70% 左右触发并尽量收敛到 `40k tokens`。
 - 长任务预算：默认 `24` 次主模型调用、`80` 个工具步骤；verification 单独计数，用来验收候选最终回答是否满足持久目标。
 - 智能压缩和可见 compaction：`/compact`、post-tool budget gate 和 context overflow retry 都会写入 compaction boundary；完整 transcript 留在 JSONL，TUI 会显示可展开阅读的压缩摘要。
-- `/rewind` 支持按 checkpoint 回滚代码和/或 conversation。
+- Git worktree sandbox：写工具和可变 shell 先在 `.agentlab/worktrees/<session>/<run>/` 中修改，最终 diff 通过后才 apply 回主 workspace。
+- `/undo` 支持撤销最近一次 apply transaction；legacy `/rewind` 只服务旧 checkpoint session。
 - 状态栏 `ctx` 显示当前 active context token 估算，例如 `30k/200k (15%)`。
 - Claude Code 风格 subagent：内置 `explore`、`plan`、`general-purpose`，支持 `.agentlab/agents/*.md` 项目级自定义 agent；`dispatch_subagent` 会在独立上下文中执行子任务并只把摘要、文件引用和风险回传主上下文。
 
@@ -85,6 +86,7 @@ Slash commands 由 TUI 本地处理：
 /compact [focus]
 /compact list
 /compact show [latest|compaction_id]
+/undo [latest|transaction_id]
 /rewind [latest|checkpoint_id] [code|conversation|both]
 /agents
 /agents run <agent> <task>
@@ -152,7 +154,7 @@ agentlab/
   providers/           模型 provider 抽象和 DeepSeek 实现
   tools/               工具注册表、文件/shell 工具、计划工具和任务状态工具
   permissions.py       权限模式、shell 风险分类、路径保护
-  session.py           JSONL session 和 checkpoint 元数据
+  session.py           JSONL session、apply transaction 和 legacy checkpoint 元数据
   hooks.py             后续扩展用 hook 协议占位
 ```
 
@@ -162,10 +164,10 @@ agentlab/
 - `LLMProvider.model_context_profile()` 返回 provider 最大窗口、AgentLab 有效窗口和最大输出限制；`count_tokens()` 和 `compact_context()` 是 provider 可选扩展点。
 - `CodingAgent` 负责模型循环、权限判断、审批、结构化事件发送和工具结果回填。
 - `VerificationGate` 负责判断一次候选收尾是否需要验收；`RunVerifier` 只在持久目标场景做无工具验证，决定完成、继续、需要用户输入或暂停阻塞。
-- `ToolExecutor` 负责批量工具调度、checkpoint 前置、审批记忆和读工具并发/写工具串行。
+- `ToolExecutor` 负责批量工具调度、worktree sandbox 启动、审批记忆和读工具并发/写工具串行。
 - `ToolRegistry` 负责工具 schema、参数校验和执行分发。
 - TUI 只处理交互展示：输入、模式切换、slash command、审批、计划卡片、diff 展示和 transcript 更新。
-- `SessionStore` 负责 append-only event log、任务快照、plan artifact、compaction boundary、checkpoint 和 rewind。
+- `SessionStore` 负责 append-only event log、任务快照、plan artifact、compaction boundary、apply transaction、`/undo` 和 legacy checkpoint/rewind。
 - `ContextManager` 把完整 transcript、任务快照、plan snapshot、活跃 prompt window 和项目指令文件分开；项目指令、任务状态和计划状态每轮重新注入，不进入压缩摘要。
 
 ## 结构化事件
@@ -197,6 +199,13 @@ task_listed
 subagent_started
 subagent_finished
 subagent_failed
+sandbox_started
+sandbox_diff_ready
+sandbox_apply_requested
+sandbox_applied
+sandbox_discarded
+sandbox_apply_failed
+undo_applied
 run_finished
 run_paused
 run_failed
@@ -213,7 +222,30 @@ run_cancelled
 
 每轮模型调用前，主 agent 会看到一段轻量 `Available subagents` 列表，只包含 agent 名称、description、权限模式、来源类型和工具摘要，不注入自定义 agent 的完整 prompt。这样模型可以根据 description 主动选择 `dispatch_subagent`，但不会自动把每个 backend task 都派发出去。
 
-`general-purpose` 可以改文件或运行 shell，但不会绕过主系统的权限、workspace path guard、审批和 checkpoint。传入 `task_id` 时，subagent 会把对应 backend task 标为 `in_progress`，结束后标为 `completed` 并把 owner 更新为 `subagent:<name>:<sub_run_id>`。第一版不做后台 subagent、嵌套 subagent 或 Dynamic Workflow；这些留作后续更重的编排层。
+`general-purpose` 可以改文件或运行 shell，但不会绕过主系统的权限、workspace path guard、审批和 worktree sandbox。主 run 中派发的写入型 subagent 会复用同一个 sandbox，最终仍由主 run 的 apply 策略决定是否落回 workspace。传入 `task_id` 时，subagent 会把对应 backend task 标为 `in_progress`，结束后标为 `completed` 并把 owner 更新为 `subagent:<name>:<sub_run_id>`。第一版不做后台 subagent、嵌套 subagent 或 Dynamic Workflow；这些留作后续更重的编排层。
+
+## Git Worktree Sandbox 和 Undo
+
+AgentLab 的写入主流程不再先改主 workspace 再靠 checkpoint 回滚。每个 agent run 第一次遇到写工具或需要确认的可变 shell 时，会基于当前 `HEAD` 创建 detached git worktree：
+
+```text
+.agentlab/worktrees/<session_id>/<run_id>/
+```
+
+后续写入、可变 shell 和已经 active 的只读工具都在 sandbox 中运行。这样模型能读到自己刚改过的内容，但主 workspace 在最终 apply 前保持不变。
+
+最终处理规则：
+
+- `default`：展示最终 unified diff，用户确认后才 apply。
+- `acceptEdits`：普通文件编辑自动 apply；敏感路径仍按权限层询问。
+- `auto`：自动 apply；如果配置了 `sandbox_verify_commands`，先在 sandbox 内验证，失败则转人工确认。
+- `plan`：不创建 sandbox，不允许写工具；白名单探索 shell 仍在主 workspace 执行。
+
+apply 前会做第二阶段冲突检测：如果 sandbox 最终改动的同路径在主 workspace 中已经 dirty 或 untracked，就拒绝 apply，避免覆盖用户后续改动。apply 成功后写入 `.agentlab/apply_transactions/<session_id>/<tx_id>.json`，记录每个文件的 before/after 内容、存在状态和 hash。`/undo latest` 只撤销这些 apply transaction；如果当前文件已经不等于 transaction 的 after hash，会拒绝 undo，避免覆盖用户后来手动改的内容。
+
+注意：worktree sandbox 不是 Docker 安全沙箱。它隔离的是“写入落点”和“最终确认”，不是进程、网络、系统调用或恶意命令。权限判断、path guard、敏感路径 ask/deny 仍然是必要边界。
+
+更完整的设计说明见 `notes/16-Git-Worktree-Sandbox设计.md`。
 
 ## 上下文压缩
 
@@ -252,16 +284,16 @@ uv run agentlab --help
 - agent loop 的多轮工具调用、审批和拒绝路径、plan mode 提问/审批/切模式、stream fallback、审批记忆、post-tool 压缩和 context overflow 压缩后重试。
 - verification gate 的跳过/继续、RunVerifier 的完成/继续/需要输入/阻塞、预算暂停和异常 fallback。
 - diff preview 的新建、覆盖、替换和失败场景。
-- TUI prompt 提交、模式切换、slash command、内联审批、计划卡片、diff、streaming delta、任务列表、`/clear`、`/plan`、`/compact`、`/compact list/show`、`/rewind`、`/agents`、session 恢复。
+- TUI prompt 提交、模式切换、slash command、内联审批、最终 sandbox diff 确认、计划卡片、diff、streaming delta、任务列表、`/clear`、`/plan`、`/compact`、`/compact list/show`、`/undo`、legacy `/rewind`、`/agents`、session 恢复。
 - 鼠标滚动、键盘滚动、auto-follow、紧凑消息和工具折叠状态。
-- session checkpoint restore / rewind、task event、expanded compaction payload、压缩后新消息保留和 dispatch_subagent。
+- apply transaction undo、legacy checkpoint restore / rewind、task event、expanded compaction payload、压缩后新消息保留和 dispatch_subagent。
 
 ## 后续路线
 
 后续未实现能力集中记录在 `future/`，不和 `notes/` 下的已实现设计说明混放。重点包括：
 
 - provider 精确 tokenizer、真实成本聚合和 rate limit 展示。
-- 更完整的 undo/time travel 体验：当前 `/rewind` 已能恢复代码和 conversation，但还没有多 checkpoint 浏览和可视化历史。
+- 更完整的 time travel 体验：当前 `/undo` 能撤销 apply transaction，legacy `/rewind` 能恢复旧 checkpoint/conversation，但还没有多 transaction 浏览和可视化历史。
 - Transcript mode：搜索、复制友好视图、跳转 user/assistant/tool block。
 - MCP、hooks 配置、subagents 和 command palette 增强。
 - 可配置 statusline、theme editor、context/cost/token 统计。

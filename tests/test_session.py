@@ -1,9 +1,14 @@
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
 
 from agentlab.core.models import AgentEvent
-from agentlab.session import SessionStore
+from agentlab.session import ApplyTransactionFile, SessionStore
+
+
+def _hash_text(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 def test_session_jsonl_roundtrip(tmp_path: Path) -> None:
@@ -56,6 +61,59 @@ def test_rewind_keeps_non_message_events(tmp_path: Path) -> None:
     events = store.load()
     assert any(event.type == "runtime_event" for event in events)
     assert [event.payload["content"] for event in events if event.type == "message"] == ["one"]
+
+
+def test_apply_transaction_roundtrip_and_undo(tmp_path: Path) -> None:
+    store = SessionStore(tmp_path)
+    target = tmp_path / "hello.txt"
+    target.write_text("before", encoding="utf-8")
+    tx_id = store.record_apply_transaction(
+        "run:test",
+        [
+            ApplyTransactionFile(
+                path="hello.txt",
+                before_exists=True,
+                before_content="before",
+                before_hash="dummynotused",
+                after_exists=True,
+                after_content="after",
+                after_hash=_hash_text("after"),
+            )
+        ],
+    )
+    target.write_text("after", encoding="utf-8")
+
+    restored = SessionStore(tmp_path, store.session_id)
+    assert restored.latest_apply_transaction().transaction_id == tx_id
+    restored.undo_apply_transaction(tx_id)
+    assert target.read_text(encoding="utf-8") == "before"
+    assert any(event.type == "undo" for event in restored.load())
+
+
+def test_apply_transaction_undo_refuses_after_hash_mismatch(tmp_path: Path) -> None:
+    store = SessionStore(tmp_path)
+    target = tmp_path / "hello.txt"
+    tx_id = store.record_apply_transaction(
+        "run:test",
+        [
+            ApplyTransactionFile(
+                path="hello.txt",
+                before_exists=False,
+                after_exists=True,
+                after_content="after",
+                after_hash=_hash_text("after"),
+            )
+        ],
+    )
+    target.write_text("changed later", encoding="utf-8")
+
+    try:
+        store.undo_apply_transaction(tx_id)
+    except RuntimeError as exc:
+        assert "file changed after apply" in str(exc)
+    else:
+        raise AssertionError("undo should fail when current content no longer matches transaction after hash")
+    assert target.read_text(encoding="utf-8") == "changed later"
 
 
 def test_compaction_roundtrip_and_active_messages(tmp_path: Path) -> None:

@@ -20,7 +20,7 @@ tui/
 - `PlanQuestionPrompt`：plan 模式下的澄清问题选项卡片。
 - `PlanReviewPrompt`：plan 模式下的结构化计划审批卡片。
 - `SlashMenu`：输入 `/` 时显示的可过滤命令列表。
-- `CommandFlowPanel`：slash command 的二级交互面板，用来做 session/checkpoint 选择和短输入。
+- `CommandFlowPanel`：slash command 的二级交互面板，用来做 session、legacy checkpoint 选择和短输入。
 - `StatusBar`：cwd、git branch、model、permission mode、busy/idle、session、active context token 用量和 usage 摘要。
 
 ## 模式感知主题
@@ -37,7 +37,7 @@ TUI 会把权限模式映射成一组轻量主题色，而不是只在状态栏�
 
 ## 为什么保留占位字段
 
-`RunViewModel`、`ToolStepViewModel`、`TaskItemViewModel`、`StatusLineViewModel` 和 `SlashCommandViewModel` 预留了 streaming、token/cost/context、hook/MCP/subagent、checkpoint/undo 等字段。
+`RunViewModel`、`ToolStepViewModel`、`TaskItemViewModel`、`StatusLineViewModel` 和 `SlashCommandViewModel` 预留了 streaming、token/cost/context、hook/MCP/subagent、sandbox/undo 等字段。
 
 这些底层能力当前还没有完全成熟，但 TUI 先固定展示位置和数据边界。这样后续补 streaming、MCP 或更精细的 undo 时，只需要填充已有字段，不需要重写 transcript 结构。
 
@@ -59,6 +59,11 @@ Agent loop 通过 `emit(event_type, payload)` 向 TUI 发当前生命周期事�
 - `tool_finished`：记录结果、耗时和最终状态。
 - `context_compacted`：在 transcript 中显示可读的 compaction 块，并更新内部 context summary；状态栏仍显示当前 active context token 用量。
 - `task_created` / `task_updated` / `task_listed`：更新 run block 中的后端任务列表。
+- `sandbox_started`：提示本 run 已启动 worktree sandbox。
+- `sandbox_diff_ready`：记录最终 changed files 和 unified diff；`default` 模式会生成一个 `sandbox_apply` 确认步骤。
+- `sandbox_apply_requested`：等待用户确认最终 diff。
+- `sandbox_applied` / `sandbox_discarded` / `sandbox_apply_failed`：展示 apply、丢弃或失败结果。
+- `undo_applied`：展示 `/undo` 已撤销的 transaction。
 - `plan_question_requested` / `plan_question_answered`：展示 plan 澄清问题，并把选择或自由输入回填给模型。
 - `plan_proposed` / `plan_reviewed` / `plan_tool_result`：展示计划卡片，记录批准、继续规划或取消后的状态。
 - `run_finished` / `run_paused` / `run_failed` / `run_cancelled`：收束 run 状态，其中 paused 表示进度已保存但还没完成。
@@ -84,6 +89,13 @@ Agent loop 通过 `emit(event_type, payload)` 向 TUI 发当前生命周期事�
 
 审批底层是 `asyncio.Future[bool]`。agent loop 在 `approve` callback 中等待 future，TUI 通过按钮或快捷键设置结果。为了兼容终端输入行为，prompt 不会被禁用，单独输入 `y` 或 `n` 也会被解释为确认。
 
+default 模式下，单个写工具可能有两次确认：
+
+1. 工具执行前的权限确认，决定是否允许它在 sandbox 里运行。
+2. run 收尾时的最终 diff 确认，决定是否把 sandbox 结果 apply 回主 workspace。
+
+第二次确认使用一个合成的 `sandbox_apply` tool step 展示最终 diff。这样用户看到的不是某个工具的预估 diff，而是整个 run 结束后的真实最终改动。
+
 ## Plan Mode 卡片
 
 plan 模式下，TUI 额外承担两类用户输入：
@@ -97,7 +109,7 @@ plan 模式下，TUI 额外承担两类用户输入：
 
 ## Slash Commands
 
-命令由 `SlashCommandRegistry` 管理，每个命令都有名称、说明、参数提示和 implemented 标记。简单命令仍然直接执行 handler；需要继续选择或输入的命令会打开 `CommandFlowPanel`。这样 `/resume` 可以像历史会话入口一样搜索和选择旧 session，`/rename` 可以接收标题输入，`/rewind` 可以列出 checkpoint，而不是要求用户先复制 id。
+命令由 `SlashCommandRegistry` 管理，每个命令都有名称、说明、参数提示和 implemented 标记。简单命令仍然直接执行 handler；需要继续选择或输入的命令会打开 `CommandFlowPanel`。这样 `/resume` 可以像历史会话入口一样搜索和选择旧 session，`/rename` 可以接收标题输入，legacy `/rewind` 可以列出 checkpoint，而不是要求用户先复制 id。
 
 这个设计刻意没有引入一整套 modal 路由。原因是当前 MVP 的二级交互都很短：搜索列表、选中、确认、取消。把它放在 prompt 上方，用户仍然停留在同一个输入区域，测试和恢复逻辑也更简单。后续 `/mode`、`/model`、`/agents` 如果要菜单化，可以复用同一个 flow。
 
@@ -116,7 +128,8 @@ plan 模式下，TUI 额外承担两类用户输入：
 - `/compact [focus]`
 - `/compact list`
 - `/compact show [latest|compaction_id]`
-- `/rewind [latest|checkpoint_id] [code|conversation|both]`
+- `/undo [latest|transaction_id]`
+- `/rewind [latest|checkpoint_id] [code|conversation|both]`，legacy checkpoint 命令
 - `/agents`
 - `/agents run <agent> <task>`
 - `/doctor`
@@ -157,7 +170,7 @@ ctx 30k/200k (15%)
 - 内联审批批准/拒绝。
 - diff preview 展示。
 - `/clear`。
-- `/compact`、`/compact list/show`、`/rewind`、`/agents`、`/tasks`。
+- `/compact`、`/compact list/show`、`/undo`、legacy `/rewind`、`/agents`、`/tasks`。
 - `/plan`、计划提问、计划审批和 plan artifact 恢复。
 - task event 渲染和 session 恢复。
 - assistant 候选回答不提前完成 run、`run_paused` 状态、`verification_skipped` 事件和 `/status` 中的 verification mode / model calls / verifications。

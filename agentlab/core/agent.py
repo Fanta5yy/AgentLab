@@ -13,7 +13,20 @@ from agentlab.config import MAX_MODEL_CALLS, MAX_TOOL_STEPS
 from agentlab.core.verification import RunVerifier, VerificationDecision, VerificationGate
 from agentlab.core.context import CompactedContext, ContextManager
 from agentlab.core.diff_preview import build_diff_preview
-from agentlab.core.models import AgentEvent, AgentRunConfig, ApprovalDecision, PlanDecision, PlanReviewResult, PlanStatus, RunState, RunStatus, StopReason, UsageInfo
+from agentlab.core.models import (
+    AgentEvent,
+    AgentRunConfig,
+    ApprovalDecision,
+    PlanDecision,
+    PlanReviewResult,
+    PlanStatus,
+    RunState,
+    RunStatus,
+    SandboxReviewDecision,
+    StopReason,
+    UsageInfo,
+)
+from agentlab.core.sandbox import GitWorktreeSandbox, SandboxDiff, SandboxError
 from agentlab.core.tool_executor import PlannedToolCall, ToolExecutor
 from agentlab.permissions import PermissionDecision, PermissionMode
 from agentlab.providers.base import LLMProvider, ProviderEvent, ToolCall
@@ -34,6 +47,7 @@ ApprovalCallback = Callable[[ToolCall, PermissionDecision], Awaitable[ApprovalDe
 EventCallback = Callable[[str, dict], Awaitable[None]]
 UserInputCallback = Callable[[dict], Awaitable[dict]]
 PlanReviewCallback = Callable[[dict], Awaitable[PlanReviewResult]]
+SandboxReviewCallback = Callable[[dict], Awaitable[SandboxReviewDecision]]
 
 
 async def _default_user_input(_: dict) -> dict:
@@ -42,6 +56,10 @@ async def _default_user_input(_: dict) -> dict:
 
 async def _default_plan_review(_: dict) -> PlanReviewResult:
     return PlanReviewResult(decision=PlanDecision.CANCEL)
+
+
+async def _default_sandbox_review(_: dict) -> SandboxReviewDecision:
+    return SandboxReviewDecision(approved=False)
 
 
 @dataclass(slots=True)
@@ -68,6 +86,7 @@ class CodingAgent:
         emit: EventCallback,
         request_user_input: UserInputCallback | None = None,
         review_plan: PlanReviewCallback | None = None,
+        review_sandbox: SandboxReviewCallback | None = None,
         debug: bool = False,
         max_tool_steps: int = MAX_TOOL_STEPS,
         max_model_calls: int = MAX_MODEL_CALLS,
@@ -83,6 +102,7 @@ class CodingAgent:
         self.emit = emit
         self.request_user_input = request_user_input or _default_user_input
         self.review_plan = review_plan or _default_plan_review
+        self.review_sandbox = review_sandbox or _default_sandbox_review
         self.debug = debug
         self.max_tool_steps = max_tool_steps
         self.max_model_calls = max_model_calls
@@ -123,6 +143,7 @@ class CodingAgent:
         self.verification_gate = VerificationGate(session=session)
         self._cancel_requested = False
         self._active_user_text = ""
+        self._active_sandbox: GitWorktreeSandbox | None = None
 
     def set_permission_mode(self, mode: PermissionMode) -> None:
         self.permission_mode = mode
@@ -140,6 +161,14 @@ class CodingAgent:
     async def run(self, user_text: str) -> AgentRunResult:
         run_id = uuid4().hex
         run_state = RunState(run_id=run_id, user_text=user_text, status=RunStatus.STARTED)
+        sandbox = GitWorktreeSandbox(
+            cwd=self.cwd,
+            session=self.session,
+            run_id=run_id,
+            worktree_base=self.run_config.sandbox_worktree_base,
+        )
+        self._active_sandbox = sandbox
+        self.executor.sandbox = sandbox
         self._cancel_requested = False
         self._active_user_text = user_text
         await self._emit_event("run_started", run_state, {"user_text": user_text, "model": self.model})
@@ -420,8 +449,15 @@ class CodingAgent:
                     "usage": usage.to_dict(),
                 },
             )
+            if sandbox.active:
+                await sandbox.discard()
             raise
         except Exception as exc:
+            if sandbox.active:
+                try:
+                    await sandbox.discard()
+                except Exception:
+                    pass
             run_state.status = RunStatus.FAILED
             run_state.stop_reason = StopReason.ERROR
             await self._emit_event(
@@ -437,6 +473,9 @@ class CodingAgent:
                 },
             )
             return AgentRunResult(str(exc), tool_steps, model_calls, verifications, StopReason.ERROR, usage)
+        finally:
+            self.executor.sandbox = None
+            self._active_sandbox = None
 
     async def _verify_stop(
         self,
@@ -518,6 +557,7 @@ class CodingAgent:
         )
 
     async def _finish_run(self, run_state: RunState, final_text: str, tool_steps: int, usage: UsageInfo) -> AgentRunResult:
+        final_text = await self._finalize_sandbox(run_state, final_text)
         run_state.status = RunStatus.FINISHED
         run_state.final_text = final_text
         run_state.tool_steps = tool_steps
@@ -545,6 +585,7 @@ class CodingAgent:
         tool_steps: int,
         usage: UsageInfo,
     ) -> AgentRunResult:
+        await self._finalize_sandbox(run_state, "")
         pause_text = self.run_verifier.pause_message(decision, reason=stop_reason.value)
         self.session.append_message(
             {
@@ -573,6 +614,72 @@ class CodingAgent:
             },
         )
         return AgentRunResult(pause_text, tool_steps, run_state.model_calls, run_state.verifications, stop_reason, usage)
+
+    async def _finalize_sandbox(self, run_state: RunState, final_text: str) -> str:
+        sandbox = self._active_sandbox
+        if sandbox is None or not sandbox.active:
+            return final_text
+        diff = await sandbox.diff()
+        if diff is None or not diff.changed_files:
+            await self._emit_event(
+                "sandbox_discarded",
+                run_state,
+                {
+                    "sandbox_id": sandbox.sandbox_id,
+                    "sandbox_path": str(sandbox.path),
+                    "reason": "no_changes",
+                },
+            )
+            await sandbox.discard()
+            return final_text
+        payload = {
+            "sandbox_id": diff.sandbox_id,
+            "sandbox_path": diff.sandbox_path,
+            "diff": diff.diff,
+            "changed_files": diff.changed_files,
+            "binary_files": diff.binary_files,
+            "mode": self.permission_mode.value,
+        }
+        await self._emit_event("sandbox_diff_ready", run_state, payload)
+        if diff.binary_files:
+            await self._emit_event("sandbox_apply_failed", run_state, {**payload, "error": "binary files are not supported"})
+            await sandbox.discard()
+            return final_text + "\n\nSandbox changes were not applied because binary files are not supported."
+        approved = self.permission_mode in {PermissionMode.ACCEPT_EDITS, PermissionMode.AUTO}
+        if self.permission_mode == PermissionMode.AUTO and self.run_config.sandbox_verify_commands:
+            try:
+                verify_output = await sandbox.verify(self.run_config.sandbox_verify_commands)
+                await self._emit_event("sandbox_verification_finished", run_state, {**payload, "status": "ok", "output": verify_output})
+            except SandboxError as exc:
+                approved = False
+                await self._emit_event("sandbox_verification_finished", run_state, {**payload, "status": "error", "error": str(exc)})
+        if not approved:
+            await self._emit_event("sandbox_apply_requested", run_state, payload)
+            decision = await self.review_sandbox(payload)
+            if isinstance(decision, bool):
+                decision = SandboxReviewDecision(approved=decision)
+            approved = decision.approved
+        if not approved:
+            await sandbox.discard()
+            await self._emit_event("sandbox_discarded", run_state, {**payload, "reason": "user_denied"})
+            return final_text + "\n\nSandbox changes were discarded."
+        try:
+            applied = await sandbox.apply(f"run:{run_state.run_id}")
+        except SandboxError as exc:
+            await self._emit_event("sandbox_apply_failed", run_state, {**payload, "error": str(exc)})
+            await sandbox.discard()
+            return final_text + f"\n\nSandbox changes were not applied: {exc}"
+        await self._emit_event(
+            "sandbox_applied",
+            run_state,
+            {
+                **payload,
+                "transaction_id": applied.transaction_id,
+                "changed_files": applied.changed_files,
+            },
+        )
+        await sandbox.discard()
+        return final_text
 
     async def _cancel_tool_batch_for_budget(self, run_state: RunState, tool_calls: list[ToolCall]) -> None:
         for tool_call in tool_calls:
@@ -870,7 +977,7 @@ class CodingAgent:
 
     async def _emit_tool_progress(self, step, payload: dict) -> None:
         event = str(payload.get("event") or "")
-        if event in {"subagent_started", "subagent_finished", "subagent_failed"}:
+        if event in {"subagent_started", "subagent_finished", "subagent_failed", "sandbox_started"}:
             await self._emit_event(
                 event,
                 RunState(run_id=step.run_id, user_text=""),

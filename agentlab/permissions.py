@@ -36,7 +36,7 @@ class PermissionDecision(StrEnum):
 
 READ_TOOLS = {"read_file", "list_dir", "search_text", "glob_files", "dispatch_subagent", "task_create", "task_update", "task_list", "task_get"}
 PLAN_ONLY_TOOLS = {"ask_user_question", "propose_plan"}
-WRITE_TOOLS = {"edit_file", "write_file"}
+WRITE_TOOLS = {"edit_file", "write_file", "batch_replace"}
 SHELL_TOOLS = {"run_shell"}
 
 SAFE_SHELL_RE = re.compile(r"^(ls|pwd|cat|sed|head|tail|rg|grep|find|git status|git diff|python -m pytest|pytest)(\s|$)")

@@ -1,0 +1,47 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from agentlab.core.sandbox import GitWorktreeSandbox, SandboxError
+from agentlab.session import SessionStore
+from tests.conftest import init_git_repo
+
+
+@pytest.mark.asyncio
+async def test_worktree_sandbox_create_diff_apply_and_discard(tmp_path: Path) -> None:
+    (tmp_path / "app.py").write_text("old\n", encoding="utf-8")
+    init_git_repo(tmp_path)
+    session = SessionStore(tmp_path)
+    sandbox = GitWorktreeSandbox(cwd=tmp_path, session=session, run_id="run-test")
+
+    await sandbox.ensure_started()
+    assert sandbox.active
+    assert sandbox.path.exists()
+
+    (sandbox.path / "app.py").write_text("new\n", encoding="utf-8")
+    diff = await sandbox.diff()
+    assert diff is not None
+    assert diff.changed_files == ["app.py"]
+    assert "-old" in diff.diff
+    assert "+new" in diff.diff
+
+    applied = await sandbox.apply("test")
+    assert applied.changed_files == ["app.py"]
+    assert (tmp_path / "app.py").read_text(encoding="utf-8") == "new\n"
+    assert session.latest_apply_transaction() is not None
+
+    await sandbox.discard()
+    assert not sandbox.active
+    assert not sandbox.path.exists()
+
+
+@pytest.mark.asyncio
+async def test_worktree_sandbox_rejects_unsupported_base(tmp_path: Path) -> None:
+    init_git_repo(tmp_path)
+    session = SessionStore(tmp_path)
+    sandbox = GitWorktreeSandbox(cwd=tmp_path, session=session, run_id="run-test", worktree_base="origin")
+
+    with pytest.raises(SandboxError, match="unsupported sandbox worktree base"):
+        await sandbox.ensure_started()

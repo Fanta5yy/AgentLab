@@ -55,6 +55,7 @@ class ToolExecutionContext:
     is_cancelled: Callable[[], bool] = lambda: False
     request_user_input: Callable[[dict[str, Any]], Awaitable[dict[str, Any]]] = _noop_user_input
     review_plan: Callable[[dict[str, Any]], Awaitable[dict[str, Any]]] = _noop_plan_review
+    sandbox: Any | None = None
 
 
 @dataclass(slots=True)
@@ -72,6 +73,10 @@ class ToolResult:
         metadata.setdefault("truncated", False)
         metadata.setdefault("duration_ms", None)
         metadata.setdefault("checkpoint_id", None)
+        metadata.setdefault("sandbox_id", None)
+        metadata.setdefault("sandbox_path", None)
+        metadata.setdefault("applied_transaction_id", None)
+        metadata.setdefault("sandbox_changed_files", [])
         metadata.setdefault("error_type", None)
         self.metadata = metadata
 

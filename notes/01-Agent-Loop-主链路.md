@@ -13,7 +13,7 @@
 - 在执行前调用权限策略。
 - 需要人工确认时调用 TUI 传入的 `approve` callback。
 - 通过 `emit` callback 向 TUI 发送结构化事件。
-- 把 `message`、`runtime_event`、`task_event`、`compaction` 和 checkpoint 写入 `SessionStore`。
+- 把 `message`、`runtime_event`、`task_event`、`compaction`、apply transaction 和 legacy checkpoint 写入 `SessionStore`。
 
 它不负责：
 
@@ -52,11 +52,18 @@
   -> ToolExecutor 批量执行：
        连续只读工具按顺序分段并发
        写工具始终串行
-       需要 checkpoint 的写工具在真正写入前先记录旧文件状态
+       第一次写工具或可变 shell 会启动 Git worktree sandbox
+       sandbox active 后，写入、可变 shell 和后续读工具都以 sandbox 为 cwd
        tool_started / tool_progress / tool_finished event
        task 工具额外触发 task_created / task_updated / task_listed event
        tool result 回填 messages
        post-tool budget guard：工具结果让窗口超预算时先 compact
+  -> run 收尾时检查 sandbox：
+       无变化：discard worktree
+       default：展示最终 diff，等待用户确认
+       acceptEdits/auto：按模式自动 apply，auto 可先跑 sandbox verification commands
+       apply 前检查主 workspace 同路径 dirty/untracked 冲突
+       apply 成功写入 apply transaction，可被 /undo 撤销
   -> 继续下一次主模型调用
 ```
 
@@ -120,6 +127,13 @@ tool_finished
 task_created
 task_updated
 task_listed
+sandbox_started
+sandbox_diff_ready
+sandbox_apply_requested
+sandbox_applied
+sandbox_discarded
+sandbox_apply_failed
+undo_applied
 run_finished
 run_paused
 run_failed
@@ -141,9 +155,20 @@ status=ok
 
 这样模型可以看到工具是否成功、失败或被拒绝。拒绝也是一种正常工具结果，不会让 agent loop 崩溃，而是交给模型继续解释或调整方案。
 
-## checkpoint 的当前位置
+## Git worktree sandbox 的位置
 
-`checkpoint()` 现在会在写工具真正执行前保存旧文件内容、存在状态和标签；`/rewind` 可以恢复代码文件或按 checkpoint 位置回退 conversation。shell 造成的文件变更仍然不纳入 checkpoint。
+当前写入主流程已经从“先改主 workspace，再靠 checkpoint 回滚”升级为“先改 worktree sandbox，最终 apply transaction”。这样做的核心目的不是对抗恶意命令，而是让用户确认前主 workspace 不被改动。
+
+触发条件：
+
+- `write_file`、`edit_file`、`batch_replace` 第一次实际执行前启动 sandbox。
+- 需要审批的可变 `run_shell` 批准后也进入 sandbox。
+- sandbox active 后，只读工具也读 sandbox，保证模型能看到自己刚改过的文件。
+- `plan` 模式不创建 sandbox，继续只允许只读工具和白名单探索 shell。
+
+run 收尾时，`CodingAgent._finalize_sandbox()` 会收集最终 changed files 和 unified diff。`default` 等用户确认，`acceptEdits` 自动 apply，`auto` 可先执行 `sandbox_verify_commands`。apply 前会再次检查主 workspace 同路径是否 dirty/untracked；有冲突就拒绝 apply。成功 apply 后，`SessionStore.record_apply_transaction()` 记录 before/after 内容、存在状态和 hash，`/undo` 用它做安全撤销。
+
+`checkpoint()` 和 `/rewind` 仍保留，但只作为 legacy 能力服务旧 session。新写入链路不再依赖 checkpoint 作为主安全机制。
 
 ## 测试重点
 
@@ -152,8 +177,9 @@ status=ok
 - 模型请求 read tool 后继续对话。
 - 默认模式写文件需要审批。
 - plan 模式按 tool annotation 只暴露只读工具并阻止写入。
-- acceptEdits 模式写入并产生 checkpoint。
-- stream fallback、context overflow retry、session remember、任务状态事件、自动 compaction、post-tool compaction、`/compact`、`/compact list/show`、`/rewind` 和 `/agents` 的命令行为。
+- acceptEdits 模式写入 sandbox，并自动 apply 产生 transaction。
+- default 模式最终 diff 确认、非 git repo fail closed、dirty 目标前置拒绝、最终 apply 冲突拒绝、`/undo` 安全撤销。
+- stream fallback、context overflow retry、session remember、任务状态事件、自动 compaction、post-tool compaction、`/compact`、`/compact list/show`、legacy `/rewind` 和 `/agents` 的命令行为。
 - verification gate 的普通跳过、未完成任务保护、RunVerifier 的 complete / continue / needs_input / blocked、model-call budget 暂停、tool budget 暂停和 JSON 失败 fallback。
 - 审批事件顺序。
 - 权限拒绝和用户拒绝都不会执行工具。

@@ -8,6 +8,7 @@ from time import monotonic
 from typing import Any
 
 from agentlab.core.models import AgentRunConfig, ApprovalDecision, ToolStepState
+from agentlab.core.sandbox import GitWorktreeSandbox, SandboxError
 from agentlab.permissions import PermissionDecision, PermissionMode, decide_tool_permission
 from agentlab.session import SessionStore
 from agentlab.tools import ToolRegistry, ToolResult, ToolStatus
@@ -68,6 +69,7 @@ class ToolExecutor:
         review_plan,
         provider=None,
         model: str = "",
+        sandbox: GitWorktreeSandbox | None = None,
     ) -> None:
         self.cwd = cwd
         self.registry = registry
@@ -77,6 +79,7 @@ class ToolExecutor:
         self.run_config = run_config
         self.provider = provider
         self.model = model
+        self.sandbox = sandbox
         self.emit_progress = emit_progress
         self.is_cancelled = is_cancelled
         self.request_user_input = request_user_input
@@ -128,14 +131,28 @@ class ToolExecutor:
             is_cancelled=self.is_cancelled,
             request_user_input=self.request_user_input,
             review_plan=self.review_plan,
+            sandbox=self.sandbox,
         )
-        if tool is not None and tool.tool_annotations.needs_checkpoint:
-            targets = tool.checkpoint_targets(tool.args_model.model_validate(tool_call.arguments))
-            if targets:
-                checkpoint_id = self.session.checkpoint(f"{tool_call.name}:{','.join(targets)}", targets)
-                step.checkpoint_id = checkpoint_id
         try:
+            if self.sandbox is not None and self.permission_mode != PermissionMode.PLAN:
+                was_active = self.sandbox.active
+                await self.sandbox.prepare_tool(tool_call.name, tool_call.arguments)
+                if self.sandbox.active and not was_active:
+                    await ctx.emit_progress(
+                        {
+                            "event": "sandbox_started",
+                            "sandbox_id": self.sandbox.sandbox_id,
+                            "sandbox_path": str(self.sandbox.path),
+                        }
+                    )
             result = await self.registry.run_validated(tool_call.name, tool_call.arguments, ctx)
+        except SandboxError as exc:
+            ended_at = monotonic()
+            step.status = ToolStatus.ERROR.value
+            step.result = str(exc)
+            step.duration_ms = int((ended_at - started_at) * 1000)
+            step.error_type = "sandbox_error"
+            return ToolResult(ToolStatus.ERROR, step.result, {"duration_ms": step.duration_ms, "error_type": "sandbox_error"})
         except asyncio.CancelledError:
             ended_at = monotonic()
             step.status = ToolStatus.CANCELLED.value
@@ -151,6 +168,10 @@ class ToolExecutor:
         step.error_type = str(result.metadata.get("error_type")) if result.metadata.get("error_type") else None
         result.metadata["duration_ms"] = step.duration_ms
         result.metadata["checkpoint_id"] = step.checkpoint_id
+        if self.sandbox is not None and self.sandbox.active:
+            result.metadata["sandbox_id"] = self.sandbox.sandbox_id
+            result.metadata["sandbox_path"] = str(self.sandbox.path)
+            result.metadata["sandbox_changed_files"] = await self.sandbox.changed_files()
         return result
 
     async def execute_many(self, planned: list[PlannedToolCall]) -> list[tuple[ToolStepState, ToolResult]]:

@@ -1,7 +1,8 @@
-"""Session persistence, checkpoints, and rewind metadata."""
+"""Session persistence, apply transactions, and legacy rewind metadata."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
@@ -13,6 +14,7 @@ from agentlab.config import DEFAULT_SESSION_DIR
 from agentlab.core.models import AgentEvent, PlanArtifact, PlanDecision, PlanStatus, TaskItem, TaskStatus
 
 CHECKPOINT_DIR = ".agentlab/checkpoints"
+APPLY_TRANSACTION_DIR = ".agentlab/apply_transactions"
 
 
 @dataclass(slots=True)
@@ -34,6 +36,25 @@ class CheckpointRecord:
     checkpoint_id: str
     label: str
     files: list[CheckpointFile]
+    created_at: str
+
+
+@dataclass(slots=True)
+class ApplyTransactionFile:
+    path: str
+    before_exists: bool
+    before_content: str = ""
+    before_hash: str = ""
+    after_exists: bool = False
+    after_content: str = ""
+    after_hash: str = ""
+
+
+@dataclass(slots=True)
+class ApplyTransactionRecord:
+    transaction_id: str
+    label: str
+    files: list[ApplyTransactionFile]
     created_at: str
 
 
@@ -90,6 +111,8 @@ class SessionStore:
         self.path = self.root / f"{self.session_id}.jsonl"
         self.checkpoint_root = self.cwd / CHECKPOINT_DIR / self.session_id
         self.checkpoint_root.mkdir(parents=True, exist_ok=True)
+        self.transaction_root = self.cwd / APPLY_TRANSACTION_DIR / self.session_id
+        self.transaction_root.mkdir(parents=True, exist_ok=True)
         if session_id and not self.path.exists():
             raise FileNotFoundError(f"Session not found: {session_id}")
 
@@ -448,6 +471,71 @@ class SessionStore:
             self.rewind_to_checkpoint_event(checkpoint_id)
         return record
 
+    def record_apply_transaction(self, label: str, files: list[ApplyTransactionFile]) -> str:
+        transaction_id = f"tx-{uuid4().hex[:12]}"
+        record = ApplyTransactionRecord(
+            transaction_id=transaction_id,
+            label=label,
+            files=files,
+            created_at=now_iso(),
+        )
+        self._write_apply_transaction(record)
+        self.append(
+            "apply_transaction",
+            {
+                "transaction_id": transaction_id,
+                "label": label,
+                "files": [file.path for file in record.files],
+            },
+        )
+        return transaction_id
+
+    def list_apply_transactions(self) -> list[ApplyTransactionRecord]:
+        records: list[ApplyTransactionRecord] = []
+        for file in sorted(self.transaction_root.glob("*.json")):
+            data = json.loads(file.read_text(encoding="utf-8"))
+            records.append(
+                ApplyTransactionRecord(
+                    transaction_id=data["transaction_id"],
+                    label=data["label"],
+                    files=[ApplyTransactionFile(**item) for item in data["files"]],
+                    created_at=data["created_at"],
+                )
+            )
+        return records
+
+    def latest_apply_transaction(self) -> ApplyTransactionRecord | None:
+        records = self.list_apply_transactions()
+        return records[-1] if records else None
+
+    def get_apply_transaction(self, transaction_id: str) -> ApplyTransactionRecord | None:
+        try:
+            return self._load_apply_transaction(transaction_id)
+        except FileNotFoundError:
+            return None
+
+    def undo_apply_transaction(self, transaction_id: str) -> ApplyTransactionRecord:
+        record = self._load_apply_transaction(transaction_id)
+        for file in record.files:
+            path = self.cwd / file.path
+            if file.after_exists:
+                if not path.exists() or not path.is_file():
+                    raise RuntimeError(f"Cannot undo {transaction_id}: current file missing: {file.path}")
+                current = path.read_text(encoding="utf-8", errors="replace")
+                if _hash_text(current) != file.after_hash:
+                    raise RuntimeError(f"Cannot undo {transaction_id}: file changed after apply: {file.path}")
+            elif path.exists():
+                raise RuntimeError(f"Cannot undo {transaction_id}: deleted file was recreated: {file.path}")
+        for file in record.files:
+            path = self.cwd / file.path
+            if file.before_exists:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(file.before_content, encoding="utf-8")
+            elif path.exists():
+                path.unlink()
+        self.append("undo", {"transaction_id": transaction_id, "label": record.label, "files": [file.path for file in record.files]})
+        return record
+
     def _snapshot_file(self, relative_path: str) -> CheckpointFile:
         path = (self.cwd / relative_path).resolve()
         try:
@@ -471,6 +559,22 @@ class SessionStore:
             checkpoint_id=data["checkpoint_id"],
             label=data["label"],
             files=[CheckpointFile(**item) for item in data["files"]],
+            created_at=data["created_at"],
+        )
+
+    def _write_apply_transaction(self, record: ApplyTransactionRecord) -> None:
+        path = self.transaction_root / f"{record.transaction_id}.json"
+        path.write_text(json.dumps(asdict(record), ensure_ascii=False, indent=2), encoding="utf-8")
+
+    def _load_apply_transaction(self, transaction_id: str) -> ApplyTransactionRecord:
+        path = self.transaction_root / f"{transaction_id}.json"
+        if not path.exists():
+            raise FileNotFoundError(f"Apply transaction not found: {transaction_id}")
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return ApplyTransactionRecord(
+            transaction_id=data["transaction_id"],
+            label=data["label"],
+            files=[ApplyTransactionFile(**item) for item in data["files"]],
             created_at=data["created_at"],
         )
 
@@ -565,3 +669,7 @@ def _one_line(text: str, limit: int = 80) -> str:
     if len(collapsed) <= limit:
         return collapsed
     return collapsed[: limit - 3].rstrip() + "..."
+
+
+def _hash_text(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()

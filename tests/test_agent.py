@@ -5,13 +5,13 @@ from pathlib import Path
 import pytest
 
 from agentlab.core.agent import CodingAgent
-from agentlab.core.models import AgentRunConfig, ApprovalDecision, PlanDecision, PlanReviewResult, StopReason
+from agentlab.core.models import AgentRunConfig, ApprovalDecision, PlanDecision, PlanReviewResult, SandboxReviewDecision, StopReason
 from agentlab.permissions import PermissionMode
 from agentlab.providers import ProviderCompaction, ToolCall
 from agentlab.providers.deepseek import DeepSeekProvider
 from agentlab.session import SessionStore
 from agentlab.tools import ToolRegistry, create_default_registry
-from tests.conftest import FakeProvider, FakeTurn
+from tests.conftest import FakeProvider, FakeTurn, init_git_repo
 
 
 READ_ONLY_SCHEMA_NAMES = {
@@ -46,6 +46,14 @@ async def approve_once_session(*_: object) -> ApprovalDecision:
     return ApprovalDecision(approved=True, remember="session")
 
 
+async def approve_sandbox(*_: object) -> SandboxReviewDecision:
+    return SandboxReviewDecision(approved=True)
+
+
+async def deny_sandbox(*_: object) -> SandboxReviewDecision:
+    return SandboxReviewDecision(approved=False)
+
+
 def make_agent(
     tmp_path: Path,
     provider: FakeProvider,
@@ -55,6 +63,7 @@ def make_agent(
     run_config: AgentRunConfig | None = None,
     request_user_input=None,
     review_plan=None,
+    review_sandbox=None,
     session: SessionStore | None = None,
 ) -> CodingAgent:
     return CodingAgent(
@@ -68,6 +77,7 @@ def make_agent(
         emit=emit_noop,
         request_user_input=request_user_input,
         review_plan=review_plan,
+        review_sandbox=review_sandbox,
         run_config=run_config,
     )
 
@@ -340,6 +350,8 @@ async def test_plan_mode_continue_planning_records_feedback(tmp_path: Path) -> N
 
 @pytest.mark.asyncio
 async def test_plan_approval_switches_mode_and_allows_same_run_write(tmp_path: Path) -> None:
+    init_git_repo(tmp_path)
+
     async def review(_: dict) -> PlanReviewResult:
         return PlanReviewResult(decision=PlanDecision.APPROVE_ACCEPT_EDITS)
 
@@ -362,7 +374,8 @@ async def test_plan_approval_switches_mode_and_allows_same_run_write(tmp_path: P
 
 
 @pytest.mark.asyncio
-async def test_accept_edits_writes_and_checkpoints(tmp_path: Path) -> None:
+async def test_accept_edits_writes_and_records_transaction(tmp_path: Path) -> None:
+    init_git_repo(tmp_path)
     provider = FakeProvider(
         [
             FakeTurn(tool_calls=[ToolCall("call-1", "write_file", {"path": "hello.py", "content": "print('hi')"})]),
@@ -372,11 +385,230 @@ async def test_accept_edits_writes_and_checkpoints(tmp_path: Path) -> None:
     agent = make_agent(tmp_path, provider, mode=PermissionMode.ACCEPT_EDITS)
     await agent.run("create hello.py")
     assert (tmp_path / "hello.py").read_text(encoding="utf-8") == "print('hi')"
-    assert any(event.type == "checkpoint" for event in agent.session.load())
+    transaction = agent.session.latest_apply_transaction()
+    assert transaction is not None
+    assert transaction.files[0].path == "hello.py"
+    assert not any(event.type == "checkpoint" for event in agent.session.load())
+
+
+@pytest.mark.asyncio
+async def test_batch_replace_uses_sandbox_and_apply_transaction(tmp_path: Path) -> None:
+    target = tmp_path / "hello.py"
+    target.write_text("old one\nold two\n", encoding="utf-8")
+    init_git_repo(tmp_path)
+    provider = FakeProvider(
+        [
+            FakeTurn(
+                tool_calls=[
+                    ToolCall(
+                        "batch-1",
+                        "batch_replace",
+                        {
+                            "path": "hello.py",
+                            "replacements": [
+                                {"old": "old one", "new": "new one"},
+                                {"old": "old two", "new": "new two"},
+                            ],
+                        },
+                    )
+                ]
+            ),
+            FakeTurn(content="done"),
+        ]
+    )
+    agent = make_agent(tmp_path, provider, mode=PermissionMode.ACCEPT_EDITS)
+
+    await agent.run("batch edit hello.py")
+
+    assert target.read_text(encoding="utf-8") == "new one\nnew two\n"
+    transaction = agent.session.latest_apply_transaction()
+    assert transaction is not None
+    assert transaction.files[0].path == "hello.py"
+
+
+@pytest.mark.asyncio
+async def test_write_in_non_git_repo_fails_closed(tmp_path: Path) -> None:
+    provider = FakeProvider(
+        [
+            FakeTurn(tool_calls=[ToolCall("call-1", "write_file", {"path": "hello.py", "content": "x"})]),
+            FakeTurn(content="done"),
+        ]
+    )
+    agent = make_agent(tmp_path, provider, mode=PermissionMode.ACCEPT_EDITS)
+
+    await agent.run("create hello.py")
+
+    assert not (tmp_path / "hello.py").exists()
+    tool_messages = [event.payload for event in agent.session.load() if event.type == "message" and event.payload.get("role") == "tool"]
+    assert any("git worktree sandbox requires a git repository" in message["content"] for message in tool_messages)
+
+
+@pytest.mark.asyncio
+async def test_default_mode_requires_final_sandbox_review(tmp_path: Path) -> None:
+    init_git_repo(tmp_path)
+    provider = FakeProvider(
+        [
+            FakeTurn(tool_calls=[ToolCall("call-1", "write_file", {"path": "hello.py", "content": "x"})]),
+            FakeTurn(content="done"),
+        ]
+    )
+    agent = make_agent(tmp_path, provider, mode=PermissionMode.DEFAULT, approve=approve_all, review_sandbox=deny_sandbox)
+
+    result = await agent.run("create hello.py")
+
+    assert "discarded" in result.final_text
+    assert not (tmp_path / "hello.py").exists()
+    assert agent.session.latest_apply_transaction() is None
+
+
+@pytest.mark.asyncio
+async def test_undo_latest_apply_transaction_restores_prior_state(tmp_path: Path) -> None:
+    target = tmp_path / "hello.py"
+    target.write_text("before", encoding="utf-8")
+    init_git_repo(tmp_path)
+    provider = FakeProvider(
+        [
+            FakeTurn(tool_calls=[ToolCall("call-1", "edit_file", {"path": "hello.py", "old": "before", "new": "after"})]),
+            FakeTurn(content="done"),
+        ]
+    )
+    agent = make_agent(tmp_path, provider, mode=PermissionMode.ACCEPT_EDITS)
+
+    await agent.run("edit hello.py")
+    transaction = agent.session.latest_apply_transaction()
+    assert transaction is not None
+    assert target.read_text(encoding="utf-8") == "after"
+
+    agent.session.undo_apply_transaction(transaction.transaction_id)
+    assert target.read_text(encoding="utf-8") == "before"
+
+
+@pytest.mark.asyncio
+async def test_undo_refuses_when_after_hash_changed(tmp_path: Path) -> None:
+    target = tmp_path / "hello.py"
+    target.write_text("before", encoding="utf-8")
+    init_git_repo(tmp_path)
+    provider = FakeProvider(
+        [
+            FakeTurn(tool_calls=[ToolCall("call-1", "edit_file", {"path": "hello.py", "old": "before", "new": "after"})]),
+            FakeTurn(content="done"),
+        ]
+    )
+    agent = make_agent(tmp_path, provider, mode=PermissionMode.ACCEPT_EDITS)
+
+    await agent.run("edit hello.py")
+    transaction = agent.session.latest_apply_transaction()
+    assert transaction is not None
+    target.write_text("user changed later", encoding="utf-8")
+
+    with pytest.raises(RuntimeError, match="file changed after apply"):
+        agent.session.undo_apply_transaction(transaction.transaction_id)
+    assert target.read_text(encoding="utf-8") == "user changed later"
+
+
+@pytest.mark.asyncio
+async def test_dirty_unrelated_file_allows_sandbox_apply(tmp_path: Path) -> None:
+    init_git_repo(tmp_path)
+    (tmp_path / "dirty.txt").write_text("user dirty", encoding="utf-8")
+    provider = FakeProvider(
+        [
+            FakeTurn(tool_calls=[ToolCall("call-1", "write_file", {"path": "hello.py", "content": "x"})]),
+            FakeTurn(content="done"),
+        ]
+    )
+    agent = make_agent(tmp_path, provider, mode=PermissionMode.ACCEPT_EDITS)
+
+    await agent.run("create hello.py")
+
+    assert (tmp_path / "hello.py").read_text(encoding="utf-8") == "x"
+    assert (tmp_path / "dirty.txt").read_text(encoding="utf-8") == "user dirty"
+
+
+@pytest.mark.asyncio
+async def test_dirty_target_file_refuses_before_tool_execution(tmp_path: Path) -> None:
+    target = tmp_path / "hello.py"
+    target.write_text("clean", encoding="utf-8")
+    init_git_repo(tmp_path)
+    target.write_text("dirty", encoding="utf-8")
+    provider = FakeProvider(
+        [
+            FakeTurn(tool_calls=[ToolCall("call-1", "write_file", {"path": "hello.py", "content": "x"})]),
+            FakeTurn(content="done"),
+        ]
+    )
+    agent = make_agent(tmp_path, provider, mode=PermissionMode.ACCEPT_EDITS)
+
+    await agent.run("create hello.py")
+
+    assert target.read_text(encoding="utf-8") == "dirty"
+    tool_messages = [event.payload for event in agent.session.load() if event.type == "message" and event.payload.get("role") == "tool"]
+    assert any("workspace file has uncommitted changes: hello.py" in message["content"] for message in tool_messages)
+
+
+@pytest.mark.asyncio
+async def test_final_apply_refuses_when_shell_conflicts_with_workspace_change(tmp_path: Path) -> None:
+    (tmp_path / "main.txt").write_text("base", encoding="utf-8")
+    init_git_repo(tmp_path)
+    events: list[tuple[str, dict]] = []
+
+    async def capture(event_type: str, payload: dict) -> None:
+        events.append((event_type, payload))
+        if event_type == "tool_finished":
+            (tmp_path / "main.txt").write_text("user changed", encoding="utf-8")
+
+    provider = FakeProvider(
+        [
+            FakeTurn(tool_calls=[ToolCall("shell-1", "run_shell", {"command": "python -c \"from pathlib import Path; Path('main.txt').write_text('sandbox')\""})]),
+            FakeTurn(content="done"),
+        ]
+    )
+    agent = CodingAgent(
+        cwd=tmp_path,
+        model="fake-model",
+        provider=provider,
+        registry=create_default_registry(tmp_path),
+        session=SessionStore(tmp_path),
+        permission_mode=PermissionMode.DEFAULT,
+        approve=approve_all,
+        emit=capture,
+        review_sandbox=approve_sandbox,
+    )
+
+    result = await agent.run("change through shell")
+
+    assert "workspace changed before apply: main.txt" in result.final_text
+    assert (tmp_path / "main.txt").read_text(encoding="utf-8") == "user changed"
+    assert any(event_type == "sandbox_apply_failed" for event_type, _ in events)
+
+
+@pytest.mark.asyncio
+async def test_auto_verification_failure_falls_back_to_sandbox_review(tmp_path: Path) -> None:
+    init_git_repo(tmp_path)
+    reviews = 0
+
+    async def review(_: dict) -> SandboxReviewDecision:
+        nonlocal reviews
+        reviews += 1
+        return SandboxReviewDecision(approved=True)
+
+    provider = FakeProvider(
+        [
+            FakeTurn(tool_calls=[ToolCall("call-1", "write_file", {"path": "hello.py", "content": "x"})]),
+            FakeTurn(content="done"),
+        ]
+    )
+    config = AgentRunConfig(sandbox_verify_commands=("python -c 'raise SystemExit(1)'",))
+    agent = make_agent(tmp_path, provider, mode=PermissionMode.AUTO, run_config=config, review_sandbox=review)
+
+    await agent.run("create hello.py")
+
+    assert reviews == 1
+    assert (tmp_path / "hello.py").read_text(encoding="utf-8") == "x"
 
 
 @pytest.mark.asyncio
 async def test_agent_emits_structured_tool_event_order_for_approval(tmp_path: Path) -> None:
+    init_git_repo(tmp_path)
     events: list[tuple[str, dict]] = []
 
     async def capture(event_type: str, payload: dict) -> None:
@@ -397,6 +629,7 @@ async def test_agent_emits_structured_tool_event_order_for_approval(tmp_path: Pa
         permission_mode=PermissionMode.DEFAULT,
         approve=approve_all,
         emit=capture,
+        review_sandbox=approve_sandbox,
     )
 
     await agent.run("create hello.py")
@@ -473,6 +706,7 @@ async def test_agent_approval_deny_skips_execution(tmp_path: Path) -> None:
 
 @pytest.mark.asyncio
 async def test_session_remember_skips_repeat_approval(tmp_path: Path) -> None:
+    init_git_repo(tmp_path)
     approvals = 0
 
     async def approve_remember(*_: object) -> ApprovalDecision:
@@ -487,7 +721,7 @@ async def test_session_remember_skips_repeat_approval(tmp_path: Path) -> None:
             FakeTurn(content="done"),
         ]
     )
-    agent = make_agent(tmp_path, provider, mode=PermissionMode.DEFAULT, approve=approve_remember)
+    agent = make_agent(tmp_path, provider, mode=PermissionMode.DEFAULT, approve=approve_remember, review_sandbox=approve_sandbox)
     result = await agent.run("update hello twice")
     assert result.final_text == "done"
     assert approvals == 1
@@ -769,8 +1003,9 @@ async def test_dispatch_subagent_uses_read_only_subagent_tools(tmp_path: Path) -
 
 
 @pytest.mark.asyncio
-async def test_dispatch_subagent_general_purpose_uses_permission_and_checkpoint(tmp_path: Path) -> None:
+async def test_dispatch_subagent_general_purpose_uses_permission_and_transaction(tmp_path: Path) -> None:
     (tmp_path / "app.py").write_text("old", encoding="utf-8")
+    init_git_repo(tmp_path)
     provider = FakeProvider(
         [
             FakeTurn(tool_calls=[ToolCall("edit-1", "edit_file", {"path": "app.py", "old": "old", "new": "new"})]),
@@ -798,7 +1033,7 @@ async def test_dispatch_subagent_general_purpose_uses_permission_and_checkpoint(
     assert result.metadata["agent"] == "general-purpose"
     assert result.metadata["files_modified"]
     assert (tmp_path / "app.py").read_text(encoding="utf-8") == "new"
-    assert session.latest_checkpoint() is not None
+    assert session.latest_apply_transaction() is not None
 
 
 @pytest.mark.asyncio

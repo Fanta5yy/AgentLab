@@ -14,7 +14,7 @@ Claude Code 风格 subagent 的核心价值就是把这些中间探索放到独�
 
 - `explore`：只读代码调研，暴露 `read_file`、`list_dir`、`search_text`、`glob_files`、`task_update`、`task_list`。
 - `plan`：plan mode 专用，只读调研加 `ask_user_question`、`propose_plan` 和 task 工具，不允许写 workspace。
-- `general-purpose`：受控执行型 subagent，可使用默认文件、shell 和 task 工具，但写入、shell、敏感路径仍走主系统的 permission layer、审批和 checkpoint。
+- `general-purpose`：受控执行型 subagent，可使用默认文件、shell 和 task 工具，但写入、shell、敏感路径仍走主系统的 permission layer、审批和 worktree sandbox。
 
 项目级自定义 agent 放在 `.agentlab/agents/*.md`。文件使用 Markdown frontmatter 描述 `name`、`description`、`tools`、`model`、`permission_mode`、`max_turns`、`max_tool_steps`，正文作为 system prompt。非法配置会被跳过，并在 `/agents` 中显示错误，不影响内置 agent。
 
@@ -37,7 +37,9 @@ Use dispatch_subagent with agent=<name> when a subtask should run in an isolated
   -> 创建独立 SessionStore 和 ContextManager
   -> 子 agent 在自己的 context window 里循环调用模型和工具
   -> 工具执行复用 ToolExecutor
-  -> 写入和 shell 继续经过权限、审批、checkpoint
+  -> 写入和 shell 继续经过权限、审批、worktree sandbox
+  -> 如果来自主 run，subagent 复用主 run sandbox，最终 diff 仍由主 run apply/deny
+  -> 如果独立运行，subagent 在 acceptEdits/auto 下可自行 apply transaction
   -> 子 agent 返回 summary / files_read / files_modified / risks / open_questions
   -> 主 session 记录 subagent_started/subagent_finished/subagent_failed
 ```

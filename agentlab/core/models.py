@@ -123,12 +123,19 @@ class AgentRunConfig:
     compact_target_ratio: float = 0.20
     recent_turns_to_keep: int = 6
     recent_tool_results_to_keep: int = 3
+    sandbox_verify_commands: tuple[str, ...] = ()
+    sandbox_worktree_base: Literal["head"] = "head"
 
 
 @dataclass(slots=True)
 class ApprovalDecision:
     approved: bool
     remember: Literal["none", "session"] = "none"
+
+
+@dataclass(slots=True)
+class SandboxReviewDecision:
+    approved: bool
 
 
 @dataclass(slots=True)

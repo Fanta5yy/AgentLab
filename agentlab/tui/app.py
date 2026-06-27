@@ -25,7 +25,7 @@ from textual.widgets import Button, Footer, Input, Label, Static
 
 from agentlab.config import DEFAULT_MODEL
 from agentlab.core.agent import CodingAgent
-from agentlab.core.models import ApprovalDecision, PlanDecision, PlanReviewResult, PlanStatus
+from agentlab.core.models import ApprovalDecision, PlanDecision, PlanReviewResult, PlanStatus, SandboxReviewDecision
 from agentlab.core.subagent import SubagentRunner, effective_subagent_permission, load_subagent_registry
 from agentlab.env import load_agentlab_env
 from agentlab.permissions import PermissionDecision, PermissionMode, classify_plan_shell_command, classify_shell_command
@@ -40,6 +40,7 @@ from agentlab.tui.models import (
     PlanReviewViewModel,
     RunStatus,
     RunViewModel,
+    SandboxReviewViewModel,
     SlashCommandViewModel,
     StatusLineViewModel,
     TaskItemStatus,
@@ -327,7 +328,7 @@ class ToolStepWidget(Vertical):
         detail.mount(
             Static(
                 Text(
-                    f"context unknown | cost unknown | checkpoint {self.step.checkpoint_id}",
+                    f"context unknown | cost unknown | undo {self.step.undo_id}",
                     style="dim",
                 ),
                 classes="tool-detail-line",
@@ -1086,10 +1087,11 @@ class AgentLabApp(App):
         self.pending_approval: ApprovalViewModel | None = None
         self.pending_plan_question: PlanQuestionViewModel | None = None
         self.pending_plan_review: PlanReviewViewModel | None = None
+        self.pending_sandbox_review: SandboxReviewViewModel | None = None
         self.busy = False
         self.current_task: asyncio.Task[Any] | None = None
         self._run_started_by_model: dict[str, bool] = {}
-        self._active_checkpoint_id: str | None = None
+        self._active_transaction_id: str | None = None
         self._context_summary: str = "unknown"
         self._context_usage_text: str = "unknown"
         self._last_usage: str = "unknown"
@@ -1134,6 +1136,7 @@ class AgentLabApp(App):
                 emit=self._handle_agent_event,
                 request_user_input=self._request_plan_user_input,
                 review_plan=self._review_plan,
+                review_sandbox=self._review_sandbox,
                 debug=self.debug_enabled,
             )
         return self.agent
@@ -1347,6 +1350,7 @@ class AgentLabApp(App):
             self.pending_approval = None
             self.pending_plan_question = None
             self.pending_plan_review = None
+            self.pending_sandbox_review = None
             self._refresh_status()
 
     async def _mark_current_cancelled(self) -> None:
@@ -1432,10 +1436,58 @@ class AgentLabApp(App):
                 step.stdout = str(metadata.get("stdout", step.stdout))
                 step.stderr = str(metadata.get("stderr", step.stderr))
                 if payload.get("checkpoint_id"):
-                    step.checkpoint_id = str(payload.get("checkpoint_id"))
-                    self._active_checkpoint_id = step.checkpoint_id
+                    step.undo_id = str(payload.get("checkpoint_id"))
             if self.pending_approval and self.pending_approval.tool_call_id == tool_call_id:
                 self.pending_approval = None
+        elif canonical_type == "sandbox_started":
+            run.status = RunStatus.RUNNING
+            run.add_message(MessageRole.SYSTEM, f"sandbox started {payload.get('sandbox_id')} at {payload.get('sandbox_path')}")
+        elif canonical_type == "sandbox_diff_ready":
+            diff = str(payload.get("diff") or "")
+            changed = [str(item) for item in payload.get("changed_files", [])]
+            run.sandbox_review = SandboxReviewViewModel(
+                run_id=run_id,
+                sandbox_id=str(payload.get("sandbox_id") or ""),
+                sandbox_path=str(payload.get("sandbox_path") or ""),
+                diff=diff,
+                changed_files=changed,
+            )
+            if self.permission_mode == PermissionMode.DEFAULT:
+                self._ensure_sandbox_apply_prompt(run)
+        elif canonical_type == "sandbox_apply_requested":
+            run.status = RunStatus.AWAITING_APPROVAL
+            if run.sandbox_review is None:
+                run.sandbox_review = SandboxReviewViewModel(
+                    run_id=run_id,
+                    sandbox_id=str(payload.get("sandbox_id") or ""),
+                    sandbox_path=str(payload.get("sandbox_path") or ""),
+                    diff=str(payload.get("diff") or ""),
+                    changed_files=[str(item) for item in payload.get("changed_files", [])],
+                )
+            self._ensure_sandbox_apply_prompt(run)
+        elif canonical_type == "sandbox_applied":
+            tx_id = str(payload.get("transaction_id") or "")
+            self._active_transaction_id = tx_id
+            run.add_message(MessageRole.SYSTEM, f"sandbox applied {tx_id}")
+            if self.pending_approval and self.pending_approval.tool_name == "sandbox_apply":
+                self.pending_approval = None
+            self.pending_sandbox_review = None
+        elif canonical_type == "sandbox_discarded":
+            run.add_message(MessageRole.SYSTEM, f"sandbox discarded: {payload.get('reason', '')}")
+            if self.pending_approval and self.pending_approval.tool_name == "sandbox_apply":
+                self.pending_approval = None
+            self.pending_sandbox_review = None
+        elif canonical_type == "sandbox_apply_failed":
+            run.status = RunStatus.ERROR
+            run.add_message(MessageRole.SYSTEM, f"sandbox apply failed: {payload.get('error', '')}")
+            if self.pending_approval and self.pending_approval.tool_name == "sandbox_apply":
+                self.pending_approval = None
+            self.pending_sandbox_review = None
+        elif canonical_type == "sandbox_verification_finished":
+            status = str(payload.get("status") or "unknown")
+            run.add_message(MessageRole.SYSTEM, f"sandbox verification {status}")
+        elif canonical_type == "undo_applied":
+            run.add_message(MessageRole.SYSTEM, f"undo applied {payload.get('transaction_id', '')}")
         elif canonical_type == "run_failed":
             run.status = RunStatus.ERROR
             run.error = str(payload.get("error", "run failed"))
@@ -1533,6 +1585,37 @@ class AgentLabApp(App):
                 return
         run.plan_questions.append(question)
 
+    def _ensure_sandbox_apply_prompt(self, run: RunViewModel) -> None:
+        review = run.sandbox_review
+        if review is None:
+            return
+        self.pending_sandbox_review = review
+        tool_call_id = f"sandbox-{review.sandbox_id}"
+        existing = run.tool_steps.get(tool_call_id)
+        if existing and existing.approval and not existing.approval.resolved:
+            self.pending_approval = existing.approval
+            return
+        approval = ApprovalViewModel(
+            run_id=run.run_id,
+            tool_call_id=tool_call_id,
+            tool_name="sandbox_apply",
+            arguments={"changed_files": review.changed_files},
+            risk=f"apply sandbox diff: {len(review.changed_files)} files",
+            decision="ask",
+        )
+        step = existing or ToolStepViewModel(
+            run_id=run.run_id,
+            tool_call_id=tool_call_id,
+            name="sandbox_apply",
+            arguments={"changed_files": review.changed_files},
+            diff_preview={"path": "sandbox", "diff": review.diff, "error": None},
+            permission_decision="ask",
+        )
+        step.diff_preview = {"path": "sandbox", "diff": review.diff, "error": None}
+        step.mark_awaiting_approval(approval)
+        run.upsert_tool(step)
+        self.pending_approval = approval
+
     async def _approve_tool(self, tool_call: ToolCall, decision: PermissionDecision) -> ApprovalDecision:
         if self.pending_approval is None:
             approval = ApprovalViewModel(
@@ -1550,9 +1633,46 @@ class AgentLabApp(App):
         self.pending_approval.future = future
         return await future
 
+    async def _review_sandbox(self, payload: dict[str, Any]) -> SandboxReviewDecision:
+        review = self.pending_sandbox_review
+        if review is None or review.sandbox_id != str(payload.get("sandbox_id") or ""):
+            review = SandboxReviewViewModel(
+                run_id=str(payload.get("run_id") or ""),
+                sandbox_id=str(payload.get("sandbox_id") or ""),
+                sandbox_path=str(payload.get("sandbox_path") or ""),
+                diff=str(payload.get("diff") or ""),
+                changed_files=[str(item) for item in payload.get("changed_files", [])],
+            )
+            self.pending_sandbox_review = review
+        if review.resolved and review.approved is not None:
+            return SandboxReviewDecision(approved=bool(review.approved))
+        future: asyncio.Future[SandboxReviewDecision] = asyncio.get_running_loop().create_future()
+        review.future = future
+        return await future
+
     async def _resolve_pending_approval(self, approved: bool) -> None:
         approval = self.pending_approval
         if approval is None:
+            return
+        if approval.tool_name == "sandbox_apply":
+            sandbox = self.pending_sandbox_review
+            if sandbox is not None:
+                sandbox.resolved = True
+                sandbox.approved = approved
+                if sandbox.future is not None and not sandbox.future.done():
+                    sandbox.future.set_result(SandboxReviewDecision(approved=approved))
+            self.pending_sandbox_review = None
+            approval.resolved = True
+            approval.approved = approved
+            self.pending_approval = None
+            transcript = self.query_one("#transcript", TranscriptView)
+            run = transcript.runs.get(approval.run_id)
+            if run and approval.tool_call_id in run.tool_steps:
+                step = run.tool_steps[approval.tool_call_id]
+                step.status = ToolStepStatus.OK if approved else ToolStepStatus.DENIED
+                step.result_excerpt = "Sandbox apply approved" if approved else "Sandbox apply denied"
+                transcript.refresh_run(approval.run_id)
+            self._refresh_status()
             return
         approval.resolved = True
         approval.approved = approved
@@ -1811,7 +1931,8 @@ class AgentLabApp(App):
         self.commands.register("status", "Show runtime status", self._cmd_status)
         self.commands.register("tasks", "Show backend task list", self._cmd_tasks)
         self.commands.register("compact", "Compact transcript/context", self._cmd_compact, argument_hint="[focus]")
-        self.commands.register("rewind", "Rewind to checkpoint", self._cmd_rewind, argument_hint="[latest|checkpoint_id] [code|conversation|both]")
+        self.commands.register("undo", "Undo applied sandbox transaction", self._cmd_undo, argument_hint="[latest|transaction_id]")
+        self.commands.register("rewind", "Legacy rewind to checkpoint", self._cmd_rewind, argument_hint="[latest|checkpoint_id] [code|conversation|both]")
         self.commands.register("agents", "Manage subagents", self._cmd_agents)
         self.commands.register("doctor", "Run local configuration checks", self._cmd_doctor)
         self.commands.register("exit", "Exit AgentLab", self._cmd_exit)
@@ -1957,7 +2078,7 @@ class AgentLabApp(App):
             )
         await self._add_system(
             f"cwd {self.cwd}\nmodel {self.model}\nmode {self.permission_mode.value}\nsession {self.store.session_id}\n"
-            f"context {self._context_summary}\ncompaction {compaction_text}\nusage {self._last_usage}\nverification mode {self._ensure_agent().run_config.verification_mode}\nmodel calls {self._last_model_calls}\nverifications {self._last_verifications}\ntool steps {self._last_tool_steps}\ncheckpoint {self._active_checkpoint_id or 'none'}\nhooks pending\nmcp not available yet"
+            f"context {self._context_summary}\ncompaction {compaction_text}\nusage {self._last_usage}\nverification mode {self._ensure_agent().run_config.verification_mode}\nmodel calls {self._last_model_calls}\nverifications {self._last_verifications}\ntool steps {self._last_tool_steps}\nundo {self._active_transaction_id or 'none'}\nhooks pending\nmcp not available yet"
             f"\ntasks {self._task_status_text()}"
         )
 
@@ -2035,8 +2156,27 @@ class AgentLabApp(App):
             transcript = self.query_one("#transcript", TranscriptView)
             transcript.clear_transcript()
             await self._restore_session()
-        self._active_checkpoint_id = checkpoint.checkpoint_id
         await self._add_system(f"rewound {checkpoint.checkpoint_id} ({scope})")
+
+    async def _cmd_undo(self, rest: str) -> None:
+        target = rest.strip() or "latest"
+        if target == "latest":
+            transaction = self.store.latest_apply_transaction()
+        else:
+            transaction = self.store.get_apply_transaction(target)
+        if transaction is None:
+            await self._add_system(f"apply transaction not found: {target}")
+            return
+        try:
+            record = self.store.undo_apply_transaction(transaction.transaction_id)
+        except Exception as exc:
+            await self._add_system(f"undo failed: {exc}")
+            return
+        await self._add_system(f"undone {record.transaction_id}")
+        await self._handle_agent_event(
+            "undo_applied",
+            {"run_id": f"local-{uuid4().hex}", "transaction_id": record.transaction_id, "files": [file.path for file in record.files]},
+        )
 
     async def _cmd_agents(self, rest: str) -> None:
         text = rest.strip()
@@ -2076,6 +2216,7 @@ class AgentLabApp(App):
             parent_session=self.store,
             run_config=agent.run_config,
             permission_mode=effective_subagent_permission(self.permission_mode, profile.permission_mode),
+            apply_permission_mode=self.permission_mode,
             approve=agent.approve,
             request_user_input=agent.request_user_input,
             review_plan=agent.review_plan,
@@ -2159,8 +2300,10 @@ class AgentLabApp(App):
         await self.query_one("#transcript", TranscriptView).add_system(text)
 
     def _risk_text(self, tool_name: str, arguments: dict[str, Any]) -> str:
-        if tool_name in {"write_file", "edit_file"}:
+        if tool_name in {"write_file", "edit_file", "batch_replace"}:
             return f"will modify {arguments.get('path', 'unknown path')}"
+        if tool_name == "sandbox_apply":
+            return f"will apply sandbox diff for {len(arguments.get('changed_files', []))} files"
         if tool_name == "run_shell":
             command = str(arguments.get("command", ""))
             if self.permission_mode == PermissionMode.PLAN:
@@ -2237,8 +2380,11 @@ class AgentLabApp(App):
 
 
 def compact_arguments(tool_name: str, arguments: dict[str, Any]) -> str:
-    if tool_name in {"read_file", "write_file", "edit_file"}:
+    if tool_name in {"read_file", "write_file", "edit_file", "batch_replace"}:
         return str(arguments.get("path", ""))
+    if tool_name == "sandbox_apply":
+        changed = arguments.get("changed_files", [])
+        return f"{len(changed)} files"
     if tool_name == "list_dir":
         return str(arguments.get("path", "."))
     if tool_name == "search_text":
@@ -2260,7 +2406,9 @@ def tool_label(name: str) -> str:
         "search_text": "Search",
         "write_file": "Write",
         "edit_file": "Edit",
+        "batch_replace": "BatchEdit",
         "run_shell": "Shell",
+        "sandbox_apply": "Apply",
     }
     return labels.get(name, name)
 

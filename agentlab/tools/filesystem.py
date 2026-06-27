@@ -23,8 +23,20 @@ class WorkspaceTool(Tool):
     def __init__(self, cwd: Path) -> None:
         self.cwd = cwd.resolve()
 
+    def effective_cwd(self, ctx: ToolExecutionContext | None = None) -> Path:
+        sandbox = getattr(ctx, "sandbox", None) if ctx is not None else None
+        if sandbox is not None:
+            return sandbox.tool_cwd(self.cwd).resolve()
+        return self.cwd
+
+    def display_cwd(self, ctx: ToolExecutionContext | None = None) -> Path:
+        return self.effective_cwd(ctx)
+
     def resolve(self, path: str | Path) -> Path:
         return resolve_workspace_path(self.cwd, path)
+
+    def resolve_for_context(self, path: str | Path, ctx: ToolExecutionContext | None = None) -> Path:
+        return resolve_workspace_path(self.effective_cwd(ctx), path)
 
 
 class ReadFileArgs(BaseModel):
@@ -40,14 +52,15 @@ class ReadFileTool(WorkspaceTool):
     annotations = ToolAnnotations(read_only=True, side_effects=False)
 
     async def run(self, args: ReadFileArgs, ctx: ToolExecutionContext) -> ToolResult:
-        path = self.resolve(args.path)
+        cwd = self.effective_cwd(ctx)
+        path = self.resolve_for_context(args.path, ctx)
         if not path.exists() or not path.is_file():
             return ToolResult(ToolStatus.ERROR, f"File not found: {args.path}", {"error_type": "tool_error"})
         data = path.read_bytes()[: args.max_bytes]
         text = data.decode("utf-8", errors="replace")
         truncated = path.stat().st_size > args.max_bytes
         suffix = "\n[truncated]" if truncated else ""
-        return ToolResult(ToolStatus.OK, text + suffix, {"files_read": [str(path)], "truncated": truncated})
+        return ToolResult(ToolStatus.OK, text + suffix, {"files_read": [str(path.relative_to(cwd))], "truncated": truncated})
 
 
 class ListDirArgs(BaseModel):
@@ -63,14 +76,15 @@ class ListDirTool(WorkspaceTool):
     annotations = ToolAnnotations(read_only=True, side_effects=False)
 
     async def run(self, args: ListDirArgs, ctx: ToolExecutionContext) -> ToolResult:
-        path = self.resolve(args.path)
+        cwd = self.effective_cwd(ctx)
+        path = self.resolve_for_context(args.path, ctx)
         if not path.exists() or not path.is_dir():
             return ToolResult(ToolStatus.ERROR, f"Directory not found: {args.path}", {"error_type": "tool_error"})
         rows = []
         for child in sorted(path.iterdir(), key=lambda item: (not item.is_dir(), item.name.lower()))[: args.max_entries]:
             marker = "/" if child.is_dir() else ""
-            rows.append(f"{child.relative_to(self.cwd)}{marker}")
-        files = [str(child.relative_to(self.cwd)) for child in sorted(path.iterdir(), key=lambda item: (not item.is_dir(), item.name.lower()))[: args.max_entries]]
+            rows.append(f"{child.relative_to(cwd)}{marker}")
+        files = [str(child.relative_to(cwd)) for child in sorted(path.iterdir(), key=lambda item: (not item.is_dir(), item.name.lower()))[: args.max_entries]]
         return ToolResult(ToolStatus.OK, "\n".join(rows) or "[empty]", {"files_read": files, "path": str(path)})
 
 
@@ -88,7 +102,8 @@ class SearchTextTool(WorkspaceTool):
     annotations = ToolAnnotations(read_only=True, side_effects=False)
 
     async def run(self, args: SearchTextArgs, ctx: ToolExecutionContext) -> ToolResult:
-        path = self.resolve(args.path)
+        cwd = self.effective_cwd(ctx)
+        path = self.resolve_for_context(args.path, ctx)
         if not path.exists():
             return ToolResult(ToolStatus.ERROR, f"Path not found: {args.path}", {"error_type": "tool_error"})
         process = await asyncio.create_subprocess_exec(
@@ -102,14 +117,14 @@ class SearchTextTool(WorkspaceTool):
             str(path),
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
-            cwd=self.cwd,
+            cwd=cwd,
         )
         stdout, stderr = await process.communicate()
         if process.returncode not in {0, 1}:
             return ToolResult(ToolStatus.ERROR, stderr.decode("utf-8", errors="replace"), {"error_type": "tool_error"})
         content = stdout.decode("utf-8", errors="replace") or "[no matches]"
         limit = min(MAX_OUTPUT_BYTES, ctx.output_limit)
-        return ToolResult(ToolStatus.OK, content[:limit], {"files_read": [str(path)], "returncode": process.returncode, "truncated": len(content) > limit})
+        return ToolResult(ToolStatus.OK, content[:limit], {"files_read": [str(path.relative_to(cwd))], "returncode": process.returncode, "truncated": len(content) > limit})
 
 
 class WriteFileArgs(BaseModel):
@@ -127,10 +142,11 @@ class WriteFileTool(WorkspaceTool):
         return [args.path]
 
     async def run(self, args: WriteFileArgs, ctx: ToolExecutionContext) -> ToolResult:
-        path = self.resolve(args.path)
+        cwd = self.effective_cwd(ctx)
+        path = self.resolve_for_context(args.path, ctx)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(args.content, encoding="utf-8")
-        return ToolResult(ToolStatus.OK, f"Wrote {len(args.content)} characters to {path.relative_to(self.cwd)}", {"files_modified": [str(path)]})
+        return ToolResult(ToolStatus.OK, f"Wrote {len(args.content)} characters to {path.relative_to(cwd)}", {"files_modified": [str(path.relative_to(cwd))]})
 
 
 class EditFileArgs(BaseModel):
@@ -157,7 +173,8 @@ class EditFileTool(WorkspaceTool):
         return [args.path]
 
     async def run(self, args: EditFileArgs, ctx: ToolExecutionContext) -> ToolResult:
-        path = self.resolve(args.path)
+        cwd = self.effective_cwd(ctx)
+        path = self.resolve_for_context(args.path, ctx)
         if not path.exists() or not path.is_file():
             return ToolResult(ToolStatus.ERROR, f"File not found: {args.path}", {"error_type": "tool_error"})
         text = path.read_text(encoding="utf-8", errors="replace")
@@ -168,7 +185,7 @@ class EditFileTool(WorkspaceTool):
             return ToolResult(ToolStatus.ERROR, f"old text matched {count} times; set replace_all=true", {"error_type": "tool_error"})
         updated = text.replace(args.old, args.new, -1 if args.replace_all else 1)
         path.write_text(updated, encoding="utf-8")
-        return ToolResult(ToolStatus.OK, f"Edited {path.relative_to(self.cwd)}; replacements={count if args.replace_all else 1}", {"files_modified": [str(path)]})
+        return ToolResult(ToolStatus.OK, f"Edited {path.relative_to(cwd)}; replacements={count if args.replace_all else 1}", {"files_modified": [str(path.relative_to(cwd))]})
 
 
 class RunShellArgs(BaseModel):
@@ -183,9 +200,10 @@ class RunShellTool(WorkspaceTool):
     annotations = ToolAnnotations(read_only=False, side_effects=True, needs_checkpoint=False)
 
     async def run(self, args: RunShellArgs, ctx: ToolExecutionContext) -> ToolResult:
+        cwd = self.effective_cwd(ctx)
         process = await asyncio.create_subprocess_shell(
             args.command,
-            cwd=self.cwd,
+            cwd=cwd,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             preexec_fn=os.setsid if hasattr(os, "setsid") else None,
@@ -264,14 +282,15 @@ class GlobFilesTool(WorkspaceTool):
     annotations = ToolAnnotations(read_only=True, side_effects=False)
 
     async def run(self, args: GlobFilesArgs, ctx: ToolExecutionContext) -> ToolResult:
-        path = self.resolve(args.path)
+        cwd = self.effective_cwd(ctx)
+        path = self.resolve_for_context(args.path, ctx)
         if not path.exists() or not path.is_dir():
             return ToolResult(ToolStatus.ERROR, f"Directory not found: {args.path}", {"error_type": "tool_error"})
         rows: list[str] = []
         for child in sorted(path.rglob("*")):
             if not child.is_file():
                 continue
-            rel = str(child.relative_to(self.cwd))
+            rel = str(child.relative_to(cwd))
             if fnmatch(child.name, args.pattern) or fnmatch(rel, args.pattern):
                 rows.append(rel)
             if len(rows) >= args.max_results:
@@ -294,7 +313,8 @@ class BatchReplaceTool(WorkspaceTool):
         return [args.path]
 
     async def run(self, args: BatchReplaceArgs, ctx: ToolExecutionContext) -> ToolResult:
-        path = self.resolve(args.path)
+        cwd = self.effective_cwd(ctx)
+        path = self.resolve_for_context(args.path, ctx)
         if not path.exists() or not path.is_file():
             return ToolResult(ToolStatus.ERROR, f"File not found: {args.path}", {"error_type": "tool_error"})
         text = path.read_text(encoding="utf-8", errors="replace")
@@ -316,7 +336,7 @@ class BatchReplaceTool(WorkspaceTool):
         if updated == text:
             return ToolResult(ToolStatus.ERROR, "no replacements applied", {"error_type": "tool_error"})
         path.write_text(updated, encoding="utf-8")
-        return ToolResult(ToolStatus.OK, f"Edited {path.relative_to(self.cwd)}; replacements={applied}", {"files_modified": [str(path)]})
+        return ToolResult(ToolStatus.OK, f"Edited {path.relative_to(cwd)}; replacements={applied}", {"files_modified": [str(path.relative_to(cwd))]})
 
 
 class DispatchSubagentArgs(BaseModel):
@@ -374,6 +394,7 @@ class DispatchSubagentTool(WorkspaceTool):
             run_config=ctx.run_config,
             allowed_tools=set(args.allowed_tools) if args.allowed_tools else None,
             permission_mode=effective_mode,
+            apply_permission_mode=parent_mode,
             approve=ctx.approve,
             request_user_input=ctx.request_user_input,
             review_plan=ctx.review_plan,
@@ -382,6 +403,7 @@ class DispatchSubagentTool(WorkspaceTool):
             sub_run_id=sub_run_id,
             task_id=args.task_id,
             record_lifecycle_events=False,
+            parent_sandbox=ctx.sandbox,
         )
         result = await runner.run(task=args.task, focus=args.focus)
         metadata = result.to_metadata()

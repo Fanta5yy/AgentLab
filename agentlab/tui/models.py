@@ -91,6 +91,18 @@ class ApprovalViewModel:
 
 
 @dataclass(slots=True)
+class SandboxReviewViewModel:
+    run_id: str
+    sandbox_id: str
+    sandbox_path: str
+    diff: str
+    changed_files: list[str]
+    resolved: bool = False
+    approved: bool | None = None
+    future: Any | None = None
+
+
+@dataclass(slots=True)
 class PlanQuestionViewModel:
     run_id: str
     question: str
@@ -156,7 +168,7 @@ class ToolStepViewModel:
     collapsed: bool | None = None
     stdout: str = ""
     stderr: str = ""
-    checkpoint_id: str = "not available yet"
+    undo_id: str = "not available yet"
     undo_available: bool = False
     usage: UsagePlaceholder = field(default_factory=UsagePlaceholder)
     duration_ms: int | None = None
@@ -250,6 +262,7 @@ class RunViewModel:
     subagents: list[str] = field(default_factory=list)
     hooks: list[str] = field(default_factory=list)
     mcp_sources: list[str] = field(default_factory=list)
+    sandbox_review: SandboxReviewViewModel | None = None
     compact: bool = True
     usage: UsagePlaceholder = field(default_factory=UsagePlaceholder)
 

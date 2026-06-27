@@ -10,7 +10,7 @@ from agentlab.providers import ToolCall
 from agentlab.session import SessionStore
 from agentlab.tui.app import AgentLabApp, AssistantMessage, CommandFlowPanel, PlanQuestionPrompt, PlanReviewPrompt, PlanSummary, StatusBar, SystemMessage, ToolStepWidget, TranscriptView, UserMessage, format_context_usage
 from agentlab.tui.models import MessageRole, PlanCardStatus, PlanQuestionViewModel, PlanReviewViewModel, RunStatus, ToolStepStatus, ToolStepViewModel
-from tests.conftest import FakeProvider, FakeTurn
+from tests.conftest import FakeProvider, FakeTurn, init_git_repo
 
 
 def mouse_scroll_up(widget) -> MouseScrollUp:
@@ -96,6 +96,7 @@ async def test_inline_permission_can_deny(tmp_path: Path) -> None:
 
 @pytest.mark.asyncio
 async def test_inline_permission_can_approve_and_show_diff(tmp_path: Path) -> None:
+    init_git_repo(tmp_path)
     provider = FakeProvider(
         [
             FakeTurn(tool_calls=[ToolCall("call-1", "write_file", {"path": "hello.py", "content": "x"})]),
@@ -109,6 +110,8 @@ async def test_inline_permission_can_approve_and_show_diff(tmp_path: Path) -> No
         await pilot.pause()
         await pilot.press("y")
         await pilot.pause()
+        await pilot.press("y")
+        await pilot.pause()
         assert (tmp_path / "hello.py").read_text(encoding="utf-8") == "x"
         transcript = pilot.app.query_one("#transcript")
         run = next(iter(transcript.runs.values()))
@@ -116,6 +119,33 @@ async def test_inline_permission_can_approve_and_show_diff(tmp_path: Path) -> No
         assert step.status == ToolStepStatus.OK
         assert step.diff_preview
         assert "+x" in step.diff_preview["diff"]
+        assert pilot.app.store.latest_apply_transaction() is not None
+
+
+@pytest.mark.asyncio
+async def test_auto_verification_failure_prompts_for_sandbox_apply(tmp_path: Path) -> None:
+    init_git_repo(tmp_path)
+    provider = FakeProvider(
+        [
+            FakeTurn(tool_calls=[ToolCall("call-1", "write_file", {"path": "hello.py", "content": "x"})]),
+            FakeTurn(content="done"),
+        ]
+    )
+    async with AgentLabApp(cwd=tmp_path, provider=provider, permission_mode=PermissionMode.AUTO).run_test() as pilot:
+        pilot.app._ensure_agent().run_config.sandbox_verify_commands = ("python -c 'raise SystemExit(1)'",)
+        await pilot.click("#prompt")
+        await pilot.press(*list("write"))
+        await pilot.press("enter")
+        await pilot.pause()
+
+        assert pilot.app.pending_approval is not None
+        assert pilot.app.pending_approval.tool_name == "sandbox_apply"
+
+        await pilot.press("y")
+        await pilot.pause()
+
+        assert (tmp_path / "hello.py").read_text(encoding="utf-8") == "x"
+        assert pilot.app.store.latest_apply_transaction() is not None
 
 
 @pytest.mark.asyncio
@@ -501,6 +531,8 @@ async def test_sessions_command_removed_from_help_and_suggestions(tmp_path: Path
         await pilot.pause()
 
         text = transcript_system_text(pilot.app.query_one("#transcript", TranscriptView))
+        assert "/undo" in text
+        assert "/rewind" in text
         assert "/sessions" not in text
 
 
@@ -560,6 +592,30 @@ async def test_rewind_command_opens_checkpoint_picker_and_validates_scope(tmp_pa
         await pilot.press("enter")
         await pilot.pause()
         assert file_path.read_text(encoding="utf-8") == "before"
+
+
+@pytest.mark.asyncio
+async def test_undo_command_restores_latest_apply_transaction(tmp_path: Path) -> None:
+    init_git_repo(tmp_path)
+    provider = FakeProvider(
+        [
+            FakeTurn(tool_calls=[ToolCall("call-1", "write_file", {"path": "hello.py", "content": "x"})]),
+            FakeTurn(content="done"),
+        ]
+    )
+    async with AgentLabApp(cwd=tmp_path, provider=provider, permission_mode=PermissionMode.ACCEPT_EDITS).run_test() as pilot:
+        await pilot.click("#prompt")
+        await pilot.press(*list("write"))
+        await pilot.press("enter")
+        await pilot.pause()
+        assert (tmp_path / "hello.py").read_text(encoding="utf-8") == "x"
+
+        await pilot.app._cmd_undo("latest")
+        await pilot.pause()
+
+        assert not (tmp_path / "hello.py").exists()
+        text = transcript_system_text(pilot.app.query_one("#transcript", TranscriptView))
+        assert "undone tx-" in text
 
 
 def test_format_context_usage_compacts_token_counts() -> None:
