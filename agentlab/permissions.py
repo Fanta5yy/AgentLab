@@ -51,6 +51,7 @@ READ_TOOLS = {
 PLAN_ONLY_TOOLS = {"ask_user_question", "propose_plan"}
 WRITE_TOOLS = {"edit_file", "write_file", "batch_replace"}
 SHELL_TOOLS = {"run_shell"}
+MCP_TOOLS = {"mcp_list_servers", "mcp_list_tools", "mcp_call_tool"}
 
 SAFE_SHELL_RE = re.compile(r"^(ls|pwd|cat|sed|head|tail|rg|grep|find|git status|git diff|python -m pytest|pytest)(\s|$)")
 PLAN_SAFE_SHELL_RE = re.compile(r"^(pwd|ls|rg|grep|find|git status|git diff|git log|git show|python -m pytest|pytest)(\s|$)")
@@ -135,6 +136,8 @@ def decide_tool_permission(
     read_only = bool(getattr(tool_annotations, "read_only", tool_name in READ_TOOLS))
     side_effects = bool(getattr(tool_annotations, "side_effects", tool_name not in READ_TOOLS))
 
+    if (tool_name in MCP_TOOLS or tool_name.startswith("mcp__")) and mode != PermissionMode.PLAN:
+        return PermissionDecision.DENY
     if tool_name in PLAN_ONLY_TOOLS and mode != PermissionMode.PLAN:
         return PermissionDecision.DENY
     if mode == PermissionMode.PLAN and tool_name in SHELL_TOOLS:

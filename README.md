@@ -27,8 +27,9 @@ AgentLab 是一个用 Python 实现的 Claude Code 风格终端编码代理。�
 - `/undo` 支持撤销最近一次 apply transaction；legacy `/rewind` 只服务旧 checkpoint session。
 - 状态栏 `ctx` 显示当前 active context token 估算，例如 `30k/200k (15%)`。
 - Claude Code 风格 subagent：内置 `explore`、`plan`、`general-purpose`，支持 `.agentlab/agents/*.md` 项目级自定义 agent；`dispatch_subagent` 会在独立上下文中执行子任务并只把摘要、文件引用和风险回传主上下文；`/parallel research` 或用户明确要求并行调研时，主 agent 可用 `dispatch_parallel_subagents` 把多个 ready task 派给只读 research subagents。
+- MCP plan-mode 集成：读取 `.agentlab/mcp.json`，支持 stdio 和 Streamable HTTP server；模型可在 `plan` 模式下用 `mcp_list_servers`、`mcp_list_tools`、`mcp_call_tool` 或 `mcp__server__tool` 做外部调研和制定计划。
 
-以下入口仍然是占位或后续增强：MCP、hooks 配置、状态栏脚本、theme editor、provider 精确 tokenizer/rate limit、后台 subagent 调度和 Dynamic Workflow。
+以下入口仍然是占位或后续增强：hooks 配置、状态栏脚本、theme editor、provider 精确 tokenizer/rate limit、后台 subagent 调度和 Dynamic Workflow。
 
 ## 安装和运行
 
@@ -90,6 +91,9 @@ Slash commands 由 TUI 本地处理：
 /rewind [latest|checkpoint_id] [code|conversation|both]
 /agents
 /agents run <agent> <task>
+/mcp
+/mcp refresh [server]
+/mcp tools [server]
 /doctor
 /exit
 ```
@@ -99,7 +103,6 @@ Slash commands 由 TUI 本地处理：
 ```text
 /memory
 /hooks
-/mcp
 /statusline
 /theme
 /config
@@ -136,6 +139,34 @@ Slash commands 由 TUI 本地处理：
 
 所有工具参数都通过 Pydantic 校验。文件路径必须位于当前 workspace 内。`.git`、`.agentlab`、`.env*`、私钥和 key 文件不会被自动批准编辑。
 
+## MCP 配置
+
+MCP server 放在 workspace 的 `.agentlab/mcp.json`。第一版只服务 plan mode：适合用 Playwright 看页面状态、用 GitHub 查 issue/文件、把外部证据纳入计划；不允许 MCP 修改外部服务。
+
+```json
+{
+  "mcpServers": {
+    "playwright": {
+      "transport": "stdio",
+      "command": "npx",
+      "args": ["@playwright/mcp@latest"],
+      "toolAllowlist": ["browser_navigate", "browser_snapshot"],
+      "planSafeTools": ["browser_navigate", "browser_snapshot"]
+    },
+    "github": {
+      "transport": "streamable_http",
+      "url": "https://example.com/mcp",
+      "headers": {
+        "Authorization": "Bearer ${GITHUB_TOKEN}"
+      },
+      "toolAllowlist": ["search_repositories", "get_file_contents", "list_issues"]
+    }
+  }
+}
+```
+
+`toolDenylist` 永远拒绝；`toolAllowlist` 非空时只暴露名单内工具；MCP 自带 `readOnlyHint` 或项目配置里的 `planSafeTools` 才会作为 plan-safe 工具暴露给模型。`${ENV_VAR}` 会从环境变量展开，缺失变量只显示变量名，不打印真实 key。
+
 ## 架构
 
 ```text
@@ -153,6 +184,7 @@ agentlab/
     models.py          TUI view model 和占位扩展字段
   providers/           模型 provider 抽象和 DeepSeek 实现
   tools/               工具注册表、文件/shell 工具、计划工具和任务状态工具
+  mcp/                 MCP 配置解析、客户端管理和工具发现
   permissions.py       权限模式、shell 风险分类、路径保护
   session.py           JSONL session、apply transaction 和 legacy checkpoint 元数据
   hooks.py             后续扩展用 hook 协议占位
@@ -165,7 +197,7 @@ agentlab/
 - `CodingAgent` 负责模型循环、权限判断、审批、结构化事件发送和工具结果回填。
 - `VerificationGate` 负责判断一次候选收尾是否需要验收；`RunVerifier` 只在持久目标场景做无工具验证，决定完成、继续、需要用户输入或暂停阻塞。
 - `ToolExecutor` 负责批量工具调度、worktree sandbox 启动、审批记忆和读工具并发/写工具串行。
-- `ToolRegistry` 负责工具 schema、参数校验和执行分发。
+- `ToolRegistry` 负责工具 schema、参数校验和执行分发；MCP discovery 后会把 plan-safe 外部工具映射成 `mcp__server__tool` schema。
 - TUI 只处理交互展示：输入、模式切换、slash command、审批、计划卡片、diff 展示和 transcript 更新。
 - `SessionStore` 负责 append-only event log、任务快照、plan artifact、compaction boundary、apply transaction、`/undo` 和 legacy checkpoint/rewind。
 - `ContextManager` 把完整 transcript、任务快照、plan snapshot、活跃 prompt window 和项目指令文件分开；项目指令、任务状态和计划状态每轮重新注入，不进入压缩摘要。
@@ -284,11 +316,11 @@ uv run agentlab --help
 当前测试覆盖：
 
 - 权限模式和路径保护。
-- 工具参数校验、文件工具行为和任务状态工具。
+- 工具参数校验、文件工具行为、MCP discovery/call 和任务状态工具。
 - agent loop 的多轮工具调用、审批和拒绝路径、plan mode 提问/审批/切模式、stream fallback、审批记忆、post-tool 压缩和 context overflow 压缩后重试。
 - verification gate 的跳过/继续、RunVerifier 的完成/继续/需要输入/阻塞、预算暂停和异常 fallback。
 - diff preview 的新建、覆盖、替换和失败场景。
-- TUI prompt 提交、模式切换、slash command、内联审批、最终 sandbox diff 确认、计划卡片、diff、streaming delta、任务列表、`/clear`、`/plan`、`/compact`、`/compact list/show`、`/undo`、legacy `/rewind`、`/agents`、session 恢复。
+- TUI prompt 提交、模式切换、slash command、内联审批、最终 sandbox diff 确认、计划卡片、diff、streaming delta、任务列表、`/clear`、`/plan`、`/compact`、`/compact list/show`、`/undo`、legacy `/rewind`、`/agents`、`/mcp`、session 恢复。
 - 鼠标滚动、键盘滚动、auto-follow、紧凑消息和工具折叠状态。
 - apply transaction undo、legacy checkpoint restore / rewind、task event、expanded compaction payload、压缩后新消息保留和 dispatch_subagent。
 
@@ -299,5 +331,5 @@ uv run agentlab --help
 - provider 精确 tokenizer、真实成本聚合和 rate limit 展示。
 - 更完整的 time travel 体验：当前 `/undo` 能撤销 apply transaction，legacy `/rewind` 能恢复旧 checkpoint/conversation，但还没有多 transaction 浏览和可视化历史。
 - Transcript mode：搜索、复制友好视图、跳转 user/assistant/tool block。
-- MCP、hooks 配置、subagents 和 command palette 增强。
+- MCP 执行期审批、hooks 配置、subagents 和 command palette 增强。
 - 可配置 statusline、theme editor、context/cost/token 统计。

@@ -6,11 +6,12 @@ import pytest
 from textual.events import MouseScrollDown, MouseScrollUp
 
 from agentlab.permissions import PermissionMode
+from agentlab.mcp import McpToolInfo
 from agentlab.providers import ToolCall
 from agentlab.session import SessionStore
 from agentlab.tui.app import AgentLabApp, AssistantMessage, CommandFlowPanel, PlanQuestionPrompt, PlanReviewPrompt, PlanSummary, StatusBar, SystemMessage, ToolStepWidget, TranscriptView, UserMessage, format_context_usage
 from agentlab.tui.models import MessageRole, PlanCardStatus, PlanQuestionViewModel, PlanReviewViewModel, RunStatus, ToolStepStatus, ToolStepViewModel
-from tests.conftest import FakeProvider, FakeTurn, init_git_repo
+from tests.conftest import FakeMcpManager, FakeProvider, FakeTurn, init_git_repo
 
 
 def mouse_scroll_up(widget) -> MouseScrollUp:
@@ -33,6 +34,22 @@ def transcript_system_text(transcript: TranscriptView) -> str:
             content = child.content
             parts.append(str(content.plain if hasattr(content, "plain") else content))
     return "\n".join(parts)
+
+
+def sample_mcp_manager() -> FakeMcpManager:
+    return FakeMcpManager(
+        [
+            McpToolInfo(
+                server="playwright",
+                name="browser_snapshot",
+                direct_name="mcp__playwright__browser_snapshot",
+                description="Snapshot page",
+                input_schema={"type": "object", "properties": {}},
+                read_only=True,
+                plan_safe=True,
+            )
+        ]
+    )
 
 
 @pytest.mark.asyncio
@@ -436,7 +453,7 @@ async def test_streaming_delta_updates_existing_widget(tmp_path: Path) -> None:
 @pytest.mark.asyncio
 async def test_status_command_shows_usage_and_model_call_counts(tmp_path: Path) -> None:
     provider = FakeProvider([FakeTurn(content="ok")])
-    async with AgentLabApp(cwd=tmp_path, provider=provider).run_test() as pilot:
+    async with AgentLabApp(cwd=tmp_path, provider=provider, mcp_manager=sample_mcp_manager()).run_test() as pilot:
         await pilot.click("#prompt")
         await pilot.press(*list("hi"))
         await pilot.press("enter")
@@ -451,6 +468,36 @@ async def test_status_command_shows_usage_and_model_call_counts(tmp_path: Path) 
         assert "model calls 1" in text
         assert "verification mode auto" in text
         assert "verifications 0" in text
+        assert "mcp servers=1, cached_tools=1" in text
+        assert "mcp not available yet" not in text
+
+
+@pytest.mark.asyncio
+async def test_mcp_command_lists_servers_and_tools(tmp_path: Path) -> None:
+    manager = sample_mcp_manager()
+    async with AgentLabApp(cwd=tmp_path, provider=FakeProvider([]), mcp_manager=manager).run_test() as pilot:
+        await pilot.app._cmd_mcp("")
+        await pilot.app._cmd_mcp("tools playwright")
+        await pilot.app._cmd_mcp("refresh playwright")
+        await pilot.pause()
+
+        text = transcript_system_text(pilot.app.query_one("#transcript", TranscriptView))
+        assert "MCP servers:" in text
+        assert "playwright [enabled, stdio] cached_tools=1" in text
+        assert "mcp__playwright__browser_snapshot -> playwright.browser_snapshot [read-only, plan-safe]" in text
+        assert manager.list_calls == ["playwright"]
+        assert manager.refresh_calls == ["playwright"]
+
+
+@pytest.mark.asyncio
+async def test_doctor_reports_mcp_status(tmp_path: Path) -> None:
+    async with AgentLabApp(cwd=tmp_path, provider=FakeProvider([]), mcp_manager=sample_mcp_manager()).run_test() as pilot:
+        await pilot.app._cmd_doctor("")
+        await pilot.pause()
+
+        text = transcript_system_text(pilot.app.query_one("#transcript", TranscriptView))
+        assert "mcp servers=1, cached_tools=1" in text
+        assert "mcp not available yet" not in text
 
 
 @pytest.mark.asyncio

@@ -1,0 +1,190 @@
+"""MCP discovery and call tools."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from pydantic import AliasChoices, BaseModel, Field
+
+from agentlab.mcp.manager import McpManager, McpToolInfo, render_mcp_result
+from agentlab.tools.base import Tool, ToolAnnotations, ToolExecutionContext, ToolResult, ToolStatus
+
+
+class McpListServersArgs(BaseModel):
+    pass
+
+
+class McpListToolsArgs(BaseModel):
+    server: str = ""
+    refresh: bool = False
+
+
+class McpCallToolArgs(BaseModel):
+    server: str = Field(min_length=1)
+    tool: str = Field(min_length=1)
+    arguments: dict[str, Any] = Field(default_factory=dict)
+
+
+class McpTool(Tool):
+    annotations = ToolAnnotations(read_only=True, side_effects=False)
+    mcp_tool = True
+
+    def __init__(self, manager: McpManager | None = None) -> None:
+        self.manager = manager
+
+    def _manager(self) -> McpManager | None:
+        return self.manager
+
+
+class McpListServersTool(McpTool):
+    name = "mcp_list_servers"
+    description = "List configured MCP servers and their cached discovery status."
+    args_model = McpListServersArgs
+
+    async def run(self, args: McpListServersArgs, ctx: ToolExecutionContext) -> ToolResult:
+        manager = self._manager()
+        if manager is None:
+            return ToolResult(ToolStatus.ERROR, "MCP manager is not configured.", {"error_type": "tool_error", "mcp": True})
+        statuses = manager.server_statuses()
+        lines = ["MCP servers:"]
+        if not statuses:
+            lines.append("- none configured")
+        for item in statuses:
+            name = str(item.get("name") or "unknown")
+            state = "disabled" if item.get("disabled") else "enabled"
+            transport = str(item.get("transport") or "unknown")
+            cached = int(item.get("cached_tools") or 0)
+            error = str(item.get("error") or "")
+            suffix = f" error={error}" if error else ""
+            lines.append(f"- {name} [{state}, {transport}] cached_tools={cached}{suffix}")
+        return ToolResult(ToolStatus.OK, "\n".join(lines), {"mcp": True, "servers": statuses})
+
+
+class McpListToolsTool(McpTool):
+    name = "mcp_list_tools"
+    description = "Discover or list MCP tools. Use this before calling direct mcp__server__tool functions."
+    args_model = McpListToolsArgs
+
+    async def run(self, args: McpListToolsArgs, ctx: ToolExecutionContext) -> ToolResult:
+        manager = self._manager()
+        if manager is None:
+            return ToolResult(ToolStatus.ERROR, "MCP manager is not configured.", {"error_type": "tool_error", "mcp": True})
+        try:
+            tools = await (manager.refresh(args.server) if args.refresh else manager.list_tools(args.server))
+        except Exception as exc:
+            return ToolResult(ToolStatus.ERROR, f"MCP tool discovery failed: {_safe_error(exc)}", {"error_type": "tool_error", "mcp": True})
+        content = _tools_text(tools)
+        return ToolResult(
+            ToolStatus.OK,
+            content,
+            {
+                "mcp": True,
+                "server": args.server,
+                "tools": [tool.to_dict() for tool in tools],
+                "event": "mcp_tools_listed",
+            },
+        )
+
+
+class McpCallToolTool(McpTool):
+    name = "mcp_call_tool"
+    description = "Call an MCP tool by server and original tool name. Only plan-safe MCP tools are allowed in AgentLab v1."
+    args_model = McpCallToolArgs
+
+    async def run(self, args: McpCallToolArgs, ctx: ToolExecutionContext) -> ToolResult:
+        manager = self._manager()
+        if manager is None:
+            return ToolResult(ToolStatus.ERROR, "MCP manager is not configured.", {"error_type": "tool_error", "mcp": True})
+        tool_info = manager.cached_tool(args.server, args.tool)
+        if tool_info is None:
+            try:
+                await manager.list_tools(args.server)
+            except Exception as exc:
+                return ToolResult(ToolStatus.ERROR, f"MCP tool discovery failed: {_safe_error(exc)}", {"error_type": "tool_error", "mcp": True})
+            tool_info = manager.cached_tool(args.server, args.tool)
+        if tool_info is None:
+            return ToolResult(ToolStatus.ERROR, f"Unknown MCP tool: {args.server}.{args.tool}", {"error_type": "tool_error", "mcp": True})
+        if not tool_info.plan_safe or tool_info.destructive:
+            return ToolResult(
+                ToolStatus.DENIED,
+                f"MCP tool is not plan-safe: {args.server}.{args.tool}",
+                _metadata(tool_info, error_type="permission_denied"),
+            )
+        return await call_mcp_tool(manager, tool_info, args.arguments, ctx)
+
+
+async def call_mcp_direct_tool(manager: McpManager, direct_name: str, arguments: dict[str, Any], ctx: ToolExecutionContext) -> ToolResult:
+    tool_info = manager.cached_tool_by_direct_name(direct_name)
+    if tool_info is None:
+        tool_info = await manager.tool_by_direct_name(direct_name)
+    if tool_info is None:
+        return ToolResult(ToolStatus.ERROR, f"Unknown MCP tool: {direct_name}", {"error_type": "tool_error", "mcp": True})
+    if not tool_info.plan_safe or tool_info.destructive:
+        return ToolResult(ToolStatus.DENIED, f"MCP tool is not plan-safe: {direct_name}", _metadata(tool_info, error_type="permission_denied"))
+    return await call_mcp_tool(manager, tool_info, arguments, ctx)
+
+
+async def call_mcp_tool(manager: McpManager, tool_info: McpToolInfo, arguments: dict[str, Any], ctx: ToolExecutionContext) -> ToolResult:
+    try:
+        data = await manager.call_tool(tool_info.server, tool_info.name, arguments)
+    except Exception as exc:
+        return ToolResult(ToolStatus.ERROR, f"MCP tool call failed: {_safe_error(exc)}", _metadata(tool_info, error_type="tool_error"))
+    content, truncated = render_mcp_result(data, limit=ctx.output_limit)
+    status = ToolStatus.ERROR if data.get("isError") else ToolStatus.OK
+    metadata = _metadata(tool_info)
+    metadata.update({"raw_result": data, "truncated": truncated})
+    return ToolResult(status, content, metadata)
+
+
+def mcp_direct_schema(tool: McpToolInfo) -> dict[str, Any]:
+    parameters = dict(tool.input_schema or {})
+    if parameters.get("type") != "object":
+        parameters = {"type": "object", "properties": {}, "additionalProperties": True}
+    return {
+        "type": "function",
+        "function": {
+            "name": tool.direct_name,
+            "description": f"MCP {tool.server}.{tool.name}: {tool.description}",
+            "parameters": parameters,
+        },
+    }
+
+
+def mcp_tool_annotations(tool: McpToolInfo | None) -> ToolAnnotations:
+    allowed = bool(tool and tool.plan_safe and not tool.destructive)
+    return ToolAnnotations(read_only=allowed, side_effects=not allowed)
+
+
+def _metadata(tool: McpToolInfo, *, error_type: str | None = None) -> dict[str, Any]:
+    return {
+        "mcp": True,
+        "mcp_server": tool.server,
+        "mcp_tool": tool.name,
+        "mcp_direct_name": tool.direct_name,
+        "mcp_read_only": tool.read_only,
+        "mcp_plan_safe": tool.plan_safe,
+        "mcp_destructive": tool.destructive,
+        "error_type": error_type,
+    }
+
+
+def _tools_text(tools: list[McpToolInfo]) -> str:
+    if not tools:
+        return "MCP tools: none"
+    lines = ["MCP tools:"]
+    for tool in sorted(tools, key=lambda item: (item.server, item.name)):
+        markers = []
+        if tool.read_only:
+            markers.append("read-only")
+        if tool.plan_safe:
+            markers.append("plan-safe")
+        if tool.destructive:
+            markers.append("destructive")
+        marker_text = ", ".join(markers) or "unclassified"
+        lines.append(f"- {tool.direct_name} -> {tool.server}.{tool.name} [{marker_text}]")
+    return "\n".join(lines)
+
+
+def _safe_error(exc: Exception) -> str:
+    text = " ".join(str(exc).split())
+    return text[:500] or exc.__class__.__name__

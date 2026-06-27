@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 
 from agentlab.core.models import UsageInfo
+from agentlab.mcp import McpToolInfo
 from agentlab.providers import LLMProvider, ProviderCompaction, ProviderEvent, ProviderResponse, ToolCall
 
 
@@ -100,6 +101,56 @@ class FakeProvider(LLMProvider):
     ) -> ProviderCompaction | None:
         self.compaction_requests.append({"messages": messages, "model": model, "focus": focus, "run_config": run_config})
         return self.compaction_result
+
+
+class FakeMcpManager:
+    def __init__(self, tools: list[McpToolInfo] | None = None, *, call_result: dict[str, Any] | None = None) -> None:
+        self.tools = tools or []
+        self.call_result = call_result or {"content": [{"type": "text", "text": "mcp result"}], "structuredContent": None, "isError": False}
+        self.refresh_calls: list[str] = []
+        self.list_calls: list[str] = []
+        self.call_tool_calls: list[tuple[str, str, dict[str, Any]]] = []
+        self.closed = False
+
+    def server_statuses(self) -> list[dict[str, Any]]:
+        servers = sorted({tool.server for tool in self.tools})
+        return [
+            {
+                "name": server,
+                "transport": "stdio",
+                "disabled": False,
+                "cached_tools": len([tool for tool in self.tools if tool.server == server]),
+                "error": "",
+            }
+            for server in servers
+        ]
+
+    def cached_tools(self, server: str = "") -> list[McpToolInfo]:
+        return [tool for tool in self.tools if not server or tool.server == server]
+
+    def cached_tool_by_direct_name(self, direct_name: str) -> McpToolInfo | None:
+        return next((tool for tool in self.tools if tool.direct_name == direct_name), None)
+
+    def cached_tool(self, server: str, name: str) -> McpToolInfo | None:
+        return next((tool for tool in self.tools if tool.server == server and tool.name == name), None)
+
+    async def list_tools(self, server: str = "") -> list[McpToolInfo]:
+        self.list_calls.append(server)
+        return self.cached_tools(server)
+
+    async def refresh(self, server: str = "") -> list[McpToolInfo]:
+        self.refresh_calls.append(server)
+        return self.cached_tools(server)
+
+    async def tool_by_direct_name(self, direct_name: str) -> McpToolInfo | None:
+        return self.cached_tool_by_direct_name(direct_name)
+
+    async def call_tool(self, server: str, name: str, arguments: dict[str, Any] | None = None) -> dict[str, Any]:
+        self.call_tool_calls.append((server, name, dict(arguments or {})))
+        return self.call_result
+
+    async def close(self) -> None:
+        self.closed = True
 
 
 @pytest.fixture

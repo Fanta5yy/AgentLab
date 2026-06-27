@@ -42,6 +42,7 @@ For complex multi-step tasks, user-provided task lists, or work spanning several
 Use task_next to choose ready work. Mark exactly one active item in_progress before working on it.
 Only mark a task completed with concrete evidence; if the plan is wrong or blocked, use blocked/failed status or task_replan.
 Only call dispatch_parallel_subagents when the current user message explicitly asks for parallel subagents, parallel research, or 并行调研. Do not automatically parallelize every task graph.
+In plan mode, you may use MCP tools for external research and planning. Only call plan-safe/read-only MCP tools, and do not use MCP to modify external services or local workspace state.
 Keep final answers concise and include verification steps when relevant."""
 
 

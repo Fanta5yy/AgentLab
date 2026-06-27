@@ -112,6 +112,39 @@ def test_plan_only_tools_denied_outside_plan(tmp_path: Path) -> None:
     )
 
 
+def test_mcp_tools_are_plan_only_and_follow_annotations(tmp_path: Path) -> None:
+    assert (
+        decide_tool_permission(
+            mode=PermissionMode.DEFAULT,
+            tool_name="mcp_list_tools",
+            tool_annotations=ToolAnnotations(read_only=True, side_effects=False),
+            arguments={},
+            cwd=tmp_path,
+        )
+        == PermissionDecision.DENY
+    )
+    assert (
+        decide_tool_permission(
+            mode=PermissionMode.PLAN,
+            tool_name="mcp__playwright__browser_snapshot",
+            tool_annotations=ToolAnnotations(read_only=True, side_effects=False),
+            arguments={},
+            cwd=tmp_path,
+        )
+        == PermissionDecision.ALLOW
+    )
+    assert (
+        decide_tool_permission(
+            mode=PermissionMode.PLAN,
+            tool_name="mcp__github__create_issue",
+            tool_annotations=ToolAnnotations(read_only=False, side_effects=True),
+            arguments={},
+            cwd=tmp_path,
+        )
+        == PermissionDecision.DENY
+    )
+
+
 def test_shell_classification() -> None:
     assert classify_shell_command("rg hello .") == PermissionDecision.ALLOW
     assert classify_shell_command("python -m pytest") == PermissionDecision.ALLOW

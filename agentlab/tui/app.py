@@ -29,6 +29,7 @@ from agentlab.core.agent import CodingAgent
 from agentlab.core.models import ApprovalDecision, PlanDecision, PlanReviewResult, PlanStatus, SandboxReviewDecision
 from agentlab.core.subagent import SubagentRunner, effective_subagent_permission, load_subagent_registry
 from agentlab.env import load_agentlab_env
+from agentlab.mcp import McpManager
 from agentlab.permissions import PermissionDecision, PermissionMode, classify_plan_shell_command, classify_shell_command
 from agentlab.providers import DeepSeekProvider, LLMProvider, ToolCall
 from agentlab.session import CheckpointRecord, SessionStore, SessionSummary
@@ -1094,6 +1095,7 @@ class AgentLabApp(App):
         resume_session: str | None = None,
         debug: bool = False,
         provider: LLMProvider | None = None,
+        mcp_manager: McpManager | None = None,
     ) -> None:
         super().__init__()
         self.cwd = cwd.resolve()
@@ -1102,7 +1104,8 @@ class AgentLabApp(App):
         self.permission_mode = permission_mode
         self.debug_enabled = debug
         self.store = SessionStore(self.cwd, resume_session)
-        self.registry = create_default_registry(self.cwd)
+        self.mcp_manager = mcp_manager or McpManager(self.cwd)
+        self.registry = create_default_registry(self.cwd, mcp_manager=self.mcp_manager)
         self.provider = provider
         self.agent: CodingAgent | None = None
         self.commands = SlashCommandRegistry()
@@ -1140,6 +1143,9 @@ class AgentLabApp(App):
         self._refresh_status()
         await self._restore_session()
         self.query_one("#prompt", Input).focus()
+
+    async def on_unmount(self) -> None:
+        await self.mcp_manager.close()
 
     def _ensure_agent(self) -> CodingAgent:
         if self.agent is None:
@@ -1975,12 +1981,12 @@ class AgentLabApp(App):
         self.commands.register("undo", "Undo applied sandbox transaction", self._cmd_undo, argument_hint="[latest|transaction_id]")
         self.commands.register("rewind", "Legacy rewind to checkpoint", self._cmd_rewind, argument_hint="[latest|checkpoint_id] [code|conversation|both]")
         self.commands.register("agents", "Manage subagents", self._cmd_agents)
+        self.commands.register("mcp", "Inspect MCP servers", self._cmd_mcp, argument_hint="[refresh|tools] [server]")
         self.commands.register("doctor", "Run local configuration checks", self._cmd_doctor)
         self.commands.register("exit", "Exit AgentLab", self._cmd_exit)
         for name, description in {
             "memory": "Manage project memory",
             "hooks": "Inspect hooks",
-            "mcp": "Inspect MCP servers",
             "statusline": "Configure status line",
             "theme": "Configure theme",
             "config": "Open configuration",
@@ -2119,7 +2125,7 @@ class AgentLabApp(App):
             )
         await self._add_system(
             f"cwd {self.cwd}\nmodel {self.model}\nmode {self.permission_mode.value}\nsession {self.store.session_id}\n"
-            f"context {self._context_summary}\ncompaction {compaction_text}\nusage {self._last_usage}\nverification mode {self._ensure_agent().run_config.verification_mode}\nmodel calls {self._last_model_calls}\nverifications {self._last_verifications}\ntool steps {self._last_tool_steps}\nundo {self._active_transaction_id or 'none'}\nhooks pending\nmcp not available yet"
+            f"context {self._context_summary}\ncompaction {compaction_text}\nusage {self._last_usage}\nverification mode {self._ensure_agent().run_config.verification_mode}\nmodel calls {self._last_model_calls}\nverifications {self._last_verifications}\ntool steps {self._last_tool_steps}\nundo {self._active_transaction_id or 'none'}\nhooks pending\nmcp {self._mcp_status_text()}"
             f"\ntasks {self._task_status_text()}"
         )
 
@@ -2342,6 +2348,32 @@ class AgentLabApp(App):
         )
         await self._add_system(result.summary)
 
+    async def _cmd_mcp(self, rest: str) -> None:
+        args = rest.split()
+        if not args:
+            await self._add_system(self._mcp_servers_text())
+            return
+        command = args[0]
+        server = args[1] if len(args) > 1 else ""
+        if command == "refresh":
+            try:
+                tools = await self.mcp_manager.refresh(server)
+            except Exception as exc:
+                await self._add_system(f"mcp refresh failed: {self._safe_error(exc)}")
+                return
+            target = server or "all"
+            await self._add_system(f"mcp refreshed {target}: {len(tools)} tools\n\n{self._mcp_tools_text(tools)}")
+            return
+        if command == "tools":
+            try:
+                tools = await self.mcp_manager.list_tools(server)
+            except Exception as exc:
+                await self._add_system(f"mcp tools failed: {self._safe_error(exc)}")
+                return
+            await self._add_system(self._mcp_tools_text(tools))
+            return
+        await self._add_system("usage: /mcp [refresh|tools] [server]")
+
     def _format_compaction_status(self, payload: dict[str, object]) -> str:
         after = int(payload.get("after_tokens") or 0)
         before = int(payload.get("before_tokens") or 0)
@@ -2395,12 +2427,61 @@ class AgentLabApp(App):
             f"cwd {self.cwd}",
             f"session dir {self.store.root}",
             "streaming not available yet",
-            "mcp not available yet",
+            f"mcp {self._mcp_status_text()}",
         ]
         await self._add_system("Doctor:\n" + "\n".join(checks))
 
     async def _cmd_exit(self, _: str) -> None:
+        await self.mcp_manager.close()
         self.exit()
+
+    def _mcp_status_text(self) -> str:
+        statuses = self.mcp_manager.server_statuses()
+        if not statuses:
+            return "none"
+        errors = sum(1 for item in statuses if item.get("error"))
+        enabled = sum(1 for item in statuses if not item.get("disabled") and item.get("name") != "config")
+        cached = sum(int(item.get("cached_tools") or 0) for item in statuses)
+        suffix = f", errors={errors}" if errors else ""
+        return f"servers={enabled}, cached_tools={cached}{suffix}"
+
+    def _mcp_servers_text(self) -> str:
+        statuses = self.mcp_manager.server_statuses()
+        if not statuses:
+            return "MCP servers: none configured"
+        lines = ["MCP servers:"]
+        for item in statuses:
+            name = str(item.get("name") or "unknown")
+            if name == "config":
+                lines.append(f"- config error: {item.get('error')}")
+                continue
+            state = "disabled" if item.get("disabled") else "enabled"
+            transport = str(item.get("transport") or "unknown")
+            cached = int(item.get("cached_tools") or 0)
+            error = str(item.get("error") or "")
+            suffix = f" error={error}" if error else ""
+            lines.append(f"- {name} [{state}, {transport}] cached_tools={cached}{suffix}")
+        return "\n".join(lines)
+
+    def _mcp_tools_text(self, tools: list[object]) -> str:
+        if not tools:
+            return "MCP tools: none"
+        lines = ["MCP tools:"]
+        for item in sorted(tools, key=lambda tool: (getattr(tool, "server", ""), getattr(tool, "name", ""))):
+            markers = []
+            if getattr(item, "read_only", False):
+                markers.append("read-only")
+            if getattr(item, "plan_safe", False):
+                markers.append("plan-safe")
+            if getattr(item, "destructive", False):
+                markers.append("destructive")
+            marker_text = ", ".join(markers) or "unclassified"
+            lines.append(f"- {getattr(item, 'direct_name', '')} -> {getattr(item, 'server', '')}.{getattr(item, 'name', '')} [{marker_text}]")
+        return "\n".join(lines)
+
+    def _safe_error(self, exc: Exception) -> str:
+        text = " ".join(str(exc).split())
+        return text[:500] or exc.__class__.__name__
 
     async def _add_system(self, text: str) -> None:
         await self.query_one("#transcript", TranscriptView).add_system(text)

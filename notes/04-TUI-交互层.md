@@ -133,6 +133,9 @@ plan 模式下，TUI 额外承担两类用户输入：
 - `/rewind [latest|checkpoint_id] [code|conversation|both]`，legacy checkpoint 命令
 - `/agents`
 - `/agents run <agent> <task>`
+- `/mcp`
+- `/mcp refresh [server]`
+- `/mcp tools [server]`
 - `/doctor`
 - `/exit`
 
@@ -140,7 +143,6 @@ plan 模式下，TUI 额外承担两类用户输入：
 
 - `/memory`
 - `/hooks`
-- `/mcp`
 - `/statusline`
 - `/theme`
 - `/config`

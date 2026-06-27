@@ -5,6 +5,7 @@ description = "A Claude Code-inspired terminal coding agent built in Python."
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
+    "mcp>=1.27,<2",
     "openai>=1.88.0",
     "pydantic>=2.11.0",
     "python-dotenv>=1.0.1",
