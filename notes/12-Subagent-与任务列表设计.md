@@ -18,6 +18,17 @@ Claude Code 风格 subagent 的核心价值就是把这些中间探索放到独�
 
 项目级自定义 agent 放在 `.agentlab/agents/*.md`。文件使用 Markdown frontmatter 描述 `name`、`description`、`tools`、`model`、`permission_mode`、`max_turns`、`max_tool_steps`，正文作为 system prompt。非法配置会被跳过，并在 `/agents` 中显示错误，不影响内置 agent。
 
+`ContextManager` 每轮会把可用 subagent 以轻量 snapshot 注入主 agent 上下文：
+
+```text
+Available subagents:
+Use dispatch_subagent with agent=<name> when a subtask should run in an isolated context.
+- explore [builtin, plan]: ...
+- general-purpose [builtin, default]: ...
+```
+
+这个 snapshot 只暴露名称、description、权限模式、来源类型和工具摘要，不注入自定义 agent 的完整 prompt。它的作用是让主 agent 知道有哪些 worker 可以选择；是否派发、派发给谁，仍由主 agent 根据当前任务判断。
+
 ## 运行流程
 
 ```text

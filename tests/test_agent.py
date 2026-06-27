@@ -739,6 +739,8 @@ async def test_agent_task_tools_emit_events_and_snapshot_context(tmp_path: Path)
     assert tasks and tasks[0].subject == "Inspect auth"
     second_request_messages = provider.requests[1]["messages"]
     assert any("Current backend task list" in message["content"] for message in second_request_messages)
+    assert any("Available subagents:" in message["content"] for message in provider.requests[0]["messages"])
+    assert any("Use dispatch_subagent with agent=<name>" in message["content"] for message in provider.requests[0]["messages"])
 
 
 @pytest.mark.asyncio

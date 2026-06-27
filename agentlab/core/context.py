@@ -199,6 +199,9 @@ class ContextManager:
             project_context = self._load_project_context()
             if project_context:
                 messages.append({"role": "system", "content": project_context})
+        subagent_snapshot = self._format_subagent_registry_snapshot()
+        if subagent_snapshot:
+            messages.append({"role": "system", "content": subagent_snapshot})
         task_snapshot = self._format_task_snapshot()
         if task_snapshot:
             messages.append({"role": "system", "content": task_snapshot})
@@ -206,6 +209,34 @@ class ContextManager:
         if plan_snapshot:
             messages.append({"role": "system", "content": plan_snapshot})
         return messages
+
+    def _format_subagent_registry_snapshot(self) -> str:
+        from agentlab.core.subagent import load_subagent_registry
+
+        registry = load_subagent_registry(self.cwd)
+        if not registry.profiles and not registry.errors:
+            return ""
+        lines = [
+            "Available subagents:",
+            "Use dispatch_subagent with agent=<name> when a subtask should run in an isolated context.",
+        ]
+        for profile in registry.list_profiles():
+            source = "builtin" if profile.source == "builtin" else "project"
+            description = " ".join((profile.description or "custom subagent").split())
+            tools = ", ".join(sorted(profile.tools))
+            lines.append(f"- {profile.name} [{source}, {profile.permission_mode.value}]: {description} tools={tools}")
+        if registry.errors:
+            lines.append("Subagent config warnings:")
+            lines.extend(f"- {self._relative_subagent_error(error)}" for error in registry.errors[:5])
+        return "\n".join(lines)
+
+    def _relative_subagent_error(self, error: str) -> str:
+        text = " ".join(error.split())
+        cwd_text = str(self.cwd)
+        if cwd_text in text:
+            text = text.replace(cwd_text + "/", "")
+            text = text.replace(cwd_text, ".")
+        return text[:240]
 
     def _format_task_snapshot(self) -> str:
         tasks = self.session.latest_tasks()

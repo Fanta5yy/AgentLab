@@ -207,9 +207,11 @@ run_cancelled
 
 ## 任务列表和 subagent
 
-任务列表不是从 assistant 的 markdown checkbox 解析出来的 UI 装饰，而是 agent loop 可读写的后端状态。模型通过 `task_create`、`task_update`、`task_list` 和 `task_get` 更新状态；`SessionStore` 以 `task_event` 追加保存；`ContextManager` 每轮把最新 task snapshot 注入模型上下文；TUI 只负责展示同一份状态。
+任务列表不是从 assistant 的 markdown checkbox 解析出来的 UI 装饰，而是 agent loop 可读写的后端状态。模型通过 `task_create`、`task_update`、`task_list` 和 `task_get` 更新状态；`SessionStore` 以 `task_event` 追加保存；`ContextManager` 每轮把最新 task snapshot 和可用 subagent snapshot 注入模型上下文；TUI 只负责展示同一份状态。
 
 `dispatch_subagent` 会启动一个独立 subagent。内置 profile 包括只读 `explore`、plan mode 专用 `plan` 和受控写入的 `general-purpose`；项目也可以在 `.agentlab/agents/*.md` 中用 Markdown frontmatter 定义自定义 agent。每个 subagent 都有独立 session/context window、工具白名单、权限模式和预算。中间工具结果留在子上下文里，主上下文只接收 summary、`files_read`、`files_modified`、risk/open question 等结构化结果。
+
+每轮模型调用前，主 agent 会看到一段轻量 `Available subagents` 列表，只包含 agent 名称、description、权限模式、来源类型和工具摘要，不注入自定义 agent 的完整 prompt。这样模型可以根据 description 主动选择 `dispatch_subagent`，但不会自动把每个 backend task 都派发出去。
 
 `general-purpose` 可以改文件或运行 shell，但不会绕过主系统的权限、workspace path guard、审批和 checkpoint。传入 `task_id` 时，subagent 会把对应 backend task 标为 `in_progress`，结束后标为 `completed` 并把 owner 更新为 `subagent:<name>:<sub_run_id>`。第一版不做后台 subagent、嵌套 subagent 或 Dynamic Workflow；这些留作后续更重的编排层。
 
