@@ -20,7 +20,7 @@ READ_ONLY_SCHEMA_NAMES = {
     "search_text",
     "glob_files",
     "run_shell",
-    "delegate_task",
+    "dispatch_subagent",
     "ask_user_question",
     "propose_plan",
     "task_create",
@@ -742,7 +742,7 @@ async def test_agent_task_tools_emit_events_and_snapshot_context(tmp_path: Path)
 
 
 @pytest.mark.asyncio
-async def test_delegate_task_uses_read_only_subagent_tools(tmp_path: Path) -> None:
+async def test_dispatch_subagent_uses_read_only_subagent_tools(tmp_path: Path) -> None:
     (tmp_path / "README.md").write_text("hello", encoding="utf-8")
     provider = FakeProvider(
         [
@@ -755,7 +755,7 @@ async def test_delegate_task_uses_read_only_subagent_tools(tmp_path: Path) -> No
     from agentlab.tools.base import ToolExecutionContext
 
     result = await registry.run_validated(
-        "delegate_task",
+        "dispatch_subagent",
         {"task": "inspect readme", "max_turns": 3, "max_tool_steps": 4},
         ToolExecutionContext(session=session, provider=provider, model="fake-model", run_config=AgentRunConfig()),
     )
@@ -767,7 +767,7 @@ async def test_delegate_task_uses_read_only_subagent_tools(tmp_path: Path) -> No
 
 
 @pytest.mark.asyncio
-async def test_delegate_task_general_purpose_uses_permission_and_checkpoint(tmp_path: Path) -> None:
+async def test_dispatch_subagent_general_purpose_uses_permission_and_checkpoint(tmp_path: Path) -> None:
     (tmp_path / "app.py").write_text("old", encoding="utf-8")
     provider = FakeProvider(
         [
@@ -780,7 +780,7 @@ async def test_delegate_task_general_purpose_uses_permission_and_checkpoint(tmp_
     from agentlab.tools.base import ToolExecutionContext
 
     result = await registry.run_validated(
-        "delegate_task",
+        "dispatch_subagent",
         {"task": "modify app.py", "agent": "general-purpose"},
         ToolExecutionContext(
             session=session,
@@ -800,14 +800,14 @@ async def test_delegate_task_general_purpose_uses_permission_and_checkpoint(tmp_
 
 
 @pytest.mark.asyncio
-async def test_delegate_task_plan_mode_caps_general_purpose_tools(tmp_path: Path) -> None:
+async def test_dispatch_subagent_plan_mode_caps_general_purpose_tools(tmp_path: Path) -> None:
     provider = FakeProvider([FakeTurn(content="planned")])
     registry = create_default_registry(tmp_path)
     session = SessionStore(tmp_path)
     from agentlab.tools.base import ToolExecutionContext
 
     result = await registry.run_validated(
-        "delegate_task",
+        "dispatch_subagent",
         {"task": "modify app.py", "agent": "general-purpose"},
         ToolExecutionContext(
             session=session,
@@ -827,7 +827,7 @@ async def test_delegate_task_plan_mode_caps_general_purpose_tools(tmp_path: Path
 
 
 @pytest.mark.asyncio
-async def test_delegate_task_updates_parent_task_owner(tmp_path: Path) -> None:
+async def test_dispatch_subagent_updates_parent_task_owner(tmp_path: Path) -> None:
     provider = FakeProvider([FakeTurn(content="done")])
     registry = create_default_registry(tmp_path)
     session = SessionStore(tmp_path)
@@ -835,7 +835,7 @@ async def test_delegate_task_updates_parent_task_owner(tmp_path: Path) -> None:
     from agentlab.tools.base import ToolExecutionContext
 
     result = await registry.run_validated(
-        "delegate_task",
+        "dispatch_subagent",
         {"task": "inspect", "agent": "explore", "task_id": "task-1"},
         ToolExecutionContext(session=session, provider=provider, model="fake-model", run_config=AgentRunConfig()),
     )

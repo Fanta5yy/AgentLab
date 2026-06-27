@@ -15,7 +15,7 @@ READ_ONLY_SCHEMA_NAMES = {
     "search_text",
     "glob_files",
     "run_shell",
-    "delegate_task",
+    "dispatch_subagent",
     "ask_user_question",
     "propose_plan",
     "task_create",
@@ -53,10 +53,10 @@ async def test_plan_mode_schemas_are_read_only(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_delegate_task_tool_returns_summary(tmp_path: Path) -> None:
+async def test_dispatch_subagent_tool_returns_summary(tmp_path: Path) -> None:
     (tmp_path / "notes.txt").write_text("hello", encoding="utf-8")
     registry = create_default_registry(tmp_path)
-    result = await registry.run_validated("delegate_task", {"task": "inspect workspace"})
+    result = await registry.run_validated("dispatch_subagent", {"task": "inspect workspace"})
     assert result.status == ToolStatus.OK
     assert "explore task: inspect workspace" in result.content
     assert result.metadata and result.metadata["source"] == "subagent"
@@ -91,7 +91,7 @@ You review code without editing files.
 
 
 @pytest.mark.asyncio
-async def test_delegate_task_explicit_custom_agent_limits_tools(tmp_path: Path) -> None:
+async def test_dispatch_subagent_explicit_custom_agent_limits_tools(tmp_path: Path) -> None:
     agents_dir = tmp_path / ".agentlab" / "agents"
     agents_dir.mkdir(parents=True)
     (agents_dir / "reviewer.md").write_text(
@@ -116,7 +116,7 @@ You are a reviewer.
     registry = create_default_registry(tmp_path)
 
     result = await registry.run_validated(
-        "delegate_task",
+        "dispatch_subagent",
         {"task": "review readme", "agent": "reviewer"},
         ToolExecutionContext(provider=provider, model="fake-model"),
     )

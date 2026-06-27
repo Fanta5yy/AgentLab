@@ -10,7 +10,7 @@ Claude Code 风格 subagent 的核心价值就是把这些中间探索放到独�
 
 ## 当前实现
 
-`delegate_task` 是主 agent 看见的委派入口。它会根据参数和当前权限模式选择 subagent profile：
+`dispatch_subagent` 是主 agent 看见的委派入口。它会根据参数和当前权限模式选择 subagent profile：
 
 - `explore`：只读代码调研，暴露 `read_file`、`list_dir`、`search_text`、`glob_files`、`task_update`、`task_list`。
 - `plan`：plan mode 专用，只读调研加 `ask_user_question`、`propose_plan` 和 task 工具，不允许写 workspace。
@@ -21,7 +21,7 @@ Claude Code 风格 subagent 的核心价值就是把这些中间探索放到独�
 ## 运行流程
 
 ```text
-主 agent 调用 delegate_task
+主 agent 调用 dispatch_subagent
   -> 选择 subagent profile
   -> 创建独立 SessionStore 和 ContextManager
   -> 子 agent 在自己的 context window 里循环调用模型和工具
@@ -43,7 +43,7 @@ task_update -> append task_event(status=in_progress/completed/cancelled)
 task_list/get -> 从 SessionStore.latest_tasks() 读取快照
 ```
 
-如果 `delegate_task` 传入 `task_id`，subagent 会把对应任务标为 `in_progress`，owner 更新为 `subagent:<name>:<sub_run_id>`；成功结束后标为 `completed`。没有传 `task_id` 时，委派只返回结果，不强行猜测要更新哪一个任务。
+如果 `dispatch_subagent` 传入 `task_id`，subagent 会把对应任务标为 `in_progress`，owner 更新为 `subagent:<name>:<sub_run_id>`；成功结束后标为 `completed`。没有传 `task_id` 时，委派只返回结果，不强行猜测要更新哪一个任务。
 
 这个取舍让主 agent 仍然掌握任务拆分和验收；subagent 只负责推进被明确委派的工作单元。`VerificationGate` 仍会读取同一份 task snapshot，防止还有 `pending` 或 `in_progress` 任务时过早结束。
 

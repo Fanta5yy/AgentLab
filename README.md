@@ -16,7 +16,7 @@ AgentLab 是一个用 Python 实现的 Claude Code 风格终端编码代理。�
 - Plan Mode V2：`plan` 模式下先只读探索，必要时用选项向用户提问，完成后用结构化计划卡片等待批准、继续规划或取消。
 - Diff 预览：`write_file` 和 `edit_file` 在审批前生成只读 unified diff。
 - 选择性目标驱动 Agent loop：简单问答和一次性工具任务自然收尾；只有 task list、已批准 plan 或显式 `always` 模式才进入 verification，预算用尽会暂停而不是直接失败。
-- 内置工具：`read_file`、`list_dir`、`search_text`、`glob_files`、`edit_file`、`batch_replace`、`write_file`、`run_shell`、`delegate_task`、`ask_user_question`、`propose_plan`、`task_create`、`task_update`、`task_list`、`task_get`。
+- 内置工具：`read_file`、`list_dir`、`search_text`、`glob_files`、`edit_file`、`batch_replace`、`write_file`、`run_shell`、`dispatch_subagent`、`ask_user_question`、`propose_plan`、`task_create`、`task_update`、`task_list`、`task_get`。
 - 后端任务列表：复杂任务可通过 Task 工具维护 `pending/in_progress/completed/cancelled` 状态，写入 session 并在 TUI 中恢复显示。
 - 会话持久化：JSONL session 保存在 `.agentlab/sessions`，支持 `message`、`runtime_event`、`task_event`、`compaction` 和 checkpoint 恢复。
 - 快捷输入：`!cmd` 直接走 shell 工具审批；`@path` 将文件内容注入 prompt。
@@ -24,7 +24,7 @@ AgentLab 是一个用 Python 实现的 Claude Code 风格终端编码代理。�
 - 长任务预算：默认 `24` 次主模型调用、`80` 个工具步骤；verification 单独计数，用来验收候选最终回答是否满足持久目标。
 - 智能压缩和可见 compaction：`/compact`、post-tool budget gate 和 context overflow retry 都会写入 compaction boundary；完整 transcript 留在 JSONL，TUI 会显示可展开阅读的压缩摘要。
 - `/rewind` 支持按 checkpoint 回滚代码和/或 conversation。
-- Claude Code 风格 subagent：内置 `explore`、`plan`、`general-purpose`，支持 `.agentlab/agents/*.md` 项目级自定义 agent；`delegate_task` 会在独立上下文中执行子任务并只把摘要、文件引用和风险回传主上下文。
+- Claude Code 风格 subagent：内置 `explore`、`plan`、`general-purpose`，支持 `.agentlab/agents/*.md` 项目级自定义 agent；`dispatch_subagent` 会在独立上下文中执行子任务并只把摘要、文件引用和风险回传主上下文。
 
 以下入口仍然是占位或后续增强：MCP、hooks 配置、状态栏脚本、theme editor、provider 精确 tokenizer/rate limit、后台 subagent 调度和 Dynamic Workflow。
 
@@ -208,7 +208,7 @@ run_cancelled
 
 任务列表不是从 assistant 的 markdown checkbox 解析出来的 UI 装饰，而是 agent loop 可读写的后端状态。模型通过 `task_create`、`task_update`、`task_list` 和 `task_get` 更新状态；`SessionStore` 以 `task_event` 追加保存；`ContextManager` 每轮把最新 task snapshot 注入模型上下文；TUI 只负责展示同一份状态。
 
-`delegate_task` 会启动一个独立 subagent。内置 profile 包括只读 `explore`、plan mode 专用 `plan` 和受控写入的 `general-purpose`；项目也可以在 `.agentlab/agents/*.md` 中用 Markdown frontmatter 定义自定义 agent。每个 subagent 都有独立 session/context window、工具白名单、权限模式和预算。中间工具结果留在子上下文里，主上下文只接收 summary、`files_read`、`files_modified`、risk/open question 等结构化结果。
+`dispatch_subagent` 会启动一个独立 subagent。内置 profile 包括只读 `explore`、plan mode 专用 `plan` 和受控写入的 `general-purpose`；项目也可以在 `.agentlab/agents/*.md` 中用 Markdown frontmatter 定义自定义 agent。每个 subagent 都有独立 session/context window、工具白名单、权限模式和预算。中间工具结果留在子上下文里，主上下文只接收 summary、`files_read`、`files_modified`、risk/open question 等结构化结果。
 
 `general-purpose` 可以改文件或运行 shell，但不会绕过主系统的权限、workspace path guard、审批和 checkpoint。传入 `task_id` 时，subagent 会把对应 backend task 标为 `in_progress`，结束后标为 `completed` 并把 owner 更新为 `subagent:<name>:<sub_run_id>`。第一版不做后台 subagent、嵌套 subagent 或 Dynamic Workflow；这些留作后续更重的编排层。
 
@@ -251,7 +251,7 @@ uv run agentlab --help
 - diff preview 的新建、覆盖、替换和失败场景。
 - TUI prompt 提交、模式切换、slash command、内联审批、计划卡片、diff、streaming delta、任务列表、`/clear`、`/plan`、`/compact`、`/compact list/show`、`/rewind`、`/agents`、session 恢复。
 - 鼠标滚动、键盘滚动、auto-follow、紧凑消息和工具折叠状态。
-- session checkpoint restore / rewind、task event、expanded compaction payload、压缩后新消息保留和 delegate_task。
+- session checkpoint restore / rewind、task event、expanded compaction payload、压缩后新消息保留和 dispatch_subagent。
 
 ## 后续路线
 

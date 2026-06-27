@@ -332,7 +332,7 @@ class ExploreArgs(BaseModel):
 
 
 class ExploreTool(WorkspaceTool):
-    name = "delegate_task"
+    name = "dispatch_subagent"
     description = "Delegate a task to an isolated AgentLab subagent such as explore, plan, general-purpose, or a project custom agent."
     args_model = ExploreArgs
     annotations = ToolAnnotations(read_only=True, side_effects=False)
