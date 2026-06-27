@@ -15,6 +15,7 @@ from uuid import uuid4
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator
 
 from agentlab.permissions import PermissionDecision, PermissionMode, resolve_workspace_path, shell_policy_report
+from agentlab.shell_errors import shell_unavailable_message, shell_unavailable_metadata
 from agentlab.shell_runner import ShellRunRequest, ShellRunner
 from agentlab.tools.base import Tool, ToolAnnotations, ToolExecutionContext, ToolResult, ToolStatus
 
@@ -209,7 +210,11 @@ class RunShellTool(WorkspaceTool):
         if policy.permission_decision == PermissionDecision.DENY:
             return ToolResult(ToolStatus.DENIED, f"Permission denied for command: {args.command}", {"error_type": "permission_denied", **policy.metadata()})
         if not policy.sandbox_available:
-            return ToolResult(ToolStatus.ERROR, "Shell sandbox backend is unavailable.", {"error_type": "sandbox_error", **policy.metadata()})
+            return ToolResult(
+                ToolStatus.ERROR,
+                shell_unavailable_message("Shell sandbox backend is unavailable."),
+                shell_unavailable_metadata(policy.metadata()),
+            )
         return await ShellRunner().run(
             ShellRunRequest(
                 command=args.command,

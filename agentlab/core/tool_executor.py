@@ -10,6 +10,7 @@ from typing import Any
 from agentlab.core.models import AgentRunConfig, ApprovalDecision, ToolStepState
 from agentlab.core.sandbox import GitWorktreeSandbox, SandboxError
 from agentlab.permissions import PermissionDecision, PermissionMode, decide_tool_permission, shell_policy_report
+from agentlab.shell_errors import is_shell_unavailable_error, shell_unavailable_message, shell_unavailable_metadata
 from agentlab.session import SessionStore
 from agentlab.tools import ToolRegistry, ToolResult, ToolStatus
 from agentlab.tools.base import ToolExecutionContext
@@ -224,8 +225,14 @@ class ToolExecutor:
         except SandboxError as exc:
             ended_at = monotonic()
             step.status = ToolStatus.ERROR.value
-            step.result = str(exc)
+            message = str(exc)
             step.duration_ms = int((ended_at - started_at) * 1000)
+            if tool_call.name == "run_shell" and is_shell_unavailable_error(message):
+                metadata = shell_unavailable_metadata({"duration_ms": step.duration_ms})
+                step.result = shell_unavailable_message(message)
+                step.error_type = "sandbox_error"
+                return ToolResult(ToolStatus.ERROR, step.result, metadata)
+            step.result = message
             step.error_type = "sandbox_error"
             return ToolResult(ToolStatus.ERROR, step.result, {"duration_ms": step.duration_ms, "error_type": "sandbox_error"})
         except asyncio.CancelledError:

@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from agentlab.core.agent import CodingAgent
+from agentlab.core.agent import CodingAgent, SYSTEM_PROMPT
 from agentlab.core.models import AgentRunConfig, ApprovalDecision, PlanDecision, PlanReviewResult, SandboxReviewDecision, StopReason
 from agentlab.permissions import PermissionMode
 from agentlab.providers import ProviderCompaction, ToolCall
@@ -229,7 +229,10 @@ async def test_blocked_task_without_ready_work_pauses_for_input(tmp_path: Path) 
 @pytest.mark.asyncio
 async def test_model_budget_pauses_with_resume_state(tmp_path: Path) -> None:
     provider = FakeProvider(
-        [FakeTurn(content="not done yet")],
+        [
+            FakeTurn(content="not done yet"),
+            FakeTurn(content="## 已完成\n- 已尝试推进任务。\n\n## 已拿到\n- 候选回答：not done yet。\n\n## 未确认\n- 任务尚未验收。\n\n## 下一步\n- Run the next verification step."),
+        ],
         verification_turns=[FakeTurn(content='{"status":"continue","reason":"needs more work","final_text":"","next_action":"Run the next verification step."}')],
     )
     agent = make_agent(tmp_path, provider, run_config=AgentRunConfig(max_model_calls=1, verification_mode="always"))
@@ -237,7 +240,11 @@ async def test_model_budget_pauses_with_resume_state(tmp_path: Path) -> None:
     result = await agent.run("do a longer task")
 
     assert result.stop_reason == StopReason.PAUSED_MODEL_BUDGET
-    assert "model-call budget" in result.final_text
+    assert "## 已完成" in result.final_text
+    assert "## 已拿到" in result.final_text
+    assert "## 未确认" in result.final_text
+    assert "## 下一步" in result.final_text
+    assert any(not request["tools"] and "interrupted AgentLab run" in request["messages"][0]["content"] for request in provider.requests)
     assert any(
         event.type == "message" and event.payload.get("metadata", {}).get("source") == "run_pause"
         for event in agent.session.load()
@@ -247,7 +254,10 @@ async def test_model_budget_pauses_with_resume_state(tmp_path: Path) -> None:
 @pytest.mark.asyncio
 async def test_tool_budget_pauses_and_cancels_whole_batch(tmp_path: Path) -> None:
     provider = FakeProvider(
-        [FakeTurn(tool_calls=[ToolCall("read-1", "read_file", {"path": "a.txt"}), ToolCall("read-2", "read_file", {"path": "b.txt"})])]
+        [
+            FakeTurn(tool_calls=[ToolCall("read-1", "read_file", {"path": "a.txt"}), ToolCall("read-2", "read_file", {"path": "b.txt"})]),
+            FakeTurn(content="## 已完成\n- 已取消超预算工具批次。\n\n## 已拿到\n- 两个 read_file 请求尚未执行。\n\n## 未确认\n- 文件内容未读取。\n\n## 下一步\n- 缩小下一步。"),
+        ]
     )
     (tmp_path / "a.txt").write_text("a", encoding="utf-8")
     (tmp_path / "b.txt").write_text("b", encoding="utf-8")
@@ -256,9 +266,28 @@ async def test_tool_budget_pauses_and_cancels_whole_batch(tmp_path: Path) -> Non
     result = await agent.run("read both files")
 
     assert result.stop_reason == StopReason.PAUSED_TOOL_BUDGET
+    assert "## 已完成" in result.final_text
     tool_messages = [event.payload for event in agent.session.load() if event.type == "message" and event.payload.get("role") == "tool"]
     assert len(tool_messages) == 2
     assert all("status=cancelled" in message["content"] for message in tool_messages)
+    assert any(not request["tools"] and "interrupted AgentLab run" in request["messages"][0]["content"] for request in provider.requests)
+
+
+@pytest.mark.asyncio
+async def test_budget_summary_falls_back_when_provider_fails(tmp_path: Path) -> None:
+    provider = FakeProvider(
+        [FakeTurn(content="not done yet")],
+        verification_turns=[FakeTurn(content='{"status":"continue","reason":"needs more work","final_text":"","next_action":"Run the next step."}')],
+        fail_budget_summary=True,
+    )
+    agent = make_agent(tmp_path, provider, run_config=AgentRunConfig(max_model_calls=1, verification_mode="always"))
+
+    result = await agent.run("do a longer task")
+
+    assert result.stop_reason == StopReason.PAUSED_MODEL_BUDGET
+    assert "## 已完成" in result.final_text
+    assert "预算总结模型调用失败" in result.final_text
+    assert result.stop_reason != StopReason.ERROR
 
 
 @pytest.mark.asyncio
@@ -614,6 +643,70 @@ async def test_final_apply_refuses_when_shell_conflicts_with_workspace_change(tm
     assert "workspace changed before apply: main.txt" in result.final_text
     assert (tmp_path / "main.txt").read_text(encoding="utf-8") == "user changed"
     assert any(event_type == "sandbox_apply_failed" for event_type, _ in events)
+
+
+@pytest.mark.asyncio
+async def test_shell_unavailable_breaks_run_shell_loop_but_allows_read_tools(tmp_path: Path) -> None:
+    (tmp_path / "README.md").write_text("hello", encoding="utf-8")
+    provider = FakeProvider(
+        [
+            FakeTurn(tool_calls=[ToolCall("shell-1", "run_shell", {"command": "python -c \"open('x.txt','w').write('x')\""})]),
+            FakeTurn(tool_calls=[ToolCall("shell-2", "run_shell", {"command": "wc -l README.md"})]),
+            FakeTurn(tool_calls=[ToolCall("read-1", "read_file", {"path": "README.md"})]),
+            FakeTurn(content="done"),
+        ]
+    )
+    agent = make_agent(tmp_path, provider, mode=PermissionMode.ASK, approve=approve_all)
+
+    result = await agent.run("try shell then read")
+
+    assert result.stop_reason == StopReason.SUCCESS
+    tool_messages = [event.payload for event in agent.session.load() if event.type == "message" and event.payload.get("role") == "tool"]
+    first_shell = next(message for message in tool_messages if message["tool_call_id"] == "shell-1")
+    second_shell = next(message for message in tool_messages if message["tool_call_id"] == "shell-2")
+    read_message = next(message for message in tool_messages if message["tool_call_id"] == "read-1")
+    assert first_shell["metadata"]["error_code"] == "shell_unavailable_for_workspace"
+    assert first_shell["metadata"]["retryable"] is False
+    assert "search_text" in first_shell["metadata"]["suggested_alternatives"]
+    assert second_shell["metadata"]["error_type"] == "loop_breaker_denied"
+    assert "Do not retry run_shell" in second_shell["content"]
+    assert "status=ok" in read_message["content"]
+
+
+@pytest.mark.asyncio
+async def test_user_denied_shell_loop_breaker_blocks_third_similar_command(tmp_path: Path) -> None:
+    approvals = 0
+
+    async def deny_and_count(*_: object) -> ApprovalDecision:
+        nonlocal approvals
+        approvals += 1
+        return ApprovalDecision(approved=False, remember="none")
+
+    provider = FakeProvider(
+        [
+            FakeTurn(tool_calls=[ToolCall("shell-1", "run_shell", {"command": "wc -l README.md"})]),
+            FakeTurn(tool_calls=[ToolCall("shell-2", "run_shell", {"command": "wc -l README.md"})]),
+            FakeTurn(tool_calls=[ToolCall("shell-3", "run_shell", {"command": "wc -l README.md"})]),
+            FakeTurn(content="done"),
+        ]
+    )
+    agent = make_agent(tmp_path, provider, mode=PermissionMode.ASK, approve=deny_and_count)
+
+    result = await agent.run("keep trying shell")
+
+    assert result.stop_reason == StopReason.SUCCESS
+    assert approvals == 2
+    tool_messages = [event.payload for event in agent.session.load() if event.type == "message" and event.payload.get("role") == "tool"]
+    third_shell = next(message for message in tool_messages if message["tool_call_id"] == "shell-3")
+    assert third_shell["metadata"]["error_type"] == "loop_breaker_denied"
+    assert "user denied similar run_shell commands twice" in third_shell["metadata"]["blocked_reason"]
+
+
+def test_system_prompt_prefers_read_only_web_tools_over_shell_scripts() -> None:
+    assert "GitHub Trending" in SYSTEM_PROMPT
+    assert "Tavily/read-only MCP/browser snapshot" in SYSTEM_PROMPT
+    assert "instead of writing Python, grep, or sed shell scripts" in SYSTEM_PROMPT
+    assert "If shell is denied or unavailable, stop retrying shell" in SYSTEM_PROMPT
 
 
 @pytest.mark.asyncio

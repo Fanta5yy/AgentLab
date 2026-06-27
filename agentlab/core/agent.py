@@ -32,6 +32,7 @@ from agentlab.permissions import PermissionDecision, PermissionMode
 from agentlab.providers.base import LLMProvider, ProviderEvent, ToolCall
 from agentlab.session import SessionStore
 from agentlab.shell_config import shell_config_from_run_config, validate_shell_config
+from agentlab.shell_errors import SHELL_READ_ONLY_ALTERNATIVES, SHELL_UNAVAILABLE_CODE
 from agentlab.tools import ToolRegistry, ToolResult, ToolStatus
 
 SYSTEM_PROMPT = """You are AgentLab, a terminal coding assistant inspired by public Claude Code behavior.
@@ -44,6 +45,7 @@ Use task_next to choose ready work. Mark exactly one active item in_progress bef
 Only mark a task completed with concrete evidence; if the plan is wrong or blocked, use blocked/failed status or task_replan.
 Only call dispatch_parallel_subagents when the current user message explicitly asks for parallel subagents, parallel research, or 并行调研. Do not automatically parallelize every task graph.
 You may use MCP tools for external context in any permission mode. Safe/read-only MCP tools can run automatically; MCP tools that may affect external services require approval and are denied in plan mode.
+For simple web, ranking, news, GitHub Trending, or current-information queries, prefer Tavily/read-only MCP/browser snapshot tools first. If you already have a page snapshot or text file, extract with read_file/search_text instead of writing Python, grep, or sed shell scripts. Only use shell for web-data extraction after read-only tools are insufficient and shell is available/approved. If shell is denied or unavailable, stop retrying shell and summarize from existing evidence or explain the gap.
 Keep final answers concise and include verification steps when relevant."""
 
 
@@ -202,6 +204,8 @@ class CodingAgent:
         has_verifier_continuation = False
         tool_steps = 0
         usage = UsageInfo()
+        shell_workspace_unavailable = False
+        shell_denied_counts: dict[str, int] = {}
 
         try:
             while model_calls < self.max_model_calls:
@@ -269,7 +273,7 @@ class CodingAgent:
                                 final_text="Paused after reaching the model-call budget. The task state has been saved and can be resumed.",
                                 next_action=gate.next_action,
                             )
-                            return await self._pause_run(run_state, paused, StopReason.PAUSED_MODEL_BUDGET, tool_steps, usage)
+                            return await self._pause_run(run_state, paused, StopReason.PAUSED_MODEL_BUDGET, tool_steps, usage, summarize_budget=True)
                         self.session.append_message(
                             {
                                 "role": "system",
@@ -322,7 +326,7 @@ class CodingAgent:
                                 final_text="Paused after reaching the model-call budget. The task state has been saved and can be resumed.",
                                 next_action=decision.next_action,
                             )
-                            return await self._pause_run(run_state, paused, StopReason.PAUSED_MODEL_BUDGET, tool_steps, usage)
+                            return await self._pause_run(run_state, paused, StopReason.PAUSED_MODEL_BUDGET, tool_steps, usage, summarize_budget=True)
                         self.session.append_message(
                             {
                                 "role": "system",
@@ -356,7 +360,7 @@ class CodingAgent:
                         final_text="Paused before running the requested tool batch because it would exceed the tool-step budget.",
                         next_action="Resume with a smaller next step, or increase the tool-step budget.",
                     )
-                    return await self._pause_run(run_state, paused, StopReason.PAUSED_TOOL_BUDGET, tool_steps, usage)
+                    return await self._pause_run(run_state, paused, StopReason.PAUSED_TOOL_BUDGET, tool_steps, usage, summarize_budget=True)
 
                 planned_steps: list[tuple[ToolCall, dict, object, PermissionDecision]] = []
                 planned_calls: list[PlannedToolCall] = []
@@ -366,6 +370,16 @@ class CodingAgent:
                     if diff_preview:
                         preview_payload = {"path": diff_preview.path, "diff": diff_preview.diff, "error": diff_preview.error}
                     step, decision = self.executor.plan(run_id, tool_call)
+                    loop_result = self._shell_loop_breaker_result(
+                        tool_call,
+                        shell_workspace_unavailable=shell_workspace_unavailable,
+                        shell_denied_counts=shell_denied_counts,
+                    )
+                    if loop_result is not None:
+                        decision = PermissionDecision.DENY
+                        step.permission_decision = decision.value
+                        step.status = ToolStatus.DENIED.value
+                        step.error_type = str(loop_result.metadata.get("error_type") or "loop_breaker_denied")
                     payload = {
                         "tool_call_id": tool_call.id,
                         "name": tool_call.name,
@@ -375,6 +389,10 @@ class CodingAgent:
                         "metadata": step.metadata,
                     }
                     await self._emit_event("tool_requested", run_state, payload)
+                    if loop_result is not None:
+                        planned_calls.append(PlannedToolCall(step=step, tool_call=tool_call, decision=decision, result=loop_result))
+                        planned_steps.append((tool_call, payload, step, decision))
+                        continue
                     if decision == PermissionDecision.ASK:
                         await self._emit_event("permission_requested", run_state, payload)
                         approval = await self.approve(tool_call, decision)
@@ -385,6 +403,9 @@ class CodingAgent:
                             step.status = ToolStatus.DENIED.value
                             step.error_type = "user_denied"
                             denied = ToolResult(ToolStatus.DENIED, f"User denied tool: {tool_call.name}", {"error_type": "user_denied"})
+                            if tool_call.name == "run_shell":
+                                command_key = self._shell_command_family(tool_call)
+                                shell_denied_counts[command_key] = shell_denied_counts.get(command_key, 0) + 1
                             planned = PlannedToolCall(step=step, tool_call=tool_call, decision=PermissionDecision.DENY, result=denied)
                             planned_calls.append(planned)
                             planned_steps.append((tool_call, payload, step, PermissionDecision.DENY))
@@ -426,6 +447,8 @@ class CodingAgent:
                     await self._emit_plan_event_if_needed(run_state, result, user_text)
                     if str(result.metadata.get("event") or "") in {"task_created", "task_graph_created", "task_updated", "task_replanned", "parallel_subagents_finished"}:
                         has_run_task_activity = True
+                    if tool_call.name == "run_shell" and result.metadata.get("error_code") == SHELL_UNAVAILABLE_CODE:
+                        shell_workspace_unavailable = True
                     self.session.append_message(
                         {
                             "role": "tool",
@@ -454,7 +477,7 @@ class CodingAgent:
                 final_text="Paused after reaching the model-call budget. The current progress has been saved.",
                 next_action="Resume the session and continue from the latest tool results and task list.",
             )
-            return await self._pause_run(run_state, paused, StopReason.PAUSED_MODEL_BUDGET, tool_steps, usage)
+            return await self._pause_run(run_state, paused, StopReason.PAUSED_MODEL_BUDGET, tool_steps, usage, summarize_budget=True)
         except asyncio.CancelledError:
             self._cancel_requested = True
             run_state.status = RunStatus.CANCELLED
@@ -605,8 +628,15 @@ class CodingAgent:
         stop_reason: StopReason,
         tool_steps: int,
         usage: UsageInfo,
+        *,
+        summarize_budget: bool = False,
     ) -> AgentRunResult:
         await self._finalize_sandbox(run_state, "")
+        if summarize_budget:
+            summary, summary_usage = await self._budget_summary(run_state, stop_reason, decision)
+            usage.merge(summary_usage)
+            if summary:
+                decision = decision.model_copy(update={"final_text": summary})
         pause_text = self.run_verifier.pause_message(decision, reason=stop_reason.value)
         self.session.append_message(
             {
@@ -635,6 +665,165 @@ class CodingAgent:
             },
         )
         return AgentRunResult(pause_text, tool_steps, run_state.model_calls, run_state.verifications, stop_reason, usage)
+
+    async def _budget_summary(
+        self,
+        run_state: RunState,
+        stop_reason: StopReason,
+        decision: VerificationDecision,
+    ) -> tuple[str, UsageInfo | None]:
+        prompt = self._budget_summary_prompt(stop_reason, decision)
+        request = [
+            {
+                "role": "system",
+                "content": (
+                    "You summarize an interrupted AgentLab run for the user. "
+                    "Return Markdown in exactly these sections: 已完成, 已拿到, 未确认, 下一步. "
+                    "Do not call tools."
+                ),
+            },
+            {"role": "user", "content": prompt},
+        ]
+        await self._emit_event(
+            "budget_summary_started",
+            run_state,
+            {"stop_reason": stop_reason.value, "reason": decision.reason},
+        )
+        try:
+            response = await self.provider.complete(messages=request, tools=[], model=self.model)
+        except Exception as exc:
+            summary = self._fallback_budget_summary(stop_reason, decision, warning=str(exc))
+            await self._emit_event(
+                "budget_summary_finished",
+                run_state,
+                {"stop_reason": stop_reason.value, "status": "fallback", "warning": str(exc), "summary": summary},
+            )
+            return summary, None
+        summary = self._normalize_budget_summary(response.content) or self._fallback_budget_summary(stop_reason, decision)
+        await self._emit_event(
+            "budget_summary_finished",
+            run_state,
+            {"stop_reason": stop_reason.value, "status": "ok", "summary": summary, "usage": response.usage.to_dict() if response.usage else {}},
+        )
+        return summary, response.usage
+
+    def _budget_summary_prompt(self, stop_reason: StopReason, decision: VerificationDecision) -> str:
+        messages = self.session.active_messages_after_compaction()
+        retained = messages[-18:]
+        recent = self.context._serialize_messages(retained)
+        return "\n\n".join(
+            [
+                f"Stop reason: {stop_reason.value}",
+                f"Pause reason: {decision.reason}",
+                f"Suggested next action: {decision.next_action}",
+                "Summarize only what is supported by the conversation and tool results.",
+                "Use exactly these Markdown headings in Chinese:",
+                "## 已完成\n## 已拿到\n## 未确认\n## 下一步",
+                f"<recent-session>\n{recent}\n</recent-session>",
+            ]
+        )
+
+    def _normalize_budget_summary(self, content: str) -> str:
+        text = content.strip()
+        if not text:
+            return ""
+        required = ["## 已完成", "## 已拿到", "## 未确认", "## 下一步"]
+        if all(section in text for section in required):
+            return text
+        return "\n\n".join(
+            [
+                "## 已完成",
+                "- 运行已经暂停，未能生成完整结构化总结。",
+                "## 已拿到",
+                text,
+                "## 未确认",
+                "- 预算耗尽前没有完成最终验收。",
+                "## 下一步",
+                "- 恢复会话后，从最近的工具结果继续，或基于已有证据给出结论。",
+            ]
+        )
+
+    def _fallback_budget_summary(self, stop_reason: StopReason, decision: VerificationDecision, *, warning: str = "") -> str:
+        tools = self._recent_tool_result_lines(limit=8)
+        blocker = decision.reason or f"Run paused with {stop_reason.value}."
+        next_action = decision.next_action or "恢复会话后，从最近的工具结果继续推进。"
+        warning_line = f"- 预算总结模型调用失败：{warning}" if warning else "- 预算耗尽前没有完成最终验收。"
+        return "\n".join(
+            [
+                "## 已完成",
+                f"- AgentLab 已保存当前 run，并进入暂停状态：{stop_reason.value}。",
+                "## 已拿到",
+                *(tools or ["- 暂无可概括的工具结果。"]),
+                "## 未确认",
+                f"- {blocker}",
+                warning_line,
+                "## 下一步",
+                f"- {next_action}",
+            ]
+        )
+
+    def _recent_tool_result_lines(self, *, limit: int) -> list[str]:
+        lines: list[str] = []
+        for message in reversed(self.session.active_messages_after_compaction()):
+            if message.get("role") != "tool":
+                continue
+            name = str(message.get("name") or "tool")
+            content = " ".join(str(message.get("content", "")).strip().split())
+            if content:
+                lines.append(f"- {name}: {content[:240]}")
+            if len(lines) >= limit:
+                break
+        lines.reverse()
+        return lines
+
+    def _shell_loop_breaker_result(
+        self,
+        tool_call: ToolCall,
+        *,
+        shell_workspace_unavailable: bool,
+        shell_denied_counts: dict[str, int],
+    ) -> ToolResult | None:
+        if tool_call.name != "run_shell":
+            return None
+        command_key = self._shell_command_family(tool_call)
+        if shell_workspace_unavailable:
+            return self._shell_loop_breaker_tool_result(
+                "shell workspace sandbox is unavailable in this run",
+                global_block=True,
+            )
+        if shell_denied_counts.get(command_key, 0) >= 2:
+            return self._shell_loop_breaker_tool_result(
+                "user denied similar run_shell commands twice in this run",
+                global_block=False,
+            )
+        return None
+
+    def _shell_loop_breaker_tool_result(self, blocked_reason: str, *, global_block: bool) -> ToolResult:
+        scope = "all run_shell calls" if global_block else "similar run_shell calls"
+        content = (
+            f"Loop breaker denied {scope}: {blocked_reason}.\n\n"
+            "Do not retry run_shell for this path. Use read_file, search_text, glob_files, or read-only MCP/browser/Tavily tools instead; "
+            "if the existing evidence is enough, summarize it for the user."
+        )
+        return ToolResult(
+            ToolStatus.DENIED,
+            content,
+            {
+                "error_type": "loop_breaker_denied",
+                "blocked_reason": blocked_reason,
+                "suggested_alternatives": list(SHELL_READ_ONLY_ALTERNATIVES),
+                "global_shell_block": global_block,
+            },
+        )
+
+    def _shell_command_family(self, tool_call: ToolCall) -> str:
+        command = str(tool_call.arguments.get("command", ""))
+        try:
+            from agentlab.permissions import shell_policy_report
+
+            return shell_policy_report(command=command, mode=self.permission_mode, cwd=self.cwd, run_config=self.run_config).normalized_command
+        except Exception:
+            return " ".join(command.split())
 
     async def _finalize_sandbox(self, run_state: RunState, final_text: str) -> str:
         sandbox = self._active_sandbox
