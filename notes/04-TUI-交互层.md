@@ -22,6 +22,18 @@ tui/
 - `SlashMenu`：输入 `/` 时显示的可过滤命令列表。
 - `StatusBar`：cwd、git branch、model、permission mode、busy/idle、session、context summary 和 usage 摘要。
 
+## 模式感知主题
+
+TUI 会把权限模式映射成一组轻量主题色，而不是只在状态栏里显示一段普通文字。这样做是为了让用户一眼知道现在处在什么风险等级：`default` 偏蓝，表示常规确认；`acceptEdits` 偏绿，表示编辑会更顺滑；`plan` 偏紫，强调只读调研和计划；`auto` 偏黄，提醒自动执行范围更大。
+
+实现上没有引入复杂主题系统，而是在显示层维护一个 `ModeTheme` 映射。每次模式变化，`_refresh_status()` 会同时更新三处：
+
+- `StatusBar` 中的彩色 mode badge 和简短提示。
+- 顶部 session line 的模式说明。
+- `Screen` 上的 `mode-*` CSS class，用来驱动 prompt 边框和状态栏底色。
+
+这个设计的取舍是：先把“模式变化要明显”这件事做好，但不把主题配置提前复杂化。未来 `/theme` 真正实现时，可以把 `ModeTheme` 替换成配置读取，现有 widget 不需要改交互逻辑。
+
 ## 为什么保留占位字段
 
 `RunViewModel`、`ToolStepViewModel`、`TaskItemViewModel`、`StatusLineViewModel` 和 `SlashCommandViewModel` 预留了 streaming、token/cost/context、hook/MCP/subagent、checkpoint/undo 等字段。
@@ -74,6 +86,8 @@ plan 模式下，TUI 额外承担两类用户输入：
 
 - `ask_user_question`：模型给出 2-4 个选项，TUI 展示按钮；用户也可以直接在 prompt 里输入自由文本。
 - `propose_plan`：模型提交结构化计划，TUI 展示 `Approve manually`、`Approve acceptEdits`、`Approve auto`、`Keep planning`、`Cancel` 五个动作。
+
+计划相关 UI 使用完整彩色边框，而不是普通系统消息。原因是计划卡片是一次执行前的“闸门”：用户需要快速分辨它不是 assistant 普通回复，而是一个会影响后续权限模式和是否执行代码的决策点。澄清问题偏蓝，结构化计划偏紫；批准、继续规划、取消后的摘要会保留一条左侧状态色，方便恢复 session 后仍能看出计划结果。
 
 批准计划会切出 plan mode，并按按钮切到 `default`、`acceptEdits` 或 `auto`。`Keep planning` 或直接输入反馈会把文字作为工具结果回填给模型，继续留在 plan mode。`Cancel` 只取消当前计划，不执行代码。
 

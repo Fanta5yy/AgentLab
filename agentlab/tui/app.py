@@ -53,6 +53,67 @@ SCROLL_SPEED = 3
 MAX_INLINE_FILE_BYTES = 80_000
 
 
+@dataclass(frozen=True, slots=True)
+class ModeTheme:
+    label: str
+    accent: str
+    badge_style: str
+    text_style: str
+    hint: str
+
+
+MODE_THEMES = {
+    PermissionMode.DEFAULT: ModeTheme(
+        label="default",
+        accent="#7dd3fc",
+        badge_style="bold white on #0e7490",
+        text_style="bold #67e8f9",
+        hint="asks before writes",
+    ),
+    PermissionMode.ACCEPT_EDITS: ModeTheme(
+        label="acceptEdits",
+        accent="#86efac",
+        badge_style="bold black on #86efac",
+        text_style="bold #86efac",
+        hint="edits flow faster",
+    ),
+    PermissionMode.PLAN: ModeTheme(
+        label="plan",
+        accent="#c084fc",
+        badge_style="bold white on #7e22ce",
+        text_style="bold #d8b4fe",
+        hint="read-only planning",
+    ),
+    PermissionMode.AUTO: ModeTheme(
+        label="auto",
+        accent="#facc15",
+        badge_style="bold black on #facc15",
+        text_style="bold #fde047",
+        hint="guarded autonomy",
+    ),
+    PermissionMode.BYPASS: ModeTheme(
+        label="bypass",
+        accent="#fb7185",
+        badge_style="bold white on #be123c",
+        text_style="bold #fb7185",
+        hint="full access",
+    ),
+}
+
+
+def mode_theme(mode: PermissionMode | str) -> ModeTheme:
+    try:
+        parsed = mode if isinstance(mode, PermissionMode) else PermissionMode(str(mode))
+    except ValueError:
+        parsed = PermissionMode.DEFAULT
+    return MODE_THEMES[parsed]
+
+
+def mode_class_name(mode: PermissionMode | str) -> str:
+    value = mode.value if isinstance(mode, PermissionMode) else str(mode)
+    return "mode-" + re.sub(r"[^a-z0-9]+", "-", value.lower()).strip("-")
+
+
 class UserMessage(Static):
     """Compact user prompt line."""
 
@@ -90,13 +151,17 @@ class ApprovalPrompt(Static):
 
     def compose(self) -> ComposeResult:
         args = compact_arguments(self.approval.tool_name, self.approval.arguments)
-        yield Label(
-            f"Permission required: {self.approval.tool_name} {args} | {self.approval.risk} | y approve, n/Esc deny",
-            classes="approval-text",
-        )
+        title = Text()
+        title.append("Permission required", style="bold yellow")
+        title.append(f"  {self.approval.tool_name}", style="bold")
+        if args:
+            title.append(f" {args}", style="yellow")
+        title.append(f"  {self.approval.risk}", style="dim")
+        yield Label(title, classes="approval-text")
         with Horizontal(classes="approval-actions"):
             yield Button("Approve", id=f"approve-{self.approval.tool_call_id}", variant="success", classes="approval-button")
             yield Button("Deny", id=f"deny-{self.approval.tool_call_id}", variant="error", classes="approval-button")
+        yield Label("y/Enter approves, n/Esc denies", classes="approval-hint")
 
     async def on_button_pressed(self, event: Button.Pressed) -> None:
         event.stop()
@@ -115,15 +180,16 @@ class PlanQuestionPrompt(Static):
 
     def __init__(self, question: PlanQuestionViewModel, **kwargs: Any) -> None:
         self.question = question
-        super().__init__("", classes="plan-card", **kwargs)
+        super().__init__("", classes="plan-card plan-question-card", **kwargs)
 
     def compose(self) -> ComposeResult:
-        yield Label(f"Plan question: {self.question.question}", classes="plan-title")
+        yield Label(Text("Plan question", style="bold #d8b4fe"), classes="plan-kicker")
+        yield Label(self.question.question, classes="plan-title")
         with Horizontal(classes="plan-actions"):
             for index, option in enumerate(self.question.options):
                 yield Button(f"{index + 1}. {option}", id=f"plan-question-{index}", classes="plan-button")
         if self.question.allow_free_text:
-            yield Label("Type feedback in the prompt to answer differently.", classes="plan-hint")
+            yield Label("Type a different answer in the prompt.", classes="plan-hint")
 
     async def on_button_pressed(self, event: Button.Pressed) -> None:
         event.stop()
@@ -158,15 +224,16 @@ class PlanReviewPrompt(Static):
 
     def __init__(self, plan: PlanReviewViewModel, **kwargs: Any) -> None:
         self.plan = plan
-        super().__init__("", classes="plan-card", **kwargs)
+        super().__init__("", classes="plan-card plan-review-card", **kwargs)
 
     def compose(self) -> ComposeResult:
-        yield Label(f"Proposed plan: {self.plan.title}", classes="plan-title")
+        yield Label(Text("Proposed plan", style="bold #d8b4fe"), classes="plan-kicker")
+        yield Label(self.plan.title or "Untitled plan", classes="plan-title")
         yield Static(Markdown(self.plan.markdown), classes="plan-body")
         with Horizontal(classes="plan-actions"):
             for label, decision in self.ACTIONS:
                 yield Button(label, id=f"plan-{decision.value}", classes="plan-button")
-        yield Label("Type feedback in the prompt to keep planning with that feedback.", classes="plan-hint")
+        yield Label("Type feedback in the prompt to keep planning.", classes="plan-hint")
 
     async def on_button_pressed(self, event: Button.Pressed) -> None:
         event.stop()
@@ -177,6 +244,29 @@ class PlanReviewPrompt(Static):
         except ValueError:
             return
         self.post_message(self.Resolved(self.plan, decision))
+
+
+class PlanSummary(Static):
+    """Resolved plan state with subdued status styling."""
+
+    def __init__(self, plan: PlanReviewViewModel, **kwargs: Any) -> None:
+        self.plan = plan
+        super().__init__(self._summary_text(), classes=f"plan-summary plan-summary-{plan.status.value}", **kwargs)
+
+    def _summary_text(self) -> Text:
+        style = {
+            PlanCardStatus.APPROVED: "green",
+            PlanCardStatus.FEEDBACK: "#d8b4fe",
+            PlanCardStatus.CANCELLED: "yellow",
+            PlanCardStatus.PROPOSED: "#d8b4fe",
+        }[self.plan.status]
+        text = Text()
+        text.append("plan ", style=style)
+        text.append(self.plan.title or "Untitled plan", style="bold")
+        text.append(f": {self.plan.status.value}", style=style)
+        if self.plan.decision:
+            text.append(f" ({self.plan.decision})", style="dim")
+        return text
 
 
 class ToolStepWidget(Vertical):
@@ -333,10 +423,7 @@ class RunBlock(Vertical):
             if plan.status.value == "proposed":
                 plans.mount(PlanReviewPrompt(plan))
             else:
-                status = f"{plan.status.value}"
-                if plan.decision:
-                    status += f" ({plan.decision})"
-                plans.mount(Static(Text(f"plan {plan.title}: {status}", style="dim"), classes="plan-summary"))
+                plans.mount(PlanSummary(plan))
 
         footer = self.query_one(".run-footer", Static)
         footer.update(self._footer_text())
@@ -523,6 +610,7 @@ class StatusBar(Static):
         context: str = "unknown",
         cost: str = "unknown",
     ) -> None:
+        theme = mode_theme(mode)
         view = StatusLineViewModel(
             cwd=cwd.name or str(cwd),
             git_branch=git_branch,
@@ -533,10 +621,19 @@ class StatusBar(Static):
             context=context,
             cost=cost,
         )
-        self.update(
-            f" {view.cwd}  {view.git_branch}  |  {view.model}  |  {view.permission_mode}  |  "
-            f"{view.run_state}  |  session {view.session_id}  |  ctx {view.context}  cost {view.cost}"
-        )
+        line = Text(" ")
+        line.append(view.cwd, style="bold")
+        line.append(f"  {view.git_branch}", style="dim")
+        line.append("  ")
+        line.append(f" {theme.label} ", style=theme.badge_style)
+        line.append(f" {theme.hint}", style=theme.text_style)
+        line.append("  |  ", style="dim")
+        line.append(view.model, style="cyan")
+        line.append("  |  ", style="dim")
+        line.append(view.run_state, style=run_state_style(view.run_state))
+        line.append(f"  |  session {view.session_id}", style="dim")
+        line.append(f"  |  ctx {view.context}  cost {view.cost}", style="dim")
+        self.update(line)
 
 
 @dataclass(slots=True)
@@ -637,7 +734,7 @@ class AgentLabApp(App):
 
     .message {
         margin: 0;
-        padding: 0;
+        padding: 0 1;
         height: auto;
     }
 
@@ -679,8 +776,9 @@ class AgentLabApp(App):
 
     .approval {
         height: auto;
-        margin: 0;
-        padding: 0;
+        margin: 1 0 0 0;
+        padding: 0 1;
+        border-left: thick yellow;
         color: yellow;
     }
 
@@ -695,17 +793,65 @@ class AgentLabApp(App):
         margin: 0 1 0 0;
     }
 
-    .plan-card {
+    .approval-hint {
         height: auto;
-        margin: 0;
-        padding: 0 0 0 2;
-        border-left: solid $accent;
+        color: $text-muted;
     }
 
-    .plan-title, .plan-body, .plan-hint, .plan-summary {
+    .plan-card {
+        height: auto;
+        margin: 1 0;
+        padding: 1 2;
+        border: round #c084fc;
+        background: #171322;
+        color: $text;
+    }
+
+    .plan-question-card {
+        border: round #67e8f9;
+        background: #0d1720;
+    }
+
+    .plan-review-card {
+        border: round #c084fc;
+        background: #171322;
+    }
+
+    .plan-kicker, .plan-title, .plan-body, .plan-hint, .plan-summary {
         height: auto;
         margin: 0;
         padding: 0;
+    }
+
+    .plan-title {
+        text-style: bold;
+        margin-bottom: 1;
+    }
+
+    .plan-body {
+        margin-bottom: 1;
+    }
+
+    .plan-hint {
+        color: $text-muted;
+    }
+
+    .plan-summary {
+        margin: 0 0 0 2;
+        padding: 0 1;
+        border-left: solid #c084fc;
+    }
+
+    .plan-summary-approved {
+        border-left: solid green;
+    }
+
+    .plan-summary-feedback {
+        border-left: solid #c084fc;
+    }
+
+    .plan-summary-cancelled {
+        border-left: solid yellow;
     }
 
     .plan-actions {
@@ -723,6 +869,7 @@ class AgentLabApp(App):
         height: auto;
         min-height: 3;
         padding: 0 1;
+        border-top: solid $panel;
     }
 
     #slash-menu {
@@ -748,6 +895,54 @@ class AgentLabApp(App):
         height: 1;
         background: $boost;
         color: $text;
+    }
+
+    Screen.mode-default #session-line {
+        color: #67e8f9;
+    }
+
+    Screen.mode-default #prompt {
+        border: tall #0e7490;
+    }
+
+    Screen.mode-default #status {
+        background: #06202a;
+    }
+
+    Screen.mode-acceptedits #session-line {
+        color: #86efac;
+    }
+
+    Screen.mode-acceptedits #prompt {
+        border: tall #15803d;
+    }
+
+    Screen.mode-acceptedits #status {
+        background: #052e16;
+    }
+
+    Screen.mode-plan #session-line {
+        color: #d8b4fe;
+    }
+
+    Screen.mode-plan #prompt {
+        border: tall #7e22ce;
+    }
+
+    Screen.mode-plan #status {
+        background: #25113f;
+    }
+
+    Screen.mode-auto #session-line {
+        color: #fde047;
+    }
+
+    Screen.mode-auto #prompt {
+        border: tall #ca8a04;
+    }
+
+    Screen.mode-auto #status {
+        background: #332300;
     }
 
     Footer {
@@ -1712,6 +1907,8 @@ class AgentLabApp(App):
 
     def _refresh_status(self) -> None:
         state = "approval" if self.pending_approval else ("plan input" if self.pending_plan_question or self.pending_plan_review else ("busy" if self.busy else "idle"))
+        theme = mode_theme(self.permission_mode)
+        self._apply_mode_theme()
         self.query_one("#status", StatusBar).update_status(
             cwd=self.cwd,
             model=self.model,
@@ -1722,9 +1919,18 @@ class AgentLabApp(App):
             context=self._context_summary,
             cost=self._last_usage,
         )
-        self.query_one("#session-line", Static).update(
-            f" AgentLab | {self.cwd} | shift+tab mode | / commands | mouse wheel scroll"
-        )
+        session_line = Text(" AgentLab ", style="bold")
+        session_line.append(f"| {self.cwd} | ", style="dim")
+        session_line.append(f"mode {theme.label}", style=theme.text_style)
+        session_line.append(f" ({theme.hint})", style="dim")
+        session_line.append(" | shift+tab mode | / commands | mouse wheel scroll", style="dim")
+        self.query_one("#session-line", Static).update(session_line)
+
+    def _apply_mode_theme(self) -> None:
+        active = mode_class_name(self.permission_mode)
+        for mode in PermissionMode:
+            class_name = mode_class_name(mode)
+            self.screen.set_class(class_name == active, class_name)
 
     def _task_status_text(self) -> str:
         tasks = list(self._tasks.values()) or [TaskItemViewModel.from_payload(task.to_dict()) for task in self.store.latest_tasks()]
@@ -1785,6 +1991,15 @@ def status_style(status: ToolStepStatus) -> str:
         ToolStepStatus.RUNNING: "blue",
         ToolStepStatus.REQUESTED: "dim",
     }[status]
+
+
+def run_state_style(state: str) -> str:
+    return {
+        "idle": "dim",
+        "busy": "bold blue",
+        "approval": "bold yellow",
+        "plan input": "bold #d8b4fe",
+    }.get(state, "dim")
 
 
 def canonical_event_name(event_type: str) -> str:

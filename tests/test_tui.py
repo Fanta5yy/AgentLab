@@ -7,8 +7,8 @@ from textual.events import MouseScrollDown, MouseScrollUp
 
 from agentlab.permissions import PermissionMode
 from agentlab.providers import ToolCall
-from agentlab.tui.app import AgentLabApp, AssistantMessage, PlanQuestionPrompt, PlanReviewPrompt, StatusBar, SystemMessage, ToolStepWidget, TranscriptView, UserMessage
-from agentlab.tui.models import MessageRole, ToolStepStatus, ToolStepViewModel
+from agentlab.tui.app import AgentLabApp, AssistantMessage, PlanQuestionPrompt, PlanReviewPrompt, PlanSummary, StatusBar, SystemMessage, ToolStepWidget, TranscriptView, UserMessage
+from agentlab.tui.models import MessageRole, PlanCardStatus, PlanQuestionViewModel, PlanReviewViewModel, ToolStepStatus, ToolStepViewModel
 from tests.conftest import FakeProvider, FakeTurn
 
 
@@ -40,6 +40,20 @@ async def test_shift_tab_cycles_permission_mode(tmp_path: Path) -> None:
         assert pilot.app.permission_mode == PermissionMode.DEFAULT
         await pilot.press("shift+tab")
         assert pilot.app.permission_mode == PermissionMode.ACCEPT_EDITS
+        assert pilot.app.screen.has_class("mode-acceptedits")
+
+
+@pytest.mark.asyncio
+async def test_mode_status_uses_colored_badge_and_screen_class(tmp_path: Path) -> None:
+    async with AgentLabApp(cwd=tmp_path, provider=FakeProvider([]), permission_mode=PermissionMode.PLAN).run_test() as pilot:
+        status = pilot.app.query_one(StatusBar)
+        assert pilot.app.screen.has_class("mode-plan")
+        assert " plan " in str(status.content)
+
+        await pilot.app._cmd_mode("auto")
+        assert pilot.app.screen.has_class("mode-auto")
+        assert not pilot.app.screen.has_class("mode-plan")
+        assert " auto " in str(status.content)
 
 
 @pytest.mark.asyncio
@@ -498,6 +512,46 @@ async def test_plan_review_card_can_continue_with_prompt_feedback(tmp_path: Path
         assert latest is not None
         assert latest.status.value == "feedback"
         assert latest.feedback == "narrow scope"
+
+
+@pytest.mark.asyncio
+async def test_plan_widgets_use_bordered_visual_classes(tmp_path: Path) -> None:
+    async with AgentLabApp(cwd=tmp_path, provider=FakeProvider([])).run_test() as pilot:
+        question = PlanQuestionPrompt(
+            PlanQuestionViewModel(
+                run_id="run",
+                question="Choose?",
+                options=["A", "B"],
+            )
+        )
+        plan = PlanReviewPrompt(
+            PlanReviewViewModel(
+                plan_id="plan",
+                run_id="run",
+                prompt="plan",
+                title="Plan",
+                markdown="Do it",
+            )
+        )
+        summary = PlanSummary(
+            PlanReviewViewModel(
+                plan_id="plan",
+                run_id="run",
+                prompt="plan",
+                title="Plan",
+                markdown="Do it",
+                status=PlanCardStatus.APPROVED,
+            )
+        )
+        await pilot.app.mount(question)
+        await pilot.app.mount(plan)
+        await pilot.app.mount(summary)
+        await pilot.pause()
+
+        assert question.has_class("plan-card")
+        assert question.has_class("plan-question-card")
+        assert plan.has_class("plan-review-card")
+        assert summary.has_class("plan-summary-approved")
 
 
 @pytest.mark.asyncio
