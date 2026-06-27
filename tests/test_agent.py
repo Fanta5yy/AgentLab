@@ -52,6 +52,10 @@ async def approve_once_session(*_: object) -> ApprovalDecision:
     return ApprovalDecision(approved=True, remember="session")
 
 
+async def guide_instead(*_: object) -> ApprovalDecision:
+    return ApprovalDecision.guidance("不要安装依赖，先只跑现有测试")
+
+
 async def approve_sandbox(*_: object) -> SandboxReviewDecision:
     return SandboxReviewDecision(approved=True)
 
@@ -71,6 +75,7 @@ def make_agent(
     review_plan=None,
     review_sandbox=None,
     session: SessionStore | None = None,
+    emit=emit_noop,
 ) -> CodingAgent:
     return CodingAgent(
         cwd=tmp_path,
@@ -80,7 +85,7 @@ def make_agent(
         session=session or SessionStore(tmp_path),
         permission_mode=mode,
         approve=approve,
-        emit=emit_noop,
+        emit=emit,
         request_user_input=request_user_input,
         review_plan=review_plan,
         review_sandbox=review_sandbox,
@@ -622,7 +627,19 @@ async def test_final_apply_refuses_when_shell_conflicts_with_workspace_change(tm
 
     provider = FakeProvider(
         [
-            FakeTurn(tool_calls=[ToolCall("shell-1", "run_shell", {"command": "python -c \"from pathlib import Path; Path('main.txt').write_text('sandbox')\""})]),
+            FakeTurn(
+                tool_calls=[
+                    ToolCall(
+                        "shell-1",
+                        "run_shell",
+                        {
+                            "command": "python -c \"from pathlib import Path; Path('main.txt').write_text('sandbox')\"",
+                            "purpose": "Modify main.txt through shell for sandbox conflict coverage",
+                            "expected_effect": "Write sandbox content to main.txt in the sandbox worktree",
+                        },
+                    )
+                ]
+            ),
             FakeTurn(content="done"),
         ]
     )
@@ -650,8 +667,8 @@ async def test_shell_unavailable_breaks_run_shell_loop_but_allows_read_tools(tmp
     (tmp_path / "README.md").write_text("hello", encoding="utf-8")
     provider = FakeProvider(
         [
-            FakeTurn(tool_calls=[ToolCall("shell-1", "run_shell", {"command": "python -c \"open('x.txt','w').write('x')\""})]),
-            FakeTurn(tool_calls=[ToolCall("shell-2", "run_shell", {"command": "wc -l README.md"})]),
+            FakeTurn(tool_calls=[ToolCall("shell-1", "run_shell", {"command": "python -c \"open('x.txt','w').write('x')\"", "purpose": "Exercise shell sandbox unavailable handling", "expected_effect": "Attempt to write x.txt through shell"})]),
+            FakeTurn(tool_calls=[ToolCall("shell-2", "run_shell", {"command": "wc -l README.md", "purpose": "Count README lines after shell denial", "expected_effect": "Read README line count"})]),
             FakeTurn(tool_calls=[ToolCall("read-1", "read_file", {"path": "README.md"})]),
             FakeTurn(content="done"),
         ]
@@ -684,9 +701,9 @@ async def test_user_denied_shell_loop_breaker_blocks_third_similar_command(tmp_p
 
     provider = FakeProvider(
         [
-            FakeTurn(tool_calls=[ToolCall("shell-1", "run_shell", {"command": "wc -l README.md"})]),
-            FakeTurn(tool_calls=[ToolCall("shell-2", "run_shell", {"command": "wc -l README.md"})]),
-            FakeTurn(tool_calls=[ToolCall("shell-3", "run_shell", {"command": "wc -l README.md"})]),
+            FakeTurn(tool_calls=[ToolCall("shell-1", "run_shell", {"command": "wc -l README.md", "purpose": "Count README lines", "expected_effect": "Read README line count"})]),
+            FakeTurn(tool_calls=[ToolCall("shell-2", "run_shell", {"command": "wc -l README.md", "purpose": "Count README lines again", "expected_effect": "Read README line count"})]),
+            FakeTurn(tool_calls=[ToolCall("shell-3", "run_shell", {"command": "wc -l README.md", "purpose": "Count README lines after denials", "expected_effect": "Read README line count"})]),
             FakeTurn(content="done"),
         ]
     )
@@ -732,6 +749,154 @@ async def test_auto_verification_failure_falls_back_to_sandbox_review(tmp_path: 
 
     assert reviews == 1
     assert (tmp_path / "hello.py").read_text(encoding="utf-8") == "x"
+
+
+@pytest.mark.asyncio
+async def test_auto_install_shell_escalates_and_accepts_user_guidance(tmp_path: Path) -> None:
+    provider = FakeProvider(
+        [
+            FakeTurn(
+                tool_calls=[
+                    ToolCall(
+                        "shell-1",
+                        "run_shell",
+                        {
+                            "command": "npm install",
+                            "purpose": "Install project dependencies",
+                            "expected_effect": "Download and update dependency files",
+                        },
+                    )
+                ]
+            ),
+            FakeTurn(content="ok"),
+        ]
+    )
+    agent = make_agent(tmp_path, provider, mode=PermissionMode.AUTO, approve=guide_instead)
+
+    await agent.run("install deps")
+
+    tool_messages = [event.payload for event in agent.session.load() if event.type == "message" and event.payload.get("role") == "tool"]
+    shell_message = next(message for message in tool_messages if message["tool_call_id"] == "shell-1")
+    assert shell_message["metadata"]["error_type"] == "needs_user_guidance"
+    assert shell_message["metadata"]["feedback"] == "不要安装依赖，先只跑现有测试"
+
+
+@pytest.mark.asyncio
+async def test_auto_sensitive_write_escalates_to_user_review(tmp_path: Path) -> None:
+    approvals = 0
+
+    async def deny_sensitive(*_: object) -> ApprovalDecision:
+        nonlocal approvals
+        approvals += 1
+        return ApprovalDecision.deny()
+
+    provider = FakeProvider(
+        [
+            FakeTurn(tool_calls=[ToolCall("call-1", "write_file", {"path": ".env", "content": "SECRET=x"})]),
+            FakeTurn(content="done"),
+        ]
+    )
+    agent = make_agent(tmp_path, provider, mode=PermissionMode.AUTO, approve=deny_sensitive)
+
+    await agent.run("write env")
+
+    assert approvals == 1
+    assert not (tmp_path / ".env").exists()
+    tool_messages = [event.payload for event in agent.session.load() if event.type == "message" and event.payload.get("role") == "tool"]
+    denied = next(message for message in tool_messages if message["tool_call_id"] == "call-1")
+    assert denied["metadata"]["error_type"] == "user_denied"
+    assert denied["metadata"]["sensitive_path"] is True
+
+
+@pytest.mark.asyncio
+async def test_auto_unknown_shell_returns_guidance_without_user_approval(tmp_path: Path) -> None:
+    approvals = 0
+
+    async def approve_should_not_run(*_: object) -> ApprovalDecision:
+        nonlocal approvals
+        approvals += 1
+        return ApprovalDecision.approve()
+
+    provider = FakeProvider(
+        [
+            FakeTurn(
+                tool_calls=[
+                    ToolCall(
+                        "shell-1",
+                        "run_shell",
+                        {
+                            "command": "python - <<'PY'\nprint('x')\nPY",
+                            "purpose": "Exercise unknown shell auto-review guidance",
+                            "expected_effect": "Run a here-doc Python snippet",
+                        },
+                    )
+                ]
+            ),
+            FakeTurn(content="done"),
+        ]
+    )
+    agent = make_agent(tmp_path, provider, mode=PermissionMode.AUTO, approve=approve_should_not_run)
+
+    await agent.run("run unknown shell")
+
+    assert approvals == 0
+    tool_messages = [event.payload for event in agent.session.load() if event.type == "message" and event.payload.get("role") == "tool"]
+    shell_message = next(message for message in tool_messages if message["tool_call_id"] == "shell-1")
+    assert shell_message["metadata"]["error_type"] == "auto_review_guidance"
+    assert "Auto reviewer did not approve run_shell" in shell_message["content"]
+
+
+@pytest.mark.asyncio
+async def test_auto_dangerous_shell_hard_denies_with_guidance(tmp_path: Path) -> None:
+    provider = FakeProvider(
+        [
+            FakeTurn(
+                tool_calls=[
+                    ToolCall(
+                        "shell-1",
+                        "run_shell",
+                        {
+                            "command": "rm -rf /",
+                            "purpose": "Dangerous command coverage",
+                            "expected_effect": "Attempt to remove root",
+                        },
+                    )
+                ]
+            ),
+            FakeTurn(content="done"),
+        ]
+    )
+    agent = make_agent(tmp_path, provider, mode=PermissionMode.AUTO)
+
+    await agent.run("try dangerous shell")
+
+    tool_messages = [event.payload for event in agent.session.load() if event.type == "message" and event.payload.get("role") == "tool"]
+    shell_message = next(message for message in tool_messages if message["tool_call_id"] == "shell-1")
+    assert shell_message["metadata"]["error_type"] == "hard_deny"
+    assert shell_message["metadata"]["agent_instruction"]
+    assert shell_message["metadata"]["safer_alternative"]
+
+
+@pytest.mark.asyncio
+async def test_assistant_tool_call_text_is_progress_not_final(tmp_path: Path) -> None:
+    events: list[tuple[str, dict]] = []
+
+    async def capture(event_type: str, payload: dict) -> None:
+        events.append((event_type, payload))
+
+    provider = FakeProvider(
+        [
+            FakeTurn(content="我先读 README。", tool_calls=[ToolCall("read-1", "read_file", {"path": "README.md"})]),
+            FakeTurn(content="done"),
+        ]
+    )
+    (tmp_path / "README.md").write_text("hello", encoding="utf-8")
+    agent = make_agent(tmp_path, provider, emit=capture)
+
+    await agent.run("read")
+
+    assert any(event_type == "assistant_progress" for event_type, _ in events)
+    assert any(event_type == "assistant_message" and payload.get("content") == "done" for event_type, payload in events)
 
 
 @pytest.mark.asyncio

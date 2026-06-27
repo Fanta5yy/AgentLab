@@ -194,6 +194,8 @@ class EditFileTool(WorkspaceTool):
 
 class RunShellArgs(BaseModel):
     command: str = Field(min_length=1)
+    purpose: str = Field(min_length=1)
+    expected_effect: str = Field(min_length=1)
     timeout_seconds: int = Field(default=30, ge=1, le=120)
 
 

@@ -6,11 +6,13 @@ import pytest
 
 from agentlab.tools.base import ToolAnnotations
 from agentlab.permissions import (
+    PermissionAction,
     PermissionDecision,
     PermissionMode,
     classify_shell_command,
     classify_plan_shell_command,
     decide_tool_permission,
+    decide_tool_permission_outcome,
     resolve_workspace_path,
 )
 from agentlab.core.models import AgentRunConfig
@@ -197,6 +199,45 @@ def test_shell_policy_mode_semantics(tmp_path: Path) -> None:
     assert shell_policy_report(command="curl https://example.com", mode=PermissionMode.AUTO, cwd=tmp_path, run_config=network_config).permission_decision == PermissionDecision.ASK
     dont_ask_report = shell_policy_report(command="curl https://example.com", mode=PermissionMode.AUTO, cwd=tmp_path, run_config=network_config)
     assert dont_ask_report.permission_decision == PermissionDecision.ASK
+
+
+def test_shell_policy_structured_outcomes(tmp_path: Path) -> None:
+    plan_install = shell_policy_report(command="npm install", mode=PermissionMode.PLAN, cwd=tmp_path)
+    assert plan_install.outcome.action == PermissionAction.BLOCKED_BY_MODE
+    assert "read-only" in plan_install.outcome.agent_instruction
+
+    dangerous = shell_policy_report(command="rm -rf /", mode=PermissionMode.ASK, cwd=tmp_path)
+    assert dangerous.outcome.action == PermissionAction.HARD_DENY
+    assert dangerous.outcome.safer_alternative
+
+    network_denied = shell_policy_report(command="curl https://example.com", mode=PermissionMode.ASK, cwd=tmp_path, run_config=AgentRunConfig(shell_network_policy="deny"))
+    assert network_denied.outcome.action == PermissionAction.BLOCKED_BY_SANDBOX
+
+    ask_install = shell_policy_report(command="npm install", mode=PermissionMode.ASK, cwd=tmp_path)
+    assert ask_install.outcome.action == PermissionAction.REVIEW_REQUIRED
+
+    auto_pytest = shell_policy_report(command="pytest", mode=PermissionMode.AUTO, cwd=tmp_path)
+    assert auto_pytest.outcome.action == PermissionAction.ALLOW
+
+
+def test_write_outcome_distinguishes_sensitive_paths(tmp_path: Path) -> None:
+    outcome = decide_tool_permission_outcome(
+        mode=PermissionMode.AUTO,
+        tool_name="write_file",
+        arguments={"path": ".env", "content": "SECRET=1"},
+        cwd=tmp_path,
+    )
+    assert outcome.action == PermissionAction.REVIEW_REQUIRED
+    assert "sensitive" in outcome.reason
+    assert outcome.metadata["sensitive_path"] is True
+
+    normal = decide_tool_permission_outcome(
+        mode=PermissionMode.AUTO,
+        tool_name="write_file",
+        arguments={"path": "hello.py", "content": "x"},
+        cwd=tmp_path,
+    )
+    assert normal.action == PermissionAction.ALLOW
 
 
 def test_shell_rules_override_builtin_classifier(tmp_path: Path) -> None:

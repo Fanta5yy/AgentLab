@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 from textual.events import MouseScrollDown, MouseScrollUp
+from textual.widgets import Label
 
 from agentlab.permissions import PermissionMode
 from agentlab.mcp import McpToolInfo
@@ -112,6 +113,40 @@ async def test_inline_permission_can_deny(tmp_path: Path) -> None:
         transcript = pilot.app.query_one("#transcript")
         run = next(iter(transcript.runs.values()))
         assert run.tool_steps["call-1"].status == ToolStepStatus.DENIED
+
+
+@pytest.mark.asyncio
+async def test_inline_permission_can_send_guidance(tmp_path: Path) -> None:
+    provider = FakeProvider(
+        [
+            FakeTurn(tool_calls=[ToolCall("call-1", "write_file", {"path": "hello.py", "content": "x"})]),
+            FakeTurn(content="ok"),
+        ]
+    )
+    async with AgentLabApp(cwd=tmp_path, provider=provider).run_test() as pilot:
+        await pilot.click("#prompt")
+        await pilot.press(*list("write"))
+        await pilot.press("enter")
+        await pilot.pause()
+
+        await pilot.click("#prompt")
+        await pilot.press(*list("先不要写文件"))
+        await pilot.press("enter")
+        await pilot.pause()
+
+        assert not (tmp_path / "hello.py").exists()
+        transcript = pilot.app.query_one("#transcript")
+        run = next(iter(transcript.runs.values()))
+        step = run.tool_steps["call-1"]
+        assert step.status == ToolStepStatus.DENIED
+        assert "User provided guidance instead of approving write_file: 先不要写文件" in step.result_excerpt
+        assert any(
+            message.get("role") == "tool"
+            and message.get("tool_call_id") == "call-1"
+            and message.get("metadata", {}).get("error_type") == "needs_user_guidance"
+            and message.get("metadata", {}).get("feedback") == "先不要写文件"
+            for message in pilot.app.store.active_messages_after_compaction()
+        )
 
 
 @pytest.mark.asyncio
@@ -381,6 +416,68 @@ async def test_success_tool_collapses_but_diff_and_denied_stay_open(tmp_path: Pa
         assert ok_widget.collapsed
         assert not diff_widget.collapsed
         assert not denied_widget.collapsed
+
+
+@pytest.mark.asyncio
+async def test_shell_permission_card_shows_purpose_effect_and_policy(tmp_path: Path) -> None:
+    async with AgentLabApp(cwd=tmp_path, provider=FakeProvider([])).run_test() as pilot:
+        await pilot.app._handle_agent_event("run_started", {"run_id": "run-1", "user_text": "install"})
+        await pilot.app._handle_agent_event(
+            "tool_requested",
+            {
+                "run_id": "run-1",
+                "tool_call_id": "shell-1",
+                "name": "run_shell",
+                "arguments": {
+                    "command": "npm install",
+                    "purpose": "Install dependencies",
+                    "expected_effect": "Download packages and update lock files",
+                },
+                "decision": "ask",
+                "metadata": {
+                    "permission_action": "review_required",
+                    "permission_risk": "install",
+                    "permission_reason": "dependency install shell command requires review",
+                    "shell_risk": "dependency_install",
+                    "shell_sandbox_backend": "seatbelt",
+                    "shell_network": True,
+                    "shell_network_allowed": False,
+                    "shell_workspace_write": True,
+                },
+            },
+        )
+        await pilot.app._handle_agent_event(
+            "permission_requested",
+            {
+                "run_id": "run-1",
+                "tool_call_id": "shell-1",
+                "name": "run_shell",
+                "arguments": {
+                    "command": "npm install",
+                    "purpose": "Install dependencies",
+                    "expected_effect": "Download packages and update lock files",
+                },
+                "decision": "ask",
+                "metadata": {
+                    "permission_action": "review_required",
+                    "permission_risk": "install",
+                    "permission_reason": "dependency install shell command requires review",
+                    "shell_risk": "dependency_install",
+                    "shell_sandbox_backend": "seatbelt",
+                    "shell_network": True,
+                    "shell_network_allowed": False,
+                    "shell_workspace_write": True,
+                },
+            },
+        )
+        await pilot.pause()
+
+        widget = pilot.app.query_one(ToolStepWidget)
+        text = "\n".join(str(label.content.plain if hasattr(label.content, "plain") else label.content) for label in widget.query(Label))
+        assert "Purpose: Install dependencies" in text
+        assert "Expected effect: Download packages and update lock files" in text
+        assert "Risk: install" in text
+        assert "Policy reason: dependency install shell command requires review" in text
 
 
 @pytest.mark.asyncio

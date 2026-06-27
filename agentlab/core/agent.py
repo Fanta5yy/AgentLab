@@ -16,6 +16,7 @@ from agentlab.core.diff_preview import build_diff_preview
 from agentlab.core.models import (
     AgentEvent,
     AgentRunConfig,
+    ApprovalAction,
     ApprovalDecision,
     PlanDecision,
     PlanReviewResult,
@@ -26,9 +27,10 @@ from agentlab.core.models import (
     StopReason,
     UsageInfo,
 )
+from agentlab.core.auto_reviewer import AutoReviewAction
 from agentlab.core.sandbox import GitWorktreeSandbox, SandboxDiff, SandboxError
 from agentlab.core.tool_executor import PlannedToolCall, ToolExecutor
-from agentlab.permissions import PermissionDecision, PermissionMode
+from agentlab.permissions import PermissionDecision, PermissionMode, PermissionOutcome
 from agentlab.providers.base import LLMProvider, ProviderEvent, ToolCall
 from agentlab.session import SessionStore
 from agentlab.shell_config import shell_config_from_run_config, validate_shell_config
@@ -127,6 +129,7 @@ class CodingAgent:
             auto_compact_threshold=self.run_config.auto_compact_threshold,
             run_config=self.run_config,
             mcp_snapshot=self._mcp_snapshot_text,
+            permission_mode=permission_mode.value,
         )
         self.executor = ToolExecutor(
             cwd=self.cwd,
@@ -156,6 +159,7 @@ class CodingAgent:
     def set_permission_mode(self, mode: PermissionMode) -> None:
         self.permission_mode = mode
         self.executor.set_permission_mode(mode)
+        self.context.permission_mode = mode.value
 
     def set_model(self, model: str) -> None:
         self.model = model
@@ -231,7 +235,8 @@ class CodingAgent:
                 self.session.append_message(assistant_message)
 
                 if provider_event.content:
-                    await self._emit_event("assistant_message", run_state, {"content": provider_event.content, "model_call": model_calls})
+                    event_name = "assistant_progress" if provider_event.tool_calls else "assistant_message"
+                    await self._emit_event(event_name, run_state, {"content": provider_event.content, "model_call": model_calls})
 
                 if not provider_event.tool_calls:
                     gate = self.verification_gate.decide(
@@ -369,7 +374,7 @@ class CodingAgent:
                     preview_payload = None
                     if diff_preview:
                         preview_payload = {"path": diff_preview.path, "diff": diff_preview.diff, "error": diff_preview.error}
-                    step, decision = self.executor.plan(run_id, tool_call)
+                    step, decision, outcome = self.executor.plan(run_id, tool_call)
                     loop_result = self._shell_loop_breaker_result(
                         tool_call,
                         shell_workspace_unavailable=shell_workspace_unavailable,
@@ -390,23 +395,52 @@ class CodingAgent:
                     }
                     await self._emit_event("tool_requested", run_state, payload)
                     if loop_result is not None:
-                        planned_calls.append(PlannedToolCall(step=step, tool_call=tool_call, decision=decision, result=loop_result))
+                        planned_calls.append(PlannedToolCall(step=step, tool_call=tool_call, decision=decision, outcome=outcome, result=loop_result))
                         planned_steps.append((tool_call, payload, step, decision))
                         continue
                     if decision == PermissionDecision.ASK:
+                        if self.permission_mode == PermissionMode.AUTO:
+                            review = self.executor.auto_review(tool_call, outcome)
+                            if review.action == AutoReviewAction.APPROVE:
+                                decision = PermissionDecision.ALLOW
+                                step.permission_decision = decision.value
+                                step.metadata.update({"auto_review_action": review.action.value, "auto_review_reason": review.reason})
+                                payload["decision"] = decision.value
+                                payload["metadata"] = step.metadata
+                                planned_steps.append((tool_call, payload, step, decision))
+                                planned_calls.append(PlannedToolCall(step=step, tool_call=tool_call, decision=decision, outcome=outcome))
+                                continue
+                            if review.action == AutoReviewAction.REJECT_WITH_GUIDANCE:
+                                step.status = ToolStatus.DENIED.value
+                                step.error_type = "auto_review_guidance"
+                                step.metadata.update({"auto_review_action": review.action.value, "auto_review_reason": review.reason})
+                                payload["metadata"] = step.metadata
+                                guidance = self._permission_guidance_result(tool_call, outcome, review.reason, review.safer_alternative)
+                                planned_calls.append(PlannedToolCall(step=step, tool_call=tool_call, decision=PermissionDecision.DENY, outcome=outcome, result=guidance))
+                                planned_steps.append((tool_call, payload, step, PermissionDecision.DENY))
+                                continue
+                            step.metadata.update({"auto_review_action": review.action.value, "auto_review_reason": review.reason})
+                            payload["metadata"] = step.metadata
                         await self._emit_event("permission_requested", run_state, payload)
                         approval = await self.approve(tool_call, decision)
                         if isinstance(approval, bool):
-                            approval = ApprovalDecision(approved=approval, remember="none")
+                            approval = ApprovalDecision.approve() if approval else ApprovalDecision.deny()
                         self.executor.remember_approval(tool_call, approval)
+                        if approval.action == ApprovalAction.GUIDANCE:
+                            step.status = ToolStatus.DENIED.value
+                            step.error_type = "needs_user_guidance"
+                            guidance = self._user_guidance_result(tool_call, approval.feedback, outcome)
+                            planned_calls.append(PlannedToolCall(step=step, tool_call=tool_call, decision=PermissionDecision.DENY, outcome=outcome, result=guidance))
+                            planned_steps.append((tool_call, payload, step, PermissionDecision.DENY))
+                            continue
                         if not approval.approved:
                             step.status = ToolStatus.DENIED.value
                             step.error_type = "user_denied"
-                            denied = ToolResult(ToolStatus.DENIED, f"User denied tool: {tool_call.name}", {"error_type": "user_denied"})
+                            denied = ToolResult(ToolStatus.DENIED, f"User denied tool: {tool_call.name}", {"error_type": "user_denied", **outcome.metadata_dict()})
                             if tool_call.name == "run_shell":
                                 command_key = self._shell_command_family(tool_call)
                                 shell_denied_counts[command_key] = shell_denied_counts.get(command_key, 0) + 1
-                            planned = PlannedToolCall(step=step, tool_call=tool_call, decision=PermissionDecision.DENY, result=denied)
+                            planned = PlannedToolCall(step=step, tool_call=tool_call, decision=PermissionDecision.DENY, outcome=outcome, result=denied)
                             planned_calls.append(planned)
                             planned_steps.append((tool_call, payload, step, PermissionDecision.DENY))
                             continue
@@ -414,13 +448,13 @@ class CodingAgent:
                         step.permission_decision = decision.value
                     elif decision == PermissionDecision.DENY:
                         step.status = ToolStatus.DENIED.value
-                        step.error_type = "permission_denied"
-                        denied = ToolResult(ToolStatus.DENIED, f"Permission denied for tool: {tool_call.name}", {"error_type": "permission_denied"})
-                        planned_calls.append(PlannedToolCall(step=step, tool_call=tool_call, decision=decision, result=denied))
+                        step.error_type = str(outcome.action.value)
+                        denied = self._permission_denied_result(tool_call, outcome)
+                        planned_calls.append(PlannedToolCall(step=step, tool_call=tool_call, decision=decision, outcome=outcome, result=denied))
                         planned_steps.append((tool_call, payload, step, decision))
                         continue
                     planned_steps.append((tool_call, payload, step, decision))
-                    planned_calls.append(PlannedToolCall(step=step, tool_call=tool_call, decision=decision))
+                    planned_calls.append(PlannedToolCall(step=step, tool_call=tool_call, decision=decision, outcome=outcome))
 
                 outcomes = await self.executor.execute_many(planned_calls)
                 for tool_call, payload, _, _ in planned_steps:
@@ -775,6 +809,57 @@ class CodingAgent:
                 break
         lines.reverse()
         return lines
+
+    def _permission_denied_result(self, tool_call: ToolCall, outcome: PermissionOutcome) -> ToolResult:
+        content = "\n\n".join(
+            part
+            for part in (
+                f"Permission blocked {tool_call.name}: {outcome.reason}",
+                f"Agent instruction: {outcome.agent_instruction}" if outcome.agent_instruction else "",
+                f"Safer alternative: {outcome.safer_alternative}" if outcome.safer_alternative else "",
+            )
+            if part
+        )
+        return ToolResult(
+            ToolStatus.DENIED,
+            content,
+            {"error_type": outcome.action.value, **outcome.metadata_dict()},
+        )
+
+    def _permission_guidance_result(self, tool_call: ToolCall, outcome: PermissionOutcome, reason: str, safer_alternative: str = "") -> ToolResult:
+        content = "\n\n".join(
+            part
+            for part in (
+                f"Auto reviewer did not approve {tool_call.name}: {reason}",
+                f"Agent instruction: {outcome.agent_instruction}" if outcome.agent_instruction else "",
+                f"Safer alternative: {safer_alternative or outcome.safer_alternative}" if (safer_alternative or outcome.safer_alternative) else "",
+            )
+            if part
+        )
+        return ToolResult(
+            ToolStatus.DENIED,
+            content,
+            {
+                "error_type": "auto_review_guidance",
+                "auto_review_reason": reason,
+                **outcome.metadata_dict(),
+            },
+        )
+
+    def _user_guidance_result(self, tool_call: ToolCall, feedback: str, outcome: PermissionOutcome) -> ToolResult:
+        command = str(tool_call.arguments.get("command") or "")
+        content = f"User provided guidance instead of approving {tool_call.name}: {feedback.strip()}"
+        return ToolResult(
+            ToolStatus.DENIED,
+            content,
+            {
+                "error_type": "needs_user_guidance",
+                "status": "needs_user_guidance",
+                "feedback": feedback,
+                "original_command": command,
+                **outcome.metadata_dict(),
+            },
+        )
 
     def _shell_loop_breaker_result(
         self,

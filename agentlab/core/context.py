@@ -59,6 +59,7 @@ class ContextManager:
     auto_compact_threshold: float = AUTO_COMPACT_THRESHOLD
     run_config: AgentRunConfig = field(default_factory=AgentRunConfig)
     mcp_snapshot: Callable[[], str] | None = None
+    permission_mode: str = "ask"
 
     def build_messages(self, *, include_project_files: bool = True) -> list[dict[str, Any]]:
         messages = self._base_messages(include_project_files=include_project_files)
@@ -203,6 +204,7 @@ class ContextManager:
         subagent_snapshot = self._format_subagent_registry_snapshot()
         if subagent_snapshot:
             messages.append({"role": "system", "content": subagent_snapshot})
+        messages.append({"role": "system", "content": self._format_permission_policy_snapshot()})
         task_snapshot = self._format_task_snapshot()
         if task_snapshot:
             messages.append({"role": "system", "content": task_snapshot})
@@ -213,6 +215,21 @@ class ContextManager:
         if mcp_snapshot:
             messages.append({"role": "system", "content": mcp_snapshot})
         return messages
+
+    def _format_permission_policy_snapshot(self) -> str:
+        mode = self.permission_mode
+        lines = [
+            "Permission Policy Snapshot:",
+            f"- Current mode: {mode}",
+            "- Allowed directly: read_file, list_dir, search_text, glob_files, task state tools, safe/read-only MCP tools, and read-only shell exploration.",
+            "- Requires review: workspace writes in ask mode, dependency installs, migrations, network shell, unknown shell commands, and external side-effect MCP tools.",
+            "- Blocked in plan mode: file writes, dependency installs, migrations, network shell, destructive git, deletes/moves/copies, and external side effects.",
+            "- Never attempt: rm -rf, sudo, chmod 777, mkfs, dd, curl/wget piped to shell, destructive git reset/clean/checkout/restore, reading or writing .env, .git, .agentlab, private keys, or paths outside the workspace.",
+            "- If blocked: do not retry the same command. Explain the reason, choose a safer read-only or dry-run alternative, or ask the user for guidance.",
+            "- For run_shell, always include command, purpose, and expected_effect. Keep purpose concise and explain what the command is meant to verify or change.",
+            "- Brief progress text is welcome before a new phase, a long shell command, switching from exploration to edits, or reacting to failed tests. Do not narrate every read/search tool call.",
+        ]
+        return "\n".join(lines)
 
     def _format_subagent_registry_snapshot(self) -> str:
         from agentlab.core.subagent import load_subagent_registry

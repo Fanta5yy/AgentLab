@@ -10,17 +10,18 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-from agentlab.permissions import PermissionDecision, PermissionMode
+from agentlab.permissions import PermissionAction, PermissionDecision, PermissionMode, PermissionOutcome, PermissionRisk
 from agentlab.shell_config import ShellConfig, ShellSandboxBackend
 
 
-ShellRisk = Literal["read_only", "write", "network", "dangerous", "unknown"]
+ShellRisk = Literal["read_only", "workspace_write", "format_or_fix", "dependency_install", "migration", "network", "external_side_effect", "dangerous", "unknown"]
 
 
 @dataclass(frozen=True, slots=True)
 class ShellPolicyReport:
     risk: ShellRisk
     permission_decision: PermissionDecision
+    outcome: PermissionOutcome
     needs_worktree: bool
     workspace_write: bool
     network: bool
@@ -39,6 +40,7 @@ class ShellPolicyReport:
             "shell_workspace_write": self.workspace_write,
             "shell_policy_reason": self.reason,
             "shell_normalized_command": self.normalized_command,
+            **self.outcome.metadata_dict(),
         }
 
 
@@ -56,23 +58,9 @@ READ_ONLY_COMMANDS = {
 }
 READ_ONLY_GIT_SUBCOMMANDS = {"status", "diff", "log", "show", "branch"}
 READ_ONLY_PYTHON_MODULES = {"pytest"}
-WRITE_COMMANDS = {
+WORKSPACE_WRITE_COMMANDS = {
     "python",
     "python3",
-    "uv",
-    "pip",
-    "poetry",
-    "npm",
-    "pnpm",
-    "yarn",
-    "ruff",
-    "black",
-    "isort",
-    "prettier",
-    "eslint",
-    "mypy",
-    "alembic",
-    "django-admin",
     "cargo",
     "go",
     "touch",
@@ -81,8 +69,12 @@ WRITE_COMMANDS = {
     "mv",
 }
 NETWORK_COMMANDS = {"curl", "wget", "ssh", "scp", "rsync", "nc", "ncat", "telnet", "ftp"}
+INSTALL_COMMANDS = {"npm", "pnpm", "yarn", "uv", "pip", "poetry"}
+FORMAT_COMMANDS = {"ruff", "black", "isort", "prettier", "eslint", "mypy", "cargo", "go"}
+MIGRATION_COMMANDS = {"alembic", "django-admin"}
 
 SHELL_META_RE = re.compile(r"[>|;&`$()]")
+COMPLEX_SHELL_RE = re.compile(r"<<|\n")
 DANGEROUS_RE = re.compile(
     r"(^|\s)(rm\s+-rf|sudo|chmod\s+777|chown|mkfs|dd\s+|shutdown|reboot|curl\s+.*\|\s*sh|wget\s+.*\|\s*sh|>\s*/dev/)",
     re.IGNORECASE,
@@ -95,6 +87,9 @@ WRITE_HINT_RE = re.compile(
     r"(^|\s)(npm|pnpm|yarn|uv|pip|poetry|ruff\s+format|black|isort|prettier|eslint\s+--fix|mypy\s+--install-types|alembic|django-admin|python\s+.*manage\.py\s+migrate|cargo\s+fmt|go\s+fmt|touch|mkdir|cp|mv)(\s|$)|[>]",
     re.IGNORECASE,
 )
+INSTALL_RE = re.compile(r"(^|\s)(npm|pnpm|yarn)\s+(install|add|update|upgrade)|(^|\s)(uv|pip|poetry)\s+(add|install|sync|update|lock)(\s|$)", re.IGNORECASE)
+FORMAT_RE = re.compile(r"(^|\s)(ruff\s+format|ruff\s+check\s+.*--fix|black|isort|prettier|eslint\s+--fix|cargo\s+fmt|go\s+fmt)(\s|$)", re.IGNORECASE)
+MIGRATION_RE = re.compile(r"(^|\s)(alembic|django-admin)|python\s+.*manage\.py\s+migrate", re.IGNORECASE)
 PLAN_BLOCKED_RE = re.compile(
     r"(^|\s)(npm|pnpm|yarn|uv|pip|poetry|ruff\s+format|black|isort|prettier|eslint\s+--fix|mypy\s+--install-types|alembic|django-admin|python\s+.*manage\.py\s+migrate|cargo\s+fmt|go\s+fmt|git\s+commit|git\s+push|git\s+reset|git\s+checkout|git\s+clean|git\s+restore|rm|mv|cp|mkdir|touch|chmod|chown)(\s|$)|[>|;&`$()]",
     re.IGNORECASE,
@@ -109,7 +104,7 @@ def classify_shell_risk(command: str) -> tuple[ShellRisk, str, bool, bool]:
     normalized = normalize_shell_command(command)
     risk, reason = _classify_risk(normalized)
     network = risk == "network" or bool(NETWORK_RE.search(normalized))
-    workspace_write = risk in {"write", "unknown"}
+    workspace_write = risk in {"workspace_write", "format_or_fix", "dependency_install", "migration", "unknown"}
     if risk == "read_only":
         workspace_write = False
     return risk, reason, network, workspace_write
@@ -136,11 +131,11 @@ def shell_policy_for_command(
     if rule is not None:
         risk, reason = rule
         network = risk == "network" or bool(NETWORK_RE.search(normalized))
-        workspace_write = risk in {"write", "unknown"}
+        workspace_write = risk in {"workspace_write", "format_or_fix", "dependency_install", "migration", "unknown"}
         if risk == "read_only":
             workspace_write = False
     needs_worktree = workspace_write
-    decision = _decision_for(
+    outcome = _outcome_for(
         risk=risk,
         mode=mode,
         network=network,
@@ -150,13 +145,22 @@ def shell_policy_for_command(
         config=config,
         normalized=normalized,
     )
+    decision = outcome.decision
     if not available and (workspace_write or network or mode == PermissionMode.PLAN):
+        outcome = _shell_outcome(
+            PermissionAction.BLOCKED_BY_SANDBOX,
+            "shell sandbox backend is unavailable",
+            risk=risk,
+            agent_instruction="Do not retry the same shell command. Use read-only tools or explain that the local shell sandbox is unavailable.",
+            safer_alternative="Use read_file/search_text/glob_files, or ask the user to run the command manually.",
+        )
         decision = PermissionDecision.DENY
-        reason = "shell sandbox backend is unavailable"
+        reason = outcome.reason
     network_allowed = bool(network and config.network_policy in {"ask", "allow"} and decision != PermissionDecision.DENY)
     return ShellPolicyReport(
         risk=risk,
         permission_decision=decision,
+        outcome=outcome,
         needs_worktree=needs_worktree,
         workspace_write=workspace_write,
         network=network,
@@ -200,12 +204,26 @@ def _classify_risk(command: str) -> tuple[ShellRisk, str]:
         return "dangerous", "matched dangerous shell pattern"
     if NETWORK_RE.search(command):
         return "network", "matched network shell pattern"
+    if INSTALL_RE.search(command):
+        return "dependency_install", "matched dependency install shell pattern"
+    if MIGRATION_RE.search(command):
+        return "migration", "matched migration shell pattern"
+    if FORMAT_RE.search(command):
+        return "format_or_fix", "matched format/fix shell pattern"
+    if COMPLEX_SHELL_RE.search(command):
+        return "unknown", "complex shell syntax requires review"
     tokens = _tokens(command)
     if not tokens:
         return "unknown", "could not parse shell command"
     executable = Path(tokens[0]).name
     if executable in NETWORK_COMMANDS:
         return "network", f"{executable} uses network"
+    if executable in INSTALL_COMMANDS:
+        return "dependency_install", f"{executable} can install or update dependencies"
+    if executable in MIGRATION_COMMANDS:
+        return "migration", f"{executable} can run migrations"
+    if executable in FORMAT_COMMANDS:
+        return "format_or_fix", f"{executable} can modify files"
     if executable == "git":
         subcommand = tokens[1] if len(tokens) > 1 else ""
         if subcommand in READ_ONLY_GIT_SUBCOMMANDS:
@@ -217,8 +235,8 @@ def _classify_risk(command: str) -> tuple[ShellRisk, str]:
         return "read_only", f"python -m {tokens[2]} is read-only/test command"
     if executable in READ_ONLY_COMMANDS and not SHELL_META_RE.search(command):
         return "read_only", f"{executable} is a read-only exploration command"
-    if executable in WRITE_COMMANDS or WRITE_HINT_RE.search(command):
-        return "write", "matched workspace-writing shell pattern"
+    if executable in WORKSPACE_WRITE_COMMANDS or WRITE_HINT_RE.search(command):
+        return "workspace_write", "matched workspace-writing shell pattern"
     if SHELL_META_RE.search(command):
         return "unknown", "shell metacharacters require sandboxed review"
     return "unknown", "command is not in read-only allowlist"
@@ -231,7 +249,41 @@ def _tokens(command: str) -> list[str]:
         return []
 
 
-def _decision_for(
+def _permission_risk(risk: ShellRisk) -> PermissionRisk:
+    return {
+        "read_only": PermissionRisk.READ_ONLY,
+        "workspace_write": PermissionRisk.WORKSPACE_WRITE,
+        "format_or_fix": PermissionRisk.WORKSPACE_WRITE,
+        "dependency_install": PermissionRisk.INSTALL,
+        "migration": PermissionRisk.MIGRATION,
+        "network": PermissionRisk.NETWORK,
+        "external_side_effect": PermissionRisk.EXTERNAL_SIDE_EFFECT,
+        "dangerous": PermissionRisk.DANGEROUS,
+        "unknown": PermissionRisk.UNKNOWN,
+    }[risk]
+
+
+def _shell_outcome(
+    action: PermissionAction,
+    reason: str,
+    *,
+    risk: ShellRisk,
+    agent_instruction: str = "",
+    user_explanation: str = "",
+    safer_alternative: str = "",
+) -> PermissionOutcome:
+    return PermissionOutcome(
+        action=action,
+        reason=reason,
+        risk=_permission_risk(risk),
+        agent_instruction=agent_instruction,
+        user_explanation=user_explanation or reason,
+        safer_alternative=safer_alternative,
+        metadata={},
+    )
+
+
+def _outcome_for(
     *,
     risk: ShellRisk,
     mode: PermissionMode,
@@ -241,20 +293,62 @@ def _decision_for(
     sandbox_available: bool,
     config: ShellConfig,
     normalized: str,
-) -> PermissionDecision:
+) -> PermissionOutcome:
     if risk == "dangerous":
-        return PermissionDecision.DENY
+        return _shell_outcome(
+            PermissionAction.HARD_DENY,
+            "matched dangerous shell pattern",
+            risk=risk,
+            agent_instruction="Do not retry this command. Explain the safety issue and choose a safer alternative.",
+            safer_alternative="Use read-only inspection, a dry-run command, or ask the user to perform the dangerous operation manually.",
+        )
     if network:
         if config.network_policy == "deny":
-            return PermissionDecision.DENY
+            return _shell_outcome(
+                PermissionAction.BLOCKED_BY_SANDBOX,
+                "network access is denied by shell policy",
+                risk="network",
+                agent_instruction="Do not retry network shell commands. Use cached/local evidence or ask the user to enable network access.",
+                safer_alternative="Use local files, read-only MCP/browser tools, or ask the user for permission/configuration.",
+            )
         if config.network_policy == "ask":
-            return PermissionDecision.ASK
+            return _shell_outcome(
+                PermissionAction.REVIEW_REQUIRED,
+                "network access requires review",
+                risk="network",
+                user_explanation="This shell command may access the network.",
+                agent_instruction="Explain why network access is needed and wait for review.",
+                safer_alternative="Use local files or read-only tools if possible.",
+            )
     if mode == PermissionMode.PLAN:
         if risk == "read_only" and not workspace_write and not network and not PLAN_BLOCKED_RE.search(normalized):
-            return PermissionDecision.ALLOW
-        return PermissionDecision.DENY
+            return _shell_outcome(PermissionAction.ALLOW, "plan-safe read-only shell command", risk=risk)
+        return _shell_outcome(
+            PermissionAction.BLOCKED_BY_MODE,
+            "shell command is not allowed in plan mode",
+            risk=risk,
+            agent_instruction="Plan mode only allows read-only exploration shell commands. Use read-only tools or propose a plan.",
+            safer_alternative="Use rg/git diff/git status/pytest, read_file/search_text, or propose_plan.",
+        )
     if risk == "read_only" and not workspace_write and not network:
-        return PermissionDecision.ALLOW
+        return _shell_outcome(PermissionAction.ALLOW, "read-only shell command", risk=risk)
     if mode == PermissionMode.AUTO and config.auto_allow_sandboxed and sandbox_available:
-        return PermissionDecision.ALLOW
-    return PermissionDecision.ASK
+        if risk in {"workspace_write", "format_or_fix"}:
+            return _shell_outcome(PermissionAction.ALLOW, "auto mode allows sandbox-contained workspace shell changes", risk=risk)
+        if risk in {"dependency_install", "migration", "unknown", "network", "external_side_effect"}:
+            return _shell_outcome(
+                PermissionAction.REVIEW_REQUIRED,
+                f"{risk} shell command requires auto review",
+                risk=risk,
+                user_explanation=f"This shell command is classified as {risk}.",
+                agent_instruction="This command needs review. Prefer a safer local/read-only alternative when possible.",
+                safer_alternative="Use existing dependencies, dry-run/read-only commands, or ask the user before proceeding.",
+            )
+    return _shell_outcome(
+        PermissionAction.REVIEW_REQUIRED,
+        f"{risk} shell command requires review",
+        risk=risk,
+        user_explanation=f"This shell command is classified as {risk}.",
+        agent_instruction="Explain the purpose and expected effect before waiting for review.",
+        safer_alternative="Use a read-only or dry-run command if it would answer the question.",
+    )

@@ -24,7 +24,7 @@ class ShellRuleConfig:
 @dataclass(slots=True)
 class ShellConfig:
     sandbox_backend: ShellSandboxBackend = "auto"
-    network_policy: ShellNetworkPolicy = "deny"
+    network_policy: ShellNetworkPolicy = "ask"
     auto_allow_sandboxed: bool = True
     rules: ShellRuleConfig = field(default_factory=ShellRuleConfig)
 
@@ -79,7 +79,7 @@ def shell_config_from_run_config(run_config: object | None) -> ShellConfig:
     rules = getattr(run_config, "shell_rules", None)
     return ShellConfig(
         sandbox_backend=_parse_backend(getattr(run_config, "shell_sandbox_backend", "auto")),
-        network_policy=_parse_network_policy(getattr(run_config, "shell_network_policy", "deny")),
+        network_policy=_parse_network_policy(getattr(run_config, "shell_network_policy", "ask")),
         auto_allow_sandboxed=bool(getattr(run_config, "shell_auto_allow_sandboxed", True)),
         rules=rules if isinstance(rules, ShellRuleConfig) else ShellRuleConfig(),
     )

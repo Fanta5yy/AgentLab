@@ -8,8 +8,9 @@ from time import monotonic
 from typing import Any
 
 from agentlab.core.models import AgentRunConfig, ApprovalDecision, ToolStepState
+from agentlab.core.auto_reviewer import AutoReviewAction, RuleBasedAutoReviewer
 from agentlab.core.sandbox import GitWorktreeSandbox, SandboxError
-from agentlab.permissions import PermissionDecision, PermissionMode, decide_tool_permission, shell_policy_report
+from agentlab.permissions import PermissionAction, PermissionDecision, PermissionMode, PermissionOutcome, PermissionRisk, decide_tool_permission_outcome, shell_policy_report
 from agentlab.shell_errors import is_shell_unavailable_error, shell_unavailable_message, shell_unavailable_metadata
 from agentlab.session import SessionStore
 from agentlab.tools import ToolRegistry, ToolResult, ToolStatus
@@ -33,6 +34,7 @@ class PlannedToolCall:
     step: ToolStepState
     tool_call: Any
     decision: PermissionDecision
+    outcome: PermissionOutcome | None = None
     result: ToolResult | None = None
 
 
@@ -87,14 +89,15 @@ class ToolExecutor:
         self.request_user_input = request_user_input
         self.review_plan = review_plan
         self.session_permissions: dict[str, ApprovalDecision] = {}
+        self.auto_reviewer = RuleBasedAutoReviewer()
 
     def set_permission_mode(self, mode: PermissionMode) -> None:
         self.permission_mode = mode
 
-    def plan(self, run_id: str, tool_call) -> tuple[ToolStepState, PermissionDecision]:
+    def plan(self, run_id: str, tool_call) -> tuple[ToolStepState, PermissionDecision, PermissionOutcome]:
         step = ToolStepState(run_id=run_id, tool_call_id=tool_call.id, name=tool_call.name, arguments=tool_call.arguments)
         tool = self.registry.get(tool_call.name)
-        decision = decide_tool_permission(
+        outcome = decide_tool_permission_outcome(
             mode=self.permission_mode,
             tool_name=tool_call.name,
             tool_annotations=tool.tool_annotations if tool is not None else None,
@@ -103,7 +106,10 @@ class ToolExecutor:
             run_config=self.run_config,
         )
         if tool_call.name == "mcp_call_tool":
-            decision = self._mcp_call_permission_decision(tool_call.arguments, fallback=decision)
+            outcome = self._mcp_call_permission_outcome(tool_call.arguments, fallback=outcome)
+        elif str(tool_call.name).startswith("mcp__"):
+            outcome = self._mcp_direct_permission_outcome(tool_call.name, fallback=outcome)
+        decision = outcome.decision
         if decision == PermissionDecision.ASK:
             cached = self.session_permissions.get(
                 _session_memory_key(
@@ -117,7 +123,17 @@ class ToolExecutor:
             )
             if cached is not None:
                 decision = PermissionDecision.ALLOW if cached.approved else PermissionDecision.DENY
+                outcome = PermissionOutcome(
+                    action=PermissionAction.ALLOW if cached.approved else PermissionAction.HARD_DENY,
+                    reason="session approval memory",
+                    risk=outcome.risk,
+                    agent_instruction=outcome.agent_instruction,
+                    user_explanation=outcome.user_explanation,
+                    safer_alternative=outcome.safer_alternative,
+                    metadata=outcome.metadata,
+                )
         step.permission_decision = decision.value
+        step.metadata.update(outcome.metadata_dict())
         if tool_call.name == "run_shell":
             report = shell_policy_report(
                 command=str(tool_call.arguments.get("command", "")),
@@ -128,9 +144,9 @@ class ToolExecutor:
             step.metadata.update(report.metadata())
         if str(tool_call.name).startswith("mcp__") or tool_call.name == "mcp_call_tool":
             step.metadata.update(self._mcp_permission_metadata(tool_call.name, tool_call.arguments))
-        return step, decision
+        return step, decision, outcome
 
-    def _mcp_call_permission_decision(self, arguments: dict, *, fallback: PermissionDecision) -> PermissionDecision:
+    def _mcp_call_permission_outcome(self, arguments: dict, *, fallback: PermissionOutcome) -> PermissionOutcome:
         manager = getattr(self.registry, "mcp_manager", None)
         lookup = getattr(manager, "cached_tool", None)
         tool_info = None
@@ -140,14 +156,65 @@ class ToolExecutor:
             if server and tool:
                 tool_info = lookup(server, tool)
         if tool_info is not None and getattr(tool_info, "plan_safe", False) and not getattr(tool_info, "destructive", False):
-            return PermissionDecision.ALLOW
+            return PermissionOutcome(PermissionAction.ALLOW, "MCP tool is plan-safe/read-only", risk=PermissionRisk.READ_ONLY, metadata=fallback.metadata)
         if self.permission_mode == PermissionMode.PLAN:
-            return PermissionDecision.DENY
-        if self.permission_mode == PermissionMode.AUTO and fallback != PermissionDecision.DENY:
-            return PermissionDecision.ALLOW
+            return PermissionOutcome(
+                PermissionAction.BLOCKED_BY_MODE,
+                "MCP tool may affect external state and is blocked in plan mode",
+                risk=PermissionRisk.EXTERNAL_SIDE_EFFECT,
+                agent_instruction="Use read-only MCP tools in plan mode or propose a plan before external side effects.",
+                safer_alternative="Use a safe/read-only MCP tool.",
+                metadata=fallback.metadata,
+            )
         if tool_info is None:
-            return PermissionDecision.ASK
-        return PermissionDecision.ASK if fallback != PermissionDecision.DENY else fallback
+            return PermissionOutcome(
+                PermissionAction.REVIEW_REQUIRED,
+                "MCP tool is not cached/classified and requires review",
+                risk=PermissionRisk.UNKNOWN,
+                agent_instruction="Wait for review before calling unclassified MCP tools.",
+                metadata=fallback.metadata,
+            )
+        if fallback.action in {PermissionAction.HARD_DENY, PermissionAction.BLOCKED_BY_MODE, PermissionAction.BLOCKED_BY_SANDBOX}:
+            return fallback
+        return PermissionOutcome(
+            PermissionAction.REVIEW_REQUIRED,
+            "MCP tool may affect external state and requires review",
+            risk=PermissionRisk.EXTERNAL_SIDE_EFFECT,
+            user_explanation=f"MCP tool {getattr(tool_info, 'server', '')}/{getattr(tool_info, 'name', '')} may have side effects.",
+            agent_instruction="Explain why this external tool is needed and wait for review.",
+            metadata=fallback.metadata,
+        )
+
+    def _mcp_direct_permission_outcome(self, tool_name: str, *, fallback: PermissionOutcome) -> PermissionOutcome:
+        manager = getattr(self.registry, "mcp_manager", None)
+        lookup = getattr(manager, "cached_tool_by_direct_name", None)
+        tool_info = lookup(tool_name) if lookup is not None else None
+        if tool_info is None:
+            return fallback
+        if getattr(tool_info, "plan_safe", False) and not getattr(tool_info, "destructive", False):
+            return PermissionOutcome(PermissionAction.ALLOW, "MCP tool is plan-safe/read-only", risk=PermissionRisk.READ_ONLY, metadata=fallback.metadata)
+        if self.permission_mode == PermissionMode.PLAN:
+            return PermissionOutcome(
+                PermissionAction.BLOCKED_BY_MODE,
+                "MCP tool may affect external state and is blocked in plan mode",
+                risk=PermissionRisk.EXTERNAL_SIDE_EFFECT,
+                agent_instruction="Use read-only MCP tools in plan mode or propose a plan before external side effects.",
+                safer_alternative="Use a safe/read-only MCP tool.",
+                metadata=fallback.metadata,
+            )
+        if fallback.action in {PermissionAction.HARD_DENY, PermissionAction.BLOCKED_BY_SANDBOX}:
+            return fallback
+        return PermissionOutcome(
+            PermissionAction.REVIEW_REQUIRED,
+            "MCP tool may affect external state and requires review",
+            risk=PermissionRisk.EXTERNAL_SIDE_EFFECT,
+            user_explanation=f"MCP tool {getattr(tool_info, 'server', '')}/{getattr(tool_info, 'name', '')} may have side effects.",
+            agent_instruction="Explain why this external tool is needed and wait for review.",
+            metadata=fallback.metadata,
+        )
+
+    def auto_review(self, tool_call, outcome: PermissionOutcome):
+        return self.auto_reviewer.review(tool_name=tool_call.name, arguments=tool_call.arguments, outcome=outcome)
 
     def _mcp_permission_metadata(self, tool_name: str, arguments: dict) -> dict[str, object]:
         manager = getattr(self.registry, "mcp_manager", None)

@@ -12,7 +12,7 @@ from uuid import uuid4
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from agentlab.core.context import ContextManager
-from agentlab.core.models import AgentRunConfig, ApprovalDecision, TaskEvidence, TaskStatus
+from agentlab.core.models import AgentRunConfig, ApprovalAction, ApprovalDecision, TaskEvidence, TaskStatus
 from agentlab.core.sandbox import GitWorktreeSandbox, SandboxError
 from agentlab.core.tool_executor import PlannedToolCall, ToolExecutor
 from agentlab.permissions import PermissionDecision, PermissionMode
@@ -379,17 +379,33 @@ class SubagentRunner:
             model=self.model,
             sandbox=self.sandbox,
         )
-        step, decision = executor.plan(self.sub_run_id, tool_call)
+        step, decision, outcome = executor.plan(self.sub_run_id, tool_call)
         if decision == PermissionDecision.ASK:
             approval = await self.approve(tool_call, decision)
             if isinstance(approval, bool):
                 approval = ApprovalDecision(approved=approval, remember="none")
             executor.remember_approval(tool_call, approval)
+            if approval.action == ApprovalAction.GUIDANCE:
+                command = str(tool_call.arguments.get("command") or "")
+                return ToolResult(
+                    ToolStatus.DENIED,
+                    f"User provided guidance instead of approving {tool_call.name}: {approval.feedback}",
+                    {"error_type": "needs_user_guidance", "status": "needs_user_guidance", "feedback": approval.feedback, "original_command": command, **outcome.metadata_dict()},
+                )
             if not approval.approved:
-                return ToolResult(ToolStatus.DENIED, f"User denied tool: {tool_call.name}", {"error_type": "user_denied"})
+                return ToolResult(ToolStatus.DENIED, f"User denied tool: {tool_call.name}", {"error_type": "user_denied", **outcome.metadata_dict()})
         if decision == PermissionDecision.DENY:
-            return ToolResult(ToolStatus.DENIED, f"Permission denied for tool: {tool_call.name}", {"error_type": "permission_denied"})
-        outcomes = await executor.execute_many([PlannedToolCall(step=step, tool_call=tool_call, decision=decision)])
+            content = "\n\n".join(
+                part
+                for part in (
+                    f"Permission blocked {tool_call.name}: {outcome.reason}",
+                    f"Agent instruction: {outcome.agent_instruction}" if outcome.agent_instruction else "",
+                    f"Safer alternative: {outcome.safer_alternative}" if outcome.safer_alternative else "",
+                )
+                if part
+            )
+            return ToolResult(ToolStatus.DENIED, content, {"error_type": outcome.action.value, **outcome.metadata_dict()})
+        outcomes = await executor.execute_many([PlannedToolCall(step=step, tool_call=tool_call, decision=decision, outcome=outcome)])
         return outcomes[0][1]
 
     async def _finalize_sandbox(self, result: SubagentResult) -> SubagentResult:

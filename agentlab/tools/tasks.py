@@ -8,8 +8,8 @@ from uuid import uuid4
 
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator
 
-from agentlab.core.models import ApprovalDecision, TaskEvidence, TaskItem, TaskStatus
-from agentlab.permissions import PermissionDecision, PermissionMode, decide_tool_permission
+from agentlab.core.models import ApprovalAction, ApprovalDecision, TaskEvidence, TaskItem, TaskStatus
+from agentlab.permissions import PermissionDecision, PermissionMode, decide_tool_permission_outcome
 from agentlab.providers.base import ToolCall
 from agentlab.session import SessionStore, now_iso
 from agentlab.tools.base import Tool, ToolAnnotations, ToolExecutionContext, ToolResult, ToolStatus
@@ -273,8 +273,13 @@ class TaskUpdateTool(TaskTool):
         evidence: list[TaskEvidence] = []
         shell = RunShellTool(self.cwd)
         for command in task.verify_commands:
-            tool_call = ToolCall(f"verify-{uuid4().hex[:8]}", "run_shell", {"command": command})
-            decision = decide_tool_permission(
+            tool_args = {
+                "command": command,
+                "purpose": f"Verify task {task.id}",
+                "expected_effect": "Run the configured verification command and collect its output as task evidence",
+            }
+            tool_call = ToolCall(f"verify-{uuid4().hex[:8]}", "run_shell", tool_args)
+            outcome = decide_tool_permission_outcome(
                 mode=ctx.permission_mode or PermissionMode.ASK,
                 tool_name="run_shell",
                 tool_annotations=shell.tool_annotations,
@@ -282,25 +287,41 @@ class TaskUpdateTool(TaskTool):
                 cwd=self.cwd,
                 run_config=ctx.run_config,
             )
+            decision = outcome.decision
             if decision == PermissionDecision.ASK:
                 if ctx.approve is None:
-                    result = ToolResult(ToolStatus.DENIED, f"Verification command requires approval: {command}", {"error_type": "permission_denied"})
+                    result = ToolResult(ToolStatus.DENIED, f"Verification command requires approval: {command}", {"error_type": "permission_denied", **outcome.metadata_dict()})
                 else:
                     approval = await ctx.approve(tool_call, decision)
                     if isinstance(approval, bool):
                         approval = ApprovalDecision(approved=approval, remember="none")
-                    if not approval.approved:
-                        result = ToolResult(ToolStatus.DENIED, f"User denied verification command: {command}", {"error_type": "user_denied"})
+                    if approval.action == ApprovalAction.GUIDANCE:
+                        result = ToolResult(
+                            ToolStatus.DENIED,
+                            f"User provided guidance instead of approving verification command: {approval.feedback}",
+                            {"error_type": "needs_user_guidance", "status": "needs_user_guidance", "feedback": approval.feedback, "original_command": command, **outcome.metadata_dict()},
+                        )
+                    elif not approval.approved:
+                        result = ToolResult(ToolStatus.DENIED, f"User denied verification command: {command}", {"error_type": "user_denied", **outcome.metadata_dict()})
                     else:
                         if ctx.sandbox is not None:
-                            await ctx.sandbox.prepare_tool("run_shell", {"command": command}, permission_mode=ctx.permission_mode or PermissionMode.ASK, run_config=ctx.run_config)
-                        result = await shell.run(RunShellArgs(command=command), ctx)
+                            await ctx.sandbox.prepare_tool("run_shell", tool_args, permission_mode=ctx.permission_mode or PermissionMode.ASK, run_config=ctx.run_config)
+                        result = await shell.run(RunShellArgs(**tool_args), ctx)
             elif decision == PermissionDecision.DENY:
-                result = ToolResult(ToolStatus.DENIED, f"Permission denied for verification command: {command}", {"error_type": "permission_denied"})
+                content = "\n\n".join(
+                    part
+                    for part in (
+                        f"Permission blocked verification command: {outcome.reason}",
+                        f"Agent instruction: {outcome.agent_instruction}" if outcome.agent_instruction else "",
+                        f"Safer alternative: {outcome.safer_alternative}" if outcome.safer_alternative else "",
+                    )
+                    if part
+                )
+                result = ToolResult(ToolStatus.DENIED, content, {"error_type": outcome.action.value, **outcome.metadata_dict()})
             else:
                 if ctx.sandbox is not None:
-                    await ctx.sandbox.prepare_tool("run_shell", {"command": command}, permission_mode=ctx.permission_mode or PermissionMode.ASK, run_config=ctx.run_config)
-                result = await shell.run(RunShellArgs(command=command), ctx)
+                    await ctx.sandbox.prepare_tool("run_shell", tool_args, permission_mode=ctx.permission_mode or PermissionMode.ASK, run_config=ctx.run_config)
+                result = await shell.run(RunShellArgs(**tool_args), ctx)
             summary = _summarize_command_result(result)
             evidence.append(
                 TaskEvidence(

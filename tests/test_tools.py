@@ -50,6 +50,16 @@ async def test_tool_argument_validation(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_run_shell_requires_purpose_and_expected_effect(tmp_path: Path) -> None:
+    registry = create_default_registry(tmp_path)
+    result = await registry.run_validated("run_shell", {"command": "pytest"})
+    assert result.status == ToolStatus.ERROR
+    assert "Invalid arguments for run_shell" in result.content
+    assert "purpose" in result.content
+    assert "expected_effect" in result.content
+
+
+@pytest.mark.asyncio
 async def test_plan_mode_schemas_are_read_only(tmp_path: Path) -> None:
     from agentlab.permissions import PermissionMode
 

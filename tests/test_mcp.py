@@ -285,9 +285,10 @@ def test_mcp_unsafe_direct_tool_planning_includes_permission_metadata(tmp_path: 
         review_plan=noop,
     )
 
-    step, decision = executor.plan("run", ToolCall("call", "mcp__github__create_issue", {"title": "Bug"}))
+    step, decision, outcome = executor.plan("run", ToolCall("call", "mcp__github__create_issue", {"title": "Bug"}))
 
     assert decision.value == "ask"
+    assert outcome.risk.value == "external_side_effect"
     assert step.metadata["mcp_server"] == "github"
     assert step.metadata["mcp_tool"] == "create_issue"
     assert step.metadata["mcp_scope"] == "project"
@@ -338,13 +339,16 @@ def test_mcp_call_tool_permission_uses_target_tool_safety(tmp_path: Path) -> Non
             review_plan=noop,
         )
 
-    _, safe_default = executor(PermissionMode.ASK).plan("run", ToolCall("safe", "mcp_call_tool", {"server": "playwright", "tool": "browser_snapshot"}))
-    _, unsafe_default = executor(PermissionMode.ASK).plan("run", ToolCall("unsafe", "mcp_call_tool", {"server": "github", "tool": "create_issue"}))
-    _, unsafe_plan = executor(PermissionMode.PLAN).plan("run", ToolCall("unsafe-plan", "mcp_call_tool", {"server": "github", "tool": "create_issue"}))
+    _, safe_default, _ = executor(PermissionMode.ASK).plan("run", ToolCall("safe", "mcp_call_tool", {"server": "playwright", "tool": "browser_snapshot"}))
+    _, unsafe_default, _ = executor(PermissionMode.ASK).plan("run", ToolCall("unsafe", "mcp_call_tool", {"server": "github", "tool": "create_issue"}))
+    _, unsafe_plan, _ = executor(PermissionMode.PLAN).plan("run", ToolCall("unsafe-plan", "mcp_call_tool", {"server": "github", "tool": "create_issue"}))
+    _, unsafe_auto, unsafe_auto_outcome = executor(PermissionMode.AUTO).plan("run", ToolCall("unsafe-auto", "mcp_call_tool", {"server": "github", "tool": "create_issue"}))
 
     assert safe_default.value == "allow"
     assert unsafe_default.value == "ask"
     assert unsafe_plan.value == "deny"
+    assert unsafe_auto.value == "ask"
+    assert unsafe_auto_outcome.risk.value == "external_side_effect"
 
 
 @pytest.mark.asyncio

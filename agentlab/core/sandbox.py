@@ -177,7 +177,14 @@ class GitWorktreeSandbox:
         )
         shell = RunShellTool(self.cwd)
         for command in commands:
-            result = await shell.run(RunShellArgs(command=command), ctx)
+            result = await shell.run(
+                RunShellArgs(
+                    command=command,
+                    purpose="Verify sandbox changes before applying them",
+                    expected_effect="Run the configured verification command inside the sandbox worktree",
+                ),
+                ctx,
+            )
             text = result.content
             outputs.append(text)
             if result.status != ToolStatus.OK:

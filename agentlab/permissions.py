@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
+from typing import Any
 
 
 class PermissionMode(StrEnum):
@@ -29,6 +31,76 @@ class PermissionDecision(StrEnum):
     ALLOW = "allow"
     ASK = "ask"
     DENY = "deny"
+
+
+class PermissionAction(StrEnum):
+    ALLOW = "allow"
+    REVIEW_REQUIRED = "review_required"
+    HARD_DENY = "hard_deny"
+    BLOCKED_BY_MODE = "blocked_by_mode"
+    BLOCKED_BY_SANDBOX = "blocked_by_sandbox"
+
+
+class PermissionRisk(StrEnum):
+    READ_ONLY = "read_only"
+    WORKSPACE_WRITE = "workspace_write"
+    NETWORK = "network"
+    INSTALL = "install"
+    MIGRATION = "migration"
+    EXTERNAL_SIDE_EFFECT = "external_side_effect"
+    DANGEROUS = "dangerous"
+    UNKNOWN = "unknown"
+
+
+@dataclass(frozen=True, slots=True)
+class PermissionOutcome:
+    action: PermissionAction
+    reason: str
+    agent_instruction: str = ""
+    user_explanation: str = ""
+    safer_alternative: str = ""
+    risk: PermissionRisk = PermissionRisk.UNKNOWN
+    metadata: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def decision(self) -> PermissionDecision:
+        if self.action == PermissionAction.ALLOW:
+            return PermissionDecision.ALLOW
+        if self.action == PermissionAction.REVIEW_REQUIRED:
+            return PermissionDecision.ASK
+        return PermissionDecision.DENY
+
+    def metadata_dict(self) -> dict[str, Any]:
+        return {
+            "permission_action": self.action.value,
+            "permission_risk": self.risk.value,
+            "permission_reason": self.reason,
+            "agent_instruction": self.agent_instruction,
+            "user_explanation": self.user_explanation,
+            "safer_alternative": self.safer_alternative,
+            **self.metadata,
+        }
+
+
+def _outcome(
+    action: PermissionAction,
+    reason: str,
+    *,
+    risk: PermissionRisk = PermissionRisk.UNKNOWN,
+    agent_instruction: str = "",
+    user_explanation: str = "",
+    safer_alternative: str = "",
+    metadata: dict[str, Any] | None = None,
+) -> PermissionOutcome:
+    return PermissionOutcome(
+        action=action,
+        reason=reason,
+        risk=risk,
+        agent_instruction=agent_instruction,
+        user_explanation=user_explanation or reason,
+        safer_alternative=safer_alternative,
+        metadata=metadata or {},
+    )
 
 
 READ_TOOLS = {
@@ -130,35 +202,93 @@ def decide_tool_permission(
 ) -> PermissionDecision:
     """Classify whether a tool can run immediately, needs approval, or is denied."""
 
+    return decide_tool_permission_outcome(
+        mode=mode,
+        tool_name=tool_name,
+        tool_annotations=tool_annotations,
+        arguments=arguments,
+        cwd=cwd,
+        run_config=run_config,
+    ).decision
+
+
+def decide_tool_permission_outcome(
+    *,
+    mode: PermissionMode,
+    tool_name: str,
+    tool_annotations: object | None = None,
+    arguments: dict,
+    cwd: Path,
+    run_config: object | None = None,
+) -> PermissionOutcome:
+    """Return a structured permission outcome for tool execution."""
+
     read_only = bool(getattr(tool_annotations, "read_only", tool_name in READ_TOOLS))
     side_effects = bool(getattr(tool_annotations, "side_effects", tool_name not in READ_TOOLS))
 
     if tool_name in PLAN_ONLY_TOOLS and mode != PermissionMode.PLAN:
-        return PermissionDecision.DENY
+        return _outcome(
+            PermissionAction.BLOCKED_BY_MODE,
+            f"{tool_name} is only available in plan mode",
+            risk=PermissionRisk.READ_ONLY,
+            agent_instruction="Use this planning tool only after switching to plan mode.",
+            safer_alternative="Reply normally or switch to plan mode before asking planning questions.",
+        )
     if mode == PermissionMode.PLAN and tool_name in SHELL_TOOLS:
         return shell_policy_report(
             command=str(arguments.get("command", "")),
             mode=mode,
             cwd=cwd,
             run_config=run_config,
-        ).permission_decision
+        ).outcome
     if mode == PermissionMode.PLAN and side_effects:
-        return PermissionDecision.DENY
+        return _outcome(
+            PermissionAction.BLOCKED_BY_MODE,
+            f"{tool_name} has side effects and cannot run in plan mode",
+            risk=PermissionRisk.WORKSPACE_WRITE,
+            agent_instruction="Stay in read-only exploration. Propose a plan instead of modifying files or external state.",
+            safer_alternative="Use read_file, search_text, glob_files, list_dir, or propose_plan.",
+        )
     if read_only:
-        return PermissionDecision.ALLOW
+        return _outcome(PermissionAction.ALLOW, f"{tool_name} is read-only", risk=PermissionRisk.READ_ONLY)
     if tool_name in WRITE_TOOLS:
         path_value = arguments.get("path")
         if not path_value:
-            return PermissionDecision.DENY
+            return _outcome(
+                PermissionAction.HARD_DENY,
+                f"{tool_name} requires a workspace path",
+                risk=PermissionRisk.UNKNOWN,
+                agent_instruction="Call the tool again with an explicit workspace-relative path.",
+            )
         try:
             resolved = resolve_workspace_path(cwd, path_value)
         except ValueError:
-            return PermissionDecision.DENY
+            return _outcome(
+                PermissionAction.HARD_DENY,
+                f"path escapes workspace: {path_value}",
+                risk=PermissionRisk.DANGEROUS,
+                agent_instruction="Do not write outside the workspace. Choose a path under the project root.",
+                safer_alternative="Write to a workspace-relative path.",
+            )
         if is_sensitive_path(resolved, cwd):
-            return PermissionDecision.ASK
+            return _outcome(
+                PermissionAction.REVIEW_REQUIRED,
+                f"{path_value} is sensitive and requires explicit review",
+                risk=PermissionRisk.WORKSPACE_WRITE,
+                user_explanation=f"{tool_name} wants to modify a sensitive path: {path_value}",
+                agent_instruction="Explain why this sensitive path must change and wait for user approval.",
+                safer_alternative="Prefer editing a non-sensitive project file or asking the user to make the sensitive change manually.",
+                metadata={"sensitive_path": True, "path": str(path_value)},
+            )
         if mode == PermissionMode.AUTO:
-            return PermissionDecision.ALLOW
-        return PermissionDecision.ASK
+            return _outcome(PermissionAction.ALLOW, f"{tool_name} writes a normal workspace file in auto mode", risk=PermissionRisk.WORKSPACE_WRITE)
+        return _outcome(
+            PermissionAction.REVIEW_REQUIRED,
+            f"{tool_name} writes a workspace file",
+            risk=PermissionRisk.WORKSPACE_WRITE,
+            user_explanation=f"{tool_name} wants to modify {path_value}",
+            agent_instruction="Wait for user approval before changing workspace files.",
+        )
 
     if tool_name in SHELL_TOOLS:
         return shell_policy_report(
@@ -166,9 +296,15 @@ def decide_tool_permission(
             mode=mode,
             cwd=cwd,
             run_config=run_config,
-        ).permission_decision
+        ).outcome
 
-    return PermissionDecision.ASK
+    return _outcome(
+        PermissionAction.REVIEW_REQUIRED,
+        f"{tool_name} is not classified as read-only",
+        risk=PermissionRisk.UNKNOWN,
+        user_explanation=f"{tool_name} may have side effects and requires review.",
+        agent_instruction="Wait for review before using unclassified tools.",
+    )
 
 
 def shell_policy_report(*, command: str, mode: PermissionMode, cwd: Path, run_config: object | None = None):

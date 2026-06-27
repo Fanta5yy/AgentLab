@@ -12,7 +12,7 @@ AgentLab 是一个用 Python 实现的 Claude Code 风格终端编码代理。�
 - Auto-follow：默认跟随到底部；用户向上滚动后暂停；回到底部后恢复。
 - Slash command 菜单：输入 `/` 展示可过滤命令列表，`/resume`、`/rename`、legacy `/rewind` 支持二级交互。
 - 权限模式快捷键：`Shift+Tab` / `Alt+M` 循环 `ask -> plan -> auto`。
-- 内联审批：写文件和需要确认的 shell 命令在 tool step 内显示确认块，支持按钮、`y`、`n`、`Esc`。
+- 内联审批：写文件和需要确认的 shell 命令在 tool step 内显示确认块，支持 Approve、Reject、Tell Agent、`y`、`n`、`Esc`。
 - Plan Mode V2：`plan` 模式下先只读探索，必要时用选项向用户提问，完成后用结构化计划卡片等待批准、继续规划或取消。
 - Diff 预览：`write_file` 和 `edit_file` 在审批前生成只读 unified diff。
 - 选择性目标驱动 Agent loop：简单问答和一次性工具任务自然收尾；只有 task list、已批准 plan 或显式 `always` 模式才进入 verification，预算用尽会暂停而不是直接失败。
@@ -23,7 +23,7 @@ AgentLab 是一个用 Python 实现的 Claude Code 风格终端编码代理。�
 - Token-native 上下文预算：默认有效窗口 `200k tokens`，DeepSeek v4 profile 记录 provider 最大 `1M tokens`，自动压缩在 70% 左右触发并尽量收敛到 `40k tokens`。
 - 长任务预算：默认 `24` 次主模型调用、`80` 个工具步骤；verification 单独计数，用来验收候选最终回答是否满足持久目标。
 - 智能压缩和可见 compaction：`/compact`、post-tool budget gate 和 context overflow retry 都会写入 compaction boundary；完整 transcript 留在 JSONL，TUI 会显示可展开阅读的压缩摘要。
-- macOS Shell OS sandbox：`run_shell` 默认通过 `sandbox-exec` 运行，清理敏感环境变量、默认禁网、拒绝读常见凭据，并限制写入范围。
+- macOS Shell OS sandbox：`run_shell` 默认通过 `sandbox-exec` 运行，清理敏感环境变量、网络默认审批、拒绝读常见凭据，并限制写入范围。
 - Git worktree sandbox：写工具和可变 shell 先在 `.agentlab/worktrees/<session>/<run>/` 中修改，最终 diff 通过后才 apply 回主 workspace。
 - `/undo` 支持撤销最近一次 apply transaction；legacy `/rewind` 只服务旧 checkpoint session。
 - 状态栏 `ctx` 显示当前 active context token 估算，例如 `30k/200k (15%)`。
@@ -136,16 +136,20 @@ Slash commands 由 TUI 本地处理：
 
 - `ask`：请求审批模式。只读工具直接执行；写文件、未知/可变 shell 和外部副作用工具需要确认；最终 sandbox diff 也需要确认后才 apply。
 - `plan`：暴露只读/无工作区副作用工具、`ask_user_question`、`propose_plan`，以及严格白名单的只读探索 shell；写文件、危险 shell、网络、安装/格式化/迁移等命令被拒绝。
-- `auto`：自动执行模式。普通文件写入和 sandbox 能约束住的 shell 可以自动执行并 apply；高风险命令、敏感路径和网络策略仍会拒绝或询问。
+- `auto`：自动执行模式。普通文件写入和 sandbox 能约束住的明确安全 shell 可自动执行并 apply；安装、迁移、网络、未知命令和外部副作用先交给本地规则 reviewer，不确定时给模型安全建议或升级用户审批。它不是完全访问模式。
 
 所有工具参数都通过 Pydantic 校验。文件路径必须位于当前 workspace 内。`.git`、`.agentlab`、`.env*`、私钥和 key 文件不会被自动批准编辑。
+
+权限判断内部区分 `allow`、`review_required`、`hard_deny`、`blocked_by_mode` 和 `blocked_by_sandbox`。`plan` 下副作用通常是 `blocked_by_mode`，不会弹审批；`ask` 下可审副作用交给用户；`auto` 下可审副作用先走零成本本地规则 reviewer。
+
+`run_shell` 要求模型提供 `command`、`purpose` 和 `expected_effect`。审批卡会展示命令目的、预期影响、风险和策略原因；除了 Approve / Reject，也可以直接输入反馈让 agent 换方案。
 
 Shell 配置可以放在 `~/.agentlab/config.toml`、`agentlab.toml` 或 `.agentlab/local.toml`：
 
 ```toml
 [shell]
 sandbox_backend = "auto"   # auto | seatbelt
-network_policy = "deny"    # deny | ask | allow
+network_policy = "ask"     # deny | ask | allow
 auto_allow_sandboxed = true
 allow = ["npm run lint"]
 ask = ["python scripts/"]
@@ -181,7 +185,7 @@ MCP server 可以放在全局 `~/.agentlab/mcp.json`，也可以放在 workspace
 }
 ```
 
-`type` 可以写 `stdio`、`http`、`streamable-http` 或旧字段 `transport`；HTTP 会归一到当前的 Streamable HTTP client。`sse` 和 `ws` 会解析出清晰的 unsupported error，后续再补。`toolDenylist` 永远拒绝；`toolAllowlist` 非空时只暴露名单内工具；`alwaysLoad: true` 会在首轮模型调用前预发现该 server 的工具。MCP 自带 `readOnlyHint` 或配置里的 `planSafeTools` 会被当作 safe/read-only 自动执行；未分类或 destructive 工具在 `ask` / `auto` 下可见，按权限策略自动执行或触发审批，`plan` 模式仍拒绝外部副作用。`${ENV_VAR}` 会从环境变量展开，缺失变量只显示变量名，不打印真实 key。
+`type` 可以写 `stdio`、`http`、`streamable-http` 或旧字段 `transport`；HTTP 会归一到当前的 Streamable HTTP client。`sse` 和 `ws` 会解析出清晰的 unsupported error，后续再补。`toolDenylist` 永远拒绝；`toolAllowlist` 非空时只暴露名单内工具；`alwaysLoad: true` 会在首轮模型调用前预发现该 server 的工具。MCP 自带 `readOnlyHint` 或配置里的 `planSafeTools` 会被当作 safe/read-only 自动执行；未分类或 destructive 工具在 `ask` / `auto` 下可见，`ask` 触发审批，`auto` 先走本地规则 reviewer，`plan` 模式仍拒绝外部副作用。`${ENV_VAR}` 会从环境变量展开，缺失变量只显示变量名，不打印真实 key。
 
 ## 架构
 
@@ -298,7 +302,7 @@ AgentLab 的写入主流程不再先改主 workspace 再靠 checkpoint 回滚。
 
 apply 前会做第二阶段冲突检测：如果 sandbox 最终改动的同路径在主 workspace 中已经 dirty 或 untracked，就拒绝 apply，避免覆盖用户后续改动。apply 成功后写入 `.agentlab/apply_transactions/<session_id>/<tx_id>.json`，记录每个文件的 before/after 内容、存在状态和 hash。`/undo latest` 只撤销这些 apply transaction；如果当前文件已经不等于 transaction 的 after hash，会拒绝 undo，避免覆盖用户后来手动改的内容。
 
-注意：worktree sandbox 隔离的是“写入落点”和“最终确认”，不是进程权限。`run_shell` 另有 macOS Seatbelt OS sandbox，默认禁网、限制写入并拒绝读取常见凭据；权限判断、path guard、敏感路径 ask/deny 仍然是必要边界。
+注意：worktree sandbox 隔离的是“写入落点”和“最终确认”，不是进程权限。`run_shell` 另有 macOS Seatbelt OS sandbox，网络默认审批、限制写入并拒绝读取常见凭据；权限判断、path guard、敏感路径 ask/deny 仍然是必要边界。
 
 更完整的设计说明见 `notes/16-Git-Worktree-Sandbox设计.md`。
 
@@ -339,7 +343,7 @@ uv run agentlab --help
 - agent loop 的多轮工具调用、审批和拒绝路径、plan mode 提问/审批/切模式、stream fallback、审批记忆、post-tool 压缩和 context overflow 压缩后重试。
 - verification gate 的跳过/继续、RunVerifier 的完成/继续/需要输入/阻塞、预算暂停和异常 fallback。
 - diff preview 的新建、覆盖、替换和失败场景。
-- TUI prompt 提交、模式切换、slash command、内联审批、最终 sandbox diff 确认、计划卡片、diff、streaming delta、任务列表、`/clear`、`/plan`、`/compact`、`/compact list/show`、`/undo`、legacy `/rewind`、`/agents`、`/mcp`、session 恢复。
+- TUI prompt 提交、模式切换、slash command、内联审批 Approve / Reject / Tell Agent、最终 sandbox diff 确认、计划卡片、diff、streaming delta、任务列表、`/clear`、`/plan`、`/compact`、`/compact list/show`、`/undo`、legacy `/rewind`、`/agents`、`/mcp`、session 恢复。
 - 鼠标滚动、键盘滚动、auto-follow、紧凑消息和工具折叠状态。
 - apply transaction undo、legacy checkpoint restore / rewind、task event、expanded compaction payload、压缩后新消息保留和 dispatch_subagent。
 

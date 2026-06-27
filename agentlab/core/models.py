@@ -68,6 +68,12 @@ class PlanDecision(StrEnum):
     CANCEL = "cancel"
 
 
+class ApprovalAction(StrEnum):
+    APPROVE = "approve"
+    DENY = "deny"
+    GUIDANCE = "guidance"
+
+
 @dataclass(slots=True)
 class UsageInfo:
     input_tokens: int = 0
@@ -131,15 +137,39 @@ class AgentRunConfig:
     sandbox_verify_commands: tuple[str, ...] = ()
     sandbox_worktree_base: Literal["head"] = "head"
     shell_sandbox_backend: Literal["auto", "seatbelt", "off"] = "auto"
-    shell_network_policy: Literal["deny", "ask", "allow"] = "deny"
+    shell_network_policy: Literal["deny", "ask", "allow"] = "ask"
     shell_auto_allow_sandboxed: bool = True
     shell_rules: ShellRuleConfig = field(default_factory=ShellRuleConfig)
 
 
 @dataclass(slots=True)
 class ApprovalDecision:
-    approved: bool
+    approved: bool = False
+    action: ApprovalAction | str | None = None
+    feedback: str = ""
     remember: Literal["none", "session"] = "none"
+
+    def __post_init__(self) -> None:
+        if self.action is None:
+            self.action = ApprovalAction.APPROVE if self.approved else ApprovalAction.DENY
+        if isinstance(self.action, str):
+            self.action = ApprovalAction(self.action)
+        if self.action == ApprovalAction.APPROVE:
+            self.approved = True
+        elif self.action in {ApprovalAction.DENY, ApprovalAction.GUIDANCE}:
+            self.approved = False
+
+    @classmethod
+    def approve(cls, *, remember: Literal["none", "session"] = "none") -> "ApprovalDecision":
+        return cls(approved=True, action=ApprovalAction.APPROVE, remember=remember)
+
+    @classmethod
+    def deny(cls, *, remember: Literal["none", "session"] = "none") -> "ApprovalDecision":
+        return cls(approved=False, action=ApprovalAction.DENY, remember=remember)
+
+    @classmethod
+    def guidance(cls, feedback: str) -> "ApprovalDecision":
+        return cls(approved=False, action=ApprovalAction.GUIDANCE, feedback=feedback, remember="none")
 
 
 @dataclass(slots=True)

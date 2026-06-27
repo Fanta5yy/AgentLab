@@ -26,7 +26,7 @@ from textual.widgets import Button, Footer, Input, Label, Static
 
 from agentlab.config import DEFAULT_MODEL
 from agentlab.core.agent import CodingAgent
-from agentlab.core.models import AgentRunConfig, ApprovalDecision, PlanDecision, PlanReviewResult, PlanStatus, SandboxReviewDecision
+from agentlab.core.models import AgentRunConfig, ApprovalAction, ApprovalDecision, PlanDecision, PlanReviewResult, PlanStatus, SandboxReviewDecision
 from agentlab.core.sandbox import GitWorktreeSandbox
 from agentlab.core.tool_executor import PlannedToolCall
 from agentlab.core.subagent import SubagentRunner, effective_subagent_permission, load_subagent_registry
@@ -132,10 +132,10 @@ class ApprovalPrompt(Static):
     """Inline confirmation controls for one pending tool call."""
 
     class Resolved(Message):
-        def __init__(self, approval: ApprovalViewModel, approved: bool) -> None:
+        def __init__(self, approval: ApprovalViewModel, action: ApprovalAction) -> None:
             super().__init__()
             self.approval = approval
-            self.approved = approved
+            self.action = action
 
     def __init__(self, approval: ApprovalViewModel, **kwargs: Any) -> None:
         self.approval = approval
@@ -143,6 +143,7 @@ class ApprovalPrompt(Static):
 
     def compose(self) -> ComposeResult:
         args = compact_arguments(self.approval.tool_name, self.approval.arguments)
+        metadata = self.approval.metadata
         title = Text()
         title.append("Permission required", style="bold yellow")
         title.append(f"  {self.approval.tool_name}", style="bold")
@@ -150,14 +151,35 @@ class ApprovalPrompt(Static):
             title.append(f" {args}", style="yellow")
         title.append(f"  {self.approval.risk}", style="dim")
         yield Label(title, classes="approval-text")
+        if self.approval.tool_name == "run_shell":
+            purpose = str(self.approval.arguments.get("purpose") or "")
+            expected = str(self.approval.arguments.get("expected_effect") or "")
+            if purpose:
+                yield Label(f"Purpose: {purpose}", classes="approval-hint")
+            if expected:
+                yield Label(f"Expected effect: {expected}", classes="approval-hint")
+        if metadata.get("permission_risk") or metadata.get("permission_reason"):
+            risk = str(metadata.get("permission_risk") or "unknown")
+            reason = str(metadata.get("permission_reason") or "")
+            yield Label(f"Risk: {risk}", classes="approval-hint")
+            if reason:
+                yield Label(f"Policy reason: {reason}", classes="approval-hint")
         with Horizontal(classes="approval-actions"):
             yield Button("Approve", id=f"approve-{self.approval.tool_call_id}", variant="success", classes="approval-button")
-            yield Button("Deny", id=f"deny-{self.approval.tool_call_id}", variant="error", classes="approval-button")
-        yield Label("y/Enter approves, n/Esc denies", classes="approval-hint")
+            yield Button("Reject", id=f"deny-{self.approval.tool_call_id}", variant="error", classes="approval-button")
+            yield Button("Tell Agent...", id=f"guidance-{self.approval.tool_call_id}", variant="primary", classes="approval-button")
+        yield Label("y/Enter approves, n/Esc rejects, or type guidance in the prompt", classes="approval-hint")
 
     async def on_button_pressed(self, event: Button.Pressed) -> None:
         event.stop()
-        self.post_message(self.Resolved(self.approval, event.button.id.startswith("approve-") if event.button.id else False))
+        button_id = event.button.id or ""
+        if button_id.startswith("approve-"):
+            action = ApprovalAction.APPROVE
+        elif button_id.startswith("guidance-"):
+            action = ApprovalAction.GUIDANCE
+        else:
+            action = ApprovalAction.DENY
+        self.post_message(self.Resolved(self.approval, action))
 
 
 class PlanQuestionPrompt(Static):
@@ -300,8 +322,27 @@ class ToolStepWidget(Vertical):
             return
 
         detail.mount(Static(Text(f"args {compact_arguments(self.step.name, self.step.arguments)}", style="dim"), classes="tool-detail-line"))
+        if self.step.name == "run_shell":
+            purpose = str(self.step.arguments.get("purpose") or "")
+            expected = str(self.step.arguments.get("expected_effect") or "")
+            if purpose:
+                detail.mount(Static(Text(f"purpose {purpose}", style="dim"), classes="tool-detail-line"))
+            if expected:
+                detail.mount(Static(Text(f"expected {expected}", style="dim"), classes="tool-detail-line"))
         if self.step.permission_decision != "unknown":
             detail.mount(Static(Text(f"permission {self.step.permission_decision}", style="dim"), classes="tool-detail-line"))
+        if self.step.metadata.get("permission_action") or self.step.metadata.get("permission_reason"):
+            detail.mount(
+                Static(
+                    Text(
+                        f"policy {self.step.metadata.get('permission_action', 'unknown')} "
+                        f"risk={self.step.metadata.get('permission_risk', 'unknown')} "
+                        f"reason={self.step.metadata.get('permission_reason', '')}",
+                        style="dim",
+                    ),
+                    classes="tool-detail-line",
+                )
+            )
         if self.step.name == "run_shell" and self.step.metadata:
             detail.mount(
                 Static(
@@ -1261,7 +1302,7 @@ class AgentLabApp(App):
             await self._resolve_pending_approval(False)
             return
         if self.pending_approval:
-            await self._add_system("Resolve the pending confirmation first: y approve, n/Esc deny.")
+            await self._resolve_pending_approval(ApprovalAction.GUIDANCE, feedback=text)
             return
         if text.startswith("/"):
             if not await self.commands.execute(text):
@@ -1285,6 +1326,8 @@ class AgentLabApp(App):
                 self._move_command_flow(-1 if event.key == "up" else 1)
                 return
         if self.pending_approval:
+            if event.key == "enter" and prompt.value.strip():
+                return
             if event.key in {"y", "enter"}:
                 event.stop()
                 await self._resolve_pending_approval(True)
@@ -1316,7 +1359,10 @@ class AgentLabApp(App):
 
     async def on_approval_prompt_resolved(self, event: ApprovalPrompt.Resolved) -> None:
         event.stop()
-        await self._resolve_pending_approval(event.approved)
+        if event.action == ApprovalAction.GUIDANCE:
+            await self._add_system("Type guidance for the agent in the prompt, then press Enter.")
+            return
+        await self._resolve_pending_approval(event.action)
 
     async def on_plan_question_prompt_resolved(self, event: PlanQuestionPrompt.Resolved) -> None:
         event.stop()
@@ -1415,6 +1461,11 @@ class AgentLabApp(App):
             content = str(payload.get("content", ""))
             run.finalize_streaming_assistant(content)
             run.status = RunStatus.RUNNING
+        elif canonical_type == "assistant_progress":
+            content = str(payload.get("content", ""))
+            if content:
+                run.add_message(MessageRole.ASSISTANT, content)
+            run.status = RunStatus.RUNNING
         elif canonical_type == "verification_started":
             run.status = RunStatus.RUNNING
             run.verifications = int(payload.get("verifications") or run.verifications)
@@ -1437,6 +1488,7 @@ class AgentLabApp(App):
                 arguments=step.arguments,
                 risk=self._risk_text(step.name, {**step.arguments, "_metadata": step.metadata}),
                 decision=str(payload.get("decision", "ask")),
+                metadata=step.metadata,
             )
             step.mark_awaiting_approval(approval)
             self.pending_approval = approval
@@ -1656,6 +1708,7 @@ class AgentLabApp(App):
             arguments={"changed_files": review.changed_files},
             risk=f"apply sandbox diff: {len(review.changed_files)} files",
             decision="ask",
+            metadata={},
         )
         step = existing or ToolStepViewModel(
             run_id=run.run_id,
@@ -1679,6 +1732,7 @@ class AgentLabApp(App):
                 arguments=tool_call.arguments,
                 risk=self._risk_text(tool_call.name, tool_call.arguments),
                 decision=decision.value,
+                metadata={},
             )
             self.pending_approval = approval
         if self.pending_approval.resolved and self.pending_approval.approved is not None:
@@ -1704,11 +1758,19 @@ class AgentLabApp(App):
         review.future = future
         return await future
 
-    async def _resolve_pending_approval(self, approved: bool) -> None:
+    async def _resolve_pending_approval(self, decision: bool | ApprovalAction, feedback: str = "") -> None:
         approval = self.pending_approval
         if approval is None:
             return
+        if isinstance(decision, bool):
+            action = ApprovalAction.APPROVE if decision else ApprovalAction.DENY
+        else:
+            action = decision
+        approved = action == ApprovalAction.APPROVE
         if approval.tool_name == "sandbox_apply":
+            if action == ApprovalAction.GUIDANCE:
+                await self._add_system("Sandbox apply needs approve or reject; guidance is not available for final apply.")
+                return
             sandbox = self.pending_sandbox_review
             if sandbox is not None:
                 sandbox.resolved = True
@@ -1730,14 +1792,21 @@ class AgentLabApp(App):
             return
         approval.resolved = True
         approval.approved = approved
+        approval.feedback = feedback
         if approval.future is not None and not approval.future.done():
-            approval.future.set_result(ApprovalDecision(approved=approved, remember="none"))
+            if action == ApprovalAction.GUIDANCE:
+                approval.future.set_result(ApprovalDecision.guidance(feedback))
+            else:
+                approval.future.set_result(ApprovalDecision.approve() if approved else ApprovalDecision.deny())
         self.pending_approval = None
         transcript = self.query_one("#transcript", TranscriptView)
         run = transcript.runs.get(approval.run_id)
         if run and approval.tool_call_id in run.tool_steps:
             step = run.tool_steps[approval.tool_call_id]
-            if not approved:
+            if action == ApprovalAction.GUIDANCE:
+                step.status = ToolStepStatus.DENIED
+                step.result_excerpt = f"User guidance: {feedback}"
+            elif not approved:
                 step.status = ToolStepStatus.DENIED
                 step.result_excerpt = f"User denied tool: {approval.tool_name}"
             transcript.refresh_run(approval.run_id)
@@ -1860,9 +1929,17 @@ class AgentLabApp(App):
         previous_active = agent._active_sandbox
         agent.executor.sandbox = sandbox
         agent._active_sandbox = sandbox
-        tool_call = ToolCall(f"shell-{uuid4().hex[:8]}", "run_shell", {"command": command})
+        tool_call = ToolCall(
+            f"shell-{uuid4().hex[:8]}",
+            "run_shell",
+            {
+                "command": command,
+                "purpose": "User requested shell shortcut",
+                "expected_effect": "Run the command exactly as typed by the user",
+            },
+        )
         try:
-            step, decision = agent.executor.plan(run_id, tool_call)
+            step, decision, outcome = agent.executor.plan(run_id, tool_call)
             payload = {
                 "run_id": run_id,
                 "tool_call_id": tool_call.id,
@@ -1876,20 +1953,27 @@ class AgentLabApp(App):
                 await self._handle_agent_event("permission_requested", payload)
                 approval = await self._approve_tool(tool_call, decision)
                 if isinstance(approval, bool):
-                    approval = ApprovalDecision(approved=approval, remember="none")
+                    approval = ApprovalDecision.approve() if approval else ApprovalDecision.deny()
                 agent.executor.remember_approval(tool_call, approval)
-                if not approval.approved:
-                    result = ToolResult(ToolStatus.DENIED, "User denied tool: run_shell", {"error_type": "user_denied"})
+                if approval.action == ApprovalAction.GUIDANCE:
+                    result = ToolResult(
+                        ToolStatus.DENIED,
+                        f"User provided guidance instead of approving run_shell: {approval.feedback}",
+                        {"error_type": "needs_user_guidance", "status": "needs_user_guidance", "feedback": approval.feedback, "original_command": command, **outcome.metadata_dict()},
+                    )
+                    step.status = ToolStatus.DENIED.value
+                elif not approval.approved:
+                    result = ToolResult(ToolStatus.DENIED, "User denied tool: run_shell", {"error_type": "user_denied", **outcome.metadata_dict()})
                     step.status = ToolStatus.DENIED.value
                 else:
                     decision = PermissionDecision.ALLOW
                     step.permission_decision = decision.value
-                    result = (await agent.executor.execute_many([PlannedToolCall(step=step, tool_call=tool_call, decision=decision)]))[0][1]
+                    result = (await agent.executor.execute_many([PlannedToolCall(step=step, tool_call=tool_call, decision=decision, outcome=outcome)]))[0][1]
             elif decision == PermissionDecision.DENY:
-                result = ToolResult(ToolStatus.DENIED, "Permission denied for tool: run_shell", {"error_type": "permission_denied"})
+                result = ToolResult(ToolStatus.DENIED, f"Permission denied for tool: run_shell\n\n{outcome.agent_instruction}", {"error_type": outcome.action.value, **outcome.metadata_dict()})
                 step.status = ToolStatus.DENIED.value
             else:
-                result = (await agent.executor.execute_many([PlannedToolCall(step=step, tool_call=tool_call, decision=decision)]))[0][1]
+                result = (await agent.executor.execute_many([PlannedToolCall(step=step, tool_call=tool_call, decision=decision, outcome=outcome)]))[0][1]
             if result.status not in {ToolStatus.DENIED, ToolStatus.CANCELLED}:
                 await self._handle_agent_event("tool_started", payload)
             await self._handle_agent_event(

@@ -87,8 +87,10 @@ class ApprovalViewModel:
     arguments: dict[str, Any]
     risk: str = "approval required"
     decision: str = "ask"
+    metadata: dict[str, Any] = field(default_factory=dict)
     resolved: bool = False
     approved: bool | None = None
+    feedback: str = ""
     future: Any | None = None
 
 
