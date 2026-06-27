@@ -13,7 +13,7 @@ Plan Mode V2 的目标就是补上这个闭环：**只读探索 -> 澄清问题 
 允许：
 
 - 读文件、列目录、搜索、glob。
-- 只读 Explore subagent。
+- 只读 `explore` / `plan` subagent；即使模型请求写入型 subagent，内部工具仍会被 plan 权限拦住。
 - `task_*` 后端任务状态工具。
 - `ask_user_question` 和 `propose_plan`。
 - 白名单探索 shell，例如 `rg`、`git diff`、`pytest`。

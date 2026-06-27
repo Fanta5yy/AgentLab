@@ -121,6 +121,8 @@ class ToolExecutor:
             provider=self.provider,
             model=self.model,
             run_config=self.run_config,
+            permission_mode=self.permission_mode,
+            approve=self.approve,
             output_limit=self.run_config.tool_output_limit,
             emit_progress=lambda payload: self.emit_progress(step, payload),
             is_cancelled=self.is_cancelled,

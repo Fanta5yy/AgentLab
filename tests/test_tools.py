@@ -6,6 +6,7 @@ import pytest
 
 from agentlab.tools import ToolStatus, create_default_registry
 from agentlab.tools.base import ToolExecutionContext
+from tests.conftest import FakeProvider, FakeTurn
 
 
 READ_ONLY_SCHEMA_NAMES = {
@@ -58,8 +59,72 @@ async def test_delegate_task_tool_returns_summary(tmp_path: Path) -> None:
     result = await registry.run_validated("delegate_task", {"task": "inspect workspace"})
     assert result.status == ToolStatus.OK
     assert "explore task: inspect workspace" in result.content
-    assert result.metadata and result.metadata["source"] == "explore"
+    assert result.metadata and result.metadata["source"] == "subagent"
+    assert result.metadata["agent"] == "explore"
     assert "files_read" in result.metadata
+
+
+def test_subagent_registry_loads_builtin_and_custom_profiles(tmp_path: Path) -> None:
+    from agentlab.core.subagent import load_subagent_registry
+
+    agents_dir = tmp_path / ".agentlab" / "agents"
+    agents_dir.mkdir(parents=True)
+    (agents_dir / "reviewer.md").write_text(
+        """---
+name: reviewer
+description: Review code safely
+tools: [read_file, search_text, task_list]
+permission_mode: plan
+max_turns: 2
+---
+You review code without editing files.
+""",
+        encoding="utf-8",
+    )
+    (agents_dir / "bad.md").write_text("missing frontmatter", encoding="utf-8")
+
+    registry = load_subagent_registry(tmp_path)
+
+    assert {"explore", "plan", "general-purpose", "reviewer"} <= set(registry.profiles)
+    assert registry.profiles["reviewer"].tools == {"read_file", "search_text", "task_list"}
+    assert registry.errors
+
+
+@pytest.mark.asyncio
+async def test_delegate_task_explicit_custom_agent_limits_tools(tmp_path: Path) -> None:
+    agents_dir = tmp_path / ".agentlab" / "agents"
+    agents_dir.mkdir(parents=True)
+    (agents_dir / "reviewer.md").write_text(
+        """---
+name: reviewer
+description: Review code safely
+tools:
+  - read_file
+  - task_list
+permission_mode: plan
+---
+You are a reviewer.
+""",
+        encoding="utf-8",
+    )
+    (tmp_path / "README.md").write_text("hello", encoding="utf-8")
+    provider = FakeProvider(
+        [
+            FakeTurn(tool_calls=[], content="reviewed"),
+        ]
+    )
+    registry = create_default_registry(tmp_path)
+
+    result = await registry.run_validated(
+        "delegate_task",
+        {"task": "review readme", "agent": "reviewer"},
+        ToolExecutionContext(provider=provider, model="fake-model"),
+    )
+
+    assert result.status == ToolStatus.OK
+    assert result.metadata["agent"] == "reviewer"
+    exposed = {schema["function"]["name"] for schema in provider.requests[0]["tools"]}
+    assert exposed == {"read_file", "task_list"}
 
 
 @pytest.mark.asyncio

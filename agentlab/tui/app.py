@@ -26,7 +26,7 @@ from textual.widgets import Button, Footer, Input, Label, Static
 from agentlab.config import DEFAULT_MODEL
 from agentlab.core.agent import CodingAgent
 from agentlab.core.models import ApprovalDecision, PlanDecision, PlanReviewResult, PlanStatus
-from agentlab.core.subagent import ExploreSubagent
+from agentlab.core.subagent import SubagentRunner, effective_subagent_permission, load_subagent_registry
 from agentlab.env import load_agentlab_env
 from agentlab.permissions import PermissionDecision, PermissionMode, classify_plan_shell_command, classify_shell_command
 from agentlab.providers import DeepSeekProvider, LLMProvider, ToolCall
@@ -446,16 +446,20 @@ class RunBlock(Vertical):
         return Text("")
 
     def _task_text(self) -> Text:
-        if not self.model.todo_items:
+        if not self.model.todo_items and not self.model.subagents:
             return Text("")
         total = len(self.model.todo_items)
         completed = sum(1 for item in self.model.todo_items if item.status == TaskItemStatus.COMPLETED)
         current = next((item for item in self.model.todo_items if item.status == TaskItemStatus.IN_PROGRESS), None)
         text = Text()
-        text.append(f"tasks {completed}/{total}", style="bold")
+        if self.model.todo_items:
+            text.append(f"tasks {completed}/{total}", style="bold")
         if current:
             active = current.active_form or current.subject
             text.append(f" | now {active}", style="blue")
+        if self.model.subagents:
+            prefix = " | " if text.plain else ""
+            text.append(f"{prefix}subagents {', '.join(self.model.subagents)}", style="magenta")
         for item in self.model.todo_items:
             marker = {"pending": "[ ]", "in_progress": "[>]", "completed": "[x]", "cancelled": "[-]"}[item.status.value]
             style = {
@@ -1337,6 +1341,10 @@ class AgentLabApp(App):
             if task.id:
                 self._tasks[task.id] = task
                 self._upsert_run_task(run, task)
+        elif canonical_type in {"subagent_started", "subagent_finished", "subagent_failed"}:
+            agent_name = str(payload.get("agent") or "subagent")
+            if agent_name not in run.subagents:
+                run.subagents.append(agent_name)
         elif canonical_type == "task_listed":
             for item in payload.get("tasks", []) or []:
                 task = TaskItemViewModel.from_payload(dict(item))
@@ -1789,18 +1797,59 @@ class AgentLabApp(App):
         await self._add_system(f"rewound {checkpoint.checkpoint_id} ({scope})")
 
     async def _cmd_agents(self, rest: str) -> None:
-        task = rest.strip() or "Explore the current workspace and summarize notable files."
+        text = rest.strip()
+        registry = load_subagent_registry(self.cwd)
+        if not text:
+            lines = ["Agents:"]
+            for profile in registry.list_profiles():
+                lines.append(
+                    f"- {profile.name} ({profile.permission_mode.value}, {profile.source}): "
+                    f"{profile.description or 'custom subagent'}"
+                )
+            if registry.errors:
+                lines.append("Errors:")
+                lines.extend(f"- {error}" for error in registry.errors)
+            await self._add_system("\n".join(lines))
+            return
+        if text.startswith("run "):
+            parts = text.split(maxsplit=2)
+            if len(parts) < 3:
+                await self._add_system("usage: /agents run <agent> <task>")
+                return
+            agent_name = parts[1]
+            task = parts[2]
+        else:
+            agent_name = "explore"
+            task = text or "Explore the current workspace and summarize notable files."
+        profile = registry.get(agent_name)
+        if profile is None:
+            await self._add_system(f"unknown subagent: {agent_name}")
+            return
         agent = self._ensure_agent()
-        result = await ExploreSubagent(
+        result = await SubagentRunner(
             self.cwd,
+            profile=profile,
             provider=agent.provider,
             model=agent.model,
             parent_session=self.store,
             run_config=agent.run_config,
+            permission_mode=effective_subagent_permission(self.permission_mode, profile.permission_mode),
+            approve=agent.approve,
+            request_user_input=agent.request_user_input,
+            review_plan=agent.review_plan,
         ).run(task=task, focus="")
         self._context_summary = result.summary
         self.store.append_context_summary(
-            {"run_id": "local", "source": "explore", "task": task, "summary": result.summary, "files_read": result.files_read}
+            {
+                "run_id": "local",
+                "source": "subagent",
+                "agent": result.agent,
+                "sub_run_id": result.sub_run_id,
+                "task": task,
+                "summary": result.summary,
+                "files_read": result.files_read,
+                "files_modified": result.files_modified,
+            }
         )
         await self._add_system(result.summary)
 

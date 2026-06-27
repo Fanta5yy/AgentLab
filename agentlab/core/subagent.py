@@ -1,87 +1,286 @@
-"""Read-only exploration subagent."""
+"""Claude Code-style subagent profiles and runtime."""
 
 from __future__ import annotations
 
 import json
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 from uuid import uuid4
 
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
 from agentlab.core.context import ContextManager
-from agentlab.core.models import AgentRunConfig
-from agentlab.permissions import PermissionMode
+from agentlab.core.models import AgentRunConfig, ApprovalDecision
+from agentlab.core.tool_executor import PlannedToolCall, ToolExecutor
+from agentlab.permissions import PermissionDecision, PermissionMode
 from agentlab.providers.base import LLMProvider, ToolCall
-from agentlab.session import SessionStore
-from agentlab.tools import ToolStatus
-from agentlab.tools.base import ToolExecutionContext
-from agentlab.tools.filesystem import GlobFilesTool, ListDirTool, ReadFileTool, SearchTextTool
-from agentlab.tools.registry import ToolRegistry
-from agentlab.tools.tasks import TaskListTool, TaskUpdateTool
+from agentlab.session import SessionStore, now_iso
+from agentlab.tools import ToolResult, ToolStatus, create_default_registry
+
+READ_ONLY_TOOLS = {"read_file", "list_dir", "search_text", "glob_files", "task_update", "task_list"}
+PLAN_TOOLS = READ_ONLY_TOOLS | {"task_create", "task_get", "ask_user_question", "propose_plan"}
+GENERAL_PURPOSE_TOOLS = {
+    "read_file",
+    "list_dir",
+    "search_text",
+    "glob_files",
+    "edit_file",
+    "batch_replace",
+    "write_file",
+    "run_shell",
+    "task_create",
+    "task_update",
+    "task_list",
+    "task_get",
+}
+PERMISSION_RANK = {
+    PermissionMode.PLAN: 0,
+    PermissionMode.DEFAULT: 1,
+    PermissionMode.ACCEPT_EDITS: 2,
+    PermissionMode.AUTO: 3,
+    PermissionMode.BYPASS: 4,
+}
 
 EXPLORE_PROMPT = """You are AgentLab Explore, a read-only codebase research subagent.
 Investigate the delegated task in your own context window. Use only read-only tools.
 Return a concise summary with key findings, relevant files, and open risks. Do not modify files or run shell commands."""
 
+PLAN_PROMPT = """You are AgentLab Plan, a read-only planning subagent.
+Investigate the delegated planning task in your own context window. You may ask clarifying questions or propose a plan when needed, but you must not modify workspace files.
+Return a concise planning summary with decisions, risks, and the recommended next step."""
+
+GENERAL_PURPOSE_PROMPT = """You are AgentLab General Purpose, an isolated coding subagent.
+Complete only the delegated task. Use tools as needed, but respect the workspace, permission, and checkpoint policy.
+Keep intermediate exploration inside your context. Return a concise summary with files read, files modified, tests or shell checks run, risks, and open questions."""
+
 
 @dataclass(slots=True)
-class ExploreResult:
+class SubagentProfile:
+    name: str
+    description: str
+    system_prompt: str
+    tools: set[str]
+    permission_mode: PermissionMode
+    model: str = ""
+    max_turns: int = 3
+    max_tool_steps: int = 8
+    source: str = "builtin"
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "name": self.name,
+            "description": self.description,
+            "tools": sorted(self.tools),
+            "permission_mode": self.permission_mode.value,
+            "model": self.model,
+            "max_turns": self.max_turns,
+            "max_tool_steps": self.max_tool_steps,
+            "source": self.source,
+        }
+
+
+@dataclass(slots=True)
+class SubagentRegistry:
+    profiles: dict[str, SubagentProfile] = field(default_factory=dict)
+    errors: list[str] = field(default_factory=list)
+
+    def get(self, name: str) -> SubagentProfile | None:
+        return self.profiles.get(name)
+
+    def list_profiles(self) -> list[SubagentProfile]:
+        return [self.profiles[name] for name in sorted(self.profiles)]
+
+
+@dataclass(slots=True)
+class SubagentResult:
     summary: str
+    agent: str
+    sub_run_id: str
     model_calls: int
     tool_steps: int
     files_read: list[str] = field(default_factory=list)
+    files_modified: list[str] = field(default_factory=list)
+    risks: list[str] = field(default_factory=list)
+    open_questions: list[str] = field(default_factory=list)
+    status: str = "ok"
+
+    def to_metadata(self) -> dict[str, Any]:
+        return {
+            "source": "subagent",
+            "agent": self.agent,
+            "sub_run_id": self.sub_run_id,
+            "model_calls": self.model_calls,
+            "tool_steps": self.tool_steps,
+            "files_read": self.files_read,
+            "files_modified": self.files_modified,
+            "risks": self.risks,
+            "open_questions": self.open_questions,
+            "status": self.status,
+        }
 
 
-class ExploreSubagent:
+class CustomAgentConfig(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    name: str = Field(min_length=1)
+    description: str = ""
+    tools: list[str] | str = Field(default_factory=list)
+    model: str = ""
+    permission_mode: PermissionMode = PermissionMode.PLAN
+    max_turns: int = Field(default=3, ge=1, le=12)
+    max_tool_steps: int = Field(default=8, ge=1, le=40)
+
+    @field_validator("tools")
+    @classmethod
+    def normalize_tools(cls, value: list[str] | str) -> list[str] | str:
+        if isinstance(value, str):
+            return [item.strip() for item in value.split(",") if item.strip()]
+        return [str(item).strip() for item in value if str(item).strip()]
+
+
+def load_subagent_registry(cwd: Path) -> SubagentRegistry:
+    registry = SubagentRegistry(profiles=_builtin_profiles())
+    agents_dir = cwd.resolve() / ".agentlab" / "agents"
+    if not agents_dir.exists():
+        return registry
+    for file in sorted(agents_dir.glob("*.md")):
+        try:
+            profile = _load_custom_profile(file)
+        except Exception as exc:
+            registry.errors.append(f"{file.relative_to(cwd)}: {exc}")
+            continue
+        registry.profiles[profile.name] = profile
+    return registry
+
+
+def choose_subagent_profile(
+    *,
+    requested: str,
+    task: str,
+    focus: str,
+    permission_mode: PermissionMode,
+    registry: SubagentRegistry,
+) -> SubagentProfile:
+    if requested:
+        profile = registry.get(requested)
+        if profile is None:
+            raise ValueError(f"Unknown subagent: {requested}")
+        return profile
+    if permission_mode == PermissionMode.PLAN:
+        return registry.get("plan") or registry.profiles["explore"]
+    text = f"{task} {focus}".lower()
+    explore_markers = ("inspect", "explore", "research", "read", "summarize", "investigate", "查", "看", "调研", "分析", "阅读")
+    write_markers = ("edit", "write", "fix", "implement", "modify", "test", "run", "refactor", "修改", "实现", "修复", "测试", "重构")
+    if any(marker in text for marker in write_markers):
+        return registry.get("general-purpose") or registry.profiles["explore"]
+    if any(marker in text for marker in explore_markers):
+        return registry.get("explore") or registry.profiles["general-purpose"]
+    return registry.get("general-purpose") or registry.profiles["explore"]
+
+
+def effective_subagent_permission(parent_mode: PermissionMode, profile_mode: PermissionMode) -> PermissionMode:
+    """Return the most restrictive permission mode between the parent run and profile."""
+
+    parent_rank = PERMISSION_RANK.get(parent_mode, PERMISSION_RANK[PermissionMode.DEFAULT])
+    profile_rank = PERMISSION_RANK.get(profile_mode, PERMISSION_RANK[PermissionMode.DEFAULT])
+    return parent_mode if parent_rank <= profile_rank else profile_mode
+
+
+class SubagentRunner:
     def __init__(
         self,
         cwd: Path,
         *,
+        profile: SubagentProfile,
         provider: LLMProvider | None = None,
         model: str = "",
         parent_session: SessionStore | None = None,
         run_config: AgentRunConfig | None = None,
-        max_turns: int = 3,
-        max_tool_steps: int = 8,
-        owner: str | None = None,
+        allowed_tools: set[str] | None = None,
+        permission_mode: PermissionMode | None = None,
+        approve: Callable[[ToolCall, PermissionDecision], Awaitable[ApprovalDecision]] | None = None,
+        request_user_input: Callable[[dict[str, Any]], Awaitable[dict[str, Any]]] | None = None,
+        review_plan: Callable[[dict[str, Any]], Awaitable[dict[str, Any]]] | None = None,
+        max_turns: int | None = None,
+        max_tool_steps: int | None = None,
+        sub_run_id: str | None = None,
+        task_id: str = "",
+        record_lifecycle_events: bool = True,
     ) -> None:
         self.cwd = cwd.resolve()
+        self.profile = profile
         self.provider = provider
-        self.model = model
-        self.run_config = run_config or AgentRunConfig(max_model_calls=max_turns, max_tool_steps=max_tool_steps)
-        self.max_turns = max_turns
-        self.max_tool_steps = max_tool_steps
-        self.owner = owner or f"explore:{uuid4().hex[:8]}"
-        self.session = SessionStore(self.cwd, None)
+        self.model = profile.model or model
+        self.run_config = run_config or AgentRunConfig()
+        self.max_turns = max_turns or profile.max_turns
+        self.max_tool_steps = max_tool_steps or profile.max_tool_steps
+        self.sub_run_id = sub_run_id or f"subrun-{uuid4().hex[:10]}"
+        self.task_id = task_id
+        self.record_lifecycle_events = record_lifecycle_events
         self.parent_session = parent_session
-        self.context = ContextManager(self.cwd, self.session, EXPLORE_PROMPT, run_config=self.run_config)
-        self.registry = ToolRegistry(
-            [
-                ReadFileTool(self.cwd),
-                ListDirTool(self.cwd),
-                SearchTextTool(self.cwd),
-                GlobFilesTool(self.cwd),
-                TaskUpdateTool(self.cwd),
-                TaskListTool(self.cwd),
-            ]
-        )
+        self.session = SessionStore(self.cwd, None)
+        self.context = ContextManager(self.cwd, self.session, profile.system_prompt, run_config=self.run_config)
+        self.registry = create_default_registry(self.cwd)
+        self.allowed_tools = set(allowed_tools or profile.tools)
+        self.permission_mode = permission_mode or profile.permission_mode
+        self.approve = approve or _deny_approval
+        self.request_user_input = request_user_input or _noop_user_input
+        self.review_plan = review_plan or _noop_plan_review
+        self.tool_steps = 0
+        self.files_read: list[str] = []
+        self.files_modified: list[str] = []
+        self.risks: list[str] = []
+        self.open_questions: list[str] = []
 
-    async def run(self, task: str, focus: str = "") -> ExploreResult:
+    async def run(self, task: str, focus: str = "") -> SubagentResult:
         self.session.append_message({"role": "user", "content": self._task_prompt(task, focus)})
+        self._update_parent_task("in_progress")
+        if self.parent_session is not None and self.record_lifecycle_events:
+            self.parent_session.append_runtime_event(
+                _runtime_event(
+                    "subagent_started",
+                    self.sub_run_id,
+                    {
+                        "agent": self.profile.name,
+                        "task": task,
+                        "focus": focus,
+                        "tools": sorted(self.allowed_tools),
+                    },
+                )
+            )
         if self.provider is None or not self.model:
-            return self._fallback_result(task, focus)
-        return await self._run_model_loop()
+            result = self._fallback_result(task, focus)
+            self._record_finished(result)
+            return result
+        try:
+            result = await self._run_model_loop()
+        except Exception as exc:
+            result = SubagentResult(
+                summary=f"Subagent {self.profile.name} failed: {exc}",
+                agent=self.profile.name,
+                sub_run_id=self.sub_run_id,
+                model_calls=0,
+                tool_steps=self.tool_steps,
+                files_read=self.files_read,
+                files_modified=self.files_modified,
+                risks=[str(exc)],
+                status="error",
+            )
+            self._record_finished(result)
+            return result
+        self._record_finished(result)
+        return result
 
-    async def _run_model_loop(self) -> ExploreResult:
+    async def _run_model_loop(self) -> SubagentResult:
         model_calls = 0
-        tool_steps = 0
-        files_read: list[str] = []
         final_text = ""
         while model_calls < self.max_turns:
             model_calls += 1
-            messages = self.context.build_messages()
             response = await self.provider.complete(
-                messages=messages,
-                tools=self.registry.schemas(PermissionMode.PLAN),
+                messages=self.context.build_messages(),
+                tools=self._schemas(),
                 model=self.model,
             )
             assistant_message = {"role": "assistant", "content": response.content}
@@ -99,12 +298,12 @@ class ExploreSubagent:
                 final_text = response.content
                 break
             for tool_call in response.tool_calls:
-                if tool_steps >= self.max_tool_steps:
-                    final_text = f"Explore stopped after reaching max tool steps ({self.max_tool_steps})."
+                if self.tool_steps >= self.max_tool_steps:
+                    final_text = f"Subagent stopped after reaching max tool steps ({self.max_tool_steps})."
                     break
-                result = await self._run_read_only_tool(tool_call)
-                tool_steps += 1
-                files_read.extend(path for path in result.files_read if path not in files_read)
+                result = await self._execute_tool_call(tool_call)
+                self.tool_steps += 1
+                self._merge_tool_metadata(result)
                 self.session.append_message(
                     {
                         "role": "tool",
@@ -117,42 +316,129 @@ class ExploreSubagent:
             if final_text:
                 break
         if not final_text:
-            final_text = f"Explore stopped after reaching max turns ({self.max_turns})."
+            final_text = f"Subagent stopped after reaching max turns ({self.max_turns})."
+        final_text = final_text.strip()
         self.session.append_context_summary(
-            {"source": "explore", "summary": final_text, "files_read": files_read, "model_calls": model_calls, "tool_steps": tool_steps}
+            {
+                "source": "subagent",
+                "agent": self.profile.name,
+                "summary": final_text,
+                "files_read": self.files_read,
+                "files_modified": self.files_modified,
+                "model_calls": model_calls,
+                "tool_steps": self.tool_steps,
+            }
         )
-        return ExploreResult(summary=final_text, model_calls=model_calls, tool_steps=tool_steps, files_read=files_read)
+        return SubagentResult(
+            summary=final_text,
+            agent=self.profile.name,
+            sub_run_id=self.sub_run_id,
+            model_calls=model_calls,
+            tool_steps=self.tool_steps,
+            files_read=self.files_read,
+            files_modified=self.files_modified,
+            risks=self.risks,
+            open_questions=self.open_questions,
+        )
 
-    async def _run_read_only_tool(self, tool_call: ToolCall):
+    async def _execute_tool_call(self, tool_call: ToolCall) -> ToolResult:
         tool = self.registry.get(tool_call.name)
-        if tool is None or not tool.tool_annotations.read_only:
-            from agentlab.tools import ToolResult
-
-            return ToolResult(ToolStatus.DENIED, f"Explore subagent cannot use tool: {tool_call.name}", {"error_type": "permission_denied"})
-        return await self.registry.run_validated(
-            tool_call.name,
-            tool_call.arguments,
-            ToolExecutionContext(
-                run_id=self.owner,
-                session_id=self.session.session_id,
-                session=self.parent_session or self.session,
-                output_limit=self.run_config.tool_output_limit,
-            ),
+        if tool is None or tool_call.name not in self.allowed_tools:
+            return ToolResult(ToolStatus.DENIED, f"Subagent {self.profile.name} cannot use tool: {tool_call.name}", {"error_type": "permission_denied"})
+        executor = ToolExecutor(
+            cwd=self.cwd,
+            registry=self.registry,
+            session=self.parent_session or self.session,
+            permission_mode=self.permission_mode,
+            approve=self.approve,
+            run_config=self.run_config,
+            emit_progress=_noop_progress,
+            is_cancelled=lambda: False,
+            request_user_input=self.request_user_input,
+            review_plan=self.review_plan,
+            provider=self.provider,
+            model=self.model,
         )
+        step, decision = executor.plan(self.sub_run_id, tool_call)
+        if decision == PermissionDecision.ASK:
+            approval = await self.approve(tool_call, decision)
+            if isinstance(approval, bool):
+                approval = ApprovalDecision(approved=approval, remember="none")
+            executor.remember_approval(tool_call, approval)
+            if not approval.approved:
+                return ToolResult(ToolStatus.DENIED, f"User denied tool: {tool_call.name}", {"error_type": "user_denied"})
+        if decision == PermissionDecision.DENY:
+            return ToolResult(ToolStatus.DENIED, f"Permission denied for tool: {tool_call.name}", {"error_type": "permission_denied"})
+        outcomes = await executor.execute_many([PlannedToolCall(step=step, tool_call=tool_call, decision=decision)])
+        return outcomes[0][1]
 
-    def _fallback_result(self, task: str, focus: str) -> ExploreResult:
+    def _schemas(self) -> list[dict[str, Any]]:
+        schemas = []
+        for schema in self.registry.schemas(self.permission_mode):
+            name = str(schema.get("function", {}).get("name", ""))
+            if name in self.allowed_tools:
+                schemas.append(schema)
+        return schemas
+
+    def _fallback_result(self, task: str, focus: str) -> SubagentResult:
         files_read = self._discover_files()[: self.max_tool_steps]
         summary = self._summarize(task, focus, files_read)
         self.session.append_context_summary(
             {
-                "source": "explore",
+                "source": "subagent",
+                "agent": self.profile.name,
                 "task": task,
                 "focus": focus,
                 "files_read": files_read,
                 "summary": summary,
             }
         )
-        return ExploreResult(summary=summary, model_calls=1, tool_steps=len(files_read), files_read=files_read)
+        return SubagentResult(
+            summary=summary,
+            agent=self.profile.name,
+            sub_run_id=self.sub_run_id,
+            model_calls=1,
+            tool_steps=len(files_read),
+            files_read=files_read,
+        )
+
+    def _record_finished(self, result: SubagentResult) -> None:
+        if result.status == "ok":
+            self._update_parent_task("completed")
+        if self.parent_session is None or not self.record_lifecycle_events:
+            return
+        event_name = "subagent_failed" if result.status == "error" else "subagent_finished"
+        self.parent_session.append_runtime_event(_runtime_event(event_name, self.sub_run_id, result.to_metadata()))
+
+    def _update_parent_task(self, status: str) -> None:
+        if self.parent_session is None or not self.task_id:
+            return
+        existing = self.parent_session.get_task(self.task_id)
+        if existing is None:
+            return
+        owner = f"subagent:{self.profile.name}:{self.sub_run_id}"
+        self.parent_session.append_task_event(
+            {
+                "id": existing.id,
+                "subject": existing.subject,
+                "description": existing.description,
+                "status": status,
+                "active_form": existing.active_form or existing.subject,
+                "owner": owner,
+                "created_at": existing.created_at,
+                "updated_at": now_iso(),
+                "run_id": self.sub_run_id,
+            }
+        )
+
+    def _merge_tool_metadata(self, result: ToolResult) -> None:
+        self.files_read.extend(path for path in result.files_read if path not in self.files_read)
+        self.files_modified.extend(path for path in result.files_modified if path not in self.files_modified)
+        if result.status in {ToolStatus.ERROR, ToolStatus.DENIED, ToolStatus.CANCELLED}:
+            self.risks.append(result.content[:300])
+        content = result.content.lower()
+        if "open question" in content or "needs input" in content:
+            self.open_questions.append(result.content[:300])
 
     def _discover_files(self) -> list[str]:
         files: list[str] = []
@@ -162,17 +448,200 @@ class ExploreSubagent:
         return files
 
     def _task_prompt(self, task: str, focus: str) -> str:
-        lines = [f"Explore task: {task}"]
+        lines = [
+            f"Delegated task: {task}",
+            f"Subagent: {self.profile.name}",
+        ]
         if focus:
             lines.append(f"Focus: {focus}")
-        lines.append("Return only findings that help the parent agent continue.")
+        lines.append("Return only findings or work product that help the parent agent continue.")
         return "\n".join(lines)
 
     def _summarize(self, task: str, focus: str, files_read: list[str]) -> str:
-        lines = [f"explore task: {task}"]
+        lines = [f"{self.profile.name} task: {task}"]
         if focus:
             lines.append(f"focus: {focus}")
         if files_read:
             lines.append("files:")
             lines.extend(f"- {path}" for path in files_read[:12])
         return "\n".join(lines)
+
+
+class ExploreSubagent:
+    """Compatibility wrapper for the original read-only explore subagent."""
+
+    def __init__(
+        self,
+        cwd: Path,
+        *,
+        provider: LLMProvider | None = None,
+        model: str = "",
+        parent_session: SessionStore | None = None,
+        run_config: AgentRunConfig | None = None,
+        max_turns: int = 3,
+        max_tool_steps: int = 8,
+        owner: str | None = None,
+        task_id: str = "",
+    ) -> None:
+        self.cwd = cwd.resolve()
+        self.provider = provider
+        self.model = model
+        self.parent_session = parent_session
+        self.run_config = run_config
+        self.max_turns = max_turns
+        self.max_tool_steps = max_tool_steps
+        self.owner = owner or f"explore:{uuid4().hex[:8]}"
+        self.task_id = task_id
+
+    async def run(self, task: str, focus: str = "") -> SubagentResult:
+        profile = _builtin_profiles()["explore"]
+        runner = SubagentRunner(
+            self.cwd,
+            profile=profile,
+            provider=self.provider,
+            model=self.model,
+            parent_session=self.parent_session,
+            run_config=self.run_config,
+            max_turns=self.max_turns,
+            max_tool_steps=self.max_tool_steps,
+            sub_run_id=self.owner,
+            task_id=self.task_id,
+        )
+        return await runner.run(task, focus)
+
+
+async def _deny_approval(_: ToolCall, __: PermissionDecision) -> ApprovalDecision:
+    return ApprovalDecision(approved=False, remember="none")
+
+
+async def _noop_user_input(_: dict[str, Any]) -> dict[str, Any]:
+    return {"answer": ""}
+
+
+async def _noop_plan_review(_: dict[str, Any]) -> dict[str, Any]:
+    return {"decision": "cancel", "feedback": ""}
+
+
+async def _noop_progress(_: Any, __: dict[str, Any]) -> None:
+    return None
+
+
+def _builtin_profiles() -> dict[str, SubagentProfile]:
+    return {
+        "explore": SubagentProfile(
+            name="explore",
+            description="Read-only codebase research and summarization.",
+            system_prompt=EXPLORE_PROMPT,
+            tools=set(READ_ONLY_TOOLS),
+            permission_mode=PermissionMode.PLAN,
+            max_turns=3,
+            max_tool_steps=8,
+        ),
+        "plan": SubagentProfile(
+            name="plan",
+            description="Read-only planning and clarification subagent.",
+            system_prompt=PLAN_PROMPT,
+            tools=set(PLAN_TOOLS),
+            permission_mode=PermissionMode.PLAN,
+            max_turns=4,
+            max_tool_steps=10,
+        ),
+        "general-purpose": SubagentProfile(
+            name="general-purpose",
+            description="General coding subagent with controlled workspace tools.",
+            system_prompt=GENERAL_PURPOSE_PROMPT,
+            tools=set(GENERAL_PURPOSE_TOOLS),
+            permission_mode=PermissionMode.DEFAULT,
+            max_turns=5,
+            max_tool_steps=16,
+        ),
+    }
+
+
+def _load_custom_profile(path: Path) -> SubagentProfile:
+    text = path.read_text(encoding="utf-8")
+    frontmatter, body = _split_frontmatter(text)
+    config = CustomAgentConfig.model_validate(_parse_frontmatter(frontmatter))
+    tools = set(config.tools if isinstance(config.tools, list) else [])
+    if not tools:
+        tools = set(READ_ONLY_TOOLS)
+    unknown = tools - set(GENERAL_PURPOSE_TOOLS) - {"ask_user_question", "propose_plan"}
+    if unknown:
+        raise ValueError(f"unknown tools: {', '.join(sorted(unknown))}")
+    prompt = body.strip() or f"You are AgentLab subagent {config.name}. Complete the delegated task and return a concise summary."
+    return SubagentProfile(
+        name=config.name,
+        description=config.description,
+        system_prompt=prompt,
+        tools=tools,
+        permission_mode=config.permission_mode,
+        model=config.model,
+        max_turns=config.max_turns,
+        max_tool_steps=config.max_tool_steps,
+        source=str(path),
+    )
+
+
+def _split_frontmatter(text: str) -> tuple[str, str]:
+    if not text.startswith("---\n"):
+        raise ValueError("missing YAML frontmatter")
+    end = text.find("\n---", 4)
+    if end < 0:
+        raise ValueError("unterminated YAML frontmatter")
+    frontmatter = text[4:end]
+    body = text[end + 4 :]
+    return frontmatter, body.strip()
+
+
+def _parse_frontmatter(text: str) -> dict[str, Any]:
+    data: dict[str, Any] = {}
+    current_key = ""
+    for raw_line in text.splitlines():
+        line = raw_line.rstrip()
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        if line.startswith("  - ") and current_key:
+            data.setdefault(current_key, []).append(_strip_scalar(line[4:]))
+            continue
+        if ":" not in line:
+            raise ValueError(f"invalid frontmatter line: {line}")
+        key, value = line.split(":", 1)
+        current_key = _normalize_key(key.strip())
+        value = value.strip()
+        if value == "":
+            data[current_key] = []
+            continue
+        data[current_key] = _parse_scalar_or_list(value)
+    return data
+
+
+def _normalize_key(key: str) -> str:
+    if key == "permissionMode":
+        return "permission_mode"
+    if key == "maxTurns":
+        return "max_turns"
+    if key == "maxToolSteps":
+        return "max_tool_steps"
+    return key
+
+
+def _parse_scalar_or_list(value: str) -> Any:
+    if value.startswith("[") and value.endswith("]"):
+        inner = value[1:-1].strip()
+        if not inner:
+            return []
+        return [_strip_scalar(item) for item in inner.split(",")]
+    return _strip_scalar(value)
+
+
+def _strip_scalar(value: str) -> str:
+    value = value.strip()
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in {"'", '"'}:
+        return value[1:-1]
+    return value
+
+
+def _runtime_event(event: str, run_id: str, payload: dict[str, Any]):
+    from agentlab.core.models import AgentEvent
+
+    return AgentEvent(event=event, run_id=run_id, payload=payload)

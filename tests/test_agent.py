@@ -764,3 +764,84 @@ async def test_delegate_task_uses_read_only_subagent_tools(tmp_path: Path) -> No
     assert result.content == "README says hello."
     exposed = {schema["function"]["name"] for schema in provider.requests[0]["tools"]}
     assert exposed == {"read_file", "list_dir", "search_text", "glob_files", "task_update", "task_list"}
+
+
+@pytest.mark.asyncio
+async def test_delegate_task_general_purpose_uses_permission_and_checkpoint(tmp_path: Path) -> None:
+    (tmp_path / "app.py").write_text("old", encoding="utf-8")
+    provider = FakeProvider(
+        [
+            FakeTurn(tool_calls=[ToolCall("edit-1", "edit_file", {"path": "app.py", "old": "old", "new": "new"})]),
+            FakeTurn(content="changed app.py"),
+        ]
+    )
+    registry = create_default_registry(tmp_path)
+    session = SessionStore(tmp_path)
+    from agentlab.tools.base import ToolExecutionContext
+
+    result = await registry.run_validated(
+        "delegate_task",
+        {"task": "modify app.py", "agent": "general-purpose"},
+        ToolExecutionContext(
+            session=session,
+            provider=provider,
+            model="fake-model",
+            run_config=AgentRunConfig(),
+            permission_mode=PermissionMode.ACCEPT_EDITS,
+            approve=approve_all,
+        ),
+    )
+
+    assert result.status.value == "ok"
+    assert result.metadata["agent"] == "general-purpose"
+    assert result.metadata["files_modified"]
+    assert (tmp_path / "app.py").read_text(encoding="utf-8") == "new"
+    assert session.latest_checkpoint() is not None
+
+
+@pytest.mark.asyncio
+async def test_delegate_task_plan_mode_caps_general_purpose_tools(tmp_path: Path) -> None:
+    provider = FakeProvider([FakeTurn(content="planned")])
+    registry = create_default_registry(tmp_path)
+    session = SessionStore(tmp_path)
+    from agentlab.tools.base import ToolExecutionContext
+
+    result = await registry.run_validated(
+        "delegate_task",
+        {"task": "modify app.py", "agent": "general-purpose"},
+        ToolExecutionContext(
+            session=session,
+            provider=provider,
+            model="fake-model",
+            run_config=AgentRunConfig(),
+            permission_mode=PermissionMode.PLAN,
+            approve=approve_all,
+        ),
+    )
+
+    assert result.status.value == "ok"
+    exposed = {schema["function"]["name"] for schema in provider.requests[0]["tools"]}
+    assert "edit_file" not in exposed
+    assert "write_file" not in exposed
+    assert "run_shell" in exposed
+
+
+@pytest.mark.asyncio
+async def test_delegate_task_updates_parent_task_owner(tmp_path: Path) -> None:
+    provider = FakeProvider([FakeTurn(content="done")])
+    registry = create_default_registry(tmp_path)
+    session = SessionStore(tmp_path)
+    session.append_task_event({"id": "task-1", "subject": "Inspect", "status": "pending", "owner": "main"})
+    from agentlab.tools.base import ToolExecutionContext
+
+    result = await registry.run_validated(
+        "delegate_task",
+        {"task": "inspect", "agent": "explore", "task_id": "task-1"},
+        ToolExecutionContext(session=session, provider=provider, model="fake-model", run_config=AgentRunConfig()),
+    )
+
+    task = session.get_task("task-1")
+    assert result.status.value == "ok"
+    assert task is not None
+    assert task.status.value == "completed"
+    assert task.owner.startswith("subagent:explore:")

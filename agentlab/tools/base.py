@@ -48,6 +48,8 @@ class ToolExecutionContext:
     provider: Any | None = None
     model: str = ""
     run_config: Any | None = None
+    permission_mode: Any | None = None
+    approve: Callable[[Any, Any], Awaitable[Any]] | None = None
     output_limit: int = 80_000
     emit_progress: ProgressCallback = _noop_progress
     is_cancelled: Callable[[], bool] = lambda: False

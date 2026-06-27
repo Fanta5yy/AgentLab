@@ -114,7 +114,8 @@ plan 模式下，TUI 额外承担两类用户输入：
 - `/compact list`
 - `/compact show [latest|compaction_id]`
 - `/rewind [latest|checkpoint_id] [code|conversation|both]`
-- `/agents [task]`
+- `/agents`
+- `/agents run <agent> <task>`
 - `/doctor`
 - `/exit`
 

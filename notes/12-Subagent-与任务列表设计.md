@@ -1,29 +1,39 @@
 # Subagent 与任务列表设计
 
-AgentLab 的 subagent 和任务列表都服务同一个目标：让复杂任务变得可控、可恢复、可解释。它们不是单纯的 UI 装饰，而是 agent loop 的运行结构。
+AgentLab 的 subagent 和任务列表服务同一个目标：让复杂任务从“一段很长的模型上下文”变成“可追踪、可恢复、可解释的工作单元”。主 agent 仍然负责判断和综合，subagent 负责在隔离上下文里完成一块具体工作。
 
-## 参考对象
+## 为什么需要 subagent
 
-Claude Code 的公开文档把 subagent 描述为独立上下文里的专职 worker：它有自己的 system prompt、工具限制和权限边界，适合把大量搜索、文件读取或专项分析隔离在主对话之外。Claude Code 也有内置 Explore 和 Plan subagent，其中 Explore/Plan 都是只读工具集，主要用于代码库调研和计划前置。
+编码任务里最容易失控的是上下文污染。主 agent 为了修一个小问题，可能要读很多文件、搜索很多候选路径、跑一些验证命令。所有中间结果都塞进主上下文后，后续决策会变慢、变贵，也更容易被无关信息带偏。
 
-Claude Agent SDK 的 todo 设计也已经从单次重写 todo 数组，演进为 `TaskCreate`、`TaskUpdate`、`TaskList`、`TaskGet` 这样的结构化任务工具。这说明任务列表更像后端状态机，而不是 assistant 随手输出的一段 markdown。
+Claude Code 风格 subagent 的核心价值就是把这些中间探索放到独立 context window：子 agent 自己读文件、调用工具、整理证据，最后只把摘要、文件引用、风险和未决问题交回主 agent。这样主 agent 更像 planner/coordinator，而不是把所有细节都背在同一个窗口里。
 
-Codex 当前会话环境里也能看到类似边界：计划状态通过专门工具更新，subagent 需要显式授权后才会 spawn。可见“任务进度”和“并行代理”都应进入运行时约束，而不是只交给前端展示。
+## 当前实现
 
-## AgentLab 的 V1 取舍
+`delegate_task` 是主 agent 看见的委派入口。它会根据参数和当前权限模式选择 subagent profile：
 
-第一版只实现 read-only Explore subagent，不做会写代码的 general-purpose subagent。
+- `explore`：只读代码调研，暴露 `read_file`、`list_dir`、`search_text`、`glob_files`、`task_update`、`task_list`。
+- `plan`：plan mode 专用，只读调研加 `ask_user_question`、`propose_plan` 和 task 工具，不允许写 workspace。
+- `general-purpose`：受控执行型 subagent，可使用默认文件、shell 和 task 工具，但写入、shell、敏感路径仍走主系统的 permission layer、审批和 checkpoint。
 
-原因是写入型 subagent 会立刻带来更多边界问题：
+项目级自定义 agent 放在 `.agentlab/agents/*.md`。文件使用 Markdown frontmatter 描述 `name`、`description`、`tools`、`model`、`permission_mode`、`max_turns`、`max_tool_steps`，正文作为 system prompt。非法配置会被跳过，并在 `/agents` 中显示错误，不影响内置 agent。
 
-- 多个 agent 同时写文件时如何审批和 checkpoint。
-- 子 agent 的 shell 命令如何继承主会话权限。
-- 子 agent 的改动如何和主 agent 当前上下文合并。
-- 用户如何在 TUI 中理解子 agent 的中间状态和风险。
+## 运行流程
 
-这些问题都值得做，但不适合和第一版任务状态一起混进 MVP。当前实现先把“独立上下文、只读工具集、摘要回传”打稳，已经能解释 Claude Code 风格 subagent 最核心的上下文隔离价值。
+```text
+主 agent 调用 delegate_task
+  -> 选择 subagent profile
+  -> 创建独立 SessionStore 和 ContextManager
+  -> 子 agent 在自己的 context window 里循环调用模型和工具
+  -> 工具执行复用 ToolExecutor
+  -> 写入和 shell 继续经过权限、审批、checkpoint
+  -> 子 agent 返回 summary / files_read / files_modified / risks / open_questions
+  -> 主 session 记录 subagent_started/subagent_finished/subagent_failed
+```
 
-## 后端任务列表
+中间工具结果只写入子 session。主 session 不保存子 agent 的完整搜索过程，只保存生命周期事件、最终结构化结果和必要的 task event。这样做是为了把“证据压缩后的交接内容”和“子上下文里的原始探索”分开。
+
+## 任务列表关系
 
 AgentLab 的任务列表由 `task_event` 记录驱动：
 
@@ -33,30 +43,19 @@ task_update -> append task_event(status=in_progress/completed/cancelled)
 task_list/get -> 从 SessionStore.latest_tasks() 读取快照
 ```
 
-这样设计有几个好处：
+如果 `delegate_task` 传入 `task_id`，subagent 会把对应任务标为 `in_progress`，owner 更新为 `subagent:<name>:<sub_run_id>`；成功结束后标为 `completed`。没有传 `task_id` 时，委派只返回结果，不强行猜测要更新哪一个任务。
 
-- TUI 恢复时可以重放任务状态。
-- 模型下一轮能通过 `ContextManager` 注入的 task snapshot 继续推进。
-- 测试可以直接断言 session 状态，而不是解析 assistant 文本。
-- plan 模式也可以创建和更新任务，因为这些工具不修改 workspace 文件。
+这个取舍让主 agent 仍然掌握任务拆分和验收；subagent 只负责推进被明确委派的工作单元。`VerificationGate` 仍会读取同一份 task snapshot，防止还有 `pending` 或 `in_progress` 任务时过早结束。
 
-## subagent 的边界
+## 边界和后续
 
-`delegate_task` 仍然是主 agent 看见的工具名，避免破坏现有提示和测试。内部实现升级为 `ExploreSubagent`：
+当前版本复现的是 Claude Code Dynamic Workflow 之前的 subagent 核心机制：profile、隔离上下文、工具白名单、权限继承、summary 回传和前台可见化。
 
-- 使用独立 `SessionStore` 和 `ContextManager`。
-- 复用 parent provider、model 和 run config。
-- 固定 `PermissionMode.PLAN` 的工具视图。
-- 只注册 `read_file`、`list_dir`、`search_text`、`glob_files`、`task_update`、`task_list`。
-- 中间工具结果留在子 session，最终只把摘要和文件引用返回主 agent。
+暂不做：
 
-如果没有 provider 或 model，例如单元测试直接调用 `delegate_task`，subagent 会回退到轻量 workspace 文件概览。这保证工具在无真实 API key 环境下仍可测试。
+- 后台 subagent 调度和恢复。
+- 嵌套 subagent。
+- subagent memory/hooks。
+- WorkflowSpec、PlanGraph 或 Dynamic Workflow 重编译。
 
-## 后续扩展
-
-下一步可以考虑：
-
-- 给 subagent 增加运行中状态面板和取消能力。
-- 支持 project/user 级 subagent 定义文件。
-- 给写入型 subagent 增加独立 checkpoint、权限转发和合并策略。
-- 把任务 owner 与 subagent id 更紧密地绑定，显示主 agent 和子 agent 的任务分工。
+这些能力更接近 OnCall 的重型编排层，后续可以在当前 profile/runner/任务状态之上继续演进，而不是把第一版 subagent 和 workflow engine 混在一起。

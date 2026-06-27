@@ -8,8 +8,9 @@ import signal
 from contextlib import suppress
 from pathlib import Path
 from fnmatch import fnmatch
+from uuid import uuid4
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from agentlab.permissions import resolve_workspace_path
 from agentlab.tools.base import Tool, ToolAnnotations, ToolExecutionContext, ToolResult, ToolStatus
@@ -319,40 +320,77 @@ class BatchReplaceTool(WorkspaceTool):
 
 
 class ExploreArgs(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
     task: str = Field(min_length=1)
+    agent: str = ""
+    task_id: str = Field(default="", validation_alias="taskId")
     focus: str = ""
-    max_turns: int = Field(default=3, ge=1, le=8)
-    max_tool_steps: int = Field(default=8, ge=1, le=20)
+    allowed_tools: list[str] = Field(default_factory=list)
+    max_turns: int = Field(default=0, ge=0, le=12)
+    max_tool_steps: int = Field(default=0, ge=0, le=40)
 
 
 class ExploreTool(WorkspaceTool):
     name = "delegate_task"
-    description = "Delegate a read-only exploration task to a local explore subagent."
+    description = "Delegate a task to an isolated AgentLab subagent such as explore, plan, general-purpose, or a project custom agent."
     args_model = ExploreArgs
     annotations = ToolAnnotations(read_only=True, side_effects=False)
 
     async def run(self, args: ExploreArgs, ctx: ToolExecutionContext) -> ToolResult:
-        from agentlab.core.subagent import ExploreSubagent
+        from agentlab.core.subagent import SubagentRunner, choose_subagent_profile, effective_subagent_permission, load_subagent_registry
+        from agentlab.permissions import PermissionMode
 
-        subagent = ExploreSubagent(
+        parent_mode = ctx.permission_mode or PermissionMode.DEFAULT
+        registry = load_subagent_registry(self.cwd)
+        try:
+            profile = choose_subagent_profile(
+                requested=args.agent,
+                task=args.task,
+                focus=args.focus,
+                permission_mode=parent_mode,
+                registry=registry,
+            )
+        except ValueError as exc:
+            return ToolResult(ToolStatus.ERROR, str(exc), {"error_type": "tool_error", "agent_errors": registry.errors})
+        effective_mode = effective_subagent_permission(parent_mode, profile.permission_mode)
+        sub_run_id = f"subrun-{uuid4().hex[:10]}"
+        await ctx.emit_progress(
+            {
+                "event": "subagent_started",
+                "agent": profile.name,
+                "sub_run_id": sub_run_id,
+                "task": args.task,
+                "focus": args.focus,
+                "tools": sorted(set(args.allowed_tools) if args.allowed_tools else profile.tools),
+            }
+        )
+        runner = SubagentRunner(
             self.cwd,
+            profile=profile,
             provider=ctx.provider,
             model=ctx.model,
             parent_session=ctx.session,
             run_config=ctx.run_config,
-            max_turns=args.max_turns,
-            max_tool_steps=args.max_tool_steps,
+            allowed_tools=set(args.allowed_tools) if args.allowed_tools else None,
+            permission_mode=effective_mode,
+            approve=ctx.approve,
+            request_user_input=ctx.request_user_input,
+            review_plan=ctx.review_plan,
+            max_turns=args.max_turns or None,
+            max_tool_steps=args.max_tool_steps or None,
+            sub_run_id=sub_run_id,
+            task_id=args.task_id,
+            record_lifecycle_events=False,
         )
-        result = await subagent.run(task=args.task, focus=args.focus)
+        result = await runner.run(task=args.task, focus=args.focus)
+        metadata = result.to_metadata()
+        metadata["agent_errors"] = registry.errors
+        await ctx.emit_progress({"event": "subagent_failed" if result.status == "error" else "subagent_finished", **metadata})
         return ToolResult(
             ToolStatus.OK,
             result.summary,
-            {
-                "source": "explore",
-                "model_calls": result.model_calls,
-                "tool_steps": result.tool_steps,
-                "files_read": result.files_read,
-            },
+            metadata,
         )
 
 

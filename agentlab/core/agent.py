@@ -869,6 +869,14 @@ class CodingAgent:
         await self.emit(event, payload)
 
     async def _emit_tool_progress(self, step, payload: dict) -> None:
+        event = str(payload.get("event") or "")
+        if event in {"subagent_started", "subagent_finished", "subagent_failed"}:
+            await self._emit_event(
+                event,
+                RunState(run_id=step.run_id, user_text=""),
+                {key: value for key, value in payload.items() if key != "event"},
+            )
+            return
         await self._emit_event(
             "tool_progress",
             RunState(run_id=step.run_id, user_text=""),
