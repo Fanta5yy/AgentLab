@@ -16,6 +16,21 @@ def test_session_jsonl_roundtrip(tmp_path: Path) -> None:
     assert store.session_id in SessionStore.list_sessions(tmp_path)
 
 
+def test_session_summary_uses_title_then_user_fallback(tmp_path: Path) -> None:
+    first = SessionStore(tmp_path)
+    first.append_message({"role": "user", "content": "explain the command system"})
+
+    second = SessionStore(tmp_path)
+    second.append_message({"role": "user", "content": "old title source"})
+    second.set_title("Slash command work")
+
+    summaries = {summary.session_id: summary for summary in SessionStore.list_session_summaries(tmp_path)}
+
+    assert summaries[first.session_id].title == "explain the command system"
+    assert summaries[second.session_id].title == "Slash command work"
+    assert summaries[second.session_id].event_count == 2
+
+
 def test_checkpoint_restore_and_rewind(tmp_path: Path) -> None:
     store = SessionStore(tmp_path)
     file_path = tmp_path / "hello.txt"

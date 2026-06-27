@@ -10,7 +10,7 @@ AgentLab 是一个用 Python 实现的 Claude Code 风格终端编码代理。�
 - Claude Code 风格 transcript：用户消息为 `> text`，assistant 回复为轻量文本块，tool step 可折叠并按状态更新。
 - 鼠标滚轮/触控板滚动：App 层全局捕获滚动事件，转发到 transcript。
 - Auto-follow：默认跟随到底部；用户向上滚动后暂停；回到底部后恢复。
-- Slash command 菜单：输入 `/` 展示可过滤命令列表。
+- Slash command 菜单：输入 `/` 展示可过滤命令列表，`/resume`、`/rename`、`/rewind` 支持二级交互。
 - 权限模式快捷键：`Shift+Tab` / `Alt+M` 循环 `default -> acceptEdits -> plan -> auto`。
 - 内联审批：写文件和需要确认的 shell 命令在 tool step 内显示确认块，支持按钮、`y`、`n`、`Esc`。
 - Plan Mode V2：`plan` 模式下先只读探索，必要时用选项向用户提问，完成后用结构化计划卡片等待批准、继续规划或取消。
@@ -18,12 +18,13 @@ AgentLab 是一个用 Python 实现的 Claude Code 风格终端编码代理。�
 - 选择性目标驱动 Agent loop：简单问答和一次性工具任务自然收尾；只有 task list、已批准 plan 或显式 `always` 模式才进入 verification，预算用尽会暂停而不是直接失败。
 - 内置工具：`read_file`、`list_dir`、`search_text`、`glob_files`、`edit_file`、`batch_replace`、`write_file`、`run_shell`、`dispatch_subagent`、`ask_user_question`、`propose_plan`、`task_create`、`task_update`、`task_list`、`task_get`。
 - 后端任务列表：复杂任务可通过 Task 工具维护 `pending/in_progress/completed/cancelled` 状态，写入 session 并在 TUI 中恢复显示。
-- 会话持久化：JSONL session 保存在 `.agentlab/sessions`，支持 `message`、`runtime_event`、`task_event`、`compaction` 和 checkpoint 恢复。
+- 会话持久化：JSONL session 保存在 `.agentlab/sessions`，支持 `message`、`runtime_event`、`task_event`、`session_meta`、`compaction` 和 checkpoint 恢复。
 - 快捷输入：`!cmd` 直接走 shell 工具审批；`@path` 将文件内容注入 prompt。
 - Token-native 上下文预算：默认有效窗口 `200k tokens`，DeepSeek v4 profile 记录 provider 最大 `1M tokens`，自动压缩在 70% 左右触发并尽量收敛到 `40k tokens`。
 - 长任务预算：默认 `24` 次主模型调用、`80` 个工具步骤；verification 单独计数，用来验收候选最终回答是否满足持久目标。
 - 智能压缩和可见 compaction：`/compact`、post-tool budget gate 和 context overflow retry 都会写入 compaction boundary；完整 transcript 留在 JSONL，TUI 会显示可展开阅读的压缩摘要。
 - `/rewind` 支持按 checkpoint 回滚代码和/或 conversation。
+- 状态栏 `ctx` 显示当前 active context token 估算，例如 `30k/200k (15%)`。
 - Claude Code 风格 subagent：内置 `explore`、`plan`、`general-purpose`，支持 `.agentlab/agents/*.md` 项目级自定义 agent；`dispatch_subagent` 会在独立上下文中执行子任务并只把摘要、文件引用和风险回传主上下文。
 
 以下入口仍然是占位或后续增强：MCP、hooks 配置、状态栏脚本、theme editor、provider 精确 tokenizer/rate limit、后台 subagent 调度和 Dynamic Workflow。
@@ -76,8 +77,8 @@ Slash commands 由 TUI 本地处理：
 /plan [prompt]
 /mode next
 /model deepseek-v4-pro
-/sessions
-/resume SESSION_ID
+/resume [SESSION_ID]
+/rename [title]
 /init
 /status
 /tasks

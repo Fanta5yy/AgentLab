@@ -30,7 +30,7 @@ from agentlab.core.subagent import SubagentRunner, effective_subagent_permission
 from agentlab.env import load_agentlab_env
 from agentlab.permissions import PermissionDecision, PermissionMode, classify_plan_shell_command, classify_shell_command
 from agentlab.providers import DeepSeekProvider, LLMProvider, ToolCall
-from agentlab.session import SessionStore
+from agentlab.session import CheckpointRecord, SessionStore, SessionSummary
 from agentlab.tools import ToolResult, ToolStatus, create_default_registry
 from agentlab.tui.models import (
     ApprovalViewModel,
@@ -601,6 +601,74 @@ class SlashMenu(Vertical):
             self.mount(Static(Text(command.display, style=style), classes="slash-item"))
 
 
+@dataclass(slots=True)
+class CommandFlowItem:
+    id: str
+    title: str
+    detail: str = ""
+    keywords: str = ""
+
+
+@dataclass(slots=True)
+class CommandFlow:
+    name: str
+    title: str
+    mode: str
+    items: list[CommandFlowItem]
+    on_select: Callable[[CommandFlowItem], Awaitable[None]] | None = None
+    on_submit: Callable[[str], Awaitable[None]] | None = None
+    placeholder: str = "Filter..."
+    empty_text: str = "No matches."
+    selected_index: int = 0
+
+    def filtered_items(self, query: str) -> list[CommandFlowItem]:
+        if self.mode != "select":
+            return []
+        normalized = query.strip().lower()
+        if not normalized:
+            return self.items
+        return [
+            item
+            for item in self.items
+            if normalized in item.title.lower() or normalized in item.detail.lower() or normalized in item.keywords.lower()
+        ]
+
+
+class CommandFlowPanel(Vertical):
+    """Small reusable panel for slash command follow-up selection/input."""
+
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(id="command-flow", classes="command-flow", **kwargs)
+        self.flow: CommandFlow | None = None
+        self.filtered: list[CommandFlowItem] = []
+
+    def update_flow(self, flow: CommandFlow | None, query: str = "") -> None:
+        self.flow = flow
+        self.remove_children()
+        if flow is None:
+            self.display = False
+            self.filtered = []
+            return
+        self.display = True
+        title = Text(flow.title, style="bold")
+        title.append("  Esc cancel", style="dim")
+        self.mount(Static(title, classes="command-flow-title"))
+        if flow.mode == "input":
+            self.mount(Static(Text(flow.empty_text, style="dim"), classes="command-flow-hint"))
+            return
+        self.filtered = flow.filtered_items(query)
+        if not self.filtered:
+            self.mount(Static(Text(flow.empty_text, style="dim"), classes="command-flow-item"))
+            return
+        flow.selected_index = min(max(flow.selected_index, 0), len(self.filtered) - 1)
+        for index, item in enumerate(self.filtered[:8]):
+            style = "reverse" if index == flow.selected_index else ""
+            line = Text(item.title, style=style)
+            if item.detail:
+                line.append(f"  {item.detail}", style=("reverse dim" if index == flow.selected_index else "dim"))
+            self.mount(Static(line, classes="command-flow-item"))
+
+
 class StatusBar(Static):
     """Compact status line."""
 
@@ -892,6 +960,32 @@ class AgentLabApp(App):
         padding: 0;
     }
 
+    #command-flow {
+        height: auto;
+        max-height: 10;
+        border: solid $accent;
+        padding: 0 1;
+        display: none;
+    }
+
+    .command-flow-title {
+        height: 1;
+        margin: 0;
+        padding: 0;
+    }
+
+    .command-flow-hint {
+        height: 1;
+        margin: 0;
+        padding: 0;
+    }
+
+    .command-flow-item {
+        height: 1;
+        margin: 0;
+        padding: 0;
+    }
+
     #prompt {
         height: 3;
         margin: 0;
@@ -997,11 +1091,14 @@ class AgentLabApp(App):
         self._run_started_by_model: dict[str, bool] = {}
         self._active_checkpoint_id: str | None = None
         self._context_summary: str = "unknown"
+        self._context_usage_text: str = "unknown"
         self._last_usage: str = "unknown"
         self._last_model_calls: int = 0
         self._last_verifications: int = 0
         self._last_tool_steps: int = 0
         self._tasks: dict[str, TaskItemViewModel] = {}
+        self._command_flow: CommandFlow | None = None
+        self._prompt_placeholder = "Ask AgentLab, type / for commands"
         self._register_commands()
 
     def compose(self) -> ComposeResult:
@@ -1009,7 +1106,8 @@ class AgentLabApp(App):
         yield TranscriptView(id="transcript")
         with Container(id="composer"):
             yield SlashMenu()
-            yield Input(placeholder="Ask AgentLab, type / for commands", id="prompt")
+            yield CommandFlowPanel()
+            yield Input(placeholder=self._prompt_placeholder, id="prompt")
         yield StatusBar(id="status")
         yield Footer()
 
@@ -1091,6 +1189,9 @@ class AgentLabApp(App):
             event.input.value = ""
             await self._resolve_pending_approval(approved)
             return
+        if self._command_flow is not None:
+            self._refresh_command_flow()
+            return
         menu = self.query_one("#slash-menu", SlashMenu)
         value = event.value.strip()
         if value.startswith("/"):
@@ -1103,6 +1204,11 @@ class AgentLabApp(App):
         event.input.value = ""
         self.query_one("#slash-menu", SlashMenu).display = False
         if not text:
+            if self._command_flow is not None:
+                await self._submit_command_flow("")
+            return
+        if self._command_flow is not None:
+            await self._submit_command_flow(text)
             return
         if self.pending_plan_question:
             await self._resolve_plan_question(text, selected="")
@@ -1131,6 +1237,15 @@ class AgentLabApp(App):
 
     async def on_key(self, event: Key) -> None:
         prompt = self.query_one("#prompt", Input)
+        if self._command_flow is not None:
+            if event.key == "escape":
+                event.stop()
+                await self._cancel_command_flow()
+                return
+            if event.key in {"up", "down"}:
+                event.stop()
+                self._move_command_flow(-1 if event.key == "up" else 1)
+                return
         if self.pending_approval:
             if event.key in {"y", "enter"}:
                 event.stop()
@@ -1194,6 +1309,8 @@ class AgentLabApp(App):
     def action_clear_prompt(self) -> None:
         self.query_one("#prompt", Input).value = ""
         self.query_one("#slash-menu", SlashMenu).display = False
+        if self._command_flow is not None:
+            self._end_command_flow()
 
     def action_cancel_or_quit(self) -> None:
         if self.current_task and not self.current_task.done():
@@ -1385,9 +1502,6 @@ class AgentLabApp(App):
         if usage:
             input_tokens = usage.get("input_tokens", 0)
             output_tokens = usage.get("output_tokens", 0)
-            context_percent = usage.get("context_percent")
-            ctx_text = "unknown" if context_percent is None else f"{round(float(context_percent) * 100)}%"
-            self._context_summary = ctx_text
             self._last_usage = f"in {input_tokens} / out {output_tokens}"
         if "model_calls" in payload:
             self._last_model_calls = int(payload.get("model_calls") or 0)
@@ -1628,6 +1742,59 @@ class AgentLabApp(App):
             blocks.append(f"\n\n[File @{mention}]\n```text\n{content}\n```")
         return text + "".join(blocks)
 
+    def _start_command_flow(self, flow: CommandFlow) -> None:
+        self._command_flow = flow
+        prompt = self.query_one("#prompt", Input)
+        prompt.value = ""
+        prompt.placeholder = flow.placeholder
+        self.query_one("#slash-menu", SlashMenu).display = False
+        self._refresh_command_flow()
+
+    def _refresh_command_flow(self) -> None:
+        self.query_one("#command-flow", CommandFlowPanel).update_flow(
+            self._command_flow,
+            self.query_one("#prompt", Input).value,
+        )
+
+    def _move_command_flow(self, delta: int) -> None:
+        flow = self._command_flow
+        if flow is None or flow.mode != "select":
+            return
+        filtered = flow.filtered_items(self.query_one("#prompt", Input).value)
+        if not filtered:
+            return
+        flow.selected_index = (flow.selected_index + delta) % min(len(filtered), 8)
+        self._refresh_command_flow()
+
+    async def _submit_command_flow(self, text: str) -> None:
+        flow = self._command_flow
+        if flow is None:
+            return
+        if flow.mode == "input":
+            if flow.on_submit is not None:
+                await flow.on_submit(text.strip())
+            return
+        filtered = flow.filtered_items(text)
+        if not filtered:
+            await self._add_system(flow.empty_text)
+            return
+        selected = filtered[min(flow.selected_index, len(filtered) - 1)]
+        self._end_command_flow()
+        if flow.on_select is not None:
+            await flow.on_select(selected)
+
+    async def _cancel_command_flow(self) -> None:
+        name = self._command_flow.name if self._command_flow else "command"
+        self._end_command_flow()
+        await self._add_system(f"{name} cancelled")
+
+    def _end_command_flow(self) -> None:
+        self._command_flow = None
+        self.query_one("#command-flow", CommandFlowPanel).update_flow(None)
+        prompt = self.query_one("#prompt", Input)
+        prompt.value = ""
+        prompt.placeholder = self._prompt_placeholder
+
     def _register_commands(self) -> None:
         async def placeholder(rest: str) -> None:
             name = rest or "feature"
@@ -1638,8 +1805,8 @@ class AgentLabApp(App):
         self.commands.register("mode", "Set or cycle permission mode", self._cmd_mode, argument_hint="[default|acceptEdits|plan|auto|next]")
         self.commands.register("plan", "Enter plan mode or plan one prompt", self._cmd_plan, argument_hint="[prompt]")
         self.commands.register("model", "Show or set model", self._cmd_model, argument_hint="[name]")
-        self.commands.register("sessions", "List local sessions", self._cmd_sessions)
-        self.commands.register("resume", "Resume a session id", self._cmd_resume, argument_hint="<session_id>")
+        self.commands.register("resume", "Resume from local session history", self._cmd_resume, argument_hint="[session_id]")
+        self.commands.register("rename", "Rename current session", self._cmd_rename, argument_hint="[title]")
         self.commands.register("init", "Ask agent to create project instructions", self._cmd_init)
         self.commands.register("status", "Show runtime status", self._cmd_status)
         self.commands.register("tasks", "Show backend task list", self._cmd_tasks)
@@ -1706,19 +1873,33 @@ class AgentLabApp(App):
         self._refresh_status()
         await self._add_system(f"model {self.model}")
 
-    async def _cmd_sessions(self, _: str) -> None:
-        sessions = SessionStore.list_sessions(self.cwd)
-        if not sessions:
-            await self._add_system("No sessions.")
-            return
-        await self._add_system("Sessions:\n" + "\n".join(sessions[-20:]))
-
     async def _cmd_resume(self, rest: str) -> None:
         if not rest:
-            await self._add_system("usage: /resume SESSION_ID")
+            summaries = [summary for summary in SessionStore.list_session_summaries(self.cwd) if summary.session_id != self.store.session_id]
+            if not summaries:
+                await self._add_system("No previous sessions.")
+                return
+
+            async def select_session(item: CommandFlowItem) -> None:
+                await self._resume_session(item.id)
+
+            self._start_command_flow(
+                CommandFlow(
+                    name="resume",
+                    title="Resume session",
+                    mode="select",
+                    items=[self._session_flow_item(summary) for summary in summaries[:30]],
+                    on_select=select_session,
+                    placeholder="Search sessions",
+                    empty_text="No matching sessions.",
+                )
+            )
             return
+        await self._resume_session(rest)
+
+    async def _resume_session(self, session_id: str) -> None:
         try:
-            self.store = SessionStore(self.cwd, rest)
+            self.store = SessionStore(self.cwd, session_id)
         except FileNotFoundError as exc:
             await self._add_system(str(exc))
             return
@@ -1726,6 +1907,40 @@ class AgentLabApp(App):
         self._ensure_agent()
         self.query_one("#transcript", TranscriptView).clear_transcript()
         await self._restore_session()
+        self._refresh_status()
+
+    async def _cmd_rename(self, rest: str) -> None:
+        title = rest.strip()
+        if title:
+            await self._rename_current_session(title)
+            return
+
+        async def submit_title(value: str) -> None:
+            if not value:
+                await self._add_system("usage: /rename TITLE")
+                return
+            self._end_command_flow()
+            await self._rename_current_session(value)
+
+        self._start_command_flow(
+            CommandFlow(
+                name="rename",
+                title="Rename current session",
+                mode="input",
+                items=[],
+                on_submit=submit_title,
+                placeholder="New session title",
+                empty_text=f"Current: {self.store.title() or self.store.session_id}",
+            )
+        )
+
+    async def _rename_current_session(self, title: str) -> None:
+        clean = " ".join(title.split())
+        if not clean:
+            await self._add_system("usage: /rename TITLE")
+            return
+        self.store.set_title(clean)
+        await self._add_system(f"session renamed: {clean}")
         self._refresh_status()
 
     async def _cmd_init(self, _: str) -> None:
@@ -1778,8 +1993,35 @@ class AgentLabApp(App):
 
     async def _cmd_rewind(self, rest: str) -> None:
         parts = rest.split()
+        if not parts:
+            checkpoints = self.store.list_checkpoints()
+            if not checkpoints:
+                await self._add_system("No checkpoints.")
+                return
+
+            async def select_checkpoint(item: CommandFlowItem) -> None:
+                await self._rewind_checkpoint(item.id, "both")
+
+            self._start_command_flow(
+                CommandFlow(
+                    name="rewind",
+                    title="Rewind to checkpoint",
+                    mode="select",
+                    items=[self._checkpoint_flow_item(checkpoint) for checkpoint in reversed(checkpoints[-30:])],
+                    on_select=select_checkpoint,
+                    placeholder="Search checkpoints",
+                    empty_text="No matching checkpoints.",
+                )
+            )
+            return
         target = parts[0] if parts else "latest"
         scope = parts[1] if len(parts) > 1 else "both"
+        if scope not in {"code", "conversation", "both"}:
+            await self._add_system(f"unknown rewind scope: {scope}")
+            return
+        await self._rewind_checkpoint(target, scope)
+
+    async def _rewind_checkpoint(self, target: str, scope: str) -> None:
         checkpoint = None
         if target == "latest":
             checkpoint = self.store.latest_checkpoint()
@@ -1927,6 +2169,7 @@ class AgentLabApp(App):
         return "tool requires approval"
 
     def _refresh_status(self) -> None:
+        self._refresh_context_usage()
         state = "approval" if self.pending_approval else ("plan input" if self.pending_plan_question or self.pending_plan_review else ("busy" if self.busy else "idle"))
         theme = mode_theme(self.permission_mode)
         self._apply_mode_theme()
@@ -1937,7 +2180,7 @@ class AgentLabApp(App):
             mode=self.permission_mode,
             run_state=state,
             git_branch=self._git_branch(),
-            context=self._context_summary,
+            context=self._context_usage_text,
             cost=self._last_usage,
         )
         session_line = Text(" AgentLab ", style="bold")
@@ -1961,6 +2204,26 @@ class AgentLabApp(App):
         current = next((task for task in tasks if task.status == TaskItemStatus.IN_PROGRESS), None)
         suffix = f", current {current.active_form or current.subject}" if current else ""
         return f"{completed}/{len(tasks)} completed{suffix}"
+
+    def _session_flow_item(self, summary: SessionSummary) -> CommandFlowItem:
+        timestamp = short_timestamp(summary.updated_at)
+        detail_parts = [timestamp, summary.session_id, f"{summary.event_count} events"]
+        detail = " | ".join(part for part in detail_parts if part)
+        keywords = f"{summary.session_id} {summary.title} {summary.fallback_summary}"
+        return CommandFlowItem(id=summary.session_id, title=summary.title, detail=detail, keywords=keywords)
+
+    def _checkpoint_flow_item(self, checkpoint: CheckpointRecord) -> CommandFlowItem:
+        detail = f"{short_timestamp(checkpoint.created_at)} | {len(checkpoint.files)} files"
+        keywords = f"{checkpoint.checkpoint_id} {checkpoint.label}"
+        return CommandFlowItem(id=checkpoint.checkpoint_id, title=checkpoint.label or checkpoint.checkpoint_id, detail=detail, keywords=keywords)
+
+    def _refresh_context_usage(self) -> None:
+        try:
+            status = self._ensure_agent().context.window_status()
+        except Exception:
+            self._context_usage_text = "unknown"
+            return
+        self._context_usage_text = format_context_usage(status.active_tokens, status.context_window_tokens)
 
     def _git_branch(self) -> str:
         head = self.cwd / ".git" / "HEAD"
@@ -2029,3 +2292,25 @@ def canonical_event_name(event_type: str) -> str:
 
 def has_deepseek_key() -> bool:
     return bool(os.getenv("DEEPSEEK_API_KEY"))
+
+
+def format_context_usage(active_tokens: int, window_tokens: int) -> str:
+    percent = round((active_tokens / max(1, window_tokens)) * 100)
+    return f"{format_token_count(active_tokens)}/{format_token_count(window_tokens)} ({percent}%)"
+
+
+def format_token_count(tokens: int) -> str:
+    if tokens < 1000:
+        return str(tokens)
+    return f"{round(tokens / 1000)}k"
+
+
+def short_timestamp(value: str) -> str:
+    if not value:
+        return ""
+    text = value.replace("T", " ")
+    if "." in text:
+        text = text.split(".", 1)[0]
+    if "+" in text:
+        text = text.split("+", 1)[0]
+    return text[:16]

@@ -20,7 +20,8 @@ tui/
 - `PlanQuestionPrompt`：plan 模式下的澄清问题选项卡片。
 - `PlanReviewPrompt`：plan 模式下的结构化计划审批卡片。
 - `SlashMenu`：输入 `/` 时显示的可过滤命令列表。
-- `StatusBar`：cwd、git branch、model、permission mode、busy/idle、session、context summary 和 usage 摘要。
+- `CommandFlowPanel`：slash command 的二级交互面板，用来做 session/checkpoint 选择和短输入。
+- `StatusBar`：cwd、git branch、model、permission mode、busy/idle、session、active context token 用量和 usage 摘要。
 
 ## 模式感知主题
 
@@ -56,7 +57,7 @@ Agent loop 通过 `emit(event_type, payload)` 向 TUI 发当前生命周期事�
 - `tool_started`：标记运行中。
 - `tool_progress`：工具进度占位。
 - `tool_finished`：记录结果、耗时和最终状态。
-- `context_compacted`：在 transcript 中显示可读的 compaction 块，并更新状态栏 context 信息。
+- `context_compacted`：在 transcript 中显示可读的 compaction 块，并更新内部 context summary；状态栏仍显示当前 active context token 用量。
 - `task_created` / `task_updated` / `task_listed`：更新 run block 中的后端任务列表。
 - `plan_question_requested` / `plan_question_answered`：展示 plan 澄清问题，并把选择或自由输入回填给模型。
 - `plan_proposed` / `plan_reviewed` / `plan_tool_result`：展示计划卡片，记录批准、继续规划或取消后的状态。
@@ -96,7 +97,9 @@ plan 模式下，TUI 额外承担两类用户输入：
 
 ## Slash Commands
 
-命令由 `SlashCommandRegistry` 管理，每个命令都有名称、说明、参数提示和 implemented 标记。
+命令由 `SlashCommandRegistry` 管理，每个命令都有名称、说明、参数提示和 implemented 标记。简单命令仍然直接执行 handler；需要继续选择或输入的命令会打开 `CommandFlowPanel`。这样 `/resume` 可以像历史会话入口一样搜索和选择旧 session，`/rename` 可以接收标题输入，`/rewind` 可以列出 checkpoint，而不是要求用户先复制 id。
+
+这个设计刻意没有引入一整套 modal 路由。原因是当前 MVP 的二级交互都很短：搜索列表、选中、确认、取消。把它放在 prompt 上方，用户仍然停留在同一个输入区域，测试和恢复逻辑也更简单。后续 `/mode`、`/model`、`/agents` 如果要菜单化，可以复用同一个 flow。
 
 已实现命令：
 
@@ -105,8 +108,8 @@ plan 模式下，TUI 额外承担两类用户输入：
 - `/mode`
 - `/plan [prompt]`
 - `/model`
-- `/sessions`
-- `/resume SESSION_ID`
+- `/resume [SESSION_ID]`
+- `/rename [title]`
 - `/init`
 - `/status`
 - `/tasks`
@@ -129,6 +132,16 @@ plan 模式下，TUI 额外承担两类用户输入：
 - `/config`
 
 占位命令会显示在菜单里，但不会进入模型。这样能提前固定 TUI 信息架构。
+
+## 状态栏 Context
+
+状态栏里的 `ctx` 显示 active model window 的本地 token 估算，格式是：
+
+```text
+ctx 30k/200k (15%)
+```
+
+这里的分子来自 `ContextManager.window_status().active_tokens`，分母来自当前有效上下文窗口。它不是 provider billing 的 input/output tokens，也不是精确 tokenizer 结果；它的目标是告诉用户“当前窗口用了多少”，方便理解什么时候会触发自动压缩。compaction 的策略、before/after token 和摘要仍然通过 `/status`、`/compact list/show` 和 transcript 里的 compaction 块展示。
 
 ## 快捷输入
 

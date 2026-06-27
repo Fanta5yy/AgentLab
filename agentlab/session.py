@@ -38,6 +38,16 @@ class CheckpointRecord:
 
 
 @dataclass(slots=True)
+class SessionSummary:
+    session_id: str
+    title: str
+    created_at: str
+    updated_at: str
+    event_count: int
+    fallback_summary: str = ""
+
+
+@dataclass(slots=True)
 class CompactionRecord:
     compaction_id: str
     strategy: str
@@ -90,6 +100,57 @@ class SessionStore:
             return []
         return sorted(file.stem for file in root.glob("*.jsonl"))
 
+    @classmethod
+    def list_session_summaries(cls, cwd: Path) -> list[SessionSummary]:
+        root = cwd.resolve() / DEFAULT_SESSION_DIR
+        if not root.exists():
+            return []
+        summaries: list[SessionSummary] = []
+        for file in sorted(root.glob("*.jsonl")):
+            summaries.append(cls._summarize_session_file(file))
+        return sorted(summaries, key=lambda item: item.updated_at or item.created_at, reverse=True)
+
+    @classmethod
+    def _summarize_session_file(cls, path: Path) -> SessionSummary:
+        title = ""
+        fallback = ""
+        created_at = ""
+        updated_at = ""
+        event_count = 0
+        try:
+            lines = path.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            lines = []
+        for line in lines:
+            if not line.strip():
+                continue
+            try:
+                data = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            event_count += 1
+            timestamp = str(data.get("created_at") or "")
+            created_at = created_at or timestamp
+            updated_at = timestamp or updated_at
+            payload = dict(data.get("payload") or {})
+            event_type = str(data.get("type") or "")
+            if event_type == "session_meta" and payload.get("title") is not None:
+                title = str(payload.get("title") or "").strip()
+            elif event_type == "message" and payload.get("role") == "user":
+                content = str(payload.get("content") or "").strip()
+                if content:
+                    fallback = content
+        fallback = _one_line(fallback)
+        display_title = title or fallback or path.stem
+        return SessionSummary(
+            session_id=path.stem,
+            title=_one_line(display_title),
+            created_at=created_at,
+            updated_at=updated_at or created_at,
+            event_count=event_count,
+            fallback_summary=fallback,
+        )
+
     def append(self, event_type: str, payload: dict[str, Any]) -> SessionEvent:
         event = SessionEvent(event_type, payload, now_iso())
         with self.path.open("a", encoding="utf-8") as file:
@@ -107,6 +168,20 @@ class SessionStore:
 
     def append_message(self, payload: dict[str, Any]) -> SessionEvent:
         return self.append("message", self._normalize_message(payload))
+
+    def append_session_meta(self, payload: dict[str, Any]) -> SessionEvent:
+        data = dict(payload)
+        data.setdefault("updated_at", now_iso())
+        return self.append("session_meta", data)
+
+    def set_title(self, title: str) -> SessionEvent:
+        return self.append_session_meta({"title": title.strip()})
+
+    def title(self) -> str:
+        for event in reversed(self.load()):
+            if event.type == "session_meta" and event.payload.get("title") is not None:
+                return str(event.payload.get("title") or "").strip()
+        return ""
 
     def append_compaction(self, payload: dict[str, Any]) -> SessionEvent:
         data = dict(payload)
@@ -483,3 +558,10 @@ def estimate_tokens(text: str) -> int:
     if not text:
         return 0
     return max(1, (len(text) + 3) // 4)
+
+
+def _one_line(text: str, limit: int = 80) -> str:
+    collapsed = " ".join(text.split())
+    if len(collapsed) <= limit:
+        return collapsed
+    return collapsed[: limit - 3].rstrip() + "..."

@@ -7,7 +7,8 @@ from textual.events import MouseScrollDown, MouseScrollUp
 
 from agentlab.permissions import PermissionMode
 from agentlab.providers import ToolCall
-from agentlab.tui.app import AgentLabApp, AssistantMessage, PlanQuestionPrompt, PlanReviewPrompt, PlanSummary, StatusBar, SystemMessage, ToolStepWidget, TranscriptView, UserMessage
+from agentlab.session import SessionStore
+from agentlab.tui.app import AgentLabApp, AssistantMessage, CommandFlowPanel, PlanQuestionPrompt, PlanReviewPrompt, PlanSummary, StatusBar, SystemMessage, ToolStepWidget, TranscriptView, UserMessage, format_context_usage
 from agentlab.tui.models import MessageRole, PlanCardStatus, PlanQuestionViewModel, PlanReviewViewModel, RunStatus, ToolStepStatus, ToolStepViewModel
 from tests.conftest import FakeProvider, FakeTurn
 
@@ -450,6 +451,130 @@ async def test_resume_restores_compaction_status(tmp_path: Path) -> None:
         assert pilot.app._context_summary == "local 50->10 tokens"
         transcript = pilot.app.query_one("#transcript", TranscriptView)
         assert "## Goal\n- summary" in transcript_system_text(transcript)
+
+
+@pytest.mark.asyncio
+async def test_resume_command_opens_session_picker_and_restores_selection(tmp_path: Path) -> None:
+    first = SessionStore(tmp_path)
+    first.append_message({"role": "user", "content": "first request"})
+    first.set_title("First session")
+    second = SessionStore(tmp_path)
+    second.append_message({"role": "user", "content": "second request"})
+
+    async with AgentLabApp(cwd=tmp_path, provider=FakeProvider([]), resume_session=second.session_id).run_test() as pilot:
+        await pilot.click("#prompt")
+        await pilot.press("/", "r", "e", "s", "u", "m", "e")
+        await pilot.press("enter")
+        await pilot.pause()
+
+        panel = pilot.app.query_one(CommandFlowPanel)
+        assert panel.display
+        assert panel.flow is not None
+        assert any(item.title == "First session" for item in panel.flow.items)
+
+        await pilot.press("enter")
+        await pilot.pause()
+
+        assert pilot.app.store.session_id == first.session_id
+        transcript = pilot.app.query_one("#transcript", TranscriptView)
+        assert "Restored session" in transcript_system_text(transcript)
+
+
+@pytest.mark.asyncio
+async def test_resume_command_with_id_still_restores_directly(tmp_path: Path) -> None:
+    target = SessionStore(tmp_path)
+    target.append_message({"role": "user", "content": "target request"})
+
+    async with AgentLabApp(cwd=tmp_path, provider=FakeProvider([])).run_test() as pilot:
+        await pilot.app._cmd_resume(target.session_id)
+        await pilot.pause()
+
+        assert pilot.app.store.session_id == target.session_id
+
+
+@pytest.mark.asyncio
+async def test_sessions_command_removed_from_help_and_suggestions(tmp_path: Path) -> None:
+    async with AgentLabApp(cwd=tmp_path, provider=FakeProvider([])).run_test() as pilot:
+        assert pilot.app.commands.get("sessions") is None
+
+        await pilot.app._cmd_help("")
+        await pilot.pause()
+
+        text = transcript_system_text(pilot.app.query_one("#transcript", TranscriptView))
+        assert "/sessions" not in text
+
+
+@pytest.mark.asyncio
+async def test_rename_command_sets_title_for_resume_picker(tmp_path: Path) -> None:
+    async with AgentLabApp(cwd=tmp_path, provider=FakeProvider([])).run_test() as pilot:
+        await pilot.app._cmd_rename("Readable session")
+        current_id = pilot.app.store.session_id
+        assert pilot.app.store.title() == "Readable session"
+
+    async with AgentLabApp(cwd=tmp_path, provider=FakeProvider([])).run_test() as pilot:
+        await pilot.app._cmd_resume("")
+        await pilot.pause()
+
+        panel = pilot.app.query_one(CommandFlowPanel)
+        assert panel.display
+        assert panel.flow is not None
+        assert any(item.id == current_id and item.title == "Readable session" for item in panel.flow.items)
+
+
+@pytest.mark.asyncio
+async def test_rename_command_without_argument_uses_input_flow(tmp_path: Path) -> None:
+    async with AgentLabApp(cwd=tmp_path, provider=FakeProvider([])).run_test() as pilot:
+        await pilot.app._cmd_rename("")
+        await pilot.pause()
+        assert pilot.app.query_one(CommandFlowPanel).display
+
+        await pilot.click("#prompt")
+        await pilot.press(*list("Flow title"))
+        await pilot.press("enter")
+        await pilot.pause()
+
+        assert pilot.app.store.title() == "Flow title"
+        assert not pilot.app.query_one(CommandFlowPanel).display
+
+
+@pytest.mark.asyncio
+async def test_rewind_command_opens_checkpoint_picker_and_validates_scope(tmp_path: Path) -> None:
+    async with AgentLabApp(cwd=tmp_path, provider=FakeProvider([])).run_test() as pilot:
+        file_path = tmp_path / "hello.txt"
+        file_path.write_text("before", encoding="utf-8")
+        checkpoint_id = pilot.app.store.checkpoint("write_file:hello.txt", ["hello.txt"])
+        file_path.write_text("after", encoding="utf-8")
+
+        await pilot.app._cmd_rewind("latest invalid")
+        await pilot.pause()
+        assert file_path.read_text(encoding="utf-8") == "after"
+        assert "unknown rewind scope: invalid" in transcript_system_text(pilot.app.query_one("#transcript", TranscriptView))
+
+        await pilot.app._cmd_rewind("")
+        await pilot.pause()
+        panel = pilot.app.query_one(CommandFlowPanel)
+        assert panel.display
+        assert panel.flow is not None
+        assert panel.flow.items[0].id == checkpoint_id
+
+        await pilot.press("enter")
+        await pilot.pause()
+        assert file_path.read_text(encoding="utf-8") == "before"
+
+
+def test_format_context_usage_compacts_token_counts() -> None:
+    assert format_context_usage(30_000, 200_000) == "30k/200k (15%)"
+    assert format_context_usage(842, 200_000) == "842/200k (0%)"
+
+
+@pytest.mark.asyncio
+async def test_status_bar_shows_context_token_usage(tmp_path: Path) -> None:
+    async with AgentLabApp(cwd=tmp_path, provider=FakeProvider([])).run_test() as pilot:
+        status = pilot.app.query_one(StatusBar)
+        text = str(status.content)
+        assert "ctx " in text
+        assert "/" in text
+        assert "%" in text
 
 
 @pytest.mark.asyncio
