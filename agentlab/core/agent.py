@@ -159,6 +159,11 @@ class CodingAgent:
         self._active_user_text = ""
         self._active_sandbox: GitWorktreeSandbox | None = None
 
+    def request_cancel(self) -> None:
+        """Ask the current run to stop at the next safe await/checkpoint."""
+
+        self._cancel_requested = True
+
     def set_permission_mode(self, mode: PermissionMode) -> None:
         self.permission_mode = mode
         self.executor.set_permission_mode(mode)
@@ -216,13 +221,25 @@ class CodingAgent:
 
         try:
             while model_calls < self.max_model_calls:
+                self._raise_if_cancelled()
                 model_calls += 1
                 run_state.status = RunStatus.MODEL_STARTED
                 run_state.model_calls = model_calls
                 run_state.verifications = verifications
                 await self._emit_event("model_started", run_state, {"user_text": user_text, "model_call": model_calls, "model": self.model})
                 messages = await self._messages_for_model(run_id, run_state, usage, trigger_reason="auto", phase="pre_model")
-                provider_event = await self._consume_with_context_retry(run_id, run_state, messages, usage)
+                final_budget_turn = model_calls >= self.max_model_calls
+                if final_budget_turn:
+                    messages = self._messages_with_budget_final_prompt(messages, StopReason.PAUSED_MODEL_BUDGET)
+                self._raise_if_cancelled()
+                provider_event = await self._consume_with_context_retry(
+                    run_id,
+                    run_state,
+                    messages,
+                    usage,
+                    tools_enabled=not final_budget_turn,
+                )
+                self._raise_if_cancelled()
                 usage.merge(provider_event.usage)
                 usage.merge(self.context.window_status(messages=messages).usage())
                 assistant_message = {"role": "assistant", "content": provider_event.content}
@@ -240,6 +257,25 @@ class CodingAgent:
                 if provider_event.content:
                     event_name = "assistant_progress" if provider_event.tool_calls else "assistant_message"
                     await self._emit_event(event_name, run_state, {"content": provider_event.content, "model_call": model_calls})
+
+                if final_budget_turn:
+                    if provider_event.tool_calls:
+                        await self._cancel_tool_batch_for_budget(run_state, provider_event.tool_calls)
+                    paused = VerificationDecision(
+                        status="continue",
+                        reason=f"Reached provider-turn budget ({self.max_model_calls}).",
+                        final_text=self._normalize_budget_summary(provider_event.content)
+                        or self._fallback_budget_summary(
+                            StopReason.PAUSED_MODEL_BUDGET,
+                            VerificationDecision(
+                                status="continue",
+                                reason="Provider-turn budget reached before final verification.",
+                                next_action="Resume the session and continue from the latest tool results and task list.",
+                            ),
+                        ),
+                        next_action="Resume the session and continue from the latest tool results and task list.",
+                    )
+                    return await self._pause_run(run_state, paused, StopReason.PAUSED_MODEL_BUDGET, tool_steps, usage)
 
                 if not provider_event.tool_calls:
                     gate = self.verification_gate.decide(
@@ -277,8 +313,8 @@ class CodingAgent:
                         if model_calls >= self.max_model_calls:
                             paused = VerificationDecision(
                                 status="continue",
-                                reason="Model-call budget reached before the stop gate continuation could run.",
-                                final_text="Paused after reaching the model-call budget. The task state has been saved and can be resumed.",
+                                reason="Provider-turn budget reached before the stop gate continuation could run.",
+                                final_text="Paused after reaching the provider-turn budget. The task state has been saved and can be resumed.",
                                 next_action=gate.next_action,
                             )
                             return await self._pause_run(run_state, paused, StopReason.PAUSED_MODEL_BUDGET, tool_steps, usage, summarize_budget=True)
@@ -330,8 +366,8 @@ class CodingAgent:
                         if model_calls >= self.max_model_calls:
                             paused = VerificationDecision(
                                 status="continue",
-                                reason="Model-call budget reached before the next continuation could run.",
-                                final_text="Paused after reaching the model-call budget. The task state has been saved and can be resumed.",
+                                reason="Provider-turn budget reached before the next continuation could run.",
+                                final_text="Paused after reaching the provider-turn budget. The task state has been saved and can be resumed.",
                                 next_action=decision.next_action,
                             )
                             return await self._pause_run(run_state, paused, StopReason.PAUSED_MODEL_BUDGET, tool_steps, usage, summarize_budget=True)
@@ -365,14 +401,30 @@ class CodingAgent:
                     paused = VerificationDecision(
                         status="continue",
                         reason=f"Tool batch would exceed max tool steps ({self.max_tool_steps}).",
-                        final_text="Paused before running the requested tool batch because it would exceed the tool-step budget.",
+                        final_text="",
                         next_action="Resume with a smaller next step, or increase the tool-step budget.",
                     )
-                    return await self._pause_run(run_state, paused, StopReason.PAUSED_TOOL_BUDGET, tool_steps, usage, summarize_budget=True)
+                    if model_calls < self.max_model_calls:
+                        summary, consumed_model_call = await self._run_budget_final_turn(
+                            run_id,
+                            run_state,
+                            usage,
+                            StopReason.PAUSED_TOOL_BUDGET,
+                        )
+                        if consumed_model_call:
+                            model_calls = run_state.model_calls
+                        if summary:
+                            paused = paused.model_copy(update={"final_text": summary})
+                    else:
+                        paused = paused.model_copy(
+                            update={"final_text": self._fallback_budget_summary(StopReason.PAUSED_TOOL_BUDGET, paused)}
+                        )
+                    return await self._pause_run(run_state, paused, StopReason.PAUSED_TOOL_BUDGET, tool_steps, usage)
 
                 planned_steps: list[tuple[ToolCall, dict, object, PermissionDecision]] = []
                 planned_calls: list[PlannedToolCall] = []
                 for tool_call in provider_event.tool_calls:
+                    self._raise_if_cancelled()
                     diff_preview = build_diff_preview(self.cwd, tool_call.name, tool_call.arguments)
                     preview_payload = None
                     if diff_preview:
@@ -496,7 +548,7 @@ class CodingAgent:
                         }
                     )
 
-                    if self.context.window_status(include_project_files=False).needs_compaction and self.context.has_compactable_messages():
+                    if not self._cancel_requested and self.context.window_status(include_project_files=False).needs_compaction and self.context.has_compactable_messages():
                         compacted = await self._compact_context(
                             focus="",
                             trigger_reason="auto",
@@ -505,13 +557,14 @@ class CodingAgent:
                         usage.merge(self.context.window_status(messages=compacted.messages).usage())
                         await self._record_compaction(run_id, run_state, compacted)
 
+                self._raise_if_cancelled()
                 verify_continuations = 0
                 stop_guard_continuations = 0
 
             paused = VerificationDecision(
                 status="continue",
-                reason=f"Reached max model calls ({self.max_model_calls}) before the run produced a verified final answer.",
-                final_text="Paused after reaching the model-call budget. The current progress has been saved.",
+                reason=f"Reached provider-turn budget ({self.max_model_calls}) before the run produced a verified final answer.",
+                final_text="Paused after reaching the provider-turn budget. The current progress has been saved.",
                 next_action="Resume the session and continue from the latest tool results and task list.",
             )
             return await self._pause_run(run_state, paused, StopReason.PAUSED_MODEL_BUDGET, tool_steps, usage, summarize_budget=True)
@@ -736,56 +789,65 @@ class CodingAgent:
         stop_reason: StopReason,
         decision: VerificationDecision,
     ) -> tuple[str, UsageInfo | None]:
-        prompt = self._budget_summary_prompt(stop_reason, decision)
-        request = [
-            {
-                "role": "system",
-                "content": (
-                    "You summarize an interrupted AgentLab run for the user. "
-                    "Return Markdown in exactly these sections: 已完成, 已拿到, 未确认, 下一步. "
-                    "Do not call tools."
-                ),
-            },
-            {"role": "user", "content": prompt},
-        ]
         await self._emit_event(
             "budget_summary_started",
             run_state,
-            {"stop_reason": stop_reason.value, "reason": decision.reason},
+            {"stop_reason": stop_reason.value, "reason": decision.reason, "mode": "local_fallback"},
         )
-        try:
-            response = await self.provider.complete(messages=request, tools=[], model=self.model)
-        except Exception as exc:
-            summary = self._fallback_budget_summary(stop_reason, decision, warning=str(exc))
-            await self._emit_event(
-                "budget_summary_finished",
-                run_state,
-                {"stop_reason": stop_reason.value, "status": "fallback", "warning": str(exc), "summary": summary},
-            )
-            return summary, None
-        summary = self._normalize_budget_summary(response.content) or self._fallback_budget_summary(stop_reason, decision)
+        summary = self._fallback_budget_summary(stop_reason, decision)
         await self._emit_event(
             "budget_summary_finished",
             run_state,
-            {"stop_reason": stop_reason.value, "status": "ok", "summary": summary, "usage": response.usage.to_dict() if response.usage else {}},
+            {"stop_reason": stop_reason.value, "status": "fallback", "summary": summary, "usage": {}},
         )
-        return summary, response.usage
+        return summary, None
 
-    def _budget_summary_prompt(self, stop_reason: StopReason, decision: VerificationDecision) -> str:
-        messages = self.session.active_messages_after_compaction()
-        retained = messages[-18:]
-        recent = self.context._serialize_messages(retained)
-        return "\n\n".join(
-            [
-                f"Stop reason: {stop_reason.value}",
-                f"Pause reason: {decision.reason}",
-                f"Suggested next action: {decision.next_action}",
-                "Summarize only what is supported by the conversation and tool results.",
-                "Use exactly these Markdown headings in Chinese:",
-                "## 已完成\n## 已拿到\n## 未确认\n## 下一步",
-                f"<recent-session>\n{recent}\n</recent-session>",
-            ]
+    async def _run_budget_final_turn(
+        self,
+        run_id: str,
+        run_state: RunState,
+        usage: UsageInfo,
+        stop_reason: StopReason,
+    ) -> tuple[str, bool]:
+        self._raise_if_cancelled()
+        run_state.model_calls += 1
+        await self._emit_event(
+            "model_started",
+            run_state,
+            {"user_text": run_state.user_text, "model_call": run_state.model_calls, "model": self.model, "budget_final": True},
         )
+        messages = await self._messages_for_model(run_id, run_state, usage, trigger_reason="auto", phase="pre_budget_summary")
+        messages = self._messages_with_budget_final_prompt(messages, stop_reason)
+        provider_event = await self._consume_with_context_retry(run_id, run_state, messages, usage, tools_enabled=False)
+        usage.merge(provider_event.usage)
+        usage.merge(self.context.window_status(messages=messages).usage())
+        content = self._normalize_budget_summary(provider_event.content) or provider_event.content.strip()
+        if content:
+            self.session.append_message({"role": "assistant", "content": content, "metadata": {"synthetic": True, "source": "budget_final"}})
+            await self._emit_event(
+                "assistant_message",
+                run_state,
+                {"content": content, "model_call": run_state.model_calls, "budget_final": True},
+            )
+        if provider_event.tool_calls:
+            await self._cancel_tool_batch_for_budget(run_state, provider_event.tool_calls)
+        return content, True
+
+    def _messages_with_budget_final_prompt(self, messages: list[dict], stop_reason: StopReason) -> list[dict]:
+        return [
+            *messages,
+            {
+                "role": "system",
+                "content": (
+                    "AgentLab has reached this run's provider-turn/tool budget. Tools are disabled for this final turn. "
+                    "Do not call tools. Respond only with Markdown using exactly these headings in Chinese:\n"
+                    "## 已完成\n## 已拿到\n## 未确认\n## 下一步\n\n"
+                    f"Stop reason: {stop_reason.value}. Summarize only facts supported by the conversation, task state, plan state, and tool results. "
+                    "Make clear that the run is paused, not completed, and give the next concrete action."
+                ),
+                "metadata": {"synthetic": True, "source": "budget_final_prompt", "stop_reason": stop_reason.value},
+            },
+        ]
 
     def _normalize_budget_summary(self, content: str) -> str:
         text = content.strip()
@@ -1041,14 +1103,16 @@ class CodingAgent:
                 }
             )
 
-    async def _consume_provider_stream(self, run_id: str, messages: list[dict]) -> ProviderEvent:
-        tools = self.registry.schemas(self.permission_mode)
+    async def _consume_provider_stream(self, run_id: str, messages: list[dict], *, tools_enabled: bool = True) -> ProviderEvent:
+        tools = self.registry.schemas(self.permission_mode) if tools_enabled else []
         content_parts: list[str] = []
         tool_calls: list[ToolCall] = []
         usage = UsageInfo()
         emitted = False
         try:
+            self._raise_if_cancelled()
             async for event in self.provider.stream(messages=messages, tools=tools, model=self.model, run_config=self.run_config):
+                self._raise_if_cancelled()
                 if event.type == "content_delta" and event.content:
                     emitted = True
                     content_parts.append(event.content)
@@ -1072,6 +1136,7 @@ class CodingAgent:
                 raise
             if emitted:
                 raise
+            self._raise_if_cancelled()
             response = await self.provider.complete(messages=messages, tools=tools, model=self.model)
             if response.content:
                 await self._emit_event("assistant_delta", None, {"run_id": run_id, "delta": response.content, "final": False})
@@ -1084,12 +1149,15 @@ class CodingAgent:
         run_state: RunState,
         messages: list[dict],
         usage: UsageInfo,
+        *,
+        tools_enabled: bool = True,
     ) -> ProviderEvent:
         try:
-            return await self._consume_provider_stream(run_id, messages)
+            return await self._consume_provider_stream(run_id, messages, tools_enabled=tools_enabled)
         except Exception as exc:
             if not self._is_context_overflow(exc):
                 raise
+            self._raise_if_cancelled()
             compacted = await self._compact_context(
                 focus="context overflow retry",
                 messages=messages,
@@ -1098,7 +1166,7 @@ class CodingAgent:
             )
             await self._record_compaction(run_id, run_state, compacted)
             usage.merge(self.context.window_status(messages=compacted.messages).usage())
-            return await self._consume_provider_stream(run_id, compacted.messages)
+            return await self._consume_provider_stream(run_id, compacted.messages, tools_enabled=tools_enabled)
 
     async def _messages_for_model(
         self,
@@ -1346,3 +1414,7 @@ class CodingAgent:
 
     def _is_cancelled(self) -> bool:
         return self._cancel_requested
+
+    def _raise_if_cancelled(self) -> None:
+        if self._cancel_requested:
+            raise asyncio.CancelledError

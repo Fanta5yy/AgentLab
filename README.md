@@ -21,7 +21,7 @@ AgentLab 是一个用 Python 实现的 Claude Code 风格终端编码代理。�
 - 会话持久化：每个 session 是 `.agentlab/sessions/<session_id>/` 目录，`transcript.jsonl` 保存 append-only 事件流，`tasks.json` 保存当前 Task Graph 快照，`plans/` 保存 plan 快照和 Markdown artifact，subagent transcript 和大工具输出分别落到 `subagents/`、`tool-results/`；模型可用 `read_tool_result` 读取被 spill 的完整工具结果。
 - 快捷输入：`!cmd` 直接走同一套 shell 工具审批、OS sandbox 和 worktree apply 链路；`@path` 将文件内容注入 prompt。
 - Token-native 上下文预算：默认有效窗口 `200k tokens`，DeepSeek v4 profile 记录 provider 最大 `1M tokens`，自动压缩在 70% 左右触发并尽量收敛到 `40k tokens`。
-- 长任务预算：默认 `24` 次主模型调用、`80` 个工具步骤；verification 单独计数，用来验收候选最终回答是否满足持久目标。
+- 长任务预算：默认 `40` 次 provider turn、`240` 个工具步骤；最后一轮禁用工具生成阶段性总结，工具步骤只作为防循环保险丝。
 - 智能压缩和可见 compaction：`/compact`、post-tool budget gate 和 context overflow retry 都会写入 compaction boundary；完整 transcript 留在 JSONL，TUI 会显示可展开阅读的压缩摘要。
 - macOS Shell OS sandbox：`run_shell` 默认通过 `sandbox-exec` 运行，清理敏感环境变量、网络默认审批、拒绝读常见凭据，并限制写入范围。
 - Git worktree sandbox：写工具和可变 shell 先在 `.agentlab/worktrees/<session>/<run>/` 中修改，最终 diff 通过后才 apply 回主 workspace。
@@ -129,7 +129,8 @@ Slash commands 由 TUI 本地处理：
 - `Up` / `Down`：输入框为空时按行滚动 transcript。
 - 鼠标滚轮/触控板：滚动 transcript。
 - `y` / `Enter`：批准当前确认。
-- `n` / `Esc`：拒绝当前确认。
+- `n` / `Esc`：拒绝当前确认；计划卡片中 `Esc` 表示取消计划。
+- 运行中 `Esc`：第一次只提示，5 秒内第二次中断当前 run。
 - `Ctrl+C`：运行中请求取消；空闲时退出。
 - `Ctrl+D`：退出。
 - `Ctrl+L`：清空当前输入。

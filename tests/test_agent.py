@@ -1,17 +1,21 @@
 from __future__ import annotations
 
 import json
+import asyncio
 from pathlib import Path
 
 import pytest
+from pydantic import BaseModel
 
 from agentlab.core.agent import CodingAgent, SYSTEM_PROMPT
 from agentlab.core.models import AgentRunConfig, ApprovalDecision, PlanDecision, PlanReviewResult, SandboxReviewDecision, StopReason
 from agentlab.permissions import PermissionMode
 from agentlab.providers import ProviderCompaction, ToolCall
+from agentlab.providers.base import ProviderEvent
 from agentlab.providers.deepseek import DeepSeekProvider
 from agentlab.session import SessionStore
-from agentlab.tools import ToolRegistry, create_default_registry
+from agentlab.tools import Tool, ToolRegistry, ToolResult, ToolStatus, create_default_registry
+from agentlab.tools.base import ToolExecutionContext
 from tests.conftest import FakeProvider, FakeTurn, init_git_repo
 
 
@@ -268,7 +272,7 @@ async def test_model_budget_pauses_with_resume_state(tmp_path: Path) -> None:
         ],
         verification_turns=[FakeTurn(content='{"status":"continue","reason":"needs more work","final_text":"","next_action":"Run the next verification step."}')],
     )
-    agent = make_agent(tmp_path, provider, run_config=AgentRunConfig(max_model_calls=1, verification_mode="always"))
+    agent = make_agent(tmp_path, provider, run_config=AgentRunConfig(max_model_calls=2, verification_mode="always"))
 
     result = await agent.run("do a longer task")
 
@@ -277,7 +281,8 @@ async def test_model_budget_pauses_with_resume_state(tmp_path: Path) -> None:
     assert "## 已拿到" in result.final_text
     assert "## 未确认" in result.final_text
     assert "## 下一步" in result.final_text
-    assert any(not request["tools"] and "interrupted AgentLab run" in request["messages"][0]["content"] for request in provider.requests)
+    assert provider.requests[-1]["tools"] == []
+    assert any("provider-turn/tool budget" in str(message.get("content", "")) for message in provider.requests[-1]["messages"])
     assert any(
         event.type == "message" and event.payload.get("metadata", {}).get("source") == "run_pause"
         for event in agent.session.load()
@@ -294,7 +299,7 @@ async def test_tool_budget_pauses_and_cancels_whole_batch(tmp_path: Path) -> Non
     )
     (tmp_path / "a.txt").write_text("a", encoding="utf-8")
     (tmp_path / "b.txt").write_text("b", encoding="utf-8")
-    agent = make_agent(tmp_path, provider, run_config=AgentRunConfig(max_tool_steps=1))
+    agent = make_agent(tmp_path, provider, run_config=AgentRunConfig(max_model_calls=2, max_tool_steps=1))
 
     result = await agent.run("read both files")
 
@@ -303,15 +308,15 @@ async def test_tool_budget_pauses_and_cancels_whole_batch(tmp_path: Path) -> Non
     tool_messages = [event.payload for event in agent.session.load() if event.type == "message" and event.payload.get("role") == "tool"]
     assert len(tool_messages) == 2
     assert all("status=cancelled" in message["content"] for message in tool_messages)
-    assert any(not request["tools"] and "interrupted AgentLab run" in request["messages"][0]["content"] for request in provider.requests)
+    assert provider.requests[-1]["tools"] == []
+    assert any("provider-turn/tool budget" in str(message.get("content", "")) for message in provider.requests[-1]["messages"])
 
 
 @pytest.mark.asyncio
-async def test_budget_summary_falls_back_when_provider_fails(tmp_path: Path) -> None:
+async def test_budget_summary_fallback_does_not_call_provider(tmp_path: Path) -> None:
     provider = FakeProvider(
         [FakeTurn(content="not done yet")],
         verification_turns=[FakeTurn(content='{"status":"continue","reason":"needs more work","final_text":"","next_action":"Run the next step."}')],
-        fail_budget_summary=True,
     )
     agent = make_agent(tmp_path, provider, run_config=AgentRunConfig(max_model_calls=1, verification_mode="always"))
 
@@ -319,8 +324,98 @@ async def test_budget_summary_falls_back_when_provider_fails(tmp_path: Path) -> 
 
     assert result.stop_reason == StopReason.PAUSED_MODEL_BUDGET
     assert "## 已完成" in result.final_text
-    assert "预算总结模型调用失败" in result.final_text
+    assert "预算总结模型调用失败" not in result.final_text
+    assert len(provider.requests) == 1
     assert result.stop_reason != StopReason.ERROR
+
+
+@pytest.mark.asyncio
+async def test_request_cancel_emits_run_cancelled_and_stops(tmp_path: Path) -> None:
+    class HangingProvider(FakeProvider):
+        async def stream(self, messages, tools, model, run_config=None):
+            self.requests.append({"messages": messages, "tools": tools, "model": model, "stream": True})
+            yield ProviderEvent("content_delta", content="working")
+            await asyncio.Event().wait()
+
+    provider = HangingProvider([FakeTurn(content="cancel me")])
+    events: list[tuple[str, dict]] = []
+
+    async def capture_event(event_type: str, payload: dict) -> None:
+        events.append((event_type, payload))
+
+    agent = make_agent(
+        tmp_path,
+        provider,
+        run_config=AgentRunConfig(max_model_calls=2),
+        emit=capture_event,
+    )
+    task = asyncio.create_task(agent.run("stop"))
+    await asyncio.sleep(0)
+    agent.request_cancel()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert any(event_type == "run_cancelled" for event_type, _ in events)
+    assert len(provider.requests) == 1
+
+
+@pytest.mark.asyncio
+async def test_request_cancel_during_tool_records_cancelled_result_and_discards_sandbox(tmp_path: Path) -> None:
+    init_git_repo(tmp_path)
+
+    class SlowWriteArgs(BaseModel):
+        path: str
+        content: str
+
+    class SlowWriteTool(Tool[SlowWriteArgs]):
+        name = "write_file"
+        description = "Slow write test tool."
+        args_model = SlowWriteArgs
+
+        def __init__(self) -> None:
+            self.started = asyncio.Event()
+
+        async def run(self, args: SlowWriteArgs, ctx: ToolExecutionContext) -> ToolResult:
+            self.started.set()
+            while not ctx.is_cancelled():
+                await asyncio.sleep(0.01)
+            return ToolResult(ToolStatus.CANCELLED, "cancelled by test", {"error_type": "cancelled"})
+
+    slow_write = SlowWriteTool()
+    provider = FakeProvider(
+        [
+            FakeTurn(tool_calls=[ToolCall("call-1", "write_file", {"path": "hello.py", "content": "x"})]),
+            FakeTurn(content="should not run"),
+        ]
+    )
+    events: list[tuple[str, dict]] = []
+
+    async def capture_event(event_type: str, payload: dict) -> None:
+        events.append((event_type, payload))
+
+    agent = make_agent(
+        tmp_path,
+        provider,
+        registry=ToolRegistry([slow_write]),
+        mode=PermissionMode.AUTO,
+        run_config=AgentRunConfig(max_model_calls=3),
+        emit=capture_event,
+    )
+    task = asyncio.create_task(agent.run("write slowly"))
+    await slow_write.started.wait()
+    agent.request_cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert len(provider.requests) == 1
+    assert any(event_type == "run_cancelled" for event_type, _ in events)
+    tool_messages = [event.payload for event in agent.session.load() if event.type == "message" and event.payload.get("role") == "tool"]
+    assert any("status=cancelled" in message["content"] for message in tool_messages)
+    sandbox_paths = [payload["sandbox_path"] for event_type, payload in events if event_type == "sandbox_started"]
+    assert sandbox_paths
+    assert all(not Path(path).exists() for path in sandbox_paths)
 
 
 @pytest.mark.asyncio

@@ -1176,6 +1176,8 @@ class AgentLabApp(App):
         self._last_tool_steps: int = 0
         self._tasks: dict[str, TaskItemViewModel] = {}
         self._command_flow: CommandFlow | None = None
+        self._interrupt_armed_at: float = 0.0
+        self._interrupt_reset_task: asyncio.Task[Any] | None = None
         self._prompt_placeholder = "Ask AgentLab, type / for commands"
         self._register_commands()
 
@@ -1343,6 +1345,10 @@ class AgentLabApp(App):
             event.stop()
             await self._resolve_plan_review(PlanDecision.CANCEL)
             return
+        if self.busy and event.key == "escape":
+            event.stop()
+            await self._handle_run_interrupt_key()
+            return
         if event.key == "up" and not prompt.value:
             event.stop()
             self.query_one("#transcript", TranscriptView).scroll_transcript_up(1)
@@ -1402,17 +1408,49 @@ class AgentLabApp(App):
 
     def action_cancel_or_quit(self) -> None:
         if self.current_task and not self.current_task.done():
-            self.current_task.cancel()
-            self.busy = False
-            self._refresh_status()
+            self._request_run_cancel()
             return
         self.exit()
+
+    async def _handle_run_interrupt_key(self) -> None:
+        now = monotonic()
+        if self._interrupt_armed_at and now - self._interrupt_armed_at <= 5:
+            self._interrupt_armed_at = 0.0
+            self._cancel_interrupt_reset()
+            self._request_run_cancel()
+            await self._add_system("interrupt requested")
+            return
+        self._interrupt_armed_at = now
+        self._cancel_interrupt_reset()
+        self._interrupt_reset_task = asyncio.create_task(self._reset_interrupt_window())
+        await self._add_system("Press Esc again within 5s to interrupt the current run.")
+
+    async def _reset_interrupt_window(self) -> None:
+        try:
+            await asyncio.sleep(5)
+        except asyncio.CancelledError:
+            return
+        self._interrupt_armed_at = 0.0
+        self._interrupt_reset_task = None
+
+    def _cancel_interrupt_reset(self) -> None:
+        if self._interrupt_reset_task and not self._interrupt_reset_task.done():
+            self._interrupt_reset_task.cancel()
+        self._interrupt_reset_task = None
+
+    def _request_run_cancel(self) -> None:
+        if self.agent:
+            self.agent.request_cancel()
+        if self.current_task and not self.current_task.done():
+            self.current_task.cancel()
 
     async def _start_agent_run(self, text: str) -> None:
         if self.busy:
             await self._add_system("A run is already active.")
             return
         self.busy = True
+        self._interrupt_armed_at = 0.0
+        self._cancel_interrupt_reset()
         self._refresh_status()
         self.current_task = asyncio.create_task(self._run_agent_task(text))
 
@@ -1432,6 +1470,8 @@ class AgentLabApp(App):
             await self._add_system(f"run failed: {exc}")
         finally:
             self.busy = False
+            self._interrupt_armed_at = 0.0
+            self._cancel_interrupt_reset()
             self.pending_approval = None
             self.pending_plan_question = None
             self.pending_plan_review = None

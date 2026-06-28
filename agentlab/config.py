@@ -5,8 +5,8 @@ from __future__ import annotations
 DEFAULT_MODEL = "deepseek-v4-flash"
 DEFAULT_BASE_URL = "https://api.deepseek.com"
 DEFAULT_SESSION_DIR = ".agentlab/sessions"
-MAX_MODEL_CALLS = 24
-MAX_TOOL_STEPS = 80
+MAX_MODEL_CALLS = 40
+MAX_TOOL_STEPS = 240
 MAX_PARALLEL_READ_TOOLS = 4
 MAX_PARALLEL_SUBAGENTS = 3
 TOOL_OUTPUT_LIMIT = 80_000

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 
 import pytest
@@ -11,7 +12,7 @@ from agentlab.mcp import McpToolInfo
 from agentlab.providers import ToolCall
 from agentlab.session import SessionStore
 from agentlab.tui.app import AgentLabApp, AssistantMessage, CommandFlowPanel, PlanQuestionPrompt, PlanReviewPrompt, PlanSummary, StatusBar, SystemMessage, ToolStepWidget, TranscriptView, UserMessage, format_context_usage
-from agentlab.tui.models import MessageRole, PlanCardStatus, PlanQuestionViewModel, PlanReviewViewModel, RunStatus, ToolStepStatus, ToolStepViewModel
+from agentlab.tui.models import ApprovalViewModel, MessageRole, PlanCardStatus, PlanQuestionViewModel, PlanReviewViewModel, RunStatus, ToolStepStatus, ToolStepViewModel
 from tests.conftest import FakeMcpManager, FakeProvider, FakeTurn, init_git_repo
 
 
@@ -92,6 +93,93 @@ async def test_tui_submit_uses_fake_provider(tmp_path: Path) -> None:
         run = next(iter(transcript.runs.values()))
         assert run.user_text == "hi"
         assert run.assistant_messages == ["hello from fake"]
+
+
+@pytest.mark.asyncio
+async def test_busy_escape_requires_second_press_to_interrupt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    async with AgentLabApp(cwd=tmp_path, provider=FakeProvider([])).run_test() as pilot:
+        messages: list[str] = []
+
+        async def capture_system(message: str) -> None:
+            messages.append(message)
+
+        async def wait_forever() -> None:
+            await asyncio.Event().wait()
+
+        monkeypatch.setattr(pilot.app, "_add_system", capture_system)
+        pilot.app.busy = True
+        pilot.app.current_task = asyncio.create_task(wait_forever())
+        pilot.app._ensure_agent()
+
+        await pilot.click("#prompt")
+        await pilot.press("escape")
+        await pilot.pause()
+
+        assert pilot.app.current_task is not None
+        assert not pilot.app.current_task.done()
+        assert any("Press Esc again" in message for message in messages)
+
+        await pilot.press("escape")
+        await pilot.pause()
+
+        assert pilot.app.current_task.done()
+        assert pilot.app._ensure_agent()._is_cancelled()
+        assert any("interrupt requested" in message for message in messages)
+
+
+@pytest.mark.asyncio
+async def test_busy_escape_keeps_pending_approval_semantics(tmp_path: Path) -> None:
+    async with AgentLabApp(cwd=tmp_path, provider=FakeProvider([])).run_test() as pilot:
+        future = asyncio.get_running_loop().create_future()
+        pilot.app.busy = True
+        pilot.app.current_task = asyncio.create_task(asyncio.Event().wait())
+        pilot.app._ensure_agent()
+        pilot.app.pending_approval = ApprovalViewModel(
+            run_id="run",
+            tool_call_id="call",
+            tool_name="write_file",
+            arguments={"path": "hello.py", "content": "x"},
+            future=future,
+        )
+
+        await pilot.click("#prompt")
+        await pilot.press("escape")
+        await pilot.pause()
+
+        assert future.done()
+        assert future.result().approved is False
+        assert pilot.app.current_task is not None
+        assert not pilot.app.current_task.done()
+        assert not pilot.app._ensure_agent()._is_cancelled()
+        pilot.app.current_task.cancel()
+
+
+@pytest.mark.asyncio
+async def test_busy_escape_keeps_pending_plan_review_semantics(tmp_path: Path) -> None:
+    async with AgentLabApp(cwd=tmp_path, provider=FakeProvider([]), permission_mode=PermissionMode.PLAN).run_test() as pilot:
+        future = asyncio.get_running_loop().create_future()
+        pilot.app.busy = True
+        pilot.app.current_task = asyncio.create_task(asyncio.Event().wait())
+        pilot.app._ensure_agent()
+        pilot.app.pending_plan_review = PlanReviewViewModel(
+            plan_id="plan",
+            run_id="run",
+            prompt="plan it",
+            title="Plan",
+            markdown="Do it",
+            future=future,
+        )
+
+        await pilot.click("#prompt")
+        await pilot.press("escape")
+        await pilot.pause()
+
+        assert future.done()
+        assert future.result().decision == "cancel"
+        assert pilot.app.current_task is not None
+        assert not pilot.app.current_task.done()
+        assert not pilot.app._ensure_agent()._is_cancelled()
+        pilot.app.current_task.cancel()
 
 
 @pytest.mark.asyncio

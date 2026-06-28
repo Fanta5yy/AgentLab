@@ -31,7 +31,6 @@ class FakeProvider(LLMProvider):
         verification_turns: list[FakeTurn] | None = None,
         fail_before_first_event: bool = False,
         fail_after_delta: bool = False,
-        fail_budget_summary: bool = False,
     ) -> None:
         self.turns = turns
         self.verification_turns = verification_turns
@@ -41,7 +40,6 @@ class FakeProvider(LLMProvider):
         self.compaction_result: ProviderCompaction | None = None
         self.fail_before_first_event = fail_before_first_event
         self.fail_after_delta = fail_after_delta
-        self.fail_budget_summary = fail_budget_summary
         self.fail_next_context_overflow = False
 
     async def complete(
@@ -56,9 +54,6 @@ class FakeProvider(LLMProvider):
                 turn = self.verification_turns.pop(0)
                 return ProviderResponse(turn.content, turn.tool_calls or [], usage=turn.usage)
             return ProviderResponse('{"status":"complete","reason":"done","final_text":"","next_action":""}', [])
-        if not tools and self._is_budget_summary(messages):
-            if self.fail_budget_summary:
-                raise RuntimeError("budget summary failed")
         self.requests.append({"messages": messages, "tools": tools, "model": model})
         if self.fail_next_context_overflow:
             self.fail_next_context_overflow = False
@@ -70,9 +65,6 @@ class FakeProvider(LLMProvider):
 
     def _is_verification(self, messages: list[dict[str, Any]]) -> bool:
         return any("AgentLab's verifier" in str(message.get("content", "")) for message in messages)
-
-    def _is_budget_summary(self, messages: list[dict[str, Any]]) -> bool:
-        return any("summarize an interrupted AgentLab run" in str(message.get("content", "")) for message in messages)
 
     async def stream(
         self,
