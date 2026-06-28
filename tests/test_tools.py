@@ -324,10 +324,23 @@ async def test_task_tools_create_update_list_and_get(tmp_path: Path) -> None:
     session = SessionStore(tmp_path)
     ctx = ToolExecutionContext(run_id="run-1", session_id=session.session_id, session=session)
 
-    created = await registry.run_validated("task_create", {"subject": "Inspect auth", "activeForm": "Inspecting auth"}, ctx)
+    created = await registry.run_validated(
+        "task_create",
+        {
+            "subject": "Inspect auth",
+            "activeForm": "Inspecting auth",
+            "executionHint": "main_serial",
+            "workspaceScope": ["agentlab/tools/tasks.py"],
+            "parallelGroup": "mainline",
+        },
+        ctx,
+    )
     assert created.status == ToolStatus.OK
     task_id = created.metadata["task"]["id"]
     assert session.latest_tasks()[0].subject == "Inspect auth"
+    assert session.latest_tasks()[0].execution_hint.value == "main_serial"
+    assert session.latest_tasks()[0].workspace_scope == ["agentlab/tools/tasks.py"]
+    assert session.latest_tasks()[0].parallel_group == "mainline"
 
     updated = await registry.run_validated("task_update", {"taskId": task_id, "status": "in_progress"}, ctx)
     assert updated.status == ToolStatus.OK
@@ -367,6 +380,102 @@ async def test_task_graph_dependencies_and_next(tmp_path: Path) -> None:
     assert tasks[1].status.value == "pending"
     next_task = await registry.run_validated("task_next", {}, ctx)
     assert next_task.metadata["task"]["id"] == first["id"]
+    assert next_task.metadata["selection_reason"] == "ready"
+
+
+@pytest.mark.asyncio
+async def test_task_next_prioritizes_in_progress_then_failed_then_ready(tmp_path: Path) -> None:
+    from agentlab.session import SessionStore
+
+    registry = create_default_registry(tmp_path)
+    session = SessionStore(tmp_path)
+    ctx = ToolExecutionContext(run_id="run-1", session_id=session.session_id, session=session)
+    for task_id, status in [
+        ("task-ready", "ready"),
+        ("task-failed", "failed"),
+        ("task-active", "in_progress"),
+    ]:
+        session.append_task_event({"schema_version": 2, "id": task_id, "subject": task_id, "status": status, "owner": "main"})
+
+    selected = await registry.run_validated("task_next", {}, ctx)
+
+    assert selected.metadata["task"]["id"] == "task-active"
+    assert selected.metadata["selection_reason"] == "in_progress"
+
+    session.append_task_event({"schema_version": 2, "id": "task-active", "subject": "task-active", "status": "completed", "owner": "main", "evidence": [{"summary": "done"}]})
+    selected = await registry.run_validated("task_next", {}, ctx)
+
+    assert selected.metadata["task"]["id"] == "task-failed"
+    assert selected.metadata["selection_reason"] == "failed"
+
+
+@pytest.mark.asyncio
+async def test_task_update_blocks_multiple_main_in_progress_tasks(tmp_path: Path) -> None:
+    from agentlab.session import SessionStore
+
+    registry = create_default_registry(tmp_path)
+    session = SessionStore(tmp_path)
+    ctx = ToolExecutionContext(run_id="run-1", session_id=session.session_id, session=session)
+    await registry.run_validated("task_create", {"tasks": [{"id": "task-a", "subject": "A"}, {"id": "task-b", "subject": "B"}]}, ctx)
+    first = await registry.run_validated("task_update", {"taskId": "task-a", "status": "in_progress"}, ctx)
+    second = await registry.run_validated("task_update", {"taskId": "task-b", "status": "in_progress"}, ctx)
+
+    assert first.status == ToolStatus.OK
+    assert second.status == ToolStatus.ERROR
+    assert second.metadata["active_task_id"] == "task-a"
+    assert session.get_task("task-b").status.value == "ready"
+
+
+@pytest.mark.asyncio
+async def test_task_update_allows_main_work_while_parallel_task_is_in_progress(tmp_path: Path) -> None:
+    from agentlab.session import SessionStore
+
+    registry = create_default_registry(tmp_path)
+    session = SessionStore(tmp_path)
+    ctx = ToolExecutionContext(run_id="run-1", session_id=session.session_id, session=session)
+    session.append_task_event({"schema_version": 2, "id": "task-a", "subject": "A", "status": "in_progress", "owner": "parallel:explore:run"})
+    session.append_task_event({"schema_version": 2, "id": "task-b", "subject": "B", "status": "ready", "owner": "main"})
+
+    result = await registry.run_validated("task_update", {"taskId": "task-b", "status": "in_progress"}, ctx)
+
+    assert result.status == ToolStatus.OK
+    assert session.get_task("task-b").status.value == "in_progress"
+
+
+@pytest.mark.asyncio
+async def test_task_dependency_validation_rejects_self_and_known_cycles(tmp_path: Path) -> None:
+    from agentlab.session import SessionStore
+
+    registry = create_default_registry(tmp_path)
+    session = SessionStore(tmp_path)
+    ctx = ToolExecutionContext(run_id="run-1", session_id=session.session_id, session=session)
+
+    self_dep = await registry.run_validated("task_create", {"tasks": [{"id": "task-a", "subject": "A", "dependsOn": ["task-a"]}]}, ctx)
+    assert self_dep.status == ToolStatus.ERROR
+    assert "depend on itself" in self_dep.content
+
+    created = await registry.run_validated("task_create", {"tasks": [{"id": "task-a", "subject": "A"}, {"id": "task-b", "subject": "B", "dependsOn": ["task-a"]}]}, ctx)
+    assert created.status == ToolStatus.OK
+    cycle = await registry.run_validated("task_update", {"taskId": "task-a", "dependsOn": ["task-b"]}, ctx)
+
+    assert cycle.status == ToolStatus.ERROR
+    assert "cycle" in cycle.content
+
+
+@pytest.mark.asyncio
+async def test_unknown_dependency_remains_pending_and_blocked_by(tmp_path: Path) -> None:
+    from agentlab.session import SessionStore
+
+    registry = create_default_registry(tmp_path)
+    session = SessionStore(tmp_path)
+    ctx = ToolExecutionContext(run_id="run-1", session_id=session.session_id, session=session)
+
+    result = await registry.run_validated("task_create", {"tasks": [{"id": "task-a", "subject": "A", "dependsOn": ["missing"]}]}, ctx)
+
+    assert result.status == ToolStatus.OK
+    task = session.get_task("task-a")
+    assert task.status.value == "pending"
+    assert task.blocked_by == ["missing"]
 
 
 @pytest.mark.asyncio

@@ -292,7 +292,11 @@ class ContextManager:
     def _format_task_snapshot_item(self, task: Any) -> list[str]:
         label = task.active_form if task.status.value == "in_progress" and task.active_form else task.subject
         dep_text = f" deps={','.join(task.depends_on)}" if task.depends_on else ""
-        lines = [f"- [{task.status.value}] {task.id} ({task.owner}){dep_text}: {label}"]
+        hint_text = f" hint={task.execution_hint.value}" if getattr(task, "execution_hint", None) and task.execution_hint.value != "auto" else ""
+        group_text = f" group={task.parallel_group}" if getattr(task, "parallel_group", "") else ""
+        lines = [f"- [{task.status.value}] {task.id} ({task.owner}){dep_text}{hint_text}{group_text}: {label}"]
+        if getattr(task, "workspace_scope", None):
+            lines.append(f"  scope: {', '.join(task.workspace_scope[:5])[:240]}")
         if task.acceptance_criteria:
             lines.append(f"  acceptance: {'; '.join(task.acceptance_criteria[:3])[:240]}")
         if task.verify_commands:

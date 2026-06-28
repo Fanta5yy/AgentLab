@@ -225,6 +225,9 @@ class TaskItemViewModel:
     owner: str = "main"
     parent_id: str = ""
     depends_on: list[str] = field(default_factory=list)
+    execution_hint: str = "auto"
+    workspace_scope: list[str] = field(default_factory=list)
+    parallel_group: str = ""
     acceptance_criteria: list[str] = field(default_factory=list)
     verify_commands: list[str] = field(default_factory=list)
     evidence: list[dict[str, Any]] = field(default_factory=list)
@@ -249,6 +252,9 @@ class TaskItemViewModel:
             owner=str(payload.get("owner") or "main"),
             parent_id=str(payload.get("parent_id") or payload.get("parentId") or ""),
             depends_on=[str(item) for item in payload.get("depends_on", payload.get("dependsOn", [])) or []],
+            execution_hint=str(payload.get("execution_hint") or payload.get("executionHint") or "auto"),
+            workspace_scope=[str(item) for item in payload.get("workspace_scope", payload.get("workspaceScope", [])) or []],
+            parallel_group=str(payload.get("parallel_group") or payload.get("parallelGroup") or ""),
             acceptance_criteria=[str(item) for item in payload.get("acceptance_criteria", payload.get("acceptanceCriteria", [])) or []],
             verify_commands=[str(item) for item in payload.get("verify_commands", payload.get("verifyCommands", [])) or []],
             evidence=[dict(item) for item in payload.get("evidence", []) or [] if isinstance(item, dict)],

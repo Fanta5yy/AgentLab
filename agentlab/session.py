@@ -11,7 +11,7 @@ from typing import Any
 from uuid import uuid4
 
 from agentlab.config import DEFAULT_SESSION_DIR, TOOL_RESULT_TOKEN_LIMIT
-from agentlab.core.models import AgentEvent, PlanArtifact, PlanDecision, PlanStatus, TaskEvidence, TaskItem, TaskStatus
+from agentlab.core.models import AgentEvent, PlanArtifact, PlanDecision, PlanStatus, TaskEvidence, TaskExecutionHint, TaskItem, TaskStatus
 
 TRANSCRIPT_FILE = "transcript.jsonl"
 TASKS_FILE = "tasks.json"
@@ -258,6 +258,7 @@ class SessionStore:
         data.setdefault("task_event_id", f"task-evt-{uuid4().hex[:12]}")
         data.setdefault("created_at", now_iso())
         event = self.append("task_event", data)
+        data = self._merge_task_payload_defaults(data)
         task = self._task_from_payload(data, created_at=event.created_at)
         if task.id:
             self._upsert_task_snapshot(task)
@@ -642,6 +643,26 @@ class SessionStore:
         self._refresh_task_graph_statuses(tasks)
         return [tasks[task_id] for task_id in order if task_id in tasks]
 
+    def _merge_task_payload_defaults(self, payload: dict[str, Any]) -> dict[str, Any]:
+        task_id = str(payload.get("id") or payload.get("task_id") or "")
+        if not task_id:
+            return payload
+        snapshot = self._load_task_snapshot()
+        existing = next((task for task in snapshot or [] if task.id == task_id), None)
+        if existing is None:
+            return payload
+        merged = dict(payload)
+        defaults = {
+            "execution_hint": existing.execution_hint.value,
+            "workspace_scope": list(existing.workspace_scope),
+            "parallel_group": existing.parallel_group,
+        }
+        for key, value in defaults.items():
+            camel_key = "".join([key.split("_")[0], *[part.capitalize() for part in key.split("_")[1:]]])
+            if key not in merged and camel_key not in merged:
+                merged[key] = value
+        return merged
+
     def _upsert_task_snapshot(self, task: TaskItem) -> None:
         existing = self._load_task_snapshot()
         tasks = {item.id: item for item in existing or [] if item.id}
@@ -763,6 +784,11 @@ class SessionStore:
             status = TaskStatus(status_value)
         except ValueError:
             status = TaskStatus.PENDING
+        execution_hint_value = str(payload.get("execution_hint") or payload.get("executionHint") or TaskExecutionHint.AUTO.value)
+        try:
+            execution_hint = TaskExecutionHint(execution_hint_value)
+        except ValueError:
+            execution_hint = TaskExecutionHint.AUTO
         timestamp = str(payload.get("updated_at") or payload.get("created_at") or created_at)
         return TaskItem(
             id=str(payload.get("id") or payload.get("task_id") or ""),
@@ -775,6 +801,9 @@ class SessionStore:
             parent_id=str(payload.get("parent_id") or payload.get("parentId") or ""),
             depends_on=[str(item) for item in payload.get("depends_on", payload.get("dependsOn", [])) or []],
             blocks=[str(item) for item in payload.get("blocks", []) or []],
+            execution_hint=execution_hint,
+            workspace_scope=[str(item) for item in payload.get("workspace_scope", payload.get("workspaceScope", [])) or []],
+            parallel_group=str(payload.get("parallel_group") or payload.get("parallelGroup") or ""),
             plan_id=str(payload.get("plan_id") or payload.get("planId") or ""),
             run_id=str(payload.get("run_id") or payload.get("runId") or ""),
             acceptance_criteria=[str(item) for item in payload.get("acceptance_criteria", payload.get("acceptanceCriteria", [])) or []],

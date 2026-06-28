@@ -2250,6 +2250,12 @@ class AgentLabApp(App):
             lines.append(f"- [{task.status.value}] {task.id} ({task.owner}) {label}")
             if task.depends_on:
                 lines.append(f"  depends_on: {', '.join(task.depends_on)}")
+            if task.execution_hint and task.execution_hint != "auto":
+                lines.append(f"  hint: {task.execution_hint}")
+            if task.workspace_scope:
+                lines.append(f"  scope: {', '.join(task.workspace_scope[:5])}")
+            if task.parallel_group:
+                lines.append(f"  parallel_group: {task.parallel_group}")
             if task.acceptance_criteria:
                 lines.append(f"  acceptance: {'; '.join(task.acceptance_criteria[:3])}")
             if task.verify_commands:

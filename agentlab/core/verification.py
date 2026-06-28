@@ -52,13 +52,28 @@ class VerificationGate:
         has_run_task_activity: bool,
         has_verifier_continuation: bool,
     ) -> VerificationGateDecision:
-        if self.has_actionable_tasks():
+        if self.has_in_progress_tasks():
             return VerificationGateDecision(
                 action="continue",
-                reason="task_guard_continue",
+                reason="task_guard_in_progress",
                 next_action=(
-                    "Continue by calling task_next, then work on the ready or failed backend task. "
-                    "Update task evidence, status, or replan before giving a final answer."
+                    "Continue the in-progress backend task, then complete it with curated evidence, "
+                    "or explicitly block, fail, or replan it before moving to unrelated work."
+                ),
+            )
+        if self.has_failed_tasks():
+            return VerificationGateDecision(
+                action="continue",
+                reason="task_guard_failed",
+                next_action="Fix the failed backend task or use task_replan before giving a final answer.",
+            )
+        if self.has_ready_tasks():
+            return VerificationGateDecision(
+                action="continue",
+                reason="task_guard_ready",
+                next_action=(
+                    "Continue by calling task_next, then mark the selected backend task in_progress "
+                    "and work it to completion, blockage, failure, or replan."
                 ),
             )
         if self.has_blocked_tasks():
@@ -80,6 +95,15 @@ class VerificationGate:
 
     def has_actionable_tasks(self) -> bool:
         return any(task.status in {TaskStatus.READY, TaskStatus.IN_PROGRESS, TaskStatus.FAILED} for task in self.session.latest_tasks())
+
+    def has_in_progress_tasks(self) -> bool:
+        return any(task.status == TaskStatus.IN_PROGRESS for task in self.session.latest_tasks())
+
+    def has_failed_tasks(self) -> bool:
+        return any(task.status == TaskStatus.FAILED for task in self.session.latest_tasks())
+
+    def has_ready_tasks(self) -> bool:
+        return any(task.status == TaskStatus.READY for task in self.session.latest_tasks())
 
     def has_blocked_tasks(self) -> bool:
         return any(task.status in {TaskStatus.PENDING, TaskStatus.BLOCKED} for task in self.session.latest_tasks())

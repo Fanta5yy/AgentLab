@@ -231,6 +231,32 @@ async def test_blocked_task_without_ready_work_pauses_for_input(tmp_path: Path) 
     assert result.verifications == 1
 
 
+def test_verification_gate_distinguishes_task_states(tmp_path: Path) -> None:
+    from agentlab.core.verification import VerificationGate
+
+    session = SessionStore(tmp_path)
+    gate = VerificationGate(session=session)
+    session.append_task_event({"schema_version": 2, "id": "task-active", "subject": "Active", "status": "in_progress"})
+
+    decision = gate.decide(mode="auto", run_id="run-1", has_run_task_activity=False, has_verifier_continuation=False)
+
+    assert decision.action == "continue"
+    assert decision.reason == "task_guard_in_progress"
+    assert "complete it with curated evidence" in decision.next_action
+
+    session.append_task_event({"schema_version": 2, "id": "task-active", "subject": "Active", "status": "completed", "evidence": [{"summary": "done"}]})
+    session.append_task_event({"schema_version": 2, "id": "task-failed", "subject": "Failed", "status": "failed"})
+    decision = gate.decide(mode="auto", run_id="run-1", has_run_task_activity=False, has_verifier_continuation=False)
+
+    assert decision.reason == "task_guard_failed"
+
+    session.append_task_event({"schema_version": 2, "id": "task-failed", "subject": "Failed", "status": "cancelled"})
+    session.append_task_event({"schema_version": 2, "id": "task-ready", "subject": "Ready", "status": "ready"})
+    decision = gate.decide(mode="auto", run_id="run-1", has_run_task_activity=False, has_verifier_continuation=False)
+
+    assert decision.reason == "task_guard_ready"
+
+
 @pytest.mark.asyncio
 async def test_model_budget_pauses_with_resume_state(tmp_path: Path) -> None:
     provider = FakeProvider(

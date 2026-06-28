@@ -17,7 +17,7 @@ AgentLab 是一个用 Python 实现的 Claude Code 风格终端编码代理。�
 - Diff 预览：`write_file` 和 `edit_file` 在审批前生成只读 unified diff。
 - 选择性目标驱动 Agent loop：简单问答和一次性工具任务自然收尾；只有 task list、已批准 plan 或显式 `always` 模式才进入 verification，预算用尽会暂停而不是直接失败。
 - 内置工具：`read_file`、`list_dir`、`search_text`、`glob_files`、`edit_file`、`batch_replace`、`write_file`、`run_shell`、`dispatch_subagent`、`dispatch_parallel_subagents`、`ask_user_question`、`propose_plan`、`task_create`、`task_update`、`task_replan`、`task_list`、`task_next`、`task_get`。
-- Task Graph V2：复杂任务可维护 DAG 依赖、`ready/in_progress/blocked/failed/completed` 状态、验收条件、验证命令和 evidence，写入 session 并在 TUI 中恢复显示。
+- Task Graph V2：复杂任务可维护轻量 DAG 依赖、`ready/in_progress/blocked/failed/completed` 状态、执行提示、验收条件、验证命令和 curated evidence，写入 session 并在 TUI 中恢复显示；它约束主 agent 推进任务，但不是后台 workflow engine。
 - 会话持久化：每个 session 是 `.agentlab/sessions/<session_id>/` 目录，`transcript.jsonl` 保存 append-only 事件流，`tasks.json` 保存当前 Task Graph 快照，subagent transcript 和大工具输出分别落到 `subagents/`、`tool-results/`。
 - 快捷输入：`!cmd` 直接走同一套 shell 工具审批、OS sandbox 和 worktree apply 链路；`@path` 将文件内容注入 prompt。
 - Token-native 上下文预算：默认有效窗口 `200k tokens`，DeepSeek v4 profile 记录 provider 最大 `1M tokens`，自动压缩在 70% 左右触发并尽量收敛到 `40k tokens`。
@@ -274,7 +274,9 @@ run_cancelled
 
 任务列表不是从 assistant 的 markdown checkbox 解析出来的 UI 装饰，而是 agent loop 可读写的后端 Task Graph。模型通过 `task_create`、`task_update`、`task_replan`、`task_next`、`task_list` 和 `task_get` 更新状态；`SessionStore` 把每次变化追加为 `task_event`，同时维护 session 内的 `tasks.json` 当前快照；`ContextManager` 每轮注入精简 task graph snapshot；TUI 只负责展示同一份状态。
 
-Task Graph V2 支持 `pending`、`ready`、`in_progress`、`completed`、`blocked`、`cancelled`、`failed`。无依赖任务默认进入 `ready`；带依赖任务在依赖完成前保持 `pending`。任务完成必须带 evidence，或配置 `verify_commands` 由系统通过现有 `run_shell` 权限链路执行并记录 command evidence。验证失败时任务进入 `failed`，模型需要修复或用 `task_replan` 替换任务。
+Task Graph V2 支持 `pending`、`ready`、`in_progress`、`completed`、`blocked`、`cancelled`、`failed`。无依赖任务默认进入 `ready`；带依赖任务在依赖完成前保持 `pending`。`task_next` 会优先让主 agent 继续 `in_progress`，其次处理 `failed`，最后才选择 `ready`；同一时间只允许一个 main-owned task 处于 `in_progress`，避免模型还没收尾就开启另一条主线。任务完成必须带 curated evidence，或配置 `verify_commands` 由系统通过现有 `run_shell` 权限链路执行并记录 command evidence。验证失败时任务进入 `failed`，模型需要修复或用 `task_replan` 替换任务。
+
+Task 可以带 `execution_hint`、`workspace_scope` 和 `parallel_group`。这些字段只帮助主 agent 判断“主线串行、只读 subagent、未来隔离写入或并行分组”，不会自动启动后台 worker，也不会把每个 task 默认派给 subagent。当前状态始终以 session 目录中的 `tasks.json` 为准；聊天历史被 compaction 后，主 agent 仍会在每轮上下文里看到精简 task snapshot。
 
 `dispatch_subagent` 会启动一个独立 subagent。内置 profile 包括只读 `explore`、plan mode 专用 `plan` 和受控写入的 `general-purpose`；项目也可以在 `.agentlab/agents/*.md` 中用 Markdown frontmatter 定义自定义 agent。每个 subagent 都有独立 context window、工具白名单、权限模式和预算，完整 transcript 写到父 session 的 `subagents/<sub_run_id>/transcript.jsonl`。中间工具结果留在子上下文里，主上下文只接收 summary、`files_read`、`files_modified`、risk/open question 等结构化结果。
 

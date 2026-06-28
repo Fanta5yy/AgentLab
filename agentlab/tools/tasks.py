@@ -8,7 +8,7 @@ from uuid import uuid4
 
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator
 
-from agentlab.core.models import ApprovalAction, ApprovalDecision, TaskEvidence, TaskItem, TaskStatus
+from agentlab.core.models import ApprovalAction, ApprovalDecision, TaskEvidence, TaskExecutionHint, TaskItem, TaskStatus
 from agentlab.permissions import PermissionDecision, PermissionMode, decide_tool_permission_outcome
 from agentlab.providers.base import ToolCall
 from agentlab.session import SessionStore, now_iso
@@ -38,6 +38,17 @@ class TaskEvidenceArgs(BaseModel):
         )
 
 
+def _normalize_execution_hint(value: TaskExecutionHint | str | None) -> TaskExecutionHint:
+    if isinstance(value, TaskExecutionHint):
+        return value
+    if not value:
+        return TaskExecutionHint.AUTO
+    try:
+        return TaskExecutionHint(str(value))
+    except ValueError:
+        return TaskExecutionHint.AUTO
+
+
 class TaskSpecArgs(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
@@ -48,6 +59,9 @@ class TaskSpecArgs(BaseModel):
     owner: str = "main"
     parent_id: str = Field(default="", validation_alias=AliasChoices("parent_id", "parentId"))
     depends_on: list[str] = Field(default_factory=list, validation_alias=AliasChoices("depends_on", "dependsOn"))
+    execution_hint: TaskExecutionHint = Field(default=TaskExecutionHint.AUTO, validation_alias=AliasChoices("execution_hint", "executionHint"))
+    workspace_scope: list[str] = Field(default_factory=list, validation_alias=AliasChoices("workspace_scope", "workspaceScope"))
+    parallel_group: str = Field(default="", validation_alias=AliasChoices("parallel_group", "parallelGroup"))
     plan_id: str = Field(default="", validation_alias=AliasChoices("plan_id", "planId"))
     run_id: str = Field(default="", validation_alias=AliasChoices("run_id", "runId"))
     acceptance_criteria: list[str] = Field(default_factory=list, validation_alias=AliasChoices("acceptance_criteria", "acceptanceCriteria"))
@@ -68,6 +82,9 @@ class TaskCreateArgs(BaseModel):
     owner: str = "main"
     parent_id: str = Field(default="", validation_alias=AliasChoices("parent_id", "parentId"))
     depends_on: list[str] = Field(default_factory=list, validation_alias=AliasChoices("depends_on", "dependsOn"))
+    execution_hint: TaskExecutionHint = Field(default=TaskExecutionHint.AUTO, validation_alias=AliasChoices("execution_hint", "executionHint"))
+    workspace_scope: list[str] = Field(default_factory=list, validation_alias=AliasChoices("workspace_scope", "workspaceScope"))
+    parallel_group: str = Field(default="", validation_alias=AliasChoices("parallel_group", "parallelGroup"))
     plan_id: str = Field(default="", validation_alias=AliasChoices("plan_id", "planId"))
     run_id: str = Field(default="", validation_alias=AliasChoices("run_id", "runId"))
     acceptance_criteria: list[str] = Field(default_factory=list, validation_alias=AliasChoices("acceptance_criteria", "acceptanceCriteria"))
@@ -91,6 +108,9 @@ class TaskUpdateArgs(BaseModel):
     owner: str | None = None
     parent_id: str | None = Field(default=None, validation_alias=AliasChoices("parent_id", "parentId"))
     depends_on: list[str] | None = Field(default=None, validation_alias=AliasChoices("depends_on", "dependsOn"))
+    execution_hint: TaskExecutionHint | None = Field(default=None, validation_alias=AliasChoices("execution_hint", "executionHint"))
+    workspace_scope: list[str] | None = Field(default=None, validation_alias=AliasChoices("workspace_scope", "workspaceScope"))
+    parallel_group: str | None = Field(default=None, validation_alias=AliasChoices("parallel_group", "parallelGroup"))
     plan_id: str | None = Field(default=None, validation_alias=AliasChoices("plan_id", "planId"))
     acceptance_criteria: list[str] | None = Field(default=None, validation_alias=AliasChoices("acceptance_criteria", "acceptanceCriteria"))
     verify_commands: list[str] | None = Field(default=None, validation_alias=AliasChoices("verify_commands", "verifyCommands"))
@@ -153,6 +173,9 @@ class TaskTool(Tool):
             owner=spec.owner or "main",
             parent_id=spec.parent_id,
             depends_on=list(spec.depends_on),
+            execution_hint=_normalize_execution_hint(spec.execution_hint),
+            workspace_scope=list(spec.workspace_scope),
+            parallel_group=spec.parallel_group,
             plan_id=spec.plan_id,
             run_id=spec.run_id or run_id,
             acceptance_criteria=list(spec.acceptance_criteria),
@@ -163,6 +186,49 @@ class TaskTool(Tool):
 
     def _append_task(self, ctx: ToolExecutionContext, task: TaskItem) -> None:
         self._session(ctx).append_task_event(self._task_payload(task, run_id=ctx.run_id))
+
+    def _validate_dependencies(self, session: SessionStore, tasks: list[TaskItem], *, existing_task_id: str = "") -> str:
+        existing = {task.id: task for task in session.latest_tasks() if task.id}
+        proposed = {task.id: task for task in tasks if task.id}
+        graph: dict[str, list[str]] = {task_id: list(task.depends_on) for task_id, task in existing.items()}
+        graph.update({task_id: list(task.depends_on) for task_id, task in proposed.items()})
+        for task in tasks:
+            if task.id and task.id in task.depends_on:
+                return f"Task {task.id} cannot depend on itself."
+        known = set(graph)
+        for task in tasks:
+            if not task.id:
+                continue
+            if self._has_dependency_cycle(task.id, graph, known):
+                return f"Task dependency cycle detected for {task.id}."
+        if existing_task_id and existing_task_id in graph and self._has_dependency_cycle(existing_task_id, graph, known):
+            return f"Task dependency cycle detected for {existing_task_id}."
+        return ""
+
+    def _has_dependency_cycle(self, task_id: str, graph: dict[str, list[str]], known: set[str]) -> bool:
+        visiting: set[str] = set()
+        visited: set[str] = set()
+
+        def visit(node: str) -> bool:
+            if node in visiting:
+                return True
+            if node in visited:
+                return False
+            visiting.add(node)
+            for dep in graph.get(node, []):
+                if dep not in known:
+                    continue
+                if visit(dep):
+                    return True
+            visiting.remove(node)
+            visited.add(node)
+            return False
+
+        return visit(task_id)
+
+    def _is_main_owned_task(self, task: TaskItem) -> bool:
+        owner = (task.owner or "main").strip().lower()
+        return owner in {"", "main", "auto"}
 
 
 class TaskCreateTool(TaskTool):
@@ -182,6 +248,9 @@ class TaskCreateTool(TaskTool):
                 owner=args.owner,
                 parent_id=args.parent_id,
                 depends_on=args.depends_on,
+                execution_hint=args.execution_hint,
+                workspace_scope=args.workspace_scope,
+                parallel_group=args.parallel_group,
                 plan_id=args.plan_id,
                 run_id=args.run_id,
                 acceptance_criteria=args.acceptance_criteria,
@@ -189,6 +258,9 @@ class TaskCreateTool(TaskTool):
             )
         ]
         tasks = [self._new_task(spec, run_id=ctx.run_id, timestamp=timestamp) for spec in specs]
+        validation_error = self._validate_dependencies(self._session(ctx), tasks)
+        if validation_error:
+            return ToolResult(ToolStatus.ERROR, validation_error, {"error_type": "validation_error"})
         task_ids = {task.id for task in tasks}
         for task in tasks:
             task.blocks = [other.id for other in tasks if task.id in other.depends_on]
@@ -222,7 +294,7 @@ class TaskUpdateTool(TaskTool):
         if status == TaskStatus.COMPLETED and not evidence and not verify_commands:
             return ToolResult(
                 ToolStatus.ERROR,
-                "Completing a v2 task requires evidence or verify_commands.",
+                "Completing a v2 task requires evidence: provide curated evidence or verify_commands.",
                 {"error_type": "validation_error"},
             )
         timestamp = now_iso()
@@ -237,6 +309,9 @@ class TaskUpdateTool(TaskTool):
             parent_id=args.parent_id if args.parent_id is not None else existing.parent_id,
             depends_on=list(args.depends_on) if args.depends_on is not None else list(existing.depends_on),
             blocks=list(existing.blocks),
+            execution_hint=args.execution_hint if args.execution_hint is not None else existing.execution_hint,
+            workspace_scope=list(args.workspace_scope) if args.workspace_scope is not None else list(existing.workspace_scope),
+            parallel_group=args.parallel_group if args.parallel_group is not None else existing.parallel_group,
             plan_id=args.plan_id if args.plan_id is not None else existing.plan_id,
             run_id=existing.run_id or ctx.run_id,
             acceptance_criteria=list(args.acceptance_criteria) if args.acceptance_criteria is not None else list(existing.acceptance_criteria),
@@ -252,6 +327,25 @@ class TaskUpdateTool(TaskTool):
             updated_at=timestamp,
             completed_at=timestamp if status == TaskStatus.COMPLETED else existing.completed_at,
         )
+        validation_error = self._validate_dependencies(session, [task], existing_task_id=task.id)
+        if validation_error:
+            return ToolResult(ToolStatus.ERROR, validation_error, {"error_type": "validation_error"})
+        if task.status == TaskStatus.IN_PROGRESS and self._is_main_owned_task(task):
+            active = [
+                item
+                for item in session.latest_tasks()
+                if item.id != task.id and item.status == TaskStatus.IN_PROGRESS and self._is_main_owned_task(item)
+            ]
+            if active:
+                current = active[0]
+                return ToolResult(
+                    ToolStatus.ERROR,
+                    (
+                        "Another main-owned task is already in_progress: "
+                        f"{current.id}. Complete, block, fail, or replan it before starting {task.id}."
+                    ),
+                    {"error_type": "validation_error", "active_task_id": current.id},
+                )
         if status == TaskStatus.COMPLETED and task.verify_commands:
             verification = await self._run_verify_commands(task, ctx)
             task.evidence.extend(verification)
@@ -355,6 +449,9 @@ class TaskUpdateTool(TaskTool):
                 parent_id=task.parent_id,
                 depends_on=list(task.depends_on),
                 blocks=list(task.blocks),
+                execution_hint=task.execution_hint,
+                workspace_scope=list(task.workspace_scope),
+                parallel_group=task.parallel_group,
                 plan_id=task.plan_id,
                 run_id=task.run_id,
                 acceptance_criteria=list(task.acceptance_criteria),
@@ -388,6 +485,9 @@ class TaskReplanTool(TaskTool):
             self._new_task(spec, run_id=ctx.run_id, timestamp=timestamp)
             for spec in args.replacements
         ]
+        validation_error = self._validate_dependencies(session, replacements)
+        if validation_error:
+            return ToolResult(ToolStatus.ERROR, validation_error, {"error_type": "validation_error"})
         cancelled = TaskItem(
             id=existing.id,
             subject=existing.subject,
@@ -398,6 +498,9 @@ class TaskReplanTool(TaskTool):
             parent_id=existing.parent_id,
             depends_on=list(existing.depends_on),
             blocks=list(existing.blocks),
+            execution_hint=existing.execution_hint,
+            workspace_scope=list(existing.workspace_scope),
+            parallel_group=existing.parallel_group,
             plan_id=existing.plan_id,
             run_id=existing.run_id or ctx.run_id,
             acceptance_criteria=list(existing.acceptance_criteria),
@@ -457,13 +560,26 @@ class TaskNextTool(TaskTool):
         tasks = self._session(ctx).latest_tasks()
         if args.owner:
             tasks = [task for task in tasks if task.owner == args.owner]
+        in_progress = [task for task in tasks if task.status == TaskStatus.IN_PROGRESS]
+        failed = [task for task in tasks if task.status == TaskStatus.FAILED]
         ready = [task for task in tasks if task.status == TaskStatus.READY]
-        task = ready[0] if ready else None
+        if in_progress:
+            task = in_progress[0]
+            selection_reason = "in_progress"
+        elif failed:
+            task = failed[0]
+            selection_reason = "failed"
+        elif ready:
+            task = ready[0]
+            selection_reason = "ready"
+        else:
+            task = None
+            selection_reason = "none"
         payload = task.to_dict() if task else None
         return ToolResult(
             ToolStatus.OK,
-            json.dumps({"task": payload}, ensure_ascii=False),
-            {"task": payload, "event": "task_next"},
+            json.dumps({"task": payload, "selection_reason": selection_reason}, ensure_ascii=False),
+            {"task": payload, "selection_reason": selection_reason, "event": "task_next"},
         )
 
 

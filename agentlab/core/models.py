@@ -54,6 +54,13 @@ class TaskStatus(StrEnum):
     FAILED = "failed"
 
 
+class TaskExecutionHint(StrEnum):
+    AUTO = "auto"
+    MAIN_SERIAL = "main_serial"
+    SUBAGENT_READONLY = "subagent_readonly"
+    SUBAGENT_ISOLATED_WRITE = "subagent_isolated_write"
+
+
 class PlanStatus(StrEnum):
     PROPOSED = "proposed"
     APPROVED = "approved"
@@ -247,6 +254,9 @@ class TaskItem:
     parent_id: str = ""
     depends_on: list[str] = field(default_factory=list)
     blocks: list[str] = field(default_factory=list)
+    execution_hint: TaskExecutionHint = TaskExecutionHint.AUTO
+    workspace_scope: list[str] = field(default_factory=list)
+    parallel_group: str = ""
     plan_id: str = ""
     run_id: str = ""
     acceptance_criteria: list[str] = field(default_factory=list)
@@ -274,6 +284,9 @@ class TaskItem:
             "parent_id": self.parent_id,
             "depends_on": list(self.depends_on),
             "blocks": list(self.blocks),
+            "execution_hint": self.execution_hint.value,
+            "workspace_scope": list(self.workspace_scope),
+            "parallel_group": self.parallel_group,
             "plan_id": self.plan_id,
             "run_id": self.run_id,
             "acceptance_criteria": list(self.acceptance_criteria),

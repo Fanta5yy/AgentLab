@@ -250,7 +250,18 @@ def test_messages_get_stable_metadata_for_old_payloads(tmp_path: Path) -> None:
 
 def test_task_events_replay_latest_snapshot(tmp_path: Path) -> None:
     store = SessionStore(tmp_path)
-    store.append_task_event({"schema_version": 2, "id": "task-1", "subject": "Inspect", "status": "ready", "owner": "main"})
+    store.append_task_event(
+        {
+            "schema_version": 2,
+            "id": "task-1",
+            "subject": "Inspect",
+            "status": "ready",
+            "owner": "main",
+            "execution_hint": "subagent_readonly",
+            "workspace_scope": ["agentlab/session.py"],
+            "parallel_group": "research",
+        }
+    )
     store.append_task_event({"schema_version": 2, "id": "task-1", "subject": "Inspect", "status": "completed", "owner": "main", "evidence": [{"summary": "done"}]})
     store.append_task_event({"schema_version": 2, "id": "task-2", "subject": "Review", "status": "cancelled", "owner": "explore:one"})
 
@@ -259,10 +270,14 @@ def test_task_events_replay_latest_snapshot(tmp_path: Path) -> None:
 
     assert [task.id for task in tasks] == ["task-1", "task-2"]
     assert tasks[0].status.value == "completed"
+    assert tasks[0].execution_hint.value == "subagent_readonly"
+    assert tasks[0].workspace_scope == ["agentlab/session.py"]
+    assert tasks[0].parallel_group == "research"
     assert tasks[1].owner == "explore:one"
     snapshot = json.loads(store.tasks_path.read_text(encoding="utf-8"))
     assert snapshot["order"] == ["task-1", "task-2"]
     assert snapshot["tasks"]["task-1"]["status"] == "completed"
+    assert snapshot["tasks"]["task-1"]["execution_hint"] == "subagent_readonly"
 
 
 def test_missing_task_snapshot_rebuilds_from_transcript(tmp_path: Path) -> None:
