@@ -420,6 +420,7 @@ class DispatchSubagentTool(WorkspaceTool):
             request_user_input=ctx.request_user_input,
             review_plan=ctx.review_plan,
             mcp_manager=ctx.mcp_manager,
+            mcp_lock=ctx.mcp_lock,
             allow_plan_safe_mcp=not bool(args.allowed_tools) and effective_mode == PermissionMode.PLAN,
             max_turns=args.max_turns or None,
             max_tool_steps=args.max_tool_steps or None,
@@ -466,6 +467,7 @@ class DispatchParallelSubagentsTool(WorkspaceTool):
                 {"error_type": "validation_error", "agent": profile.name},
             )
         allowed_tools = {"read_file", "read_tool_result", "list_dir", "search_text", "glob_files", "task_list", "task_get", "mcp_list_servers", "mcp_list_tools", "mcp_call_tool"}
+        allowed_direct_mcp = self._parallel_research_mcp_tools(ctx.mcp_manager)
         if not set(profile.tools).issubset({"read_file", "read_tool_result", "list_dir", "search_text", "glob_files", "task_list", "task_get", "task_update", "task_replan", "task_next"}):
             return ToolResult(
                 ToolStatus.ERROR,
@@ -500,6 +502,7 @@ class DispatchParallelSubagentsTool(WorkspaceTool):
             return ToolResult(ToolStatus.OK, "No ready tasks available for parallel research subagents.", metadata)
 
         semaphore = asyncio.Semaphore(limit)
+        mcp_lock = asyncio.Lock()
         effective_mode = effective_subagent_permission(parent_mode, profile.permission_mode)
 
         async def run_one(task) -> dict:
@@ -514,33 +517,37 @@ class DispatchParallelSubagentsTool(WorkspaceTool):
                         "dispatch_id": dispatch_id,
                         "task": task.subject,
                         "focus": args.focus,
-                        "tools": sorted(allowed_tools),
+                        "tools": sorted(allowed_tools | allowed_direct_mcp),
                     }
                 )
-                runner = SubagentRunner(
-                    self.cwd,
-                    profile=profile,
-                    provider=ctx.provider,
-                    model=ctx.model,
-                    parent_session=session,
-                    run_config=run_config,
-                    allowed_tools=allowed_tools,
-                    permission_mode=effective_mode,
-                    apply_permission_mode=parent_mode,
-                    approve=ctx.approve,
-                    request_user_input=ctx.request_user_input,
-                    review_plan=ctx.review_plan,
-                    mcp_manager=ctx.mcp_manager,
-                    allow_plan_safe_mcp=True,
-                    max_turns=args.max_turns or None,
-                    max_tool_steps=args.max_tool_steps or None,
-                    sub_run_id=sub_run_id,
-                    task_id=task.id,
-                    task_owner=f"parallel:{profile.name}:{dispatch_id}:{sub_run_id}",
-                    record_lifecycle_events=False,
-                    parent_sandbox=ctx.sandbox,
-                )
-                result = await runner.run(task=self._task_text(task), focus=args.focus)
+                try:
+                    runner = SubagentRunner(
+                        self.cwd,
+                        profile=profile,
+                        provider=ctx.provider,
+                        model=ctx.model,
+                        parent_session=session,
+                        run_config=run_config,
+                        allowed_tools=allowed_tools | allowed_direct_mcp,
+                        permission_mode=effective_mode,
+                        apply_permission_mode=parent_mode,
+                        approve=ctx.approve,
+                        request_user_input=ctx.request_user_input,
+                        review_plan=ctx.review_plan,
+                        mcp_manager=ctx.mcp_manager,
+                        mcp_lock=mcp_lock,
+                        allow_plan_safe_mcp=True,
+                        max_turns=args.max_turns or None,
+                        max_tool_steps=args.max_tool_steps or None,
+                        sub_run_id=sub_run_id,
+                        task_id=task.id,
+                        task_owner=f"parallel:{profile.name}:{dispatch_id}:{sub_run_id}",
+                        record_lifecycle_events=False,
+                        parent_sandbox=ctx.sandbox,
+                    )
+                    result = await runner.run(task=self._task_text(task), focus=args.focus)
+                except Exception as exc:
+                    result = self._failed_subagent_result(profile.name, sub_run_id, str(exc) or exc.__class__.__name__)
                 metadata = result.to_metadata()
                 metadata.update({"task_id": task.id, "dispatch_id": dispatch_id})
                 await ctx.emit_progress({"event": "subagent_failed" if result.status == "error" else "subagent_finished", **metadata})
@@ -582,7 +589,8 @@ class DispatchParallelSubagentsTool(WorkspaceTool):
                 if task is None:
                     skipped.append({"task_id": task_id, "reason": "not_found"})
                     continue
-                if task.status != TaskStatus.READY:
+                can_take_over = task.status == TaskStatus.IN_PROGRESS and str(task.owner or "") == "main"
+                if task.status != TaskStatus.READY and not can_take_over:
                     skipped.append({"task_id": task_id, "reason": f"status:{task.status.value}"})
                     continue
                 if len(selected) >= limit:
@@ -607,6 +615,32 @@ class DispatchParallelSubagentsTool(WorkspaceTool):
         if task.acceptance_criteria:
             parts.append("Acceptance criteria: " + "; ".join(task.acceptance_criteria))
         return "\n".join(parts)
+
+    def _parallel_research_mcp_tools(self, manager) -> set[str]:
+        if manager is None:
+            return set()
+        return {
+            tool.direct_name
+            for tool in manager.cached_tools()
+            if tool.plan_safe
+            and not tool.destructive
+            and tool.server == "tavily"
+            and tool.name in {"tavily_search", "tavily_extract"}
+        }
+
+    def _failed_subagent_result(self, agent: str, sub_run_id: str, reason: str):
+        from agentlab.core.subagent import SubagentResult
+
+        message = reason or "unknown error"
+        return SubagentResult(
+            summary=f"Subagent {agent} failed before completion: {message}",
+            agent=agent,
+            sub_run_id=sub_run_id,
+            model_calls=0,
+            tool_steps=0,
+            risks=[message],
+            status="error",
+        )
 
 
 def _terminate_process(process: asyncio.subprocess.Process) -> None:

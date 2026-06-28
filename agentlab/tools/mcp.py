@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from pydantic import AliasChoices, BaseModel, Field
@@ -118,13 +119,20 @@ async def call_mcp_direct_tool(manager: McpManager, direct_name: str, arguments:
 
 async def call_mcp_tool(manager: McpManager, tool_info: McpToolInfo, arguments: dict[str, Any], ctx: ToolExecutionContext) -> ToolResult:
     try:
-        data = await manager.call_tool(tool_info.server, tool_info.name, arguments)
+        if ctx.mcp_lock is not None:
+            async with ctx.mcp_lock:
+                data = await manager.call_tool(tool_info.server, tool_info.name, arguments)
+        else:
+            data = await manager.call_tool(tool_info.server, tool_info.name, arguments)
     except Exception as exc:
         return ToolResult(ToolStatus.ERROR, f"MCP tool call failed: {_safe_error(exc)}", _metadata(tool_info, error_type="tool_error"))
     content, truncated = render_mcp_result(data, limit=ctx.output_limit)
     status = ToolStatus.ERROR if data.get("isError") else ToolStatus.OK
     metadata = _metadata(tool_info)
     metadata.update({"raw_result": data, "truncated": truncated})
+    model_content = _compact_mcp_model_content(tool_info, data)
+    if model_content:
+        metadata["model_content"] = model_content
     return ToolResult(status, content, metadata)
 
 
@@ -183,3 +191,40 @@ def _tools_text(tools: list[McpToolInfo]) -> str:
 def _safe_error(exc: Exception) -> str:
     text = " ".join(str(exc).split())
     return text[:500] or exc.__class__.__name__
+
+
+def _compact_mcp_model_content(tool: McpToolInfo, data: dict[str, Any]) -> str:
+    if tool.server != "tavily" or tool.name not in {"tavily_search", "tavily_research"}:
+        return ""
+    texts = [str(item.get("text") or "") for item in data.get("content") or [] if isinstance(item, dict) and item.get("type") == "text"]
+    if not texts:
+        return ""
+    try:
+        payload = json.loads(texts[0])
+    except json.JSONDecodeError:
+        return texts[0][:6000]
+    lines: list[str] = []
+    query = payload.get("query") or payload.get("input") or ""
+    if query:
+        lines.append(f"query: {query}")
+    answer = payload.get("answer")
+    if answer:
+        lines.append("answer: " + str(answer)[:1200])
+    results = payload.get("results")
+    if isinstance(results, list):
+        lines.append("top_results:")
+        for index, item in enumerate(results[:5], start=1):
+            if not isinstance(item, dict):
+                continue
+            title = str(item.get("title") or "").strip()
+            url = str(item.get("url") or "").strip()
+            content = " ".join(str(item.get("content") or "").split())
+            lines.append(f"{index}. {title}")
+            if url:
+                lines.append(f"   url: {url}")
+            if content:
+                lines.append(f"   snippet: {content[:700]}")
+    if not lines:
+        return texts[0][:6000]
+    lines.append("Use these compact results to answer. Do not call read_file for tool-results paths; use read_tool_result only if this summary is insufficient.")
+    return "\n".join(lines)[:8000]

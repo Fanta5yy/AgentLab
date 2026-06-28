@@ -1,12 +1,15 @@
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
+from typing import Any
 
 import pytest
 
+from agentlab.providers import ProviderResponse
 from agentlab.tools import ToolStatus, create_default_registry
 from agentlab.tools.base import ToolExecutionContext
-from tests.conftest import FakeMcpManager, FakeProvider, FakeTurn
+from tests.conftest import FakeMcpManager, FakeProvider, FakeTurn, init_git_repo
 
 
 READ_ONLY_SCHEMA_NAMES = {
@@ -30,6 +33,28 @@ READ_ONLY_SCHEMA_NAMES = {
     "task_next",
     "task_get",
 }
+
+
+class HangingProvider(FakeProvider):
+    async def complete(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]], model: str) -> ProviderResponse:
+        self.requests.append({"messages": messages, "tools": tools, "model": model})
+        await asyncio.sleep(60)
+        return ProviderResponse("late", [])
+
+
+class HangingToolProvider(FakeProvider):
+    async def complete(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]], model: str) -> ProviderResponse:
+        self.requests.append({"messages": messages, "tools": tools, "model": model})
+        from agentlab.providers import ToolCall
+
+        return ProviderResponse("", [ToolCall("hang-1", "run_shell", {"command": "sleep 60", "purpose": "hang", "expected_effect": "hang"})])
+
+
+class HangingMcpManager(FakeMcpManager):
+    async def call_tool(self, server: str, name: str, arguments: dict[str, Any] | None = None) -> dict[str, Any]:
+        self.call_tool_calls.append((server, name, dict(arguments or {})))
+        await asyncio.sleep(60)
+        return self.call_result
 
 
 @pytest.mark.asyncio
@@ -337,6 +362,31 @@ async def test_dispatch_parallel_subagents_skips_non_ready_and_handles_no_ready(
 
 
 @pytest.mark.asyncio
+async def test_dispatch_parallel_subagents_can_take_over_explicit_main_in_progress_task(tmp_path: Path) -> None:
+    from agentlab.core.models import AgentRunConfig
+    from agentlab.session import SessionStore
+
+    provider = FakeProvider([FakeTurn(content="researched")])
+    registry = create_default_registry(tmp_path)
+    session = SessionStore(tmp_path)
+    session.append_task_event({"schema_version": 2, "id": "task-a", "subject": "Inspect", "status": "in_progress", "owner": "main"})
+
+    result = await registry.run_validated(
+        "dispatch_parallel_subagents",
+        {"taskIds": ["task-a"]},
+        ToolExecutionContext(session=session, provider=provider, model="fake-model", run_config=AgentRunConfig()),
+    )
+
+    task = session.get_task("task-a")
+    assert result.status == ToolStatus.OK
+    assert result.metadata["results"][0]["status"] == "ok"
+    assert result.metadata["skipped"] == []
+    assert task.status.value == "in_progress"
+    assert task.owner.startswith("parallel:explore:")
+    assert task.evidence[-1].summary.startswith("researched")
+
+
+@pytest.mark.asyncio
 async def test_dispatch_parallel_subagents_blocks_parent_task_on_open_questions(tmp_path: Path) -> None:
     from agentlab.core.models import AgentRunConfig
     from agentlab.session import SessionStore
@@ -382,6 +432,79 @@ async def test_dispatch_parallel_subagents_fails_parent_task_on_subagent_error(t
     assert result.metadata["results"][0]["status"] == "error"
     assert session.get_task("task-a").status.value == "failed"
     assert session.get_task("task-a").evidence[-1].status == "error"
+
+
+@pytest.mark.asyncio
+async def test_dispatch_parallel_subagents_times_out_hanging_subagent(tmp_path: Path) -> None:
+    from agentlab.core.models import AgentRunConfig
+    from agentlab.session import SessionStore
+
+    registry = create_default_registry(tmp_path)
+    session = SessionStore(tmp_path)
+    session.append_task_event({"schema_version": 2, "id": "task-a", "subject": "Slow research", "status": "ready", "owner": "main"})
+
+    result = await registry.run_validated(
+        "dispatch_parallel_subagents",
+        {"taskIds": ["task-a"]},
+        ToolExecutionContext(
+            session=session,
+            provider=HangingProvider([]),
+            model="fake-model",
+            run_config=AgentRunConfig(subagent_model_timeout_seconds=1),
+        ),
+    )
+
+    task = session.get_task("task-a")
+    assert result.status == ToolStatus.OK
+    assert result.metadata["results"][0]["status"] == "error"
+    assert "timed out" in result.metadata["results"][0]["summary"].lower()
+    assert task.status.value == "failed"
+    assert task.evidence[-1].status == "error"
+
+
+@pytest.mark.asyncio
+async def test_dispatch_subagent_times_out_hanging_non_mcp_tool_call(tmp_path: Path) -> None:
+    from agentlab.core.models import ApprovalDecision
+    from agentlab.core.models import AgentRunConfig
+    from agentlab.permissions import PermissionMode
+    from agentlab.session import SessionStore
+
+    async def approve(*_: object) -> ApprovalDecision:
+        return ApprovalDecision.approve()
+
+    init_git_repo(tmp_path)
+    (tmp_path / ".agentlab" / "agents").mkdir(parents=True)
+    (tmp_path / ".agentlab" / "agents" / "shell-research.md").write_text(
+        "---\n"
+        "name: shell-research\n"
+        "description: Test profile with shell access\n"
+        "tools: run_shell\n"
+        "permission_mode: auto\n"
+        "max_turns: 2\n"
+        "max_tool_steps: 2\n"
+        "---\n"
+        "Test profile.\n",
+        encoding="utf-8",
+    )
+    registry = create_default_registry(tmp_path)
+    session = SessionStore(tmp_path)
+
+    result = await registry.run_validated(
+        "dispatch_subagent",
+        {"task": "run slow shell", "agent": "shell-research", "maxTurns": 2, "maxToolSteps": 2},
+        ToolExecutionContext(
+            session=session,
+            provider=HangingToolProvider([]),
+            model="fake-model",
+            run_config=AgentRunConfig(subagent_tool_timeout_seconds=1),
+            permission_mode=PermissionMode.ASK,
+            approve=approve,
+        ),
+    )
+
+    assert result.status == ToolStatus.OK
+    assert result.metadata["status"] == "blocked"
+    assert "timed out" in result.content.lower() or "cancelled" in result.content.lower()
 
 
 @pytest.mark.asyncio

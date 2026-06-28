@@ -58,6 +58,7 @@ class ToolExecutionContext:
     review_plan: Callable[[dict[str, Any]], Awaitable[dict[str, Any]]] = _noop_plan_review
     sandbox: Any | None = None
     mcp_manager: Any | None = None
+    mcp_lock: Any | None = None
 
 
 @dataclass(slots=True)
@@ -83,6 +84,9 @@ class ToolResult:
         self.metadata = metadata
 
     def to_model_content(self) -> str:
+        model_content = self.metadata.get("model_content")
+        if model_content:
+            return f"status={self.status}\n{model_content}"
         return f"status={self.status}\n{self.content}"
 
     @property

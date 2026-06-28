@@ -637,6 +637,28 @@ async def test_write_in_non_git_repo_fails_closed(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_write_in_git_repo_without_head_degrades_to_direct_write(tmp_path: Path) -> None:
+    import subprocess
+
+    subprocess.run(["git", "init"], cwd=tmp_path, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    provider = FakeProvider(
+        [
+            FakeTurn(tool_calls=[ToolCall("call-1", "write_file", {"path": "hello.py", "content": "x"})]),
+            FakeTurn(content="done"),
+        ]
+    )
+    agent = make_agent(tmp_path, provider, mode=PermissionMode.AUTO)
+
+    await agent.run("create hello.py")
+
+    assert (tmp_path / "hello.py").read_text(encoding="utf-8") == "x"
+    assert agent.session.latest_apply_transaction() is None
+    tool_messages = [event.payload for event in agent.session.load() if event.type == "message" and event.payload.get("role") == "tool"]
+    assert any(message["metadata"].get("worktree_sandbox_degraded") is True for message in tool_messages)
+    assert any("git worktree sandbox requires a valid HEAD commit" in message["metadata"].get("worktree_sandbox_degraded_reason", "") for message in tool_messages)
+
+
+@pytest.mark.asyncio
 async def test_shell_in_git_repo_without_head_degrades_to_os_sandbox(tmp_path: Path) -> None:
     import subprocess
 

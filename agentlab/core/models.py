@@ -17,6 +17,8 @@ from agentlab.config import (
     RECENT_TAIL_TOKENS,
     RESERVED_OUTPUT_TOKENS,
     SINGLE_ITEM_TOKEN_LIMIT,
+    SUBAGENT_MODEL_TIMEOUT_SECONDS,
+    SUBAGENT_TOOL_TIMEOUT_SECONDS,
     TOOL_OUTPUT_LIMIT,
     TOOL_RESULT_TOKEN_LIMIT,
 )
@@ -124,6 +126,8 @@ class AgentRunConfig:
     max_tool_steps: int = MAX_TOOL_STEPS
     max_parallel_read_tools: int = MAX_PARALLEL_READ_TOOLS
     max_parallel_subagents: int = MAX_PARALLEL_SUBAGENTS
+    subagent_model_timeout_seconds: int = SUBAGENT_MODEL_TIMEOUT_SECONDS
+    subagent_tool_timeout_seconds: int = SUBAGENT_TOOL_TIMEOUT_SECONDS
     tool_output_limit: int = TOOL_OUTPUT_LIMIT
     auto_compact_threshold: float = AUTO_COMPACT_THRESHOLD
     context_window_chars: int | None = None

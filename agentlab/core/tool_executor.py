@@ -9,7 +9,7 @@ from typing import Any
 
 from agentlab.core.models import AgentRunConfig, ApprovalDecision, ToolStepState
 from agentlab.core.auto_reviewer import AutoReviewAction, RuleBasedAutoReviewer
-from agentlab.core.sandbox import GitWorktreeSandbox, SandboxError
+from agentlab.core.sandbox import WRITE_TOOLS, GitWorktreeSandbox, SandboxError
 from agentlab.permissions import PermissionAction, PermissionDecision, PermissionMode, PermissionOutcome, PermissionRisk, decide_tool_permission_outcome, shell_policy_report
 from agentlab.shell_errors import is_shell_unavailable_error, is_worktree_head_missing_error, shell_unavailable_message, shell_unavailable_metadata
 from agentlab.session import SessionStore
@@ -75,6 +75,7 @@ class ToolExecutor:
         model: str = "",
         sandbox: GitWorktreeSandbox | None = None,
         artifact_session=None,
+        mcp_lock=None,
     ) -> None:
         self.cwd = cwd
         self.registry = registry
@@ -86,6 +87,7 @@ class ToolExecutor:
         self.model = model
         self.sandbox = sandbox
         self.artifact_session = artifact_session
+        self.mcp_lock = mcp_lock
         self.emit_progress = emit_progress
         self.is_cancelled = is_cancelled
         self.request_user_input = request_user_input
@@ -279,6 +281,7 @@ class ToolExecutor:
             review_plan=self.review_plan,
             sandbox=self.sandbox,
             mcp_manager=getattr(self.registry, "mcp_manager", None),
+            mcp_lock=self.mcp_lock,
         )
         try:
             if self.sandbox is not None and self.permission_mode != PermissionMode.PLAN:
@@ -298,7 +301,7 @@ class ToolExecutor:
             step.status = ToolStatus.ERROR.value
             message = str(exc)
             step.duration_ms = int((ended_at - started_at) * 1000)
-            if tool_call.name == "run_shell" and is_worktree_head_missing_error(message):
+            if tool_call.name in {*WRITE_TOOLS, "run_shell"} and is_worktree_head_missing_error(message):
                 result = await self.registry.run_validated(tool_call.name, tool_call.arguments, ctx)
                 result.metadata["worktree_sandbox_degraded"] = True
                 result.metadata["worktree_sandbox_degraded_reason"] = message

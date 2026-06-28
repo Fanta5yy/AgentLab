@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -48,7 +49,9 @@ PERMISSION_RANK = {
 
 EXPLORE_PROMPT = """You are AgentLab Explore, a read-only codebase research subagent.
 Investigate the delegated task in your own context window. Use only read-only tools.
-Return a concise summary with key findings, relevant files, and open risks. Do not modify files or run shell commands."""
+For web/latest/news research, keep the search narrow: start with one targeted search, use at most one follow-up search or extract only if the first result is insufficient, and prefer a concise answer over exhaustive coverage.
+Do not crawl or run deep research unless the task explicitly asks for comprehensive/deep research.
+Return a concise summary with key findings, relevant files or source titles/URLs, and open risks. Do not modify files or run shell commands."""
 
 PLAN_PROMPT = """You are AgentLab Plan, a read-only planning subagent.
 Investigate the delegated planning task in your own context window. You may ask clarifying questions or propose a plan when needed, but you must not modify workspace files.
@@ -208,6 +211,7 @@ class SubagentRunner:
         request_user_input: Callable[[dict[str, Any]], Awaitable[dict[str, Any]]] | None = None,
         review_plan: Callable[[dict[str, Any]], Awaitable[dict[str, Any]]] | None = None,
         mcp_manager: Any | None = None,
+        mcp_lock: Any | None = None,
         allow_plan_safe_mcp: bool = False,
         max_turns: int | None = None,
         max_tool_steps: int | None = None,
@@ -234,6 +238,7 @@ class SubagentRunner:
         self.session = parent_session.subagent_store(self.sub_run_id) if parent_session is not None else SessionStore(self.cwd, None)
         self.context = ContextManager(self.cwd, self.session, profile.system_prompt, run_config=self.run_config)
         self.mcp_manager = mcp_manager
+        self.mcp_lock = mcp_lock
         self.allow_plan_safe_mcp = allow_plan_safe_mcp
         self.registry = create_default_registry(self.cwd, mcp_manager=mcp_manager)
         self.allowed_tools = self._effective_allowed_tools(set(allowed_tools or profile.tools))
@@ -280,15 +285,18 @@ class SubagentRunner:
         except Exception as exc:
             if self._owns_sandbox and self.sandbox.active:
                 await self.sandbox.discard()
+            message = str(exc) or exc.__class__.__name__
+            if isinstance(exc, asyncio.TimeoutError):
+                message = f"Subagent model call timed out after {self.run_config.subagent_model_timeout_seconds} seconds."
             result = SubagentResult(
-                summary=f"Subagent {self.profile.name} failed: {exc}",
+                summary=f"Subagent {self.profile.name} failed: {message}",
                 agent=self.profile.name,
                 sub_run_id=self.sub_run_id,
                 model_calls=0,
                 tool_steps=self.tool_steps,
                 files_read=self.files_read,
                 files_modified=self.files_modified,
-                risks=[str(exc)],
+                risks=[message],
                 status="error",
             )
             self._record_finished(result)
@@ -303,11 +311,12 @@ class SubagentRunner:
         final_status = "ok"
         while model_calls < self.max_turns:
             model_calls += 1
-            response = await self.provider.complete(
-                messages=self.context.build_messages(),
-                tools=self._schemas(),
-                model=self.model,
-            )
+            async with asyncio.timeout(max(1, self.run_config.subagent_model_timeout_seconds)):
+                response = await self.provider.complete(
+                    messages=self.context.build_messages(),
+                    tools=self._schemas(),
+                    model=self.model,
+                )
             assistant_message = {"role": "assistant", "content": response.content}
             if response.tool_calls:
                 assistant_message["tool_calls"] = [
@@ -343,6 +352,8 @@ class SubagentRunner:
                 break
         if not final_text:
             final_text = f"Subagent stopped after reaching max turns ({self.max_turns})."
+            if self.risks:
+                final_text += "\nRecent risks: " + " | ".join(self.risks[-3:])
             final_status = "blocked"
         final_text = final_text.strip()
         if final_status == "blocked" and not self.open_questions:
@@ -391,6 +402,7 @@ class SubagentRunner:
             model=self.model,
             sandbox=self.sandbox,
             artifact_session=self.session,
+            mcp_lock=self.mcp_lock,
         )
         step, decision, outcome = executor.plan(self.sub_run_id, tool_call)
         if decision == PermissionDecision.ASK:
@@ -418,7 +430,19 @@ class SubagentRunner:
                 if part
             )
             return ToolResult(ToolStatus.DENIED, content, {"error_type": outcome.action.value, **outcome.metadata_dict()})
-        outcomes = await executor.execute_many([PlannedToolCall(step=step, tool_call=tool_call, decision=decision, outcome=outcome)])
+        planned = [PlannedToolCall(step=step, tool_call=tool_call, decision=decision, outcome=outcome)]
+        if tool_call.name == "mcp_call_tool" or str(tool_call.name).startswith("mcp__"):
+            outcomes = await executor.execute_many(planned)
+        else:
+            try:
+                async with asyncio.timeout(max(1, self.run_config.subagent_tool_timeout_seconds)):
+                    outcomes = await executor.execute_many(planned)
+            except asyncio.TimeoutError:
+                return ToolResult(
+                    ToolStatus.ERROR,
+                    f"Subagent tool call timed out after {self.run_config.subagent_tool_timeout_seconds} seconds: {tool_call.name}",
+                    {"error_type": "tool_timeout", "tool": tool_call.name},
+                )
         return outcomes[0][1]
 
     async def _finalize_sandbox(self, result: SubagentResult) -> SubagentResult:
@@ -471,6 +495,9 @@ class SubagentRunner:
     def _tool_allowed(self, name: str) -> bool:
         if name in self.allowed_tools:
             return True
+        allowed_direct_mcp = {tool for tool in self.allowed_tools if tool.startswith("mcp__")}
+        if allowed_direct_mcp and name.startswith("mcp__"):
+            return name in allowed_direct_mcp
         if not (self.allow_plan_safe_mcp and self.mcp_manager is not None and name.startswith("mcp__")):
             return False
         lookup = getattr(self.mcp_manager, "cached_tool_by_direct_name", None)

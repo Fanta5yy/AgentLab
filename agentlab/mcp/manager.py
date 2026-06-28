@@ -169,7 +169,14 @@ class McpManager:
 
     async def close(self) -> None:
         for runtime in list(self._servers.values()):
-            await runtime.stack.aclose()
+            try:
+                await runtime.stack.aclose()
+            except RuntimeError as exc:
+                if "cancel scope" not in str(exc).lower() and "asynchronous generator" not in str(exc).lower():
+                    raise
+            except BaseExceptionGroup as exc:
+                if not _is_cleanup_exception_group(exc):
+                    raise
         self._servers.clear()
 
     async def refresh(self, server: str = "") -> list[McpToolInfo]:
@@ -332,6 +339,29 @@ def _call_result_to_dict(result: Any) -> dict[str, Any]:
 def _safe_error(exc: Exception) -> str:
     text = " ".join(str(exc).split())
     return text[:500] or exc.__class__.__name__
+
+
+def _is_cleanup_exception_group(exc: BaseExceptionGroup) -> bool:
+    leaves: list[BaseException] = []
+
+    def collect(group: BaseExceptionGroup) -> None:
+        for item in group.exceptions:
+            if isinstance(item, BaseExceptionGroup):
+                collect(item)
+            else:
+                leaves.append(item)
+
+    collect(exc)
+    if not leaves:
+        return False
+    for item in leaves:
+        text = str(item).lower()
+        if isinstance(item, (GeneratorExit, StopAsyncIteration)):
+            continue
+        if isinstance(item, RuntimeError) and ("cancel scope" in text or "asynchronous generator" in text):
+            continue
+        return False
+    return True
 
 
 def render_mcp_result(data: dict[str, Any], *, limit: int) -> tuple[str, bool]:
