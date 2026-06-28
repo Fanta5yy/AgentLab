@@ -21,6 +21,12 @@ from agentlab.providers.base import LLMProvider, ToolCall
 from agentlab.session import SessionStore, now_iso
 from agentlab.tools import ToolResult, ToolStatus, create_default_registry
 
+SubagentProgressCallback = Callable[[dict[str, Any]], Awaitable[None]]
+
+
+async def _noop_subagent_progress(_: dict[str, Any]) -> None:
+    return None
+
 READ_ONLY_TOOLS = {"read_file", "read_tool_result", "list_dir", "search_text", "glob_files", "task_update", "task_replan", "task_list", "task_next"}
 READ_ONLY_MCP_TOOLS = {"mcp_list_servers", "mcp_list_tools", "mcp_call_tool"}
 PLAN_TOOLS = READ_ONLY_TOOLS | {"task_create", "task_get", "ask_user_question", "propose_plan"}
@@ -221,6 +227,7 @@ class SubagentRunner:
         task_owner: str = "",
         record_lifecycle_events: bool = True,
         parent_sandbox: GitWorktreeSandbox | None = None,
+        emit_progress: SubagentProgressCallback | None = None,
     ) -> None:
         self.cwd = cwd.resolve()
         self.profile = profile
@@ -234,6 +241,7 @@ class SubagentRunner:
         self.task_owner_prefix = task_owner_prefix or "subagent"
         self.task_owner = task_owner
         self.record_lifecycle_events = record_lifecycle_events
+        self.emit_progress = emit_progress or _noop_subagent_progress
         self.parent_session = parent_session
         self.session = parent_session.subagent_store(self.sub_run_id) if parent_session is not None else SessionStore(self.cwd, None)
         self.context = ContextManager(self.cwd, self.session, profile.system_prompt, run_config=self.run_config)
@@ -262,7 +270,7 @@ class SubagentRunner:
 
     async def run(self, task: str, focus: str = "") -> SubagentResult:
         self.session.append_message({"role": "user", "content": self._task_prompt(task, focus)})
-        self._update_parent_task("in_progress")
+        await self._update_parent_task("in_progress")
         if self.parent_session is not None and self.record_lifecycle_events:
             self.parent_session.append_runtime_event(
                 _runtime_event(
@@ -278,7 +286,11 @@ class SubagentRunner:
             )
         if self.provider is None or not self.model:
             result = self._fallback_result(task, focus)
-            self._record_finished(result)
+            await self._emit_progress(
+                "subagent_assistant_message",
+                {"content": result.summary, "model_call": 1, "status": result.status},
+            )
+            await self._record_finished(result)
             return result
         try:
             result = await self._run_model_loop()
@@ -299,10 +311,10 @@ class SubagentRunner:
                 risks=[message],
                 status="error",
             )
-            self._record_finished(result)
+            await self._record_finished(result)
             return result
         result = await self._finalize_sandbox(result)
-        self._record_finished(result)
+        await self._record_finished(result)
         return result
 
     async def _run_model_loop(self) -> SubagentResult:
@@ -311,6 +323,7 @@ class SubagentRunner:
         final_status = "ok"
         while model_calls < self.max_turns:
             model_calls += 1
+            await self._emit_progress("subagent_model_started", {"model_call": model_calls, "model": self.model})
             async with asyncio.timeout(max(1, self.run_config.subagent_model_timeout_seconds)):
                 response = await self.provider.complete(
                     messages=self.context.build_messages(),
@@ -328,6 +341,15 @@ class SubagentRunner:
                     for call in response.tool_calls
                 ]
             self.session.append_message(assistant_message)
+            if response.content:
+                await self._emit_progress(
+                    "subagent_assistant_message",
+                    {
+                        "content": response.content,
+                        "model_call": model_calls,
+                        "has_tool_calls": bool(response.tool_calls),
+                    },
+                )
             if not response.tool_calls:
                 final_text = response.content
                 break
@@ -386,7 +408,19 @@ class SubagentRunner:
     async def _execute_tool_call(self, tool_call: ToolCall) -> ToolResult:
         tool = self.registry.get(tool_call.name)
         if tool is None or not self._tool_allowed(tool_call.name):
-            return ToolResult(ToolStatus.DENIED, f"Subagent {self.profile.name} cannot use tool: {tool_call.name}", {"error_type": "permission_denied"})
+            result = ToolResult(ToolStatus.DENIED, f"Subagent {self.profile.name} cannot use tool: {tool_call.name}", {"error_type": "permission_denied"})
+            await self._emit_progress(
+                "subagent_tool_finished",
+                {
+                    "tool_call_id": tool_call.id,
+                    "name": tool_call.name,
+                    "arguments": tool_call.arguments,
+                    "status": result.status.value,
+                    "result": result.content,
+                    "metadata": result.metadata,
+                },
+            )
+            return result
         executor = ToolExecutor(
             cwd=self.cwd,
             registry=self.registry,
@@ -405,6 +439,14 @@ class SubagentRunner:
             mcp_lock=self.mcp_lock,
         )
         step, decision, outcome = executor.plan(self.sub_run_id, tool_call)
+        base_payload = {
+            "tool_call_id": tool_call.id,
+            "name": tool_call.name,
+            "arguments": tool_call.arguments,
+            "decision": decision.value,
+            "metadata": step.metadata,
+        }
+        await self._emit_progress("subagent_tool_requested", base_payload)
         if decision == PermissionDecision.ASK:
             approval = await self.approve(tool_call, decision)
             if isinstance(approval, bool):
@@ -412,13 +454,17 @@ class SubagentRunner:
             executor.remember_approval(tool_call, approval)
             if approval.action == ApprovalAction.GUIDANCE:
                 command = str(tool_call.arguments.get("command") or "")
-                return ToolResult(
+                result = ToolResult(
                     ToolStatus.DENIED,
                     f"User provided guidance instead of approving {tool_call.name}: {approval.feedback}",
                     {"error_type": "needs_user_guidance", "status": "needs_user_guidance", "feedback": approval.feedback, "original_command": command, **outcome.metadata_dict()},
                 )
+                await self._emit_progress("subagent_tool_finished", {**base_payload, "status": result.status.value, "result": result.content, "metadata": result.metadata})
+                return result
             if not approval.approved:
-                return ToolResult(ToolStatus.DENIED, f"User denied tool: {tool_call.name}", {"error_type": "user_denied", **outcome.metadata_dict()})
+                result = ToolResult(ToolStatus.DENIED, f"User denied tool: {tool_call.name}", {"error_type": "user_denied", **outcome.metadata_dict()})
+                await self._emit_progress("subagent_tool_finished", {**base_payload, "status": result.status.value, "result": result.content, "metadata": result.metadata})
+                return result
         if decision == PermissionDecision.DENY:
             content = "\n\n".join(
                 part
@@ -429,8 +475,11 @@ class SubagentRunner:
                 )
                 if part
             )
-            return ToolResult(ToolStatus.DENIED, content, {"error_type": outcome.action.value, **outcome.metadata_dict()})
+            result = ToolResult(ToolStatus.DENIED, content, {"error_type": outcome.action.value, **outcome.metadata_dict()})
+            await self._emit_progress("subagent_tool_finished", {**base_payload, "status": result.status.value, "result": result.content, "metadata": result.metadata})
+            return result
         planned = [PlannedToolCall(step=step, tool_call=tool_call, decision=decision, outcome=outcome)]
+        await self._emit_progress("subagent_tool_started", base_payload)
         if tool_call.name == "mcp_call_tool" or str(tool_call.name).startswith("mcp__"):
             outcomes = await executor.execute_many(planned)
         else:
@@ -438,12 +487,27 @@ class SubagentRunner:
                 async with asyncio.timeout(max(1, self.run_config.subagent_tool_timeout_seconds)):
                     outcomes = await executor.execute_many(planned)
             except asyncio.TimeoutError:
-                return ToolResult(
+                result = ToolResult(
                     ToolStatus.ERROR,
                     f"Subagent tool call timed out after {self.run_config.subagent_tool_timeout_seconds} seconds: {tool_call.name}",
                     {"error_type": "tool_timeout", "tool": tool_call.name},
                 )
-        return outcomes[0][1]
+                await self._emit_progress("subagent_tool_finished", {**base_payload, "status": result.status.value, "result": result.content, "metadata": result.metadata})
+                return result
+        result = outcomes[0][1]
+        await self._emit_progress(
+            "subagent_tool_finished",
+            {
+                **base_payload,
+                "status": result.status.value,
+                "result": result.content,
+                "metadata": result.metadata,
+                "duration_ms": outcomes[0][0].duration_ms,
+                "checkpoint_id": outcomes[0][0].checkpoint_id,
+                "error_type": outcomes[0][0].error_type,
+            },
+        )
+        return result
 
     async def _finalize_sandbox(self, result: SubagentResult) -> SubagentResult:
         if not self.sandbox.active:
@@ -528,37 +592,37 @@ class SubagentRunner:
             files_read=files_read,
         )
 
-    def _record_finished(self, result: SubagentResult) -> None:
+    async def _record_finished(self, result: SubagentResult) -> None:
         if result.status == "ok":
-            self._record_parent_task_result(result)
+            await self._record_parent_task_result(result)
         elif result.status == "error":
-            self._record_parent_task_result(result, forced_status=TaskStatus.FAILED)
+            await self._record_parent_task_result(result, forced_status=TaskStatus.FAILED)
         elif result.status == "blocked":
-            self._record_parent_task_result(result, forced_status=TaskStatus.BLOCKED)
+            await self._record_parent_task_result(result, forced_status=TaskStatus.BLOCKED)
         if self.parent_session is None or not self.record_lifecycle_events:
             return
         event_name = "subagent_failed" if result.status == "error" else "subagent_finished"
         self.parent_session.append_runtime_event(_runtime_event(event_name, self.sub_run_id, result.to_metadata()))
 
-    def _update_parent_task(self, status: str) -> None:
+    async def _update_parent_task(self, status: str) -> None:
         if self.parent_session is None or not self.task_id:
             return
         existing = self.parent_session.get_task(self.task_id)
         if existing is None:
             return
         owner = self._task_owner()
-        self.parent_session.append_task_event(
-            {
-                **existing.to_dict(),
-                "status": status,
-                "owner": owner,
-                "active_form": existing.active_form or existing.subject,
-                "updated_at": now_iso(),
-                "run_id": existing.run_id or self.sub_run_id,
-            }
-        )
+        payload = {
+            **existing.to_dict(),
+            "status": status,
+            "owner": owner,
+            "active_form": existing.active_form or existing.subject,
+            "updated_at": now_iso(),
+            "run_id": existing.run_id or self.sub_run_id,
+        }
+        self.parent_session.append_task_event(payload)
+        await self._emit_progress("subagent_task_updated", {"task": payload, "task_id": self.task_id})
 
-    def _record_parent_task_result(self, result: SubagentResult, forced_status: TaskStatus | None = None) -> None:
+    async def _record_parent_task_result(self, result: SubagentResult, forced_status: TaskStatus | None = None) -> None:
         if self.parent_session is None or not self.task_id:
             return
         existing = self.parent_session.get_task(self.task_id)
@@ -582,16 +646,27 @@ class SubagentRunner:
             status=result.status,
             created_at=now_iso(),
         )
-        self.parent_session.append_task_event(
+        payload = {
+            **existing.to_dict(),
+            "status": status.value,
+            "owner": owner,
+            "evidence": [item.to_dict() for item in [*existing.evidence, evidence]],
+            "blocker_reason": "Subagent did not finish within its turn/tool budget." if result.status == "blocked" else ("Subagent returned open questions." if result.open_questions else existing.blocker_reason),
+            "next_action": "Increase subagent limits, collect missing evidence in the parent agent, or replan the task." if result.status == "blocked" else ("Resolve subagent open questions, then update or replan the task." if result.open_questions else existing.next_action),
+            "updated_at": now_iso(),
+            "run_id": existing.run_id or self.sub_run_id,
+        }
+        self.parent_session.append_task_event(payload)
+        await self._emit_progress("subagent_task_updated", {"task": payload, "task_id": self.task_id})
+
+    async def _emit_progress(self, event: str, payload: dict[str, Any]) -> None:
+        await self.emit_progress(
             {
-                **existing.to_dict(),
-                "status": status.value,
-                "owner": owner,
-                "evidence": [item.to_dict() for item in [*existing.evidence, evidence]],
-                "blocker_reason": "Subagent did not finish within its turn/tool budget." if result.status == "blocked" else ("Subagent returned open questions." if result.open_questions else existing.blocker_reason),
-                "next_action": "Increase subagent limits, collect missing evidence in the parent agent, or replan the task." if result.status == "blocked" else ("Resolve subagent open questions, then update or replan the task." if result.open_questions else existing.next_action),
-                "updated_at": now_iso(),
-                "run_id": existing.run_id or self.sub_run_id,
+                "event": event,
+                "agent": self.profile.name,
+                "sub_run_id": self.sub_run_id,
+                "task_id": self.task_id,
+                **payload,
             }
         )
 

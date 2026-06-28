@@ -28,6 +28,13 @@ class TaskItemStatus(StrEnum):
     FAILED = "failed"
 
 
+class ActivityItemKind(StrEnum):
+    TOOL = "tool"
+    SUBAGENT = "subagent"
+    SYSTEM = "system"
+    BATCH = "batch"
+
+
 class MessageRole(StrEnum):
     USER = "user"
     ASSISTANT = "assistant"
@@ -212,7 +219,6 @@ class ToolStepViewModel:
     def should_expand(self) -> bool:
         if self.status in {
             ToolStepStatus.AWAITING_APPROVAL,
-            ToolStepStatus.RUNNING,
             ToolStepStatus.ERROR,
             ToolStepStatus.DENIED,
             ToolStepStatus.CANCELLED,
@@ -221,6 +227,63 @@ class ToolStepViewModel:
         if self.diff_preview:
             return True
         return False
+
+
+@dataclass(slots=True)
+class ActivityItemViewModel:
+    id: str
+    kind: ActivityItemKind
+    title: str
+    detail: str = ""
+    status: str = "ok"
+    collapsed: bool = True
+    user_toggled: bool = False
+    lines: list[str] = field(default_factory=list)
+    metadata: dict[str, Any] = field(default_factory=dict)
+    created_at: float = field(default_factory=monotonic)
+
+
+@dataclass(slots=True)
+class SubagentRunViewModel:
+    run_id: str
+    sub_run_id: str
+    agent: str
+    task_id: str = ""
+    task: str = ""
+    focus: str = ""
+    dispatch_id: str = ""
+    status: str = "running"
+    summary: str = ""
+    messages: list[MessageViewModel] = field(default_factory=list)
+    tool_steps: dict[str, ToolStepViewModel] = field(default_factory=dict)
+    tool_order: list[str] = field(default_factory=list)
+    activity_lines: list[str] = field(default_factory=list)
+    tools: list[str] = field(default_factory=list)
+    collapsed: bool = True
+    user_toggled: bool = False
+    transcript_loaded: bool = False
+    transcript_missing: bool = False
+
+    def add_line(self, line: str) -> None:
+        if line:
+            self.activity_lines.append(line)
+
+    def add_message(self, role: MessageRole | str, content: str) -> None:
+        if content:
+            self.messages.append(MessageViewModel(MessageRole(role), content))
+
+    def upsert_tool(self, step: ToolStepViewModel) -> ToolStepViewModel:
+        existing = self.tool_steps.get(step.tool_call_id)
+        if existing is None:
+            self.tool_steps[step.tool_call_id] = step
+            self.tool_order.append(step.tool_call_id)
+            return step
+        existing.name = step.name
+        existing.arguments = step.arguments
+        existing.diff_preview = step.diff_preview
+        existing.permission_decision = step.permission_decision
+        existing.metadata.update(step.metadata)
+        return existing
 
 
 @dataclass(slots=True)
@@ -284,15 +347,19 @@ class RunViewModel:
     started_at: float = field(default_factory=monotonic)
     ended_at: float | None = None
     final_text: str = ""
+    agent_status: str = ""
     error: str = ""
     pause_reason: str = ""
     next_action: str = ""
     verifications: int = 0
     todo_items: list[TaskItemViewModel] = field(default_factory=list)
+    activities: list[ActivityItemViewModel] = field(default_factory=list)
     plan_questions: list[PlanQuestionViewModel] = field(default_factory=list)
     plans: list[PlanReviewViewModel] = field(default_factory=list)
     background_tasks: list[str] = field(default_factory=list)
     subagents: list[str] = field(default_factory=list)
+    subagent_runs: dict[str, SubagentRunViewModel] = field(default_factory=dict)
+    subagent_order: list[str] = field(default_factory=list)
     parallel_batches: list[str] = field(default_factory=list)
     hooks: list[str] = field(default_factory=list)
     mcp_sources: list[str] = field(default_factory=list)
@@ -341,6 +408,60 @@ class RunViewModel:
         existing.diff_preview = step.diff_preview
         existing.permission_decision = step.permission_decision
         existing.metadata = dict(step.metadata)
+        return existing
+
+    def add_activity(
+        self,
+        kind: ActivityItemKind | str,
+        title: str,
+        *,
+        detail: str = "",
+        status: str = "ok",
+        item_id: str = "",
+        collapsed: bool = True,
+        metadata: dict[str, Any] | None = None,
+    ) -> ActivityItemViewModel:
+        identifier = item_id or f"{kind}-{len(self.activities) + 1}"
+        parsed_kind = kind if isinstance(kind, ActivityItemKind) else ActivityItemKind(str(kind))
+        for item in self.activities:
+            if item.id == identifier:
+                item.title = title
+                item.detail = detail
+                item.status = status
+                if not item.user_toggled:
+                    item.collapsed = collapsed
+                if metadata:
+                    item.metadata.update(metadata)
+                return item
+        item = ActivityItemViewModel(
+            id=identifier,
+            kind=parsed_kind,
+            title=title,
+            detail=detail,
+            status=status,
+            collapsed=collapsed,
+            metadata=dict(metadata or {}),
+        )
+        self.activities.append(item)
+        return item
+
+    def upsert_subagent(self, subagent: SubagentRunViewModel) -> SubagentRunViewModel:
+        existing = self.subagent_runs.get(subagent.sub_run_id)
+        if existing is None:
+            self.subagent_runs[subagent.sub_run_id] = subagent
+            self.subagent_order.append(subagent.sub_run_id)
+            if subagent.agent not in self.subagents:
+                self.subagents.append(subagent.agent)
+            return subagent
+        existing.agent = subagent.agent or existing.agent
+        existing.task_id = subagent.task_id or existing.task_id
+        existing.task = subagent.task or existing.task
+        existing.focus = subagent.focus or existing.focus
+        existing.dispatch_id = subagent.dispatch_id or existing.dispatch_id
+        existing.status = subagent.status or existing.status
+        existing.tools = subagent.tools or existing.tools
+        if subagent.agent and subagent.agent not in self.subagents:
+            self.subagents.append(subagent.agent)
         return existing
 
     def finish(self, status: RunStatus | str = RunStatus.OK, final_text: str = "") -> None:

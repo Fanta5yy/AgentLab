@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from pathlib import Path
 
 import pytest
@@ -11,8 +12,8 @@ from agentlab.permissions import PermissionMode
 from agentlab.mcp import McpToolInfo
 from agentlab.providers import ToolCall
 from agentlab.session import SessionStore
-from agentlab.tui.app import AgentLabApp, AssistantMessage, CommandFlowPanel, PlanQuestionPrompt, PlanReviewPrompt, PlanSummary, StatusBar, SystemMessage, ToolStepWidget, TranscriptView, UserMessage, format_context_usage
-from agentlab.tui.models import ApprovalViewModel, MessageRole, PlanCardStatus, PlanQuestionViewModel, PlanReviewViewModel, RunStatus, ToolStepStatus, ToolStepViewModel
+from agentlab.tui.app import ActivityItemWidget, ActivityPanel, AgentLabApp, AssistantMessage, CommandFlowPanel, DecisionBar, PlanQuestionPrompt, PlanReviewPrompt, PlanSummary, RunBlock, StatusBar, SubagentRunWidget, SystemMessage, TaskDock, ToolStepWidget, TranscriptView, UserMessage, format_context_usage
+from agentlab.tui.models import ActivityItemKind, ActivityItemViewModel, ApprovalViewModel, MessageRole, PlanCardStatus, PlanQuestionViewModel, PlanReviewViewModel, RunStatus, TaskItemStatus, ToolStepStatus, ToolStepViewModel
 from tests.conftest import FakeMcpManager, FakeProvider, FakeTurn, init_git_repo
 
 
@@ -183,7 +184,7 @@ async def test_busy_escape_keeps_pending_plan_review_semantics(tmp_path: Path) -
 
 
 @pytest.mark.asyncio
-async def test_inline_permission_can_deny(tmp_path: Path) -> None:
+async def test_decision_bar_permission_can_deny(tmp_path: Path) -> None:
     provider = FakeProvider(
         [
             FakeTurn(tool_calls=[ToolCall("call-1", "write_file", {"path": "hello.py", "content": "x"})]),
@@ -195,16 +196,18 @@ async def test_inline_permission_can_deny(tmp_path: Path) -> None:
         await pilot.press(*list("write"))
         await pilot.press("enter")
         await pilot.pause()
+        assert pilot.app.query_one(DecisionBar).display
         await pilot.press("n")
         await pilot.pause()
         assert not (tmp_path / "hello.py").exists()
         transcript = pilot.app.query_one("#transcript")
         run = next(iter(transcript.runs.values()))
         assert run.tool_steps["call-1"].status == ToolStepStatus.DENIED
+        assert not pilot.app.query_one(DecisionBar).display
 
 
 @pytest.mark.asyncio
-async def test_inline_permission_can_send_guidance(tmp_path: Path) -> None:
+async def test_decision_bar_permission_can_send_guidance(tmp_path: Path) -> None:
     provider = FakeProvider(
         [
             FakeTurn(tool_calls=[ToolCall("call-1", "write_file", {"path": "hello.py", "content": "x"})]),
@@ -218,6 +221,7 @@ async def test_inline_permission_can_send_guidance(tmp_path: Path) -> None:
         await pilot.pause()
 
         await pilot.click("#prompt")
+        await pilot.press("3")
         await pilot.press(*list("先不要写文件"))
         await pilot.press("enter")
         await pilot.pause()
@@ -238,7 +242,7 @@ async def test_inline_permission_can_send_guidance(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_inline_permission_can_approve_and_show_diff(tmp_path: Path) -> None:
+async def test_decision_bar_permission_can_approve_and_show_diff(tmp_path: Path) -> None:
     init_git_repo(tmp_path)
     provider = FakeProvider(
         [
@@ -251,7 +255,9 @@ async def test_inline_permission_can_approve_and_show_diff(tmp_path: Path) -> No
         await pilot.press(*list("write"))
         await pilot.press("enter")
         await pilot.pause()
-        await pilot.press("y")
+        assert pilot.app.query_one(DecisionBar).display
+        assert not pilot.app.query(ToolStepWidget)[0].query("ApprovalPrompt")
+        await pilot.press("1")
         await pilot.pause()
         await pilot.press("y")
         await pilot.pause()
@@ -312,7 +318,7 @@ async def test_clear_command_clears_structured_transcript(tmp_path: Path) -> Non
 
 
 @pytest.mark.asyncio
-async def test_bang_command_uses_inline_permission(tmp_path: Path) -> None:
+async def test_bang_command_uses_decision_bar_permission(tmp_path: Path) -> None:
     async with AgentLabApp(cwd=tmp_path, provider=FakeProvider([])).run_test() as pilot:
         await pilot.click("#prompt")
         await pilot.press("!", "e", "c", "h", "o", " ", "h", "i")
@@ -322,8 +328,9 @@ async def test_bang_command_uses_inline_permission(tmp_path: Path) -> None:
         run = next(iter(transcript.runs.values()))
         step = next(iter(run.tool_steps.values()))
         assert step.status == ToolStepStatus.AWAITING_APPROVAL
+        assert pilot.app.query_one(DecisionBar).display
 
-        await pilot.press("n")
+        await pilot.press("2")
         await pilot.pause()
         assert step.status == ToolStepStatus.DENIED
 
@@ -463,7 +470,7 @@ async def test_messages_use_compact_text_blocks(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_success_tool_collapses_but_diff_and_denied_stay_open(tmp_path: Path) -> None:
+async def test_tools_default_collapsed_but_diff_and_denied_stay_open(tmp_path: Path) -> None:
     async with AgentLabApp(cwd=tmp_path, provider=FakeProvider([])).run_test() as pilot:
         ok_widget = ToolStepWidget(
             ToolStepViewModel(
@@ -473,6 +480,15 @@ async def test_success_tool_collapses_but_diff_and_denied_stay_open(tmp_path: Pa
                 arguments={"path": "README.md"},
                 status=ToolStepStatus.OK,
                 result_excerpt="done",
+            )
+        )
+        running_widget = ToolStepWidget(
+            ToolStepViewModel(
+                run_id="run",
+                tool_call_id="running",
+                name="run_shell",
+                arguments={"command": "pytest"},
+                status=ToolStepStatus.RUNNING,
             )
         )
         diff_step = ToolStepViewModel(
@@ -494,20 +510,71 @@ async def test_success_tool_collapses_but_diff_and_denied_stay_open(tmp_path: Pa
         denied_widget = ToolStepWidget(denied_step)
 
         await pilot.app.mount(ok_widget)
+        await pilot.app.mount(running_widget)
         await pilot.app.mount(diff_widget)
         await pilot.app.mount(denied_widget)
         await pilot.pause()
         ok_widget.refresh_from_model()
+        running_widget.refresh_from_model()
         diff_widget.refresh_from_model()
         denied_widget.refresh_from_model()
 
         assert ok_widget.collapsed
+        assert running_widget.collapsed
         assert not diff_widget.collapsed
         assert not denied_widget.collapsed
 
 
 @pytest.mark.asyncio
-async def test_shell_permission_card_shows_purpose_effect_and_policy(tmp_path: Path) -> None:
+async def test_manual_tool_collapse_is_preserved_across_refresh(tmp_path: Path) -> None:
+    async with AgentLabApp(cwd=tmp_path, provider=FakeProvider([])).run_test() as pilot:
+        step = ToolStepViewModel(
+            run_id="run",
+            tool_call_id="denied",
+            name="run_shell",
+            arguments={"command": "echo hi"},
+            status=ToolStepStatus.DENIED,
+        )
+        widget = ToolStepWidget(step)
+        await pilot.app.mount(widget)
+        await pilot.pause()
+        widget.refresh_from_model()
+        assert not widget.collapsed
+
+        await widget.on_click()
+        widget.refresh_from_model()
+
+        assert widget.collapsed
+        assert step.collapsed is True
+
+
+@pytest.mark.asyncio
+async def test_manual_activity_collapse_is_preserved_when_event_updates(tmp_path: Path) -> None:
+    async with AgentLabApp(cwd=tmp_path, provider=FakeProvider([])).run_test() as pilot:
+        item = ActivityItemViewModel(
+            id="verification-1",
+            kind=ActivityItemKind.SYSTEM,
+            title="Verification",
+            detail="started",
+            status="running",
+            collapsed=False,
+        )
+        widget = ActivityItemWidget(item)
+        await pilot.app.mount(widget)
+        await pilot.pause()
+
+        await widget.on_click()
+        item.detail = "still running"
+        item.status = "running"
+        widget.refresh_from_model()
+
+        assert widget.collapsed
+        assert item.collapsed is True
+        assert item.user_toggled
+
+
+@pytest.mark.asyncio
+async def test_decision_bar_shows_shell_purpose_effect_and_policy(tmp_path: Path) -> None:
     async with AgentLabApp(cwd=tmp_path, provider=FakeProvider([])).run_test() as pilot:
         await pilot.app._handle_agent_event("run_started", {"run_id": "run-1", "user_text": "install"})
         await pilot.app._handle_agent_event(
@@ -561,11 +628,14 @@ async def test_shell_permission_card_shows_purpose_effect_and_policy(tmp_path: P
         await pilot.pause()
 
         widget = pilot.app.query_one(ToolStepWidget)
-        text = "\n".join(str(label.content.plain if hasattr(label.content, "plain") else label.content) for label in widget.query(Label))
-        assert "Purpose: Install dependencies" in text
-        assert "Expected effect: Download packages and update lock files" in text
-        assert "Risk: install" in text
-        assert "Policy reason: dependency install shell command requires review" in text
+        tool_text = "\n".join(str(child.content.plain if hasattr(child.content, "plain") else child.content) for child in widget.query("Static"))
+        assert "approval waiting in the decision bar" in tool_text
+        bar = pilot.app.query_one(DecisionBar)
+        text = "\n".join(str(child.content.plain if hasattr(child.content, "plain") else child.content) for child in bar.query("Static"))
+        assert "purpose Install dependencies" in text
+        assert "expected Download packages and update lock files" in text
+        assert "risk install" in text
+        assert "dependency install shell command requires review" in text
 
 
 @pytest.mark.asyncio
@@ -594,6 +664,41 @@ async def test_assistant_message_does_not_finish_run_before_run_finished(tmp_pat
 
         await pilot.app._handle_agent_event("run_finished", {"run_id": "run-1", "final_text": "candidate"})
         assert run.status == RunStatus.OK
+
+
+@pytest.mark.asyncio
+async def test_assistant_progress_renders_status_not_message(tmp_path: Path) -> None:
+    async with AgentLabApp(cwd=tmp_path, provider=FakeProvider([])).run_test() as pilot:
+        await pilot.app._handle_agent_event("run_started", {"run_id": "run-1", "user_text": "hi"})
+        await pilot.app._handle_agent_event("assistant_progress", {"run_id": "run-1", "content": "我现在准备检查测试"})
+
+        run = pilot.app.query_one("#transcript", TranscriptView).runs["run-1"]
+        assert run.agent_status == "我现在准备检查测试"
+        assert run.assistant_messages == []
+
+
+@pytest.mark.asyncio
+async def test_run_block_places_activity_before_final_messages(tmp_path: Path) -> None:
+    async with AgentLabApp(cwd=tmp_path, provider=FakeProvider([])).run_test() as pilot:
+        await pilot.app._handle_agent_event("run_started", {"run_id": "run-1", "user_text": "hi"})
+        await pilot.app._handle_agent_event(
+            "tool_started",
+            {
+                "run_id": "run-1",
+                "tool_call_id": "tool-1",
+                "tool_name": "shell",
+                "args": {"command": "pytest"},
+                "status": "running",
+            },
+        )
+        await pilot.app._handle_agent_event("assistant_message", {"run_id": "run-1", "content": "done"})
+        await pilot.pause()
+
+        block = pilot.app.query_one(RunBlock)
+        children = list(block.children)
+        activity_index = next(index for index, child in enumerate(children) if isinstance(child, ActivityPanel))
+        message_index = next(index for index, child in enumerate(children) if child.has_class("run-messages"))
+        assert activity_index < message_index
 
 
 @pytest.mark.asyncio
@@ -1119,6 +1224,32 @@ async def test_tasks_command_and_status_use_session_snapshot(tmp_path: Path) -> 
 
 
 @pytest.mark.asyncio
+async def test_task_dock_restores_and_updates_task_snapshot(tmp_path: Path) -> None:
+    async with AgentLabApp(cwd=tmp_path, provider=FakeProvider([])).run_test() as pilot:
+        pilot.app.store.append_task_event({"schema_version": 2, "id": "task-1", "subject": "Inspect", "status": "ready"})
+        session_id = pilot.app.store.session_id
+
+    async with AgentLabApp(cwd=tmp_path, provider=FakeProvider([]), resume_session=session_id).run_test() as pilot:
+        dock = pilot.app.query_one(TaskDock)
+        assert dock.display
+        assert [task.id for task in dock.tasks] == ["task-1"]
+        assert dock.tasks[0].status == TaskItemStatus.READY
+
+        await pilot.app._handle_agent_event(
+            "subagent_task_updated",
+            {
+                "run_id": "run-1",
+                "task_id": "task-1",
+                "task": {"schema_version": 2, "id": "task-1", "subject": "Inspect", "status": "completed"},
+            },
+        )
+        await pilot.pause()
+
+        assert pilot.app._tasks["task-1"].status == TaskItemStatus.COMPLETED
+        assert dock.tasks[0].status == TaskItemStatus.COMPLETED
+
+
+@pytest.mark.asyncio
 async def test_parallel_subagent_events_update_run_summary(tmp_path: Path) -> None:
     async with AgentLabApp(cwd=tmp_path, provider=FakeProvider([])).run_test() as pilot:
         await pilot.app._handle_agent_event(
@@ -1144,6 +1275,93 @@ async def test_parallel_subagent_events_update_run_summary(tmp_path: Path) -> No
 
         run = pilot.app.query_one("#transcript", TranscriptView).runs["run-1"]
         assert run.parallel_batches[-1] == "parallel research 2/2 finished, 1 blocked"
+
+
+@pytest.mark.asyncio
+async def test_subagent_internal_events_render_expandable_stream(tmp_path: Path) -> None:
+    async with AgentLabApp(cwd=tmp_path, provider=FakeProvider([])).run_test() as pilot:
+        await pilot.app._handle_agent_event("run_started", {"run_id": "run-1", "user_text": "delegate"})
+        await pilot.app._handle_agent_event(
+            "subagent_started",
+            {"run_id": "run-1", "agent": "explore", "sub_run_id": "subrun-1", "task": "inspect readme", "tools": ["read_file"]},
+        )
+        await pilot.app._handle_agent_event(
+            "subagent_model_started",
+            {"run_id": "run-1", "agent": "explore", "sub_run_id": "subrun-1", "model_call": 1, "model": "fake-model"},
+        )
+        await pilot.app._handle_agent_event(
+            "subagent_assistant_message",
+            {"run_id": "run-1", "agent": "explore", "sub_run_id": "subrun-1", "content": "I will inspect README."},
+        )
+        await pilot.app._handle_agent_event(
+            "subagent_tool_requested",
+            {"run_id": "run-1", "agent": "explore", "sub_run_id": "subrun-1", "tool_call_id": "read-1", "name": "read_file", "arguments": {"path": "README.md"}},
+        )
+        await pilot.app._handle_agent_event(
+            "subagent_tool_finished",
+            {"run_id": "run-1", "agent": "explore", "sub_run_id": "subrun-1", "tool_call_id": "read-1", "name": "read_file", "arguments": {"path": "README.md"}, "status": "ok", "result": "hello"},
+        )
+        await pilot.pause()
+
+        run = pilot.app.query_one("#transcript", TranscriptView).runs["run-1"]
+        subagent = run.subagent_runs["subrun-1"]
+        assert subagent.collapsed
+        assert subagent.messages[-1].content == "I will inspect README."
+        assert subagent.tool_steps["read-1"].result_excerpt == "hello"
+        assert pilot.app.query_one(SubagentRunWidget)
+
+
+@pytest.mark.asyncio
+async def test_subagent_stream_does_not_force_open_after_manual_collapse(tmp_path: Path) -> None:
+    async with AgentLabApp(cwd=tmp_path, provider=FakeProvider([])).run_test() as pilot:
+        await pilot.app._handle_agent_event("run_started", {"run_id": "run-1", "user_text": "delegate"})
+        await pilot.app._handle_agent_event(
+            "subagent_started",
+            {"run_id": "run-1", "agent": "explore", "sub_run_id": "subrun-1", "task": "inspect readme"},
+        )
+        await pilot.pause()
+
+        widget = pilot.app.query_one(SubagentRunWidget)
+        await widget.on_click(type("ClickEvent", (), {"widget": widget, "stop": lambda self: None})())
+        await widget.on_click(type("ClickEvent", (), {"widget": widget, "stop": lambda self: None})())
+        await pilot.app._handle_agent_event(
+            "subagent_assistant_message",
+            {"run_id": "run-1", "agent": "explore", "sub_run_id": "subrun-1", "content": "new detail"},
+        )
+        await pilot.pause()
+
+        run = pilot.app.query_one("#transcript", TranscriptView).runs["run-1"]
+        subagent = run.subagent_runs["subrun-1"]
+        assert subagent.collapsed
+        assert subagent.user_toggled
+
+
+@pytest.mark.asyncio
+async def test_subagent_panel_lazy_loads_legacy_transcript(tmp_path: Path) -> None:
+    async with AgentLabApp(cwd=tmp_path, provider=FakeProvider([])).run_test() as pilot:
+        sub_dir = pilot.app.store.subagents_dir / "subrun-legacy"
+        sub_dir.mkdir(parents=True)
+        events = [
+            {"type": "message", "payload": {"role": "assistant", "content": "legacy summary"}, "created_at": "now"},
+            {"type": "message", "payload": {"role": "tool", "name": "read_file", "tool_call_id": "read-1", "content": "legacy tool result"}, "created_at": "now"},
+        ]
+        (sub_dir / "transcript.jsonl").write_text("\n".join(json.dumps(item) for item in events), encoding="utf-8")
+        await pilot.app._handle_agent_event("run_started", {"run_id": "run-1", "user_text": "restore"})
+        await pilot.app._handle_agent_event(
+            "subagent_started",
+            {"run_id": "run-1", "agent": "explore", "sub_run_id": "subrun-legacy", "task": "legacy"},
+        )
+        run = pilot.app.query_one("#transcript", TranscriptView).runs["run-1"]
+        subagent = run.subagent_runs["subrun-legacy"]
+        subagent.messages.clear()
+        subagent.tool_steps.clear()
+        subagent.tool_order.clear()
+
+        await pilot.app._load_subagent_transcript(subagent)
+
+        assert subagent.transcript_loaded
+        assert subagent.messages[-1].content == "legacy summary"
+        assert subagent.tool_steps["read-1"].result_excerpt == "legacy tool result"
 
 
 @pytest.mark.asyncio

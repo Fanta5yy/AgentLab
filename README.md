@@ -1,33 +1,33 @@
 # AgentLab
 
-AgentLab 是一个用 Python 实现的 Claude Code 风格终端编码代理。它参考 Claude Code 公开可观察的交互方式：fullscreen TUI、结构化 transcript、权限模式切换、slash command、工具链路展示和内联确认；不复制、兼容或声称使用 Claude Code 的内部实现。
+AgentLab 是一个用 Python 实现的 Claude Code 风格终端编码代理。它参考 Claude Code 公开可观察的交互方式：fullscreen TUI、结构化 transcript、权限模式切换、slash command、可折叠活动流和固定审批条；不复制、兼容或声称使用 Claude Code 的内部实现。
 
 项目定位是学习型和展示型：代码规模足够小，可以完整讲清楚 agent loop、工具系统、权限控制、session 和 TUI 渲染；架构又保留了 provider、tool、hooks、MCP、subagent 等后续扩展入口。
 
 ## 当前能力
 
-- Textual fullscreen TUI：顶部 session line、中间结构化 transcript、底部固定 prompt、单行 status bar。
-- Claude Code 风格 transcript：用户消息为 `> text`，assistant 回复为轻量文本块，tool step 可折叠并按状态更新。
+- Textual fullscreen TUI：顶部 session line、中间结构化 transcript、底部固定 TaskDock / DecisionBar / prompt、单行 status bar。
+- Claude Code 风格 transcript：用户消息为 `> text`，assistant 最终回复为轻量文本块；agent loop 中的“我正在做什么”显示为状态行，工具、sandbox、verification、compaction 和 subagent 都进入可折叠处理过程区；普通过程默认收起，用“运行命令 / 读取文件 / 子代理处理中”这类用户能读懂的摘要说明正在做什么。
 - 鼠标滚轮/触控板滚动：App 层全局捕获滚动事件，转发到 transcript。
 - Auto-follow：默认跟随到底部；用户向上滚动后暂停；回到底部后恢复。
 - Slash command 菜单：输入 `/` 展示可过滤命令列表，`/resume`、`/rename`、legacy `/rewind` 支持二级交互。
 - 权限模式快捷键：`Shift+Tab` / `Alt+M` 循环 `ask -> plan -> auto`。
-- 内联审批：写文件和需要确认的 shell 命令在 tool step 内显示确认块，支持 Approve、Reject、Tell Agent、`y`、`n`、`Esc`。
+- 固定审批条：写文件、shell 和最终 sandbox apply 需要确认时，输入框上方显示紧凑 DecisionBar，支持 `1/y/Enter` 批准、`2/n/Esc` 拒绝、`3` 或直接输入反馈让 agent 换方案；tool step 只保留活动细节，不再塞大块按钮。
 - Plan Mode V2：`plan` 模式下先只读探索，必要时用选项向用户提问，完成后用结构化计划卡片等待批准、继续规划或取消；计划同时写入 session 的 `plans.json` 当前快照和可编辑 Markdown artifact。
 - Diff 预览：`write_file` 和 `edit_file` 在审批前生成只读 unified diff。
 - 选择性目标驱动 Agent loop：简单问答和一次性工具任务自然收尾；只有 task list、已批准 plan 或显式 `always` 模式才进入 verification，预算用尽会暂停而不是直接失败。
 - 内置工具：`read_file`、`read_tool_result`、`list_dir`、`search_text`、`glob_files`、`edit_file`、`batch_replace`、`write_file`、`run_shell`、`dispatch_subagent`、`dispatch_parallel_subagents`、`ask_user_question`、`propose_plan`、`task_create`、`task_update`、`task_replan`、`task_list`、`task_next`、`task_get`。
-- Task Graph V2：复杂任务可维护轻量 DAG 依赖、`ready/in_progress/blocked/failed/completed` 状态、执行提示、验收条件、验证命令和 curated evidence，写入 session 并在 TUI 中恢复显示；它约束主 agent 推进任务，但不是后台 workflow engine。
+- Task Graph V2：复杂任务可维护轻量 DAG 依赖、`ready/in_progress/blocked/failed/completed` 状态、执行提示、验收条件、验证命令和 curated evidence，写入 session 并在底部 TaskDock 中持续显示和恢复；它约束主 agent 推进任务，但不是后台 workflow engine。
 - 会话持久化：每个 session 是 `.agentlab/sessions/<session_id>/` 目录，`transcript.jsonl` 保存 append-only 事件流，`tasks.json` 保存当前 Task Graph 快照，`plans/` 保存 plan 快照和 Markdown artifact，subagent transcript 和大工具输出分别落到 `subagents/`、`tool-results/`；模型可用 `read_tool_result` 读取被 spill 的完整工具结果。
 - 快捷输入：`!cmd` 直接走同一套 shell 工具审批、OS sandbox 和 worktree apply 链路；`@path` 将文件内容注入 prompt。
 - Token-native 上下文预算：默认有效窗口 `200k tokens`，DeepSeek v4 profile 记录 provider 最大 `1M tokens`，自动压缩在 70% 左右触发并尽量收敛到 `40k tokens`。
 - 长任务预算：默认 `40` 次 provider turn、`240` 个工具步骤；最后一轮禁用工具生成阶段性总结，工具步骤只作为防循环保险丝。
-- 智能压缩和可见 compaction：`/compact`、post-tool budget gate 和 context overflow retry 都会写入 compaction boundary；完整 transcript 留在 JSONL，TUI 会显示可展开阅读的压缩摘要。
+- 智能压缩和可见 compaction：`/compact`、post-tool budget gate 和 context overflow retry 都会写入 compaction boundary；完整 transcript 留在 JSONL，TUI 会在处理过程区显示可展开阅读的压缩摘要。
 - macOS Shell OS sandbox：`run_shell` 默认通过 `sandbox-exec` 运行，清理敏感环境变量、网络默认审批、拒绝读常见凭据，并限制写入范围。
 - Git worktree sandbox：写工具和可变 shell 先在 `.agentlab/worktrees/<session>/<run>/` 中修改，最终 diff 通过后才 apply 回主 workspace。
 - `/undo` 支持撤销最近一次 apply transaction；legacy `/rewind` 只服务旧 checkpoint session。
 - 状态栏 `ctx` 显示当前 active context token 估算，例如 `30k/200k (15%)`。
-- Claude Code 风格 subagent：内置 `explore`、`plan`、`general-purpose`，支持 `.agentlab/agents/*.md` 项目级自定义 agent；`dispatch_subagent` 会在独立上下文中执行子任务并只把摘要、文件引用和风险回传主上下文；`/parallel research` 或用户明确要求并行调研时，主 agent 可用 `dispatch_parallel_subagents` 把多个 ready task 派给只读 research subagents。
+- Claude Code 风格 subagent：内置 `explore`、`plan`、`general-purpose`，支持 `.agentlab/agents/*.md` 项目级自定义 agent；`dispatch_subagent` 会在独立上下文中执行子任务并把摘要、文件引用和风险回传主上下文，同时把子 agent 的模型消息、工具步骤和 task 更新实时转发到 TUI 的可展开 subagent stream。subagent 默认只显示一行摘要，用户展开后才看内部滚动流，避免主 transcript 被子任务日志顶动；`/parallel research` 或用户明确要求并行调研时，主 agent 可用 `dispatch_parallel_subagents` 把多个 ready task 派给只读 research subagents。
 - MCP 集成：读取 `~/.agentlab/mcp.json`、workspace `.mcp.json` 和 legacy `.agentlab/mcp.json`，支持 stdio 和 Streamable HTTP server；模型每轮都能看到当前 MCP server 摘要，可按需 discovery 并调用 `mcp__server__tool`，read-only/safe 工具自动执行，外部副作用工具走审批。
 
 以下入口仍然是占位或后续增强：hooks 配置、状态栏脚本、theme editor、provider 精确 tokenizer/rate limit、后台 subagent 调度和 Dynamic Workflow。
@@ -145,7 +145,7 @@ Slash commands 由 TUI 本地处理：
 
 权限判断内部区分 `allow`、`review_required`、`hard_deny`、`blocked_by_mode` 和 `blocked_by_sandbox`。`plan` 下副作用通常是 `blocked_by_mode`，不会弹审批；`ask` 下可审副作用交给用户；`auto` 下可审副作用先走零成本本地规则 reviewer。
 
-`run_shell` 要求模型提供 `command`、`purpose` 和 `expected_effect`。审批卡会展示命令目的、预期影响、风险和策略原因；除了 Approve / Reject，也可以直接输入反馈让 agent 换方案。
+`run_shell` 要求模型提供 `command`、`purpose` 和 `expected_effect`。DecisionBar 会展示命令目的、预期影响、风险和策略原因；除了 Approve / Reject，也可以直接在输入框反馈，让 agent 换方案。
 
 Shell 配置可以放在 `~/.agentlab/config.toml`、`agentlab.toml` 或 `.agentlab/local.toml`：
 
@@ -238,6 +238,7 @@ run_started
 model_started
 assistant_delta
 assistant_message
+assistant_progress
 verification_started
 verification_finished
 verification_skipped
@@ -256,8 +257,16 @@ task_created
 task_updated
 task_listed
 subagent_started
+subagent_model_started
+subagent_assistant_message
+subagent_tool_requested
+subagent_tool_started
+subagent_tool_finished
+subagent_task_updated
 subagent_finished
 subagent_failed
+parallel_subagents_started
+parallel_subagents_finished
 sandbox_started
 sandbox_diff_ready
 sandbox_apply_requested
@@ -356,9 +365,9 @@ uv run agentlab --help
 - agent loop 的多轮工具调用、审批和拒绝路径、plan mode 提问/审批/切模式、stream fallback、审批记忆、post-tool 压缩和 context overflow 压缩后重试。
 - verification gate 的跳过/继续、RunVerifier 的完成/继续/需要输入/阻塞、预算暂停和异常 fallback。
 - diff preview 的新建、覆盖、替换和失败场景。
-- TUI prompt 提交、模式切换、slash command、内联审批 Approve / Reject / Tell Agent、最终 sandbox diff 确认、计划卡片、diff、streaming delta、任务列表、`/clear`、`/plan`、`/compact`、`/compact list/show`、`/undo`、legacy `/rewind`、`/agents`、`/mcp`、session 恢复。
+- TUI prompt 提交、模式切换、slash command、固定 DecisionBar 审批 Approve / Reject / Tell Agent、最终 sandbox diff 确认、计划卡片、diff、streaming delta、TaskDock、ActivityPanel、subagent 信息流、`/clear`、`/plan`、`/compact`、`/compact list/show`、`/undo`、legacy `/rewind`、`/agents`、`/mcp`、session 恢复。
 - 鼠标滚动、键盘滚动、auto-follow、紧凑消息和工具折叠状态。
-- apply transaction undo、legacy checkpoint restore / rewind、task event、expanded compaction payload、压缩后新消息保留和 dispatch_subagent。
+- apply transaction undo、legacy checkpoint restore / rewind、task event、expanded compaction payload、压缩后新消息保留、dispatch_subagent 和并行 subagent 事件转发。
 
 ## 后续路线
 

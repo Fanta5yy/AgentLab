@@ -1477,6 +1477,40 @@ async def test_dispatch_subagent_uses_read_only_subagent_tools(tmp_path: Path) -
 
 
 @pytest.mark.asyncio
+async def test_dispatch_subagent_emits_internal_progress_events(tmp_path: Path) -> None:
+    (tmp_path / "README.md").write_text("hello", encoding="utf-8")
+    provider = FakeProvider(
+        [
+            FakeTurn(tool_calls=[ToolCall("read-1", "read_file", {"path": "README.md"})]),
+            FakeTurn(content="README says hello."),
+        ]
+    )
+    registry = create_default_registry(tmp_path)
+    session = SessionStore(tmp_path)
+    progress: list[dict] = []
+
+    async def capture(payload: dict) -> None:
+        progress.append(payload)
+
+    from agentlab.tools.base import ToolExecutionContext
+
+    result = await registry.run_validated(
+        "dispatch_subagent",
+        {"task": "inspect readme", "max_turns": 3, "max_tool_steps": 4},
+        ToolExecutionContext(session=session, provider=provider, model="fake-model", run_config=AgentRunConfig(), emit_progress=capture),
+    )
+
+    event_names = [item.get("event") for item in progress]
+    assert result.status.value == "ok"
+    assert event_names[:2] == ["subagent_started", "subagent_model_started"]
+    assert "subagent_tool_requested" in event_names
+    assert "subagent_tool_started" in event_names
+    assert "subagent_tool_finished" in event_names
+    assert "subagent_assistant_message" in event_names
+    assert event_names[-1] == "subagent_finished"
+
+
+@pytest.mark.asyncio
 async def test_dispatch_subagent_reads_spilled_result_from_subagent_session(tmp_path: Path) -> None:
     (tmp_path / "large.txt").write_text("payload-" + "x" * 40_000, encoding="utf-8")
     provider = FakeProvider(
@@ -1592,6 +1626,59 @@ async def test_dispatch_subagent_updates_parent_task_owner(tmp_path: Path) -> No
 
 
 @pytest.mark.asyncio
+async def test_dispatch_subagent_task_updates_emit_runtime_event(tmp_path: Path) -> None:
+    provider = FakeProvider([FakeTurn(content="done")])
+    session = SessionStore(tmp_path)
+    session.append_task_event({"schema_version": 2, "id": "task-1", "subject": "Inspect", "status": "ready", "owner": "main"})
+    events: list[tuple[str, dict]] = []
+
+    async def capture(event_type: str, payload: dict) -> None:
+        events.append((event_type, payload))
+
+    agent = make_agent(tmp_path, provider, session=session, emit=capture, run_config=AgentRunConfig(max_model_calls=2))
+    provider.turns = [
+        FakeTurn(tool_calls=[ToolCall("dispatch-1", "dispatch_subagent", {"task": "inspect", "agent": "explore", "task_id": "task-1"})]),
+        FakeTurn(content="done"),
+    ]
+
+    await agent.run("delegate task")
+
+    task_events = [payload for event_type, payload in events if event_type == "subagent_task_updated"]
+    assert len(task_events) >= 2
+    assert task_events[0]["task"]["status"] == "in_progress"
+    assert task_events[-1]["task"]["owner"].startswith("subagent:explore:")
+    assert task_events[-1]["parent_tool_call_id"] == "dispatch-1"
+
+
+@pytest.mark.asyncio
+async def test_agent_forwards_subagent_internal_events(tmp_path: Path) -> None:
+    (tmp_path / "README.md").write_text("hello", encoding="utf-8")
+    provider = FakeProvider(
+        [
+            FakeTurn(tool_calls=[ToolCall("dispatch-1", "dispatch_subagent", {"task": "inspect readme", "agent": "explore"})]),
+            FakeTurn(tool_calls=[ToolCall("read-1", "read_file", {"path": "README.md"})]),
+            FakeTurn(content="README says hello."),
+        ]
+    )
+    events: list[tuple[str, dict]] = []
+
+    async def capture(event_type: str, payload: dict) -> None:
+        events.append((event_type, payload))
+
+    agent = make_agent(tmp_path, provider, emit=capture, run_config=AgentRunConfig(max_model_calls=2))
+
+    await agent.run("delegate readme")
+
+    event_names = [event_type for event_type, _ in events]
+    assert "subagent_model_started" in event_names
+    assert "subagent_tool_requested" in event_names
+    assert "subagent_tool_finished" in event_names
+    assert "subagent_assistant_message" in event_names
+    forwarded = [payload for event_type, payload in events if event_type == "subagent_tool_finished"]
+    assert forwarded and forwarded[0]["parent_tool_call_id"] == "dispatch-1"
+
+
+@pytest.mark.asyncio
 async def test_agent_can_explicitly_dispatch_parallel_subagents_and_gate_continues(tmp_path: Path) -> None:
     (tmp_path / "README.md").write_text("hello", encoding="utf-8")
     provider = FakeProvider(
@@ -1624,3 +1711,43 @@ async def test_agent_can_explicitly_dispatch_parallel_subagents_and_gate_continu
     assert task.owner.startswith("parallel:explore:")
     assert task.evidence[-1].type == "subagent"
     assert any(event.type == "runtime_event" and event.payload.get("event") == "parallel_subagents_finished" for event in session.load())
+
+
+@pytest.mark.asyncio
+async def test_parallel_subagents_emit_stable_progress_order(tmp_path: Path) -> None:
+    (tmp_path / "README.md").write_text("hello", encoding="utf-8")
+    provider = FakeProvider(
+        [
+            FakeTurn(content="finding a"),
+            FakeTurn(content="finding b"),
+        ]
+    )
+    registry = create_default_registry(tmp_path)
+    session = SessionStore(tmp_path)
+    session.append_task_event({"schema_version": 2, "id": "task-a", "subject": "Inspect A", "status": "ready", "owner": "main"})
+    session.append_task_event({"schema_version": 2, "id": "task-b", "subject": "Inspect B", "status": "ready", "owner": "main"})
+    progress: list[dict] = []
+
+    async def capture(payload: dict) -> None:
+        progress.append(payload)
+
+    from agentlab.tools.base import ToolExecutionContext
+
+    result = await registry.run_validated(
+        "dispatch_parallel_subagents",
+        {"task_ids": ["task-a", "task-b"], "max_agents": 2, "focus": "readme"},
+        ToolExecutionContext(session=session, provider=provider, model="fake-model", run_config=AgentRunConfig(max_parallel_subagents=2), emit_progress=capture),
+    )
+
+    event_names = [item.get("event") for item in progress]
+    assert result.status.value == "ok"
+    assert event_names[0] == "parallel_subagents_started"
+    assert event_names[-1] == "parallel_subagents_finished"
+    assert event_names.count("subagent_started") == 2
+    assert event_names.count("subagent_task_updated") >= 4
+    for sub_run_id in {item.get("sub_run_id") for item in progress if item.get("event") == "subagent_started"}:
+        started_at = next(index for index, item in enumerate(progress) if item.get("event") == "subagent_started" and item.get("sub_run_id") == sub_run_id)
+        finished_at = next(index for index, item in enumerate(progress) if item.get("event") == "subagent_finished" and item.get("sub_run_id") == sub_run_id)
+        assert started_at < finished_at
+    dispatch_ids = {item.get("dispatch_id") for item in progress if item.get("event") in {"subagent_started", "subagent_finished", "subagent_task_updated"}}
+    assert len(dispatch_ids) == 1

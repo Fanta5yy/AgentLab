@@ -428,6 +428,7 @@ class DispatchSubagentTool(WorkspaceTool):
             task_id=args.task_id,
             record_lifecycle_events=False,
             parent_sandbox=ctx.sandbox,
+            emit_progress=ctx.emit_progress,
         )
         result = await runner.run(task=args.task, focus=args.focus)
         metadata = result.to_metadata()
@@ -508,6 +509,10 @@ class DispatchParallelSubagentsTool(WorkspaceTool):
         async def run_one(task) -> dict:
             async with semaphore:
                 sub_run_id = f"subrun-{uuid4().hex[:10]}"
+
+                async def emit_subagent_progress(payload: dict) -> None:
+                    await ctx.emit_progress({"dispatch_id": dispatch_id, **payload})
+
                 await ctx.emit_progress(
                     {
                         "event": "subagent_started",
@@ -544,6 +549,7 @@ class DispatchParallelSubagentsTool(WorkspaceTool):
                         task_owner=f"parallel:{profile.name}:{dispatch_id}:{sub_run_id}",
                         record_lifecycle_events=False,
                         parent_sandbox=ctx.sandbox,
+                        emit_progress=emit_subagent_progress,
                     )
                     result = await runner.run(task=self._task_text(task), focus=args.focus)
                 except Exception as exc:
