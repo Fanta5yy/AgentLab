@@ -18,7 +18,7 @@ AgentLab 是一个用 Python 实现的 Claude Code 风格终端编码代理。�
 - 选择性目标驱动 Agent loop：简单问答和一次性工具任务自然收尾；只有 task list、已批准 plan 或显式 `always` 模式才进入 verification，预算用尽会暂停而不是直接失败。
 - 内置工具：`read_file`、`list_dir`、`search_text`、`glob_files`、`edit_file`、`batch_replace`、`write_file`、`run_shell`、`dispatch_subagent`、`dispatch_parallel_subagents`、`ask_user_question`、`propose_plan`、`task_create`、`task_update`、`task_replan`、`task_list`、`task_next`、`task_get`。
 - Task Graph V2：复杂任务可维护 DAG 依赖、`ready/in_progress/blocked/failed/completed` 状态、验收条件、验证命令和 evidence，写入 session 并在 TUI 中恢复显示。
-- 会话持久化：JSONL session 保存在 `.agentlab/sessions`，支持 `message`、`runtime_event`、`task_event`、`session_meta`、`compaction`、apply transaction 和 legacy checkpoint 恢复。
+- 会话持久化：每个 session 是 `.agentlab/sessions/<session_id>/` 目录，`transcript.jsonl` 保存 append-only 事件流，`tasks.json` 保存当前 Task Graph 快照，subagent transcript 和大工具输出分别落到 `subagents/`、`tool-results/`。
 - 快捷输入：`!cmd` 直接走同一套 shell 工具审批、OS sandbox 和 worktree apply 链路；`@path` 将文件内容注入 prompt。
 - Token-native 上下文预算：默认有效窗口 `200k tokens`，DeepSeek v4 profile 记录 provider 最大 `1M tokens`，自动压缩在 70% 左右触发并尽量收敛到 `40k tokens`。
 - 长任务预算：默认 `24` 次主模型调用、`80` 个工具步骤；verification 单独计数，用来验收候选最终回答是否满足持久目标。
@@ -209,7 +209,7 @@ agentlab/
   shell_config.py      shell 配置加载
   shell_policy.py      shell 风险分类和权限报告
   shell_runner.py      macOS Seatbelt shell runner
-  session.py           JSONL session、apply transaction 和 legacy checkpoint 元数据
+  session.py           session 目录、transcript、task 快照、tool result、apply transaction 和 checkpoint 元数据
   hooks.py             后续扩展用 hook 协议占位
 ```
 
@@ -272,11 +272,11 @@ run_cancelled
 
 ## 任务列表和 subagent
 
-任务列表不是从 assistant 的 markdown checkbox 解析出来的 UI 装饰，而是 agent loop 可读写的后端 Task Graph。模型通过 `task_create`、`task_update`、`task_replan`、`task_next`、`task_list` 和 `task_get` 更新状态；`SessionStore` 只重放 `schema_version=2` 的 `task_event`；`ContextManager` 每轮注入精简 task graph snapshot；TUI 只负责展示同一份状态。
+任务列表不是从 assistant 的 markdown checkbox 解析出来的 UI 装饰，而是 agent loop 可读写的后端 Task Graph。模型通过 `task_create`、`task_update`、`task_replan`、`task_next`、`task_list` 和 `task_get` 更新状态；`SessionStore` 把每次变化追加为 `task_event`，同时维护 session 内的 `tasks.json` 当前快照；`ContextManager` 每轮注入精简 task graph snapshot；TUI 只负责展示同一份状态。
 
 Task Graph V2 支持 `pending`、`ready`、`in_progress`、`completed`、`blocked`、`cancelled`、`failed`。无依赖任务默认进入 `ready`；带依赖任务在依赖完成前保持 `pending`。任务完成必须带 evidence，或配置 `verify_commands` 由系统通过现有 `run_shell` 权限链路执行并记录 command evidence。验证失败时任务进入 `failed`，模型需要修复或用 `task_replan` 替换任务。
 
-`dispatch_subagent` 会启动一个独立 subagent。内置 profile 包括只读 `explore`、plan mode 专用 `plan` 和受控写入的 `general-purpose`；项目也可以在 `.agentlab/agents/*.md` 中用 Markdown frontmatter 定义自定义 agent。每个 subagent 都有独立 session/context window、工具白名单、权限模式和预算。中间工具结果留在子上下文里，主上下文只接收 summary、`files_read`、`files_modified`、risk/open question 等结构化结果。
+`dispatch_subagent` 会启动一个独立 subagent。内置 profile 包括只读 `explore`、plan mode 专用 `plan` 和受控写入的 `general-purpose`；项目也可以在 `.agentlab/agents/*.md` 中用 Markdown frontmatter 定义自定义 agent。每个 subagent 都有独立 context window、工具白名单、权限模式和预算，完整 transcript 写到父 session 的 `subagents/<sub_run_id>/transcript.jsonl`。中间工具结果留在子上下文里，主上下文只接收 summary、`files_read`、`files_modified`、risk/open question 等结构化结果。
 
 并行 subagents 是显式 opt-in，不是 Task Graph 的默认调度器。只有用户当前消息明确要求 parallel subagents/parallel research/并行调研，或使用 `/parallel research [task_id ...] [--max N] [--focus TEXT]`，主 agent 才能调用 `dispatch_parallel_subagents`。第一版只支持 `mode=research`，只派发 `ready` task 给只读 research subagents；子 agent 只写回 evidence、blocked/failed 信号，不能直接完成 task，最终验收和重规划仍由主 agent 负责。
 
@@ -300,7 +300,7 @@ AgentLab 的写入主流程不再先改主 workspace 再靠 checkpoint 回滚。
 - `auto`：自动 apply；如果配置了 `sandbox_verify_commands`，先在 sandbox 内验证，失败则转人工确认。
 - `plan`：不创建 sandbox，不允许写工具；白名单探索 shell 仍在主 workspace 执行。
 
-apply 前会做第二阶段冲突检测：如果 sandbox 最终改动的同路径在主 workspace 中已经 dirty 或 untracked，就拒绝 apply，避免覆盖用户后续改动。apply 成功后写入 `.agentlab/apply_transactions/<session_id>/<tx_id>.json`，记录每个文件的 before/after 内容、存在状态和 hash。`/undo latest` 只撤销这些 apply transaction；如果当前文件已经不等于 transaction 的 after hash，会拒绝 undo，避免覆盖用户后来手动改的内容。
+apply 前会做第二阶段冲突检测：如果 sandbox 最终改动的同路径在主 workspace 中已经 dirty 或 untracked，就拒绝 apply，避免覆盖用户后续改动。apply 成功后写入 `.agentlab/sessions/<session_id>/apply-transactions/<tx_id>.json`，记录每个文件的 before/after 内容、存在状态和 hash。`/undo latest` 只撤销这些 apply transaction；如果当前文件已经不等于 transaction 的 after hash，会拒绝 undo，避免覆盖用户后来手动改的内容。
 
 注意：worktree sandbox 隔离的是“写入落点”和“最终确认”，不是进程权限。`run_shell` 另有 macOS Seatbelt OS sandbox，网络默认审批、限制写入并拒绝读取常见凭据；权限判断、path guard、敏感路径 ask/deny 仍然是必要边界。
 
@@ -310,11 +310,11 @@ apply 前会做第二阶段冲突检测：如果 sandbox 最终改动的同路�
 
 AgentLab 把上下文分成三层：
 
-- 完整 transcript：所有 `message` 和 runtime event 继续 append-only 写入 JSONL，便于恢复、调试和面试讲解。
+- 完整 transcript：所有 `message`、runtime event、task event 和 compaction event 继续 append-only 写入 `transcript.jsonl`，便于恢复、调试和面试讲解。
 - 活跃 prompt window：发给模型的窗口只包含 system/project context、任务快照、最新 anchored compaction summary 和 token budget 内的 recent tail。
 - compaction boundary：`/compact`、自动 pre-model、post-tool budget gate 或 context overflow retry 写入 `compaction` event，记录策略、phase、trigger、source/retained message id、before/after token、target/window、可展示 summary、recent tail、usage、warning 和 provider opaque state。
 
-这样设计是为了避免“压缩=删除历史”。旧历史仍可追溯，但模型窗口保持可控。旧的大工具输出会在活跃窗口里替换成 hash、行数、文件元数据和说明，并重新计算 token 估算；完整内容仍保留在 session 文件中。
+这样设计是为了避免“压缩=删除历史”。旧历史仍可追溯，但模型窗口保持可控。大工具输出会先 spill 到 `tool-results/`，transcript 和活跃窗口只保留 hash、行数、文件元数据和说明，并重新计算 token 估算。
 
 默认预算不是旧的 `120_000 chars ~= 30k tokens`，而是 token-native：`model_context_window_tokens=200_000`，`compact_trigger_ratio=0.70`，`compact_target_tokens=40_000`，`recent_tail_tokens=8_000`，单条 model-visible item 默认最多 `10_000 tokens`。`context_window_chars` 仍作为兼容 alias 保留，显式传入时才按 `chars // 4` 旧逻辑计算。
 

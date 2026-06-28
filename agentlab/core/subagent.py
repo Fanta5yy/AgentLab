@@ -227,7 +227,7 @@ class SubagentRunner:
         self.task_owner = task_owner
         self.record_lifecycle_events = record_lifecycle_events
         self.parent_session = parent_session
-        self.session = SessionStore(self.cwd, None)
+        self.session = parent_session.subagent_store(self.sub_run_id) if parent_session is not None else SessionStore(self.cwd, None)
         self.context = ContextManager(self.cwd, self.session, profile.system_prompt, run_config=self.run_config)
         self.registry = create_default_registry(self.cwd)
         self.allowed_tools = set(allowed_tools or profile.tools)

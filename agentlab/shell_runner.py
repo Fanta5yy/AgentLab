@@ -232,7 +232,6 @@ def _sensitive_denies(workspace: Path, cwd: Path) -> list[str]:
         workspace / ".env.production",
         workspace / ".env.test",
         workspace / ".agentlab" / "sessions",
-        workspace / ".agentlab" / "apply_transactions",
         workspace / ".agentlab" / "local.toml",
         workspace / ".agentlab" / "mcp.json",
         home / ".ssh",

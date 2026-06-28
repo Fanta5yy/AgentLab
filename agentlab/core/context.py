@@ -468,7 +468,7 @@ class ContextManager:
             "files_read": metadata.get("files_read", []),
             "files_modified": metadata.get("files_modified", []),
             "truncated": metadata.get("truncated", False),
-            "note": "Older or large tool result cleared from active context; full content remains in session JSONL.",
+            "note": "Older or large tool result cleared from active context; full content remains in tool-results when spilled, otherwise in the transcript.",
         }
         return "context_cleared_tool_result=" + json.dumps(summary, ensure_ascii=False)
 

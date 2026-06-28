@@ -10,11 +10,17 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from agentlab.config import DEFAULT_SESSION_DIR
+from agentlab.config import DEFAULT_SESSION_DIR, TOOL_RESULT_TOKEN_LIMIT
 from agentlab.core.models import AgentEvent, PlanArtifact, PlanDecision, PlanStatus, TaskEvidence, TaskItem, TaskStatus
 
-CHECKPOINT_DIR = ".agentlab/checkpoints"
-APPLY_TRANSACTION_DIR = ".agentlab/apply_transactions"
+TRANSCRIPT_FILE = "transcript.jsonl"
+TASKS_FILE = "tasks.json"
+CHECKPOINT_DIR = "checkpoints"
+APPLY_TRANSACTION_DIR = "apply-transactions"
+SUBAGENTS_DIR = "subagents"
+TOOL_RESULTS_DIR = "tool-results"
+TASK_SNAPSHOT_SCHEMA_VERSION = 1
+TOOL_RESULT_SPILL_CHAR_LIMIT = TOOL_RESULT_TOKEN_LIMIT * 4
 
 
 @dataclass(slots=True)
@@ -101,19 +107,31 @@ def now_iso() -> str:
 
 
 class SessionStore:
-    """Append-only JSONL sessions under the workspace."""
+    """Session-scoped transcript, task snapshot, and artifact storage."""
 
-    def __init__(self, cwd: Path, session_id: str | None = None) -> None:
+    def __init__(self, cwd: Path, session_id: str | None = None, *, session_dir: Path | None = None) -> None:
         self.cwd = cwd.resolve()
         self.root = self.cwd / DEFAULT_SESSION_DIR
         self.root.mkdir(parents=True, exist_ok=True)
-        self.session_id = session_id or datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + uuid4().hex[:8]
-        self.path = self.root / f"{self.session_id}.jsonl"
-        self.checkpoint_root = self.cwd / CHECKPOINT_DIR / self.session_id
+        if session_dir is None:
+            self.session_id = session_id or datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + uuid4().hex[:8]
+            self.session_dir = self.root / self.session_id
+        else:
+            self.session_dir = session_dir
+            self.session_id = session_id or self.session_dir.name
+        self.session_dir.mkdir(parents=True, exist_ok=True)
+        self.transcript_path = self.session_dir / TRANSCRIPT_FILE
+        self.path = self.transcript_path
+        self.tasks_path = self.session_dir / TASKS_FILE
+        self.subagents_dir = self.session_dir / SUBAGENTS_DIR
+        self.tool_results_dir = self.session_dir / TOOL_RESULTS_DIR
+        self.subagents_dir.mkdir(parents=True, exist_ok=True)
+        self.tool_results_dir.mkdir(parents=True, exist_ok=True)
+        self.checkpoint_root = self.session_dir / CHECKPOINT_DIR
         self.checkpoint_root.mkdir(parents=True, exist_ok=True)
-        self.transaction_root = self.cwd / APPLY_TRANSACTION_DIR / self.session_id
+        self.transaction_root = self.session_dir / APPLY_TRANSACTION_DIR
         self.transaction_root.mkdir(parents=True, exist_ok=True)
-        if session_id and not self.path.exists():
+        if session_dir is None and session_id and not self.path.exists():
             raise FileNotFoundError(f"Session not found: {session_id}")
 
     @classmethod
@@ -121,7 +139,7 @@ class SessionStore:
         root = cwd.resolve() / DEFAULT_SESSION_DIR
         if not root.exists():
             return []
-        return sorted(file.stem for file in root.glob("*.jsonl"))
+        return sorted(path.name for path in root.iterdir() if path.is_dir() and (path / TRANSCRIPT_FILE).exists())
 
     @classmethod
     def list_session_summaries(cls, cwd: Path) -> list[SessionSummary]:
@@ -129,12 +147,14 @@ class SessionStore:
         if not root.exists():
             return []
         summaries: list[SessionSummary] = []
-        for file in sorted(root.glob("*.jsonl")):
-            summaries.append(cls._summarize_session_file(file))
+        for path in sorted(root.iterdir()):
+            transcript = path / TRANSCRIPT_FILE
+            if path.is_dir() and transcript.exists():
+                summaries.append(cls._summarize_session_file(transcript, session_id=path.name))
         return sorted(summaries, key=lambda item: item.updated_at or item.created_at, reverse=True)
 
     @classmethod
-    def _summarize_session_file(cls, path: Path) -> SessionSummary:
+    def _summarize_session_file(cls, path: Path, *, session_id: str = "") -> SessionSummary:
         title = ""
         fallback = ""
         created_at = ""
@@ -166,7 +186,7 @@ class SessionStore:
         fallback = _one_line(fallback)
         display_title = title or fallback or path.stem
         return SessionSummary(
-            session_id=path.stem,
+            session_id=session_id or path.parent.name,
             title=_one_line(display_title),
             created_at=created_at,
             updated_at=updated_at or created_at,
@@ -237,7 +257,11 @@ class SessionStore:
         data = dict(payload)
         data.setdefault("task_event_id", f"task-evt-{uuid4().hex[:12]}")
         data.setdefault("created_at", now_iso())
-        return self.append("task_event", data)
+        event = self.append("task_event", data)
+        task = self._task_from_payload(data, created_at=event.created_at)
+        if task.id:
+            self._upsert_task_snapshot(task)
+        return event
 
     def append_plan_event(self, payload: dict[str, Any]) -> SessionEvent:
         data = dict(payload)
@@ -334,6 +358,12 @@ class SessionStore:
         return None
 
     def latest_tasks(self) -> list[TaskItem]:
+        snapshot = self._load_task_snapshot()
+        if snapshot is not None:
+            return snapshot
+        return self._rebuild_task_snapshot_from_transcript(write=True)
+
+    def _rebuild_task_snapshot_from_transcript(self, *, write: bool) -> list[TaskItem]:
         tasks: dict[str, TaskItem] = {}
         order: list[str] = []
         for event in self.load():
@@ -346,7 +376,10 @@ class SessionStore:
                 order.append(task.id)
             tasks[task.id] = task
         self._refresh_task_graph_statuses(tasks)
-        return [tasks[task_id] for task_id in order if task_id in tasks]
+        rebuilt = [tasks[task_id] for task_id in order if task_id in tasks]
+        if write:
+            self._write_task_snapshot(rebuilt)
+        return rebuilt
 
     def get_task(self, task_id: str) -> TaskItem | None:
         for task in self.latest_tasks():
@@ -576,25 +609,120 @@ class SessionStore:
             transaction_id=data["transaction_id"],
             label=data["label"],
             files=[ApplyTransactionFile(**item) for item in data["files"]],
-            created_at=data["created_at"],
+                created_at=data["created_at"],
         )
+
+    def subagent_store(self, sub_run_id: str) -> "SessionStore":
+        safe_id = _safe_artifact_name(sub_run_id or f"subrun-{uuid4().hex[:10]}")
+        return SessionStore(self.cwd, safe_id, session_dir=self.subagents_dir / safe_id)
 
     def _rewrite_events(self, events: list[SessionEvent]) -> None:
         with self.path.open("w", encoding="utf-8") as file:
             for event in events:
                 file.write(json.dumps(asdict(event), ensure_ascii=False) + "\n")
 
+    def _load_task_snapshot(self) -> list[TaskItem] | None:
+        if not self.tasks_path.exists():
+            return None
+        try:
+            data = json.loads(self.tasks_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return None
+        if int(data.get("schema_version") or 0) != TASK_SNAPSHOT_SCHEMA_VERSION:
+            return None
+        raw_tasks = dict(data.get("tasks") or {})
+        order = [str(item) for item in data.get("order", [])]
+        tasks: dict[str, TaskItem] = {}
+        for task_id, payload in raw_tasks.items():
+            if not isinstance(payload, dict):
+                continue
+            task = self._task_from_payload(payload)
+            if task.id:
+                tasks[task.id or str(task_id)] = task
+        self._refresh_task_graph_statuses(tasks)
+        return [tasks[task_id] for task_id in order if task_id in tasks]
+
+    def _upsert_task_snapshot(self, task: TaskItem) -> None:
+        existing = self._load_task_snapshot()
+        tasks = {item.id: item for item in existing or [] if item.id}
+        order = [item.id for item in existing or [] if item.id]
+        if task.id not in tasks:
+            order.append(task.id)
+        tasks[task.id] = task
+        self._refresh_task_graph_statuses(tasks)
+        self._write_task_snapshot([tasks[task_id] for task_id in order if task_id in tasks])
+
+    def _write_task_snapshot(self, tasks: list[TaskItem]) -> None:
+        task_map = {task.id: task for task in tasks if task.id}
+        self._refresh_task_graph_statuses(task_map)
+        order = [task.id for task in tasks if task.id in task_map]
+        payload = {
+            "schema_version": TASK_SNAPSHOT_SCHEMA_VERSION,
+            "session_id": self.session_id,
+            "updated_at": now_iso(),
+            "order": order,
+            "tasks": {task_id: task_map[task_id].to_dict() for task_id in order},
+        }
+        tmp_path = self.tasks_path.with_suffix(".json.tmp")
+        tmp_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp_path.replace(self.tasks_path)
+
+    def _should_spill_tool_result(self, message: dict[str, Any], content: str, metadata: dict[str, Any]) -> bool:
+        if message.get("role") != "tool":
+            return False
+        if metadata.get("tool_result_spilled"):
+            return False
+        return len(content) > TOOL_RESULT_SPILL_CHAR_LIMIT
+
+    def _spill_tool_result(self, message: dict[str, Any], content: str, metadata: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+        tool_call_id = str(message.get("tool_call_id") or metadata.get("tool_call_id") or message.get("id") or uuid4().hex)
+        filename = _safe_artifact_name(tool_call_id) + ".txt"
+        path = self.tool_results_dir / filename
+        path.write_text(content, encoding="utf-8")
+        digest = _hash_text(content)
+        relative_path = f"{TOOL_RESULTS_DIR}/{filename}"
+        line_count = content.count("\n") + (1 if content else 0)
+        updated = dict(metadata)
+        updated.update(
+            {
+                "tool_result_spilled": True,
+                "tool_result_path": relative_path,
+                "full_char_count": len(content),
+                "full_sha256": digest,
+                "full_lines": line_count,
+            }
+        )
+        status_line, _, _ = content.partition("\n")
+        summary = {
+            "path": relative_path,
+            "chars": len(content),
+            "lines": line_count,
+            "sha256": digest[:16],
+        }
+        replacement = "\n".join(
+            part
+            for part in (
+                status_line.strip(),
+                "tool_result_spilled=" + json.dumps(summary, ensure_ascii=False),
+            )
+            if part
+        )
+        return replacement, updated
+
     def _normalize_message(self, payload: dict[str, Any], fallback_index: int | None = None) -> dict[str, Any]:
         message = dict(payload)
         message.setdefault("id", f"msg-{fallback_index}" if fallback_index is not None else f"msg-{uuid4().hex[:12]}")
         message.setdefault("created_at", now_iso())
         content = str(message.get("content", ""))
-        message.setdefault("char_count", len(content))
-        message.setdefault("estimated_tokens", estimate_tokens(content))
         metadata = dict(message.get("metadata") or {})
         if message.get("role") == "tool":
             metadata.setdefault("tool_name", message.get("name", ""))
             metadata.setdefault("tool_call_id", message.get("tool_call_id", ""))
+            if self._should_spill_tool_result(message, content, metadata):
+                content, metadata = self._spill_tool_result(message, content, metadata)
+                message["content"] = content
+        message.setdefault("char_count", len(content))
+        message.setdefault("estimated_tokens", estimate_tokens(content))
         message["metadata"] = metadata
         return message
 
@@ -706,3 +834,8 @@ def _one_line(text: str, limit: int = 80) -> str:
 
 def _hash_text(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _safe_artifact_name(value: str) -> str:
+    cleaned = "".join(char if char.isalnum() or char in {"-", "_", "."} else "-" for char in value.strip())
+    return cleaned.strip(".-") or uuid4().hex

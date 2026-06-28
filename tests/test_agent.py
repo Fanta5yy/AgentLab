@@ -1293,6 +1293,9 @@ async def test_dispatch_subagent_uses_read_only_subagent_tools(tmp_path: Path) -
     assert result.content == "README says hello."
     exposed = {schema["function"]["name"] for schema in provider.requests[0]["tools"]}
     assert exposed == {"read_file", "list_dir", "search_text", "glob_files", "task_update", "task_replan", "task_list", "task_next"}
+    subagent_paths = list((session.subagents_dir).glob("*/transcript.jsonl"))
+    assert len(subagent_paths) == 1
+    assert "README says hello." in subagent_paths[0].read_text(encoding="utf-8")
 
 
 @pytest.mark.asyncio

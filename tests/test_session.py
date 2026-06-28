@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from pathlib import Path
 
 from agentlab.core.models import AgentEvent
@@ -19,6 +20,18 @@ def test_session_jsonl_roundtrip(tmp_path: Path) -> None:
     restored = SessionStore(tmp_path, store.session_id)
     assert [message["content"] for message in restored.messages()] == ["hello", "hi"]
     assert store.session_id in SessionStore.list_sessions(tmp_path)
+    assert store.path == store.session_dir / "transcript.jsonl"
+    assert store.path.exists()
+    assert store.subagents_dir.exists()
+    assert store.tool_results_dir.exists()
+
+
+def test_legacy_flat_session_jsonl_is_ignored(tmp_path: Path) -> None:
+    root = tmp_path / ".agentlab" / "sessions"
+    root.mkdir(parents=True)
+    (root / "legacy.jsonl").write_text("", encoding="utf-8")
+
+    assert SessionStore.list_sessions(tmp_path) == []
 
 
 def test_session_summary_uses_title_then_user_fallback(tmp_path: Path) -> None:
@@ -247,6 +260,21 @@ def test_task_events_replay_latest_snapshot(tmp_path: Path) -> None:
     assert [task.id for task in tasks] == ["task-1", "task-2"]
     assert tasks[0].status.value == "completed"
     assert tasks[1].owner == "explore:one"
+    snapshot = json.loads(store.tasks_path.read_text(encoding="utf-8"))
+    assert snapshot["order"] == ["task-1", "task-2"]
+    assert snapshot["tasks"]["task-1"]["status"] == "completed"
+
+
+def test_missing_task_snapshot_rebuilds_from_transcript(tmp_path: Path) -> None:
+    store = SessionStore(tmp_path)
+    store.append_task_event({"schema_version": 2, "id": "task-1", "subject": "Inspect", "status": "ready", "owner": "main"})
+    store.tasks_path.unlink()
+
+    restored = SessionStore(tmp_path, store.session_id)
+    tasks = restored.latest_tasks()
+
+    assert [task.id for task in tasks] == ["task-1"]
+    assert restored.tasks_path.exists()
 
 
 def test_legacy_task_events_are_ignored_by_v2_snapshot(tmp_path: Path) -> None:
@@ -256,3 +284,18 @@ def test_legacy_task_events_are_ignored_by_v2_snapshot(tmp_path: Path) -> None:
     restored = SessionStore(tmp_path, store.session_id)
 
     assert restored.latest_tasks() == []
+
+
+def test_large_tool_result_spills_to_session_tool_results(tmp_path: Path) -> None:
+    store = SessionStore(tmp_path)
+    large = "status=ok\n" + "x" * 40_000
+
+    event = store.append_message({"role": "tool", "tool_call_id": "call/1", "name": "read_file", "content": large})
+    message = event.payload
+
+    assert message["content"].startswith("status=ok")
+    assert "tool_result_spilled=" in message["content"]
+    assert message["metadata"]["tool_result_spilled"] is True
+    spilled = store.session_dir / message["metadata"]["tool_result_path"]
+    assert spilled.exists()
+    assert spilled.read_text(encoding="utf-8") == large
