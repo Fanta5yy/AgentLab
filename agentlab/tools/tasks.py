@@ -240,6 +240,9 @@ class TaskCreateTool(TaskTool):
         timestamp = now_iso()
         if not args.tasks and not args.subject.strip():
             return ToolResult(ToolStatus.ERROR, "task_create requires subject or tasks.", {"error_type": "validation_error"})
+        session = self._session(ctx)
+        active_plan = session.latest_approved_plan()
+        default_plan_id = active_plan.plan_id if active_plan is not None else ""
         specs = args.tasks or [
             TaskSpecArgs(
                 subject=args.subject,
@@ -251,20 +254,25 @@ class TaskCreateTool(TaskTool):
                 execution_hint=args.execution_hint,
                 workspace_scope=args.workspace_scope,
                 parallel_group=args.parallel_group,
-                plan_id=args.plan_id,
+                plan_id=args.plan_id or default_plan_id,
                 run_id=args.run_id,
                 acceptance_criteria=args.acceptance_criteria,
                 verify_commands=args.verify_commands,
             )
         ]
+        if args.tasks and default_plan_id:
+            specs = [
+                spec if spec.plan_id else spec.model_copy(update={"plan_id": default_plan_id})
+                for spec in specs
+            ]
         tasks = [self._new_task(spec, run_id=ctx.run_id, timestamp=timestamp) for spec in specs]
-        validation_error = self._validate_dependencies(self._session(ctx), tasks)
+        validation_error = self._validate_dependencies(session, tasks)
         if validation_error:
             return ToolResult(ToolStatus.ERROR, validation_error, {"error_type": "validation_error"})
         task_ids = {task.id for task in tasks}
         for task in tasks:
             task.blocks = [other.id for other in tasks if task.id in other.depends_on]
-            missing = [dep for dep in task.depends_on if dep not in task_ids and self._session(ctx).get_task(dep) is None]
+            missing = [dep for dep in task.depends_on if dep not in task_ids and session.get_task(dep) is None]
             if missing:
                 task.blocked_by = missing
                 task.status = TaskStatus.PENDING

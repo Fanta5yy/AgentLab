@@ -66,6 +66,8 @@ class PlanStatus(StrEnum):
     APPROVED = "approved"
     FEEDBACK = "feedback"
     CANCELLED = "cancelled"
+    COMPLETED = "completed"
+    SUPERSEDED = "superseded"
 
 
 class PlanDecision(StrEnum):
@@ -311,14 +313,21 @@ class PlanArtifact:
     prompt: str
     title: str
     markdown: str
+    schema_version: int = 1
     status: PlanStatus = PlanStatus.PROPOSED
     decision: PlanDecision | None = None
     feedback: str = ""
+    file_path: str = ""
+    file_hash: str = ""
+    source: str = "model"
+    supersedes: list[str] = field(default_factory=list)
     created_at: str = ""
     updated_at: str = ""
+    completed_at: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
+            "schema_version": self.schema_version,
             "plan_id": self.plan_id,
             "run_id": self.run_id,
             "prompt": self.prompt,
@@ -327,8 +336,13 @@ class PlanArtifact:
             "status": self.status.value,
             "decision": self.decision.value if self.decision else "",
             "feedback": self.feedback,
+            "file_path": self.file_path,
+            "file_hash": self.file_hash,
+            "source": self.source,
+            "supersedes": list(self.supersedes),
             "created_at": self.created_at,
             "updated_at": self.updated_at,
+            "completed_at": self.completed_at,
         }
 
     @classmethod
@@ -349,11 +363,17 @@ class PlanArtifact:
             prompt=str(payload.get("prompt") or ""),
             title=str(payload.get("title") or ""),
             markdown=str(payload.get("markdown") or ""),
+            schema_version=int(payload.get("schema_version") or payload.get("schemaVersion") or 1),
             status=status,
             decision=decision,
             feedback=str(payload.get("feedback") or ""),
+            file_path=str(payload.get("file_path") or payload.get("filePath") or ""),
+            file_hash=str(payload.get("file_hash") or payload.get("fileHash") or ""),
+            source=str(payload.get("source") or "model"),
+            supersedes=[str(item) for item in payload.get("supersedes", []) or []],
             created_at=str(payload.get("created_at") or ""),
             updated_at=str(payload.get("updated_at") or payload.get("created_at") or ""),
+            completed_at=str(payload.get("completed_at") or payload.get("completedAt") or ""),
         )
 
 

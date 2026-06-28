@@ -45,6 +45,7 @@ class ToolExecutionContext:
     run_id: str = ""
     session_id: str = ""
     session: Any | None = None
+    artifact_session: Any | None = None
     provider: Any | None = None
     model: str = ""
     run_config: Any | None = None
@@ -56,6 +57,7 @@ class ToolExecutionContext:
     request_user_input: Callable[[dict[str, Any]], Awaitable[dict[str, Any]]] = _noop_user_input
     review_plan: Callable[[dict[str, Any]], Awaitable[dict[str, Any]]] = _noop_plan_review
     sandbox: Any | None = None
+    mcp_manager: Any | None = None
 
 
 @dataclass(slots=True)

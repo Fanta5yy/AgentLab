@@ -13,12 +13,12 @@ AgentLab 是一个用 Python 实现的 Claude Code 风格终端编码代理。�
 - Slash command 菜单：输入 `/` 展示可过滤命令列表，`/resume`、`/rename`、legacy `/rewind` 支持二级交互。
 - 权限模式快捷键：`Shift+Tab` / `Alt+M` 循环 `ask -> plan -> auto`。
 - 内联审批：写文件和需要确认的 shell 命令在 tool step 内显示确认块，支持 Approve、Reject、Tell Agent、`y`、`n`、`Esc`。
-- Plan Mode V2：`plan` 模式下先只读探索，必要时用选项向用户提问，完成后用结构化计划卡片等待批准、继续规划或取消。
+- Plan Mode V2：`plan` 模式下先只读探索，必要时用选项向用户提问，完成后用结构化计划卡片等待批准、继续规划或取消；计划同时写入 session 的 `plans.json` 当前快照和可编辑 Markdown artifact。
 - Diff 预览：`write_file` 和 `edit_file` 在审批前生成只读 unified diff。
 - 选择性目标驱动 Agent loop：简单问答和一次性工具任务自然收尾；只有 task list、已批准 plan 或显式 `always` 模式才进入 verification，预算用尽会暂停而不是直接失败。
-- 内置工具：`read_file`、`list_dir`、`search_text`、`glob_files`、`edit_file`、`batch_replace`、`write_file`、`run_shell`、`dispatch_subagent`、`dispatch_parallel_subagents`、`ask_user_question`、`propose_plan`、`task_create`、`task_update`、`task_replan`、`task_list`、`task_next`、`task_get`。
+- 内置工具：`read_file`、`read_tool_result`、`list_dir`、`search_text`、`glob_files`、`edit_file`、`batch_replace`、`write_file`、`run_shell`、`dispatch_subagent`、`dispatch_parallel_subagents`、`ask_user_question`、`propose_plan`、`task_create`、`task_update`、`task_replan`、`task_list`、`task_next`、`task_get`。
 - Task Graph V2：复杂任务可维护轻量 DAG 依赖、`ready/in_progress/blocked/failed/completed` 状态、执行提示、验收条件、验证命令和 curated evidence，写入 session 并在 TUI 中恢复显示；它约束主 agent 推进任务，但不是后台 workflow engine。
-- 会话持久化：每个 session 是 `.agentlab/sessions/<session_id>/` 目录，`transcript.jsonl` 保存 append-only 事件流，`tasks.json` 保存当前 Task Graph 快照，subagent transcript 和大工具输出分别落到 `subagents/`、`tool-results/`。
+- 会话持久化：每个 session 是 `.agentlab/sessions/<session_id>/` 目录，`transcript.jsonl` 保存 append-only 事件流，`tasks.json` 保存当前 Task Graph 快照，`plans/` 保存 plan 快照和 Markdown artifact，subagent transcript 和大工具输出分别落到 `subagents/`、`tool-results/`；模型可用 `read_tool_result` 读取被 spill 的完整工具结果。
 - 快捷输入：`!cmd` 直接走同一套 shell 工具审批、OS sandbox 和 worktree apply 链路；`@path` 将文件内容注入 prompt。
 - Token-native 上下文预算：默认有效窗口 `200k tokens`，DeepSeek v4 profile 记录 provider 最大 `1M tokens`，自动压缩在 70% 左右触发并尽量收敛到 `40k tokens`。
 - 长任务预算：默认 `24` 次主模型调用、`80` 个工具步骤；verification 单独计数，用来验收候选最终回答是否满足持久目标。
@@ -80,6 +80,8 @@ Slash commands 由 TUI 本地处理：
 /clear
 /mode plan
 /plan [prompt]
+/plan show
+/plan open
 /mode next
 /model deepseek-v4-pro
 /resume [SESSION_ID]
@@ -222,7 +224,7 @@ agentlab/
 - `ToolExecutor` 负责批量工具调度、worktree sandbox 启动、审批记忆和读工具并发/写工具串行。
 - `ToolRegistry` 负责工具 schema、参数校验和执行分发；MCP discovery 后会把外部工具映射成 `mcp__server__tool` schema，plan 模式只暴露 safe/read-only，执行模式下非 safe 工具走审批。
 - TUI 只处理交互展示：输入、模式切换、slash command、审批、计划卡片、diff 展示和 transcript 更新。
-- `SessionStore` 负责 append-only event log、任务快照、plan artifact、compaction boundary、apply transaction、`/undo` 和 legacy checkpoint/rewind。
+- `SessionStore` 负责 append-only event log、任务快照、plan 快照和 Markdown artifact、compaction boundary、apply transaction、`/undo` 和 legacy checkpoint/rewind。
 - `ContextManager` 把完整 transcript、任务快照、plan snapshot、活跃 prompt window 和项目指令文件分开；项目指令、任务状态和计划状态每轮重新注入，不进入压缩摘要。
 - 提示词工程采用分层装配：主 agent 保持短系统提示词，项目规则、subagent 快照、Task Graph、Plan Snapshot、compaction summary 和 recent tail 每轮动态注入；subagent、verifier 和 compaction summary 各自使用专门 prompt，避免把所有控制逻辑堆进一段巨型 system prompt。详见 `notes/20-提示词工程设计.md`。
 
@@ -270,6 +272,12 @@ run_cancelled
 
 这些 runtime event 是 TUI 恢复结构化 transcript 的主要来源；本版已清理旧 session，不再维护旧 lifecycle 事件兼容层。
 
+## Plan artifact
+
+计划不是只存在 assistant 消息里的 markdown。`propose_plan` 会先写 `plan_event` 审计账本，再维护 session 内的 `plans/plans.json` 当前快照，并把正文落到 `plans/<plan_id>.md`。用户可以用 `/plan show` 查看当前计划状态，用 `/plan open` 拿到 Markdown 文件路径后自行编辑；下一轮模型调用或 resume 前，AgentLab 会检测文件 hash，发现改动就追加 `source=user_edit` 的 `plan_event` 并更新快照。
+
+`ContextManager` 每轮注入的是 Plan Snapshot，而不是从聊天历史猜计划。这样 compaction 可以压缩旧对话，但不会把当前 approved plan 压没。批准计划后，后续 `task_create` 默认带上 active `plan_id`，让 Task Graph 负责执行进度、证据和验收；run 验证成功且关联 task 都结束后，plan 会进入 `completed`。
+
 ## 任务列表和 subagent
 
 任务列表不是从 assistant 的 markdown checkbox 解析出来的 UI 装饰，而是 agent loop 可读写的后端 Task Graph。模型通过 `task_create`、`task_update`、`task_replan`、`task_next`、`task_list` 和 `task_get` 更新状态；`SessionStore` 把每次变化追加为 `task_event`，同时维护 session 内的 `tasks.json` 当前快照；`ContextManager` 每轮注入精简 task graph snapshot；TUI 只负责展示同一份状态。
@@ -278,9 +286,9 @@ Task Graph V2 支持 `pending`、`ready`、`in_progress`、`completed`、`blocke
 
 Task 可以带 `execution_hint`、`workspace_scope` 和 `parallel_group`。这些字段只帮助主 agent 判断“主线串行、只读 subagent、未来隔离写入或并行分组”，不会自动启动后台 worker，也不会把每个 task 默认派给 subagent。当前状态始终以 session 目录中的 `tasks.json` 为准；聊天历史被 compaction 后，主 agent 仍会在每轮上下文里看到精简 task snapshot。
 
-`dispatch_subagent` 会启动一个独立 subagent。内置 profile 包括只读 `explore`、plan mode 专用 `plan` 和受控写入的 `general-purpose`；项目也可以在 `.agentlab/agents/*.md` 中用 Markdown frontmatter 定义自定义 agent。每个 subagent 都有独立 context window、工具白名单、权限模式和预算，完整 transcript 写到父 session 的 `subagents/<sub_run_id>/transcript.jsonl`。中间工具结果留在子上下文里，主上下文只接收 summary、`files_read`、`files_modified`、risk/open question 等结构化结果。
+`dispatch_subagent` 会启动一个独立 subagent。内置 profile 包括只读 `explore`、plan mode 专用 `plan` 和受控写入的 `general-purpose`；项目也可以在 `.agentlab/agents/*.md` 中用 Markdown frontmatter 定义自定义 agent。每个 subagent 都有独立 context window、工具白名单、权限模式和预算，完整 transcript 写到父 session 的 `subagents/<sub_run_id>/transcript.jsonl`。中间工具结果留在子上下文里，主上下文只接收 summary、`files_read`、`files_modified`、risk/open question 等结构化结果；子 agent 自己产生的 spill 结果也从自己的 `tool-results/` 读取。联网调研、Tavily、latest/news/research/调研/搜索这类只读任务应使用 `explore`，`general-purpose` 主要用于编码或 workspace-changing 任务。
 
-并行 subagents 是显式 opt-in，不是 Task Graph 的默认调度器。只有用户当前消息明确要求 parallel subagents/parallel research/并行调研，或使用 `/parallel research [task_id ...] [--max N] [--focus TEXT]`，主 agent 才能调用 `dispatch_parallel_subagents`。第一版只支持 `mode=research`，只派发 `ready` task 给只读 research subagents；子 agent 只写回 evidence、blocked/failed 信号，不能直接完成 task，最终验收和重规划仍由主 agent 负责。
+并行 subagents 是显式 opt-in，不是 Task Graph 的默认调度器。只有用户当前消息明确要求 parallel subagents/parallel research/并行调研，或使用 `/parallel research [task_id ...] [--max N] [--focus TEXT]`，主 agent 才能调用 `dispatch_parallel_subagents`。第一版只支持 `mode=research`，只派发 `ready` task 给只读 research subagents；这些 research subagent 可以使用 plan-safe/read-only MCP 工具（例如 Tavily 搜索），但 destructive MCP 工具仍不可见。子 agent 只写回 evidence、blocked/failed 信号，不能直接完成 task；如果耗尽 turn/tool 预算，会把父 task 标为 `blocked`，最终验收和重规划仍由主 agent 负责。
 
 每轮模型调用前，主 agent 会看到一段轻量 `Available subagents` 列表，只包含 agent 名称、description、权限模式、来源类型和工具摘要，不注入自定义 agent 的完整 prompt。这样模型可以根据 description 主动选择 `dispatch_subagent`，但不会自动把每个 backend task 都派发出去；`dispatch_parallel_subagents` 也只能在用户显式要求并行时使用，防止普通任务被重型编排拖慢。
 
@@ -288,7 +296,7 @@ Task 可以带 `execution_hint`、`workspace_scope` 和 `parallel_group`。这�
 
 ## Git Worktree Sandbox 和 Undo
 
-AgentLab 的写入主流程不再先改主 workspace 再靠 checkpoint 回滚。每个 agent run 第一次遇到写工具或需要确认的可变 shell 时，会基于当前 `HEAD` 创建 detached git worktree：
+AgentLab 的写入主流程不再先改主 workspace 再靠 checkpoint 回滚。每个 agent run 第一次遇到写工具或需要确认的可变 shell 时，会基于当前有效 `HEAD` 创建 detached git worktree：
 
 ```text
 .agentlab/worktrees/<session_id>/<run_id>/
@@ -306,14 +314,16 @@ apply 前会做第二阶段冲突检测：如果 sandbox 最终改动的同路�
 
 注意：worktree sandbox 隔离的是“写入落点”和“最终确认”，不是进程权限。`run_shell` 另有 macOS Seatbelt OS sandbox，网络默认审批、限制写入并拒绝读取常见凭据；权限判断、path guard、敏感路径 ask/deny 仍然是必要边界。
 
+如果 workspace 是还没有任何 commit 的 git 仓库，写文件工具仍会失败并提示缺少有效 `HEAD`；`run_shell` 会降级为只使用 OS sandbox 在主 workspace 中运行，并在工具 metadata 里标记 `worktree_sandbox_degraded`，避免简单 shell 检查因为 worktree 初始化失败而反复重试。
+
 更完整的设计说明见 `notes/16-Git-Worktree-Sandbox设计.md`。
 
 ## 上下文压缩
 
 AgentLab 把上下文分成三层：
 
-- 完整 transcript：所有 `message`、runtime event、task event 和 compaction event 继续 append-only 写入 `transcript.jsonl`，便于恢复、调试和面试讲解。
-- 活跃 prompt window：发给模型的窗口只包含 system/project context、任务快照、最新 anchored compaction summary 和 token budget 内的 recent tail。
+- 完整 transcript：所有 `message`、runtime event、task event、plan event 和 compaction event 继续 append-only 写入 `transcript.jsonl`，便于恢复、调试和面试讲解。
+- 活跃 prompt window：发给模型的窗口只包含 system/project context、任务快照、计划快照、最新 anchored compaction summary 和 token budget 内的 recent tail。
 - compaction boundary：`/compact`、自动 pre-model、post-tool budget gate 或 context overflow retry 写入 `compaction` event，记录策略、phase、trigger、source/retained message id、before/after token、target/window、可展示 summary、recent tail、usage、warning 和 provider opaque state。
 
 这样设计是为了避免“压缩=删除历史”。旧历史仍可追溯，但模型窗口保持可控。大工具输出会先 spill 到 `tool-results/`，transcript 和活跃窗口只保留 hash、行数、文件元数据和说明，并重新计算 token 估算。

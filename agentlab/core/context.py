@@ -62,6 +62,7 @@ class ContextManager:
     permission_mode: str = "ask"
 
     def build_messages(self, *, include_project_files: bool = True) -> list[dict[str, Any]]:
+        self.session.sync_plan_files()
         messages = self._base_messages(include_project_files=include_project_files)
         compaction = self.session.latest_compaction()
         if compaction and compaction.summary:
@@ -315,9 +316,21 @@ class ContextManager:
         lines = ["Current plan mode snapshot:"]
         if approved is not None:
             lines.append(f"Approved plan {approved.plan_id}: {approved.title}")
+            if approved.file_path:
+                lines.append(f"  file: {approved.file_path}")
+            if approved.file_hash:
+                lines.append(f"  hash: {approved.file_hash[:16]}")
+            if approved.source:
+                lines.append(f"  source: {approved.source}")
             lines.append(approved.markdown[:2000])
         if latest is not None and (approved is None or latest.plan_id != approved.plan_id):
             lines.append(f"Latest plan {latest.plan_id} [{latest.status.value}]: {latest.title}")
+            if latest.file_path:
+                lines.append(f"  file: {latest.file_path}")
+            if latest.file_hash:
+                lines.append(f"  hash: {latest.file_hash[:16]}")
+            if latest.source:
+                lines.append(f"  source: {latest.source}")
             if latest.feedback:
                 lines.append(f"Latest feedback: {latest.feedback[:500]}")
             lines.append(latest.markdown[:1200])

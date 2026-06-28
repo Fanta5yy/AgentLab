@@ -272,6 +272,8 @@ class PlanSummary(Static):
             PlanCardStatus.FEEDBACK: "#d8b4fe",
             PlanCardStatus.CANCELLED: "yellow",
             PlanCardStatus.PROPOSED: "#d8b4fe",
+            PlanCardStatus.COMPLETED: "green",
+            PlanCardStatus.SUPERSEDED: "yellow",
         }[self.plan.status]
         text = Text()
         text.append("plan ", style=style)
@@ -279,6 +281,8 @@ class PlanSummary(Static):
         text.append(f": {self.plan.status.value}", style=style)
         if self.plan.decision:
             text.append(f" ({self.plan.decision})", style="dim")
+        if self.plan.file_path:
+            text.append(f" {self.plan.file_path}", style="dim")
         return text
 
 
@@ -2079,7 +2083,7 @@ class AgentLabApp(App):
         self.commands.register("help", "Show available commands", self._cmd_help)
         self.commands.register("clear", "Clear transcript", self._cmd_clear)
         self.commands.register("mode", "Set or cycle permission mode", self._cmd_mode, argument_hint="[ask|plan|auto|next]")
-        self.commands.register("plan", "Enter plan mode or plan one prompt", self._cmd_plan, argument_hint="[prompt]")
+        self.commands.register("plan", "Enter plan mode, inspect plan artifacts, or plan one prompt", self._cmd_plan, argument_hint="[show|open|prompt]")
         self.commands.register("model", "Show or set model", self._cmd_model, argument_hint="[name]")
         self.commands.register("resume", "Resume from local session history", self._cmd_resume, argument_hint="[session_id]")
         self.commands.register("rename", "Rename current session", self._cmd_rename, argument_hint="[title]")
@@ -2130,15 +2134,47 @@ class AgentLabApp(App):
         await self._add_system(f"mode {mode.value}")
 
     async def _cmd_plan(self, rest: str) -> None:
+        prompt = rest.strip()
+        if prompt == "show":
+            await self._cmd_plan_show()
+            return
+        if prompt == "open":
+            await self._cmd_plan_open()
+            return
         self.permission_mode = PermissionMode.PLAN
         if self.agent:
             self.agent.set_permission_mode(PermissionMode.PLAN)
         self._refresh_status()
-        prompt = rest.strip()
         if not prompt:
             await self._add_system("mode plan")
             return
         await self._start_agent_run(prompt)
+
+    async def _cmd_plan_show(self) -> None:
+        self.store.sync_plan_files()
+        plan = self.store.latest_approved_plan() or self.store.latest_plan()
+        if plan is None:
+            await self._add_system("Plan: none")
+            return
+        lines = [
+            f"Plan: {plan.plan_id}",
+            f"title: {plan.title or 'Untitled plan'}",
+            f"status: {plan.status.value}",
+            f"source: {plan.source or 'unknown'}",
+        ]
+        if plan.file_path:
+            lines.append(f"file: {self.store.session_dir / plan.file_path}")
+        if plan.file_hash:
+            lines.append(f"hash: {plan.file_hash[:16]}")
+        await self._add_system("\n".join(lines))
+
+    async def _cmd_plan_open(self) -> None:
+        self.store.sync_plan_files()
+        plan = self.store.latest_approved_plan() or self.store.latest_plan()
+        if plan is None or not plan.file_path:
+            await self._add_system("Plan file: none")
+            return
+        await self._add_system(f"Plan file:\n{self.store.session_dir / plan.file_path}")
 
     async def _cmd_model(self, rest: str) -> None:
         if not rest:

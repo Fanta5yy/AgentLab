@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -16,6 +17,7 @@ from tests.conftest import FakeProvider, FakeTurn, init_git_repo
 
 READ_ONLY_SCHEMA_NAMES = {
     "read_file",
+    "read_tool_result",
     "list_dir",
     "search_text",
     "glob_files",
@@ -463,7 +465,8 @@ async def test_plan_approval_switches_mode_and_allows_same_run_write(tmp_path: P
     assert result.final_text == "done"
     assert agent.permission_mode == PermissionMode.AUTO
     assert (tmp_path / "hello.py").read_text(encoding="utf-8") == "x"
-    assert agent.session.latest_approved_plan() is not None
+    assert agent.session.latest_plan() is not None
+    assert agent.session.latest_plan().status.value == "completed"
     assert result.verifications == 1
     assert provider.verification_requests
 
@@ -536,6 +539,38 @@ async def test_write_in_non_git_repo_fails_closed(tmp_path: Path) -> None:
     assert not (tmp_path / "hello.py").exists()
     tool_messages = [event.payload for event in agent.session.load() if event.type == "message" and event.payload.get("role") == "tool"]
     assert any("git worktree sandbox requires a git repository" in message["content"] for message in tool_messages)
+
+
+@pytest.mark.asyncio
+async def test_shell_in_git_repo_without_head_degrades_to_os_sandbox(tmp_path: Path) -> None:
+    import subprocess
+
+    subprocess.run(["git", "init"], cwd=tmp_path, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    provider = FakeProvider(
+        [
+            FakeTurn(
+                tool_calls=[
+                    ToolCall(
+                        "call-1",
+                        "run_shell",
+                        {
+                            "command": "pwd | cat",
+                            "purpose": "check cwd",
+                            "expected_effect": "print current directory through a shell pipeline",
+                        },
+                    )
+                ]
+            ),
+            FakeTurn(content="done"),
+        ]
+    )
+    agent = make_agent(tmp_path, provider, mode=PermissionMode.ASK, approve=approve_all)
+
+    await agent.run("run pwd")
+
+    tool_messages = [event.payload for event in agent.session.load() if event.type == "message" and event.payload.get("role") == "tool"]
+    assert any(message["metadata"].get("worktree_sandbox_degraded") is True for message in tool_messages)
+    assert any(str(tmp_path) in message["content"] for message in tool_messages)
 
 
 @pytest.mark.asyncio
@@ -1318,10 +1353,42 @@ async def test_dispatch_subagent_uses_read_only_subagent_tools(tmp_path: Path) -
     assert result.status.value == "ok"
     assert result.content == "README says hello."
     exposed = {schema["function"]["name"] for schema in provider.requests[0]["tools"]}
-    assert exposed == {"read_file", "list_dir", "search_text", "glob_files", "task_update", "task_replan", "task_list", "task_next"}
+    assert exposed == {"read_file", "read_tool_result", "list_dir", "search_text", "glob_files", "task_update", "task_replan", "task_list", "task_next"}
     subagent_paths = list((session.subagents_dir).glob("*/transcript.jsonl"))
     assert len(subagent_paths) == 1
     assert "README says hello." in subagent_paths[0].read_text(encoding="utf-8")
+
+
+@pytest.mark.asyncio
+async def test_dispatch_subagent_reads_spilled_result_from_subagent_session(tmp_path: Path) -> None:
+    (tmp_path / "large.txt").write_text("payload-" + "x" * 40_000, encoding="utf-8")
+    provider = FakeProvider(
+        [
+            FakeTurn(tool_calls=[ToolCall("spill/read", "read_file", {"path": "large.txt", "max_bytes": 80_000})]),
+            FakeTurn(tool_calls=[ToolCall("read-spill", "read_tool_result", {"path": "tool-results/spill-read.txt"})]),
+            FakeTurn(content="read spilled result"),
+        ]
+    )
+    registry = create_default_registry(tmp_path)
+    session = SessionStore(tmp_path)
+    from agentlab.tools.base import ToolExecutionContext
+
+    result = await registry.run_validated(
+        "dispatch_subagent",
+        {"task": "inspect large file", "max_turns": 4, "max_tool_steps": 4},
+        ToolExecutionContext(session=session, provider=provider, model="fake-model", run_config=AgentRunConfig()),
+    )
+
+    subagent_dirs = list(session.subagents_dir.glob("subrun-*"))
+    assert result.status.value == "ok"
+    assert len(subagent_dirs) == 1
+    assert not (session.tool_results_dir / "spill-read.txt").exists()
+    assert (subagent_dirs[0] / "tool-results" / "spill-read.txt").exists()
+    assert "\npayload-" in (subagent_dirs[0] / "tool-results" / "read-spill.txt").read_text(encoding="utf-8")
+    events = [json.loads(line) for line in (subagent_dirs[0] / "transcript.jsonl").read_text(encoding="utf-8").splitlines()]
+    tool_messages = [event["payload"] for event in events if event["type"] == "message" and event["payload"].get("role") == "tool"]
+    assert any(message.get("name") == "read_tool_result" and "tool-results/read-spill.txt" in message["content"] for message in tool_messages)
+    assert not any("Tool result not found" in message["content"] for message in tool_messages)
 
 
 @pytest.mark.asyncio

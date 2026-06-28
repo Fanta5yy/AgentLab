@@ -32,7 +32,7 @@ from agentlab.core.sandbox import GitWorktreeSandbox, SandboxDiff, SandboxError
 from agentlab.core.tool_executor import PlannedToolCall, ToolExecutor
 from agentlab.permissions import PermissionDecision, PermissionMode, PermissionOutcome
 from agentlab.providers.base import LLMProvider, ProviderEvent, ToolCall
-from agentlab.session import SessionStore
+from agentlab.session import SessionStore, now_iso
 from agentlab.shell_config import shell_config_from_run_config, validate_shell_config
 from agentlab.shell_errors import SHELL_READ_ONLY_ALTERNATIVES, SHELL_UNAVAILABLE_CODE
 from agentlab.tools import ToolRegistry, ToolResult, ToolStatus
@@ -639,6 +639,7 @@ class CodingAgent:
 
     async def _finish_run(self, run_state: RunState, final_text: str, tool_steps: int, usage: UsageInfo) -> AgentRunResult:
         final_text = await self._finalize_sandbox(run_state, final_text)
+        self._complete_approved_plan_if_done(run_state)
         run_state.status = RunStatus.FINISHED
         run_state.final_text = final_text
         run_state.tool_steps = tool_steps
@@ -657,6 +658,32 @@ class CodingAgent:
             },
         )
         return AgentRunResult(final_text, tool_steps, run_state.model_calls, run_state.verifications, StopReason.SUCCESS, usage)
+
+    def _complete_approved_plan_if_done(self, run_state: RunState) -> None:
+        plan = self.session.latest_approved_plan()
+        if plan is None:
+            return
+        if plan.run_id and plan.run_id != run_state.run_id:
+            return
+        unfinished = [
+            task
+            for task in self.session.latest_tasks()
+            if task.plan_id == plan.plan_id
+            and task.status.value in {"pending", "ready", "in_progress", "blocked", "failed"}
+        ]
+        if unfinished:
+            return
+        timestamp = now_iso()
+        payload = plan.to_dict()
+        payload.update(
+            {
+                "status": PlanStatus.COMPLETED.value,
+                "updated_at": timestamp,
+                "completed_at": timestamp,
+                "source": "model",
+            }
+        )
+        self.session.append_plan_event(payload)
 
     async def _pause_run(
         self,

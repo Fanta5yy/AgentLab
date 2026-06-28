@@ -67,6 +67,47 @@ class ReadFileTool(WorkspaceTool):
         return ToolResult(ToolStatus.OK, text + suffix, {"files_read": [str(path.relative_to(cwd))], "truncated": truncated})
 
 
+class ReadToolResultArgs(BaseModel):
+    path: str
+    max_bytes: int = Field(default=MAX_READ_BYTES, ge=1, le=500_000)
+
+
+class ReadToolResultTool(WorkspaceTool):
+    name = "read_tool_result"
+    description = "Read a spilled tool result from the current AgentLab session tool-results directory."
+    args_model = ReadToolResultArgs
+    read_only = True
+    annotations = ToolAnnotations(read_only=True, side_effects=False)
+
+    async def run(self, args: ReadToolResultArgs, ctx: ToolExecutionContext) -> ToolResult:
+        session = ctx.artifact_session or ctx.session
+        if session is None:
+            return ToolResult(ToolStatus.ERROR, "read_tool_result requires an active session.", {"error_type": "tool_error"})
+        raw_path = args.path.strip()
+        path = Path(raw_path)
+        if path.is_absolute() or ".." in path.parts:
+            return ToolResult(ToolStatus.ERROR, f"Invalid tool result path: {args.path}", {"error_type": "tool_error"})
+        if len(path.parts) != 2 or path.parts[0] != "tool-results" or path.suffix != ".txt":
+            return ToolResult(ToolStatus.ERROR, "Tool result path must look like tool-results/<id>.txt", {"error_type": "tool_error"})
+        root = session.tool_results_dir.resolve()
+        target = (session.session_dir / path).resolve()
+        try:
+            target.relative_to(root)
+        except ValueError:
+            return ToolResult(ToolStatus.ERROR, f"Invalid tool result path: {args.path}", {"error_type": "tool_error"})
+        if not target.exists() or not target.is_file():
+            return ToolResult(ToolStatus.ERROR, f"Tool result not found: {args.path} (looked in current run tool-results: {root})", {"error_type": "tool_error"})
+        data = target.read_bytes()[: args.max_bytes]
+        text = data.decode("utf-8", errors="replace")
+        truncated = target.stat().st_size > args.max_bytes
+        suffix = "\n[truncated]" if truncated else ""
+        return ToolResult(
+            ToolStatus.OK,
+            text + suffix,
+            {"files_read": [raw_path], "tool_result_path": raw_path, "truncated": truncated},
+        )
+
+
 class ListDirArgs(BaseModel):
     path: str = "."
     max_entries: int = Field(default=200, ge=1, le=1000)
@@ -327,7 +368,7 @@ class DispatchParallelSubagentsArgs(BaseModel):
 
 class DispatchSubagentTool(WorkspaceTool):
     name = "dispatch_subagent"
-    description = "Dispatch an isolated AgentLab subagent such as explore, plan, general-purpose, or a project custom agent."
+    description = "Dispatch an isolated AgentLab subagent. Use agent=explore for Tavily/latest/news/research/调研/搜索 tasks; use general-purpose only for coding or workspace-changing tasks."
     args_model = DispatchSubagentArgs
     annotations = ToolAnnotations(read_only=True, side_effects=False)
 
@@ -337,6 +378,12 @@ class DispatchSubagentTool(WorkspaceTool):
 
         parent_mode = ctx.permission_mode or PermissionMode.ASK
         registry = load_subagent_registry(self.cwd)
+        if _is_read_only_research_task(args.task, args.focus) and (args.agent or "").strip() == "general-purpose":
+            return ToolResult(
+                ToolStatus.ERROR,
+                "Research/Tavily/latest-news tasks should use agent=explore, not agent=general-purpose.",
+                {"error_type": "validation_error", "recommended_agent": "explore"},
+            )
         try:
             profile = choose_subagent_profile(
                 requested=args.agent,
@@ -372,6 +419,8 @@ class DispatchSubagentTool(WorkspaceTool):
             approve=ctx.approve,
             request_user_input=ctx.request_user_input,
             review_plan=ctx.review_plan,
+            mcp_manager=ctx.mcp_manager,
+            allow_plan_safe_mcp=not bool(args.allowed_tools) and effective_mode == PermissionMode.PLAN,
             max_turns=args.max_turns or None,
             max_tool_steps=args.max_tool_steps or None,
             sub_run_id=sub_run_id,
@@ -392,7 +441,7 @@ class DispatchSubagentTool(WorkspaceTool):
 
 class DispatchParallelSubagentsTool(WorkspaceTool):
     name = "dispatch_parallel_subagents"
-    description = "Explicitly dispatch multiple ready backend tasks to read-only research subagents in parallel."
+    description = "Explicitly dispatch multiple ready backend tasks to read-only research subagents in parallel. Use agent=explore for Tavily/latest/news/research/调研/搜索 tasks."
     args_model = DispatchParallelSubagentsArgs
     annotations = ToolAnnotations(read_only=True, side_effects=False)
 
@@ -413,14 +462,14 @@ class DispatchParallelSubagentsTool(WorkspaceTool):
         if profile.permission_mode != PermissionMode.PLAN:
             return ToolResult(
                 ToolStatus.ERROR,
-                "dispatch_parallel_subagents research mode only supports read-only plan-permission subagents.",
+                "dispatch_parallel_subagents research mode requires agent=explore or another plan/read-only research agent.",
                 {"error_type": "validation_error", "agent": profile.name},
             )
-        allowed_tools = {"read_file", "list_dir", "search_text", "glob_files", "task_list", "task_get"}
-        if not set(profile.tools).issubset({"read_file", "list_dir", "search_text", "glob_files", "task_list", "task_get", "task_update", "task_replan", "task_next"}):
+        allowed_tools = {"read_file", "read_tool_result", "list_dir", "search_text", "glob_files", "task_list", "task_get", "mcp_list_servers", "mcp_list_tools", "mcp_call_tool"}
+        if not set(profile.tools).issubset({"read_file", "read_tool_result", "list_dir", "search_text", "glob_files", "task_list", "task_get", "task_update", "task_replan", "task_next"}):
             return ToolResult(
                 ToolStatus.ERROR,
-                "dispatch_parallel_subagents research mode only supports read-only research tools.",
+                "dispatch_parallel_subagents research mode requires agent=explore or another plan/read-only research agent.",
                 {"error_type": "validation_error", "agent": profile.name},
             )
         limit = max(1, min(args.max_agents, run_config.max_parallel_subagents))
@@ -481,6 +530,8 @@ class DispatchParallelSubagentsTool(WorkspaceTool):
                     approve=ctx.approve,
                     request_user_input=ctx.request_user_input,
                     review_plan=ctx.review_plan,
+                    mcp_manager=ctx.mcp_manager,
+                    allow_plan_safe_mcp=True,
                     max_turns=args.max_turns or None,
                     max_tool_steps=args.max_tool_steps or None,
                     sub_run_id=sub_run_id,
@@ -565,3 +616,10 @@ def _terminate_process(process: asyncio.subprocess.Process) -> None:
             return
     with suppress(ProcessLookupError):
         process.kill()
+
+
+def _is_read_only_research_task(task: str, focus: str = "") -> bool:
+    text = f"{task} {focus}".lower()
+    research_markers = ("tavily", "latest", "news", "research", "调研", "搜索", "最新", "动向", "新闻")
+    write_markers = ("修改", "实现", "修复", "写入", "编辑", "改文件", "fix", "write", "edit", "implement", "modify", "refactor", "test")
+    return any(marker in text for marker in research_markers) and not any(marker in text for marker in write_markers)

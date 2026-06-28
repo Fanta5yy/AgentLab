@@ -6,11 +6,12 @@ import pytest
 
 from agentlab.tools import ToolStatus, create_default_registry
 from agentlab.tools.base import ToolExecutionContext
-from tests.conftest import FakeProvider, FakeTurn
+from tests.conftest import FakeMcpManager, FakeProvider, FakeTurn
 
 
 READ_ONLY_SCHEMA_NAMES = {
     "read_file",
+    "read_tool_result",
     "list_dir",
     "search_text",
     "glob_files",
@@ -39,6 +40,43 @@ async def test_read_and_write_file_tools(tmp_path: Path) -> None:
     read = await registry.run_validated("read_file", {"path": "hello.txt"})
     assert read.status == ToolStatus.OK
     assert read.content == "hello"
+
+
+@pytest.mark.asyncio
+async def test_read_tool_result_reads_session_spill_and_rejects_escape(tmp_path: Path) -> None:
+    from agentlab.session import SessionStore
+
+    registry = create_default_registry(tmp_path)
+    session = SessionStore(tmp_path)
+    large = "status=ok\n" + "x" * 40_000
+    event = session.append_message({"role": "tool", "tool_call_id": "call/1", "name": "read_file", "content": large})
+    path = event.payload["metadata"]["tool_result_path"]
+    ctx = ToolExecutionContext(session=session)
+
+    result = await registry.run_validated("read_tool_result", {"path": path, "max_bytes": 20}, ctx)
+    escaped = await registry.run_validated("read_tool_result", {"path": "../secret.txt"}, ctx)
+    workspace_file = await registry.run_validated("read_tool_result", {"path": "hello.txt"}, ctx)
+
+    assert result.status == ToolStatus.OK
+    assert result.content.startswith("status=ok")
+    assert result.metadata["truncated"] is True
+    assert escaped.status == ToolStatus.ERROR
+    assert workspace_file.status == ToolStatus.ERROR
+
+
+@pytest.mark.asyncio
+async def test_read_tool_result_defaults_to_context_session(tmp_path: Path) -> None:
+    from agentlab.session import SessionStore
+
+    registry = create_default_registry(tmp_path)
+    session = SessionStore(tmp_path)
+    large = "status=ok\n" + "x" * 40_000
+    event = session.append_message({"role": "tool", "tool_call_id": "call/1", "name": "read_file", "content": large})
+
+    result = await registry.run_validated("read_tool_result", {"path": event.payload["metadata"]["tool_result_path"]}, ToolExecutionContext(session=session))
+
+    assert result.status == ToolStatus.OK
+    assert result.content == large
 
 
 @pytest.mark.asyncio
@@ -144,6 +182,21 @@ You are a reviewer.
 
 
 @pytest.mark.asyncio
+async def test_dispatch_subagent_rejects_general_purpose_for_read_only_research(tmp_path: Path) -> None:
+    registry = create_default_registry(tmp_path)
+
+    result = await registry.run_validated(
+        "dispatch_subagent",
+        {"task": "使用 Tavily 调研 Anthropic 最新动向", "agent": "general-purpose"},
+        ToolExecutionContext(provider=FakeProvider([]), model="fake-model"),
+    )
+
+    assert result.status == ToolStatus.ERROR
+    assert result.metadata["recommended_agent"] == "explore"
+    assert "agent=explore" in result.content
+
+
+@pytest.mark.asyncio
 async def test_dispatch_parallel_subagents_selects_ready_tasks_and_caps(tmp_path: Path) -> None:
     from agentlab.core.models import AgentRunConfig
     from agentlab.providers import ToolCall
@@ -201,22 +254,58 @@ async def test_dispatch_parallel_subagents_selects_ready_tasks_and_caps(tmp_path
 @pytest.mark.asyncio
 async def test_dispatch_parallel_subagents_uses_research_only_tools(tmp_path: Path) -> None:
     from agentlab.core.models import AgentRunConfig
+    from agentlab.mcp import McpToolInfo
     from agentlab.session import SessionStore
 
     provider = FakeProvider([FakeTurn(content="researched")])
-    registry = create_default_registry(tmp_path)
+    manager = FakeMcpManager(
+        [
+            McpToolInfo(
+                server="tavily",
+                name="tavily_search",
+                direct_name="mcp__tavily__tavily_search",
+                description="Search web",
+                input_schema={"type": "object", "properties": {"query": {"type": "string"}}},
+                read_only=True,
+                plan_safe=True,
+            ),
+            McpToolInfo(
+                server="github",
+                name="create_issue",
+                direct_name="mcp__github__create_issue",
+                description="Create issue",
+                input_schema={"type": "object", "properties": {}},
+                destructive=True,
+                plan_safe=False,
+            ),
+        ]
+    )
+    registry = create_default_registry(tmp_path, mcp_manager=manager)
     session = SessionStore(tmp_path)
     session.append_task_event({"schema_version": 2, "id": "task-a", "subject": "Inspect", "status": "ready", "owner": "main"})
 
     result = await registry.run_validated(
         "dispatch_parallel_subagents",
         {"taskIds": ["task-a"]},
-        ToolExecutionContext(session=session, provider=provider, model="fake-model", run_config=AgentRunConfig()),
+        ToolExecutionContext(session=session, provider=provider, model="fake-model", run_config=AgentRunConfig(), mcp_manager=manager),
     )
 
     assert result.status == ToolStatus.OK
     exposed = {schema["function"]["name"] for schema in provider.requests[0]["tools"]}
-    assert exposed == {"read_file", "list_dir", "search_text", "glob_files", "task_list", "task_get"}
+    assert exposed == {
+        "read_file",
+        "read_tool_result",
+        "list_dir",
+        "search_text",
+        "glob_files",
+        "task_list",
+        "task_get",
+        "mcp_list_servers",
+        "mcp_list_tools",
+        "mcp_call_tool",
+        "mcp__tavily__tavily_search",
+    }
+    assert "mcp__github__create_issue" not in exposed
     assert session.get_task("task-a").status.value == "in_progress"
     assert session.get_task("task-a").evidence[-1].summary.startswith("researched")
 
@@ -296,6 +385,31 @@ async def test_dispatch_parallel_subagents_fails_parent_task_on_subagent_error(t
 
 
 @pytest.mark.asyncio
+async def test_dispatch_parallel_subagents_blocks_parent_task_on_max_turns(tmp_path: Path) -> None:
+    from agentlab.core.models import AgentRunConfig
+    from agentlab.providers import ToolCall
+    from agentlab.session import SessionStore
+
+    provider = FakeProvider([FakeTurn(tool_calls=[ToolCall("read-1", "read_file", {"path": "missing.txt"})])])
+    registry = create_default_registry(tmp_path)
+    session = SessionStore(tmp_path)
+    session.append_task_event({"schema_version": 2, "id": "task-a", "subject": "Research", "status": "ready", "owner": "main"})
+
+    result = await registry.run_validated(
+        "dispatch_parallel_subagents",
+        {"taskIds": ["task-a"], "maxTurns": 1},
+        ToolExecutionContext(session=session, provider=provider, model="fake-model", run_config=AgentRunConfig()),
+    )
+
+    task = session.get_task("task-a")
+    assert result.status == ToolStatus.OK
+    assert result.metadata["results"][0]["status"] == "blocked"
+    assert task.status.value == "blocked"
+    assert task.blocker_reason == "Subagent did not finish within its turn/tool budget."
+    assert task.evidence[-1].status == "blocked"
+
+
+@pytest.mark.asyncio
 async def test_plan_tools_use_callbacks(tmp_path: Path) -> None:
     registry = create_default_registry(tmp_path)
 
@@ -353,6 +467,31 @@ async def test_task_tools_create_update_list_and_get(tmp_path: Path) -> None:
     fetched = await registry.run_validated("task_get", {"id": task_id}, ctx)
     assert fetched.status == ToolStatus.OK
     assert fetched.metadata["task"]["id"] == task_id
+
+
+@pytest.mark.asyncio
+async def test_task_create_inherits_active_approved_plan_id(tmp_path: Path) -> None:
+    from agentlab.session import SessionStore
+
+    registry = create_default_registry(tmp_path)
+    session = SessionStore(tmp_path)
+    session.append_plan_event(
+        {
+            "plan_id": "plan-1",
+            "run_id": "run-1",
+            "prompt": "plan",
+            "title": "Plan",
+            "markdown": "Do it",
+            "status": "approved",
+        }
+    )
+    ctx = ToolExecutionContext(run_id="run-1", session_id=session.session_id, session=session)
+
+    created = await registry.run_validated("task_create", {"subject": "Inspect auth"}, ctx)
+
+    assert created.status == ToolStatus.OK
+    assert created.metadata["task"]["plan_id"] == "plan-1"
+    assert session.latest_tasks()[0].plan_id == "plan-1"
 
 
 @pytest.mark.asyncio

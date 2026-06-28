@@ -45,3 +45,16 @@ async def test_worktree_sandbox_rejects_unsupported_base(tmp_path: Path) -> None
 
     with pytest.raises(SandboxError, match="unsupported sandbox worktree base"):
         await sandbox.ensure_started()
+
+
+@pytest.mark.asyncio
+async def test_worktree_sandbox_requires_valid_head(tmp_path: Path) -> None:
+    (tmp_path / "app.py").write_text("old\n", encoding="utf-8")
+    import subprocess
+
+    subprocess.run(["git", "init"], cwd=tmp_path, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    session = SessionStore(tmp_path)
+    sandbox = GitWorktreeSandbox(cwd=tmp_path, session=session, run_id="run-test")
+
+    with pytest.raises(SandboxError, match="valid HEAD commit"):
+        await sandbox.ensure_started()

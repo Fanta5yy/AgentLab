@@ -11,7 +11,7 @@ from agentlab.core.models import AgentRunConfig, ApprovalDecision, ToolStepState
 from agentlab.core.auto_reviewer import AutoReviewAction, RuleBasedAutoReviewer
 from agentlab.core.sandbox import GitWorktreeSandbox, SandboxError
 from agentlab.permissions import PermissionAction, PermissionDecision, PermissionMode, PermissionOutcome, PermissionRisk, decide_tool_permission_outcome, shell_policy_report
-from agentlab.shell_errors import is_shell_unavailable_error, shell_unavailable_message, shell_unavailable_metadata
+from agentlab.shell_errors import is_shell_unavailable_error, is_worktree_head_missing_error, shell_unavailable_message, shell_unavailable_metadata
 from agentlab.session import SessionStore
 from agentlab.tools import ToolRegistry, ToolResult, ToolStatus
 from agentlab.tools.base import ToolExecutionContext
@@ -74,6 +74,7 @@ class ToolExecutor:
         provider=None,
         model: str = "",
         sandbox: GitWorktreeSandbox | None = None,
+        artifact_session=None,
     ) -> None:
         self.cwd = cwd
         self.registry = registry
@@ -84,6 +85,7 @@ class ToolExecutor:
         self.provider = provider
         self.model = model
         self.sandbox = sandbox
+        self.artifact_session = artifact_session
         self.emit_progress = emit_progress
         self.is_cancelled = is_cancelled
         self.request_user_input = request_user_input
@@ -264,6 +266,7 @@ class ToolExecutor:
             run_id=step.run_id,
             session_id=self.session.session_id,
             session=self.session,
+            artifact_session=self.artifact_session or self.session,
             provider=self.provider,
             model=self.model,
             run_config=self.run_config,
@@ -275,6 +278,7 @@ class ToolExecutor:
             request_user_input=self.request_user_input,
             review_plan=self.review_plan,
             sandbox=self.sandbox,
+            mcp_manager=getattr(self.registry, "mcp_manager", None),
         )
         try:
             if self.sandbox is not None and self.permission_mode != PermissionMode.PLAN:
@@ -294,6 +298,11 @@ class ToolExecutor:
             step.status = ToolStatus.ERROR.value
             message = str(exc)
             step.duration_ms = int((ended_at - started_at) * 1000)
+            if tool_call.name == "run_shell" and is_worktree_head_missing_error(message):
+                result = await self.registry.run_validated(tool_call.name, tool_call.arguments, ctx)
+                result.metadata["worktree_sandbox_degraded"] = True
+                result.metadata["worktree_sandbox_degraded_reason"] = message
+                return result
             if tool_call.name == "run_shell" and is_shell_unavailable_error(message):
                 metadata = shell_unavailable_metadata({"duration_ms": step.duration_ms})
                 step.result = shell_unavailable_message(message)

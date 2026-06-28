@@ -70,6 +70,7 @@ class GitWorktreeSandbox:
         if self.worktree_base != "head":
             raise SandboxError(f"unsupported sandbox worktree base: {self.worktree_base}")
         self._assert_git_repository()
+        await self._assert_valid_head()
         self.path.parent.mkdir(parents=True, exist_ok=True)
         if self.path.exists():
             shutil.rmtree(self.path)
@@ -103,6 +104,12 @@ class GitWorktreeSandbox:
     def _assert_git_repository(self) -> None:
         if not (self.cwd / ".git").exists():
             raise SandboxError("git worktree sandbox requires a git repository")
+
+    async def _assert_valid_head(self) -> None:
+        try:
+            await self._git(self.cwd, "rev-parse", "--verify", "HEAD")
+        except SandboxError as exc:
+            raise SandboxError("git worktree sandbox requires a valid HEAD commit") from exc
 
     async def diff(self) -> SandboxDiff | None:
         if not self.active:

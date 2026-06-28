@@ -20,10 +20,12 @@ from agentlab.providers.base import LLMProvider, ToolCall
 from agentlab.session import SessionStore, now_iso
 from agentlab.tools import ToolResult, ToolStatus, create_default_registry
 
-READ_ONLY_TOOLS = {"read_file", "list_dir", "search_text", "glob_files", "task_update", "task_replan", "task_list", "task_next"}
+READ_ONLY_TOOLS = {"read_file", "read_tool_result", "list_dir", "search_text", "glob_files", "task_update", "task_replan", "task_list", "task_next"}
+READ_ONLY_MCP_TOOLS = {"mcp_list_servers", "mcp_list_tools", "mcp_call_tool"}
 PLAN_TOOLS = READ_ONLY_TOOLS | {"task_create", "task_get", "ask_user_question", "propose_plan"}
 GENERAL_PURPOSE_TOOLS = {
     "read_file",
+    "read_tool_result",
     "list_dir",
     "search_text",
     "glob_files",
@@ -205,6 +207,8 @@ class SubagentRunner:
         approve: Callable[[ToolCall, PermissionDecision], Awaitable[ApprovalDecision]] | None = None,
         request_user_input: Callable[[dict[str, Any]], Awaitable[dict[str, Any]]] | None = None,
         review_plan: Callable[[dict[str, Any]], Awaitable[dict[str, Any]]] | None = None,
+        mcp_manager: Any | None = None,
+        allow_plan_safe_mcp: bool = False,
         max_turns: int | None = None,
         max_tool_steps: int | None = None,
         sub_run_id: str | None = None,
@@ -229,8 +233,10 @@ class SubagentRunner:
         self.parent_session = parent_session
         self.session = parent_session.subagent_store(self.sub_run_id) if parent_session is not None else SessionStore(self.cwd, None)
         self.context = ContextManager(self.cwd, self.session, profile.system_prompt, run_config=self.run_config)
-        self.registry = create_default_registry(self.cwd)
-        self.allowed_tools = set(allowed_tools or profile.tools)
+        self.mcp_manager = mcp_manager
+        self.allow_plan_safe_mcp = allow_plan_safe_mcp
+        self.registry = create_default_registry(self.cwd, mcp_manager=mcp_manager)
+        self.allowed_tools = self._effective_allowed_tools(set(allowed_tools or profile.tools))
         self.permission_mode = permission_mode or profile.permission_mode
         self.apply_permission_mode = apply_permission_mode or self.permission_mode
         self.approve = approve or _deny_approval
@@ -294,6 +300,7 @@ class SubagentRunner:
     async def _run_model_loop(self) -> SubagentResult:
         model_calls = 0
         final_text = ""
+        final_status = "ok"
         while model_calls < self.max_turns:
             model_calls += 1
             response = await self.provider.complete(
@@ -318,6 +325,7 @@ class SubagentRunner:
             for tool_call in response.tool_calls:
                 if self.tool_steps >= self.max_tool_steps:
                     final_text = f"Subagent stopped after reaching max tool steps ({self.max_tool_steps})."
+                    final_status = "blocked"
                     break
                 result = await self._execute_tool_call(tool_call)
                 self.tool_steps += 1
@@ -335,7 +343,10 @@ class SubagentRunner:
                 break
         if not final_text:
             final_text = f"Subagent stopped after reaching max turns ({self.max_turns})."
+            final_status = "blocked"
         final_text = final_text.strip()
+        if final_status == "blocked" and not self.open_questions:
+            self.open_questions.append(final_text[:300])
         self._record_open_question_from_text(final_text)
         self.session.append_context_summary(
             {
@@ -358,11 +369,12 @@ class SubagentRunner:
             files_modified=self.files_modified,
             risks=self.risks,
             open_questions=self.open_questions,
+            status=final_status,
         )
 
     async def _execute_tool_call(self, tool_call: ToolCall) -> ToolResult:
         tool = self.registry.get(tool_call.name)
-        if tool is None or tool_call.name not in self.allowed_tools:
+        if tool is None or not self._tool_allowed(tool_call.name):
             return ToolResult(ToolStatus.DENIED, f"Subagent {self.profile.name} cannot use tool: {tool_call.name}", {"error_type": "permission_denied"})
         executor = ToolExecutor(
             cwd=self.cwd,
@@ -378,6 +390,7 @@ class SubagentRunner:
             provider=self.provider,
             model=self.model,
             sandbox=self.sandbox,
+            artifact_session=self.session,
         )
         step, decision, outcome = executor.plan(self.sub_run_id, tool_call)
         if decision == PermissionDecision.ASK:
@@ -446,9 +459,25 @@ class SubagentRunner:
         schemas = []
         for schema in self.registry.schemas(self.permission_mode):
             name = str(schema.get("function", {}).get("name", ""))
-            if name in self.allowed_tools:
+            if self._tool_allowed(name):
                 schemas.append(schema)
         return schemas
+
+    def _effective_allowed_tools(self, base: set[str]) -> set[str]:
+        if self.allow_plan_safe_mcp and self.mcp_manager is not None:
+            return base | READ_ONLY_MCP_TOOLS
+        return base
+
+    def _tool_allowed(self, name: str) -> bool:
+        if name in self.allowed_tools:
+            return True
+        if not (self.allow_plan_safe_mcp and self.mcp_manager is not None and name.startswith("mcp__")):
+            return False
+        lookup = getattr(self.mcp_manager, "cached_tool_by_direct_name", None)
+        tool_info = lookup(name) if lookup is not None else None
+        if tool_info is None:
+            return False
+        return bool(getattr(tool_info, "plan_safe", False) and not getattr(tool_info, "destructive", False))
 
     def _fallback_result(self, task: str, focus: str) -> SubagentResult:
         files_read = self._discover_files()[: self.max_tool_steps]
@@ -477,6 +506,8 @@ class SubagentRunner:
             self._record_parent_task_result(result)
         elif result.status == "error":
             self._record_parent_task_result(result, forced_status=TaskStatus.FAILED)
+        elif result.status == "blocked":
+            self._record_parent_task_result(result, forced_status=TaskStatus.BLOCKED)
         if self.parent_session is None or not self.record_lifecycle_events:
             return
         event_name = "subagent_failed" if result.status == "error" else "subagent_finished"
@@ -530,8 +561,8 @@ class SubagentRunner:
                 "status": status.value,
                 "owner": owner,
                 "evidence": [item.to_dict() for item in [*existing.evidence, evidence]],
-                "blocker_reason": "Subagent returned open questions." if result.open_questions else existing.blocker_reason,
-                "next_action": "Resolve subagent open questions, then update or replan the task." if result.open_questions else existing.next_action,
+                "blocker_reason": "Subagent did not finish within its turn/tool budget." if result.status == "blocked" else ("Subagent returned open questions." if result.open_questions else existing.blocker_reason),
+                "next_action": "Increase subagent limits, collect missing evidence in the parent agent, or replan the task." if result.status == "blocked" else ("Resolve subagent open questions, then update or replan the task." if result.open_questions else existing.next_action),
                 "updated_at": now_iso(),
                 "run_id": existing.run_id or self.sub_run_id,
             }
@@ -648,7 +679,7 @@ def _builtin_profiles() -> dict[str, SubagentProfile]:
             system_prompt=EXPLORE_PROMPT,
             tools=set(READ_ONLY_TOOLS),
             permission_mode=PermissionMode.PLAN,
-            max_turns=3,
+            max_turns=4,
             max_tool_steps=8,
         ),
         "plan": SubagentProfile(

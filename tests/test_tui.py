@@ -991,6 +991,30 @@ async def test_resume_restores_plan_artifact(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_plan_show_and_open_use_session_plan_file(tmp_path: Path) -> None:
+    async with AgentLabApp(cwd=tmp_path, provider=FakeProvider([])).run_test() as pilot:
+        pilot.app.store.append_plan_event(
+            {
+                "plan_id": "plan-1",
+                "run_id": "run-1",
+                "prompt": "plan",
+                "title": "Plan",
+                "markdown": "Do it",
+                "status": "approved",
+            }
+        )
+
+        await pilot.app._cmd_plan("show")
+        await pilot.app._cmd_plan("open")
+        await pilot.pause()
+
+        transcript_text = transcript_system_text(pilot.app.query_one("#transcript", TranscriptView))
+        assert "Plan: plan-1" in transcript_text
+        assert "plans/plan-1.md" in transcript_text
+        assert str(pilot.app.store.session_dir / "plans" / "plan-1.md") in transcript_text
+
+
+@pytest.mark.asyncio
 async def test_tasks_command_and_status_use_session_snapshot(tmp_path: Path) -> None:
     async with AgentLabApp(cwd=tmp_path, provider=FakeProvider([])).run_test() as pilot:
         pilot.app.store.append_task_event({"schema_version": 2, "id": "task-1", "subject": "Inspect", "status": "in_progress", "active_form": "Inspecting"})

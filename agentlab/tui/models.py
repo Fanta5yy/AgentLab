@@ -49,6 +49,8 @@ class PlanCardStatus(StrEnum):
     APPROVED = "approved"
     FEEDBACK = "feedback"
     CANCELLED = "cancelled"
+    COMPLETED = "completed"
+    SUPERSEDED = "superseded"
 
 
 class PlanCardDecision(StrEnum):
@@ -128,6 +130,9 @@ class PlanReviewViewModel:
     status: PlanCardStatus = PlanCardStatus.PROPOSED
     decision: str = ""
     feedback: str = ""
+    file_path: str = ""
+    file_hash: str = ""
+    source: str = ""
     created_at: str = ""
     updated_at: str = ""
     future: Any | None = None
@@ -148,6 +153,9 @@ class PlanReviewViewModel:
             status=status,
             decision=str(payload.get("decision") or ""),
             feedback=str(payload.get("feedback") or ""),
+            file_path=str(payload.get("file_path") or payload.get("filePath") or ""),
+            file_hash=str(payload.get("file_hash") or payload.get("fileHash") or ""),
+            source=str(payload.get("source") or ""),
             created_at=str(payload.get("created_at") or ""),
             updated_at=str(payload.get("updated_at") or payload.get("created_at") or ""),
         )

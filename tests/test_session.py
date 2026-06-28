@@ -292,6 +292,79 @@ def test_missing_task_snapshot_rebuilds_from_transcript(tmp_path: Path) -> None:
     assert restored.tasks_path.exists()
 
 
+def test_plan_events_write_snapshot_and_markdown(tmp_path: Path) -> None:
+    store = SessionStore(tmp_path)
+    store.append_plan_event(
+        {
+            "plan_id": "plan-1",
+            "run_id": "run-1",
+            "prompt": "plan it",
+            "title": "Plan",
+            "markdown": "Do it",
+            "status": "approved",
+        }
+    )
+
+    restored = SessionStore(tmp_path, store.session_id)
+    plan = restored.latest_approved_plan()
+
+    assert plan is not None
+    assert plan.plan_id == "plan-1"
+    assert plan.file_path == "plans/plan-1.md"
+    assert (restored.session_dir / plan.file_path).read_text(encoding="utf-8") == "Do it"
+    snapshot = json.loads(restored.plans_path.read_text(encoding="utf-8"))
+    assert snapshot["active_plan_id"] == "plan-1"
+    assert snapshot["plans"]["plan-1"]["file_hash"] == _hash_text("Do it")
+
+
+def test_missing_plan_snapshot_rebuilds_from_transcript(tmp_path: Path) -> None:
+    store = SessionStore(tmp_path)
+    store.append_plan_event(
+        {
+            "plan_id": "plan-1",
+            "run_id": "run-1",
+            "prompt": "plan it",
+            "title": "Plan",
+            "markdown": "Do it",
+            "status": "proposed",
+        }
+    )
+    store.plans_path.unlink()
+
+    restored = SessionStore(tmp_path, store.session_id)
+    plans = restored.latest_plans()
+
+    assert [plan.plan_id for plan in plans] == ["plan-1"]
+    assert restored.plans_path.exists()
+
+
+def test_plan_markdown_user_edit_syncs_to_plan_event(tmp_path: Path) -> None:
+    store = SessionStore(tmp_path)
+    store.append_plan_event(
+        {
+            "plan_id": "plan-1",
+            "run_id": "run-1",
+            "prompt": "plan it",
+            "title": "Plan",
+            "markdown": "Do it",
+            "status": "approved",
+        }
+    )
+    plan = store.latest_approved_plan()
+    assert plan is not None
+    (store.session_dir / plan.file_path).write_text("Do it better", encoding="utf-8")
+
+    synced = store.sync_plan_files()
+    updated = store.latest_approved_plan()
+
+    assert synced[-1].markdown == "Do it better"
+    assert updated is not None
+    assert updated.source == "user_edit"
+    assert updated.file_hash == _hash_text("Do it better")
+    plan_events = [event for event in store.load() if event.type == "plan_event"]
+    assert plan_events[-1].payload["source"] == "user_edit"
+
+
 def test_legacy_task_events_are_ignored_by_v2_snapshot(tmp_path: Path) -> None:
     store = SessionStore(tmp_path)
     store.append_task_event({"id": "legacy", "subject": "Old task", "status": "pending"})
@@ -310,6 +383,7 @@ def test_large_tool_result_spills_to_session_tool_results(tmp_path: Path) -> Non
 
     assert message["content"].startswith("status=ok")
     assert "tool_result_spilled=" in message["content"]
+    assert "read_tool_result" in message["content"]
     assert message["metadata"]["tool_result_spilled"] is True
     spilled = store.session_dir / message["metadata"]["tool_result_path"]
     assert spilled.exists()

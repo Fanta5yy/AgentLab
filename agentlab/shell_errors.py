@@ -13,6 +13,10 @@ def is_shell_unavailable_error(message: str) -> bool:
     return "git worktree sandbox requires a git repository" in text or "shell sandbox backend is unavailable" in text
 
 
+def is_worktree_head_missing_error(message: str) -> bool:
+    return "git worktree sandbox requires a valid head commit" in message.lower()
+
+
 def shell_unavailable_metadata(extra: dict[str, Any] | None = None) -> dict[str, Any]:
     return {
         **(extra or {}),

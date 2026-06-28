@@ -16,6 +16,7 @@ from agentlab.tools.filesystem import (
     GlobFilesTool,
     ListDirTool,
     ReadFileTool,
+    ReadToolResultTool,
     RunShellTool,
     SearchTextTool,
     WriteFileTool,
@@ -77,6 +78,7 @@ def create_default_registry(cwd: Path, *, mcp_manager=None) -> ToolRegistry:
     return ToolRegistry(
         [
             ReadFileTool(cwd),
+            ReadToolResultTool(cwd),
             ListDirTool(cwd),
             SearchTextTool(cwd),
             GlobFilesTool(cwd),

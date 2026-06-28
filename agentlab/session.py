@@ -15,12 +15,16 @@ from agentlab.core.models import AgentEvent, PlanArtifact, PlanDecision, PlanSta
 
 TRANSCRIPT_FILE = "transcript.jsonl"
 TASKS_FILE = "tasks.json"
+PLANS_DIR = "plans"
+PLANS_FILE = "plans.json"
 CHECKPOINT_DIR = "checkpoints"
 APPLY_TRANSACTION_DIR = "apply-transactions"
 SUBAGENTS_DIR = "subagents"
 TOOL_RESULTS_DIR = "tool-results"
 TASK_SNAPSHOT_SCHEMA_VERSION = 1
+PLAN_SNAPSHOT_SCHEMA_VERSION = 1
 TOOL_RESULT_SPILL_CHAR_LIMIT = TOOL_RESULT_TOKEN_LIMIT * 4
+ACTIVE_PLAN_STATUSES = {PlanStatus.PROPOSED, PlanStatus.APPROVED, PlanStatus.FEEDBACK}
 
 
 @dataclass(slots=True)
@@ -123,8 +127,11 @@ class SessionStore:
         self.transcript_path = self.session_dir / TRANSCRIPT_FILE
         self.path = self.transcript_path
         self.tasks_path = self.session_dir / TASKS_FILE
+        self.plans_dir = self.session_dir / PLANS_DIR
+        self.plans_path = self.plans_dir / PLANS_FILE
         self.subagents_dir = self.session_dir / SUBAGENTS_DIR
         self.tool_results_dir = self.session_dir / TOOL_RESULTS_DIR
+        self.plans_dir.mkdir(parents=True, exist_ok=True)
         self.subagents_dir.mkdir(parents=True, exist_ok=True)
         self.tool_results_dir.mkdir(parents=True, exist_ok=True)
         self.checkpoint_root = self.session_dir / CHECKPOINT_DIR
@@ -266,10 +273,18 @@ class SessionStore:
 
     def append_plan_event(self, payload: dict[str, Any]) -> SessionEvent:
         data = dict(payload)
+        data.setdefault("schema_version", PLAN_SNAPSHOT_SCHEMA_VERSION)
         data.setdefault("plan_event_id", f"plan-evt-{uuid4().hex[:12]}")
         data.setdefault("created_at", now_iso())
         data.setdefault("updated_at", data["created_at"])
-        return self.append("plan_event", data)
+        plan = self._plan_from_payload(data, created_at=data["created_at"])
+        if plan.plan_id:
+            plan = self._prepare_plan_artifact(plan)
+            data.update(plan.to_dict())
+        event = self.append("plan_event", data)
+        if plan.plan_id:
+            self._upsert_plan_snapshot(plan)
+        return event
 
     def load(self) -> list[SessionEvent]:
         if not self.path.exists():
@@ -389,6 +404,13 @@ class SessionStore:
         return None
 
     def latest_plans(self) -> list[PlanArtifact]:
+        self.sync_plan_files()
+        snapshot = self._load_plan_snapshot()
+        if snapshot is not None:
+            return snapshot
+        return self._rebuild_plan_snapshot_from_transcript(write=True)
+
+    def _rebuild_plan_snapshot_from_transcript(self, *, write: bool) -> list[PlanArtifact]:
         plans: dict[str, PlanArtifact] = {}
         order: list[str] = []
         for event in self.load():
@@ -400,7 +422,10 @@ class SessionStore:
             if plan.plan_id not in plans:
                 order.append(plan.plan_id)
             plans[plan.plan_id] = plan
-        return [plans[plan_id] for plan_id in order if plan_id in plans]
+        rebuilt = [self._prepare_plan_artifact(plans[plan_id]) for plan_id in order if plan_id in plans]
+        if write:
+            self._write_plan_snapshot(rebuilt)
+        return rebuilt
 
     def latest_plan(self) -> PlanArtifact | None:
         plans = self.latest_plans()
@@ -688,6 +713,139 @@ class SessionStore:
         tmp_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
         tmp_path.replace(self.tasks_path)
 
+    def sync_plan_files(self) -> list[PlanArtifact]:
+        snapshot = self._load_plan_snapshot()
+        if snapshot is None:
+            snapshot = self._rebuild_plan_snapshot_from_transcript(write=True)
+        synced: list[PlanArtifact] = []
+        for plan in snapshot:
+            if plan.status not in ACTIVE_PLAN_STATUSES:
+                synced.append(plan)
+                continue
+            path = self._plan_markdown_path(plan)
+            if not path.exists():
+                synced.append(plan)
+                continue
+            try:
+                markdown = path.read_text(encoding="utf-8")
+            except OSError:
+                synced.append(plan)
+                continue
+            digest = _hash_text(markdown)
+            if digest == plan.file_hash:
+                synced.append(plan)
+                continue
+            updated = PlanArtifact(
+                plan_id=plan.plan_id,
+                run_id=plan.run_id,
+                prompt=plan.prompt,
+                title=plan.title,
+                markdown=markdown,
+                schema_version=plan.schema_version,
+                status=plan.status,
+                decision=plan.decision,
+                feedback=plan.feedback,
+                file_path=plan.file_path,
+                file_hash=digest,
+                source="user_edit",
+                supersedes=list(plan.supersedes),
+                created_at=plan.created_at,
+                updated_at=now_iso(),
+                completed_at=plan.completed_at,
+            )
+            self.append_plan_event(updated.to_dict())
+            synced.append(updated)
+        return synced
+
+    def _load_plan_snapshot(self) -> list[PlanArtifact] | None:
+        if not self.plans_path.exists():
+            return None
+        try:
+            data = json.loads(self.plans_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return None
+        if int(data.get("schema_version") or 0) != PLAN_SNAPSHOT_SCHEMA_VERSION:
+            return None
+        raw_plans = dict(data.get("plans") or {})
+        order = [str(item) for item in data.get("order", [])]
+        plans: dict[str, PlanArtifact] = {}
+        for plan_id, payload in raw_plans.items():
+            if not isinstance(payload, dict):
+                continue
+            plan = self._plan_from_payload(payload)
+            if plan.plan_id:
+                plans[plan.plan_id or str(plan_id)] = plan
+        return [plans[plan_id] for plan_id in order if plan_id in plans]
+
+    def _upsert_plan_snapshot(self, plan: PlanArtifact) -> None:
+        existing = self._load_plan_snapshot()
+        plans = {item.plan_id: item for item in existing or [] if item.plan_id}
+        order = [item.plan_id for item in existing or [] if item.plan_id]
+        if plan.plan_id not in plans:
+            order.append(plan.plan_id)
+        plans[plan.plan_id] = plan
+        self._write_plan_snapshot([plans[plan_id] for plan_id in order if plan_id in plans])
+
+    def _write_plan_snapshot(self, plans: list[PlanArtifact]) -> None:
+        plan_map = {plan.plan_id: plan for plan in plans if plan.plan_id}
+        order = [plan.plan_id for plan in plans if plan.plan_id in plan_map]
+        active = next((plan.plan_id for plan in reversed(plans) if plan.status == PlanStatus.APPROVED), "")
+        payload = {
+            "schema_version": PLAN_SNAPSHOT_SCHEMA_VERSION,
+            "session_id": self.session_id,
+            "updated_at": now_iso(),
+            "active_plan_id": active,
+            "order": order,
+            "plans": {plan_id: plan_map[plan_id].to_dict() for plan_id in order},
+        }
+        tmp_path = self.plans_path.with_suffix(".json.tmp")
+        tmp_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp_path.replace(self.plans_path)
+
+    def _prepare_plan_artifact(self, plan: PlanArtifact) -> PlanArtifact:
+        file_path = plan.file_path or f"{PLANS_DIR}/{_safe_artifact_name(plan.plan_id)}.md"
+        prepared = PlanArtifact(
+            plan_id=plan.plan_id,
+            run_id=plan.run_id,
+            prompt=plan.prompt,
+            title=plan.title,
+            markdown=plan.markdown,
+            schema_version=plan.schema_version or PLAN_SNAPSHOT_SCHEMA_VERSION,
+            status=plan.status,
+            decision=plan.decision,
+            feedback=plan.feedback,
+            file_path=file_path,
+            file_hash=plan.file_hash or _hash_text(plan.markdown),
+            source=plan.source or "model",
+            supersedes=list(plan.supersedes),
+            created_at=plan.created_at,
+            updated_at=plan.updated_at,
+            completed_at=plan.completed_at,
+        )
+        path = self._plan_markdown_path(prepared)
+        if prepared.status in ACTIVE_PLAN_STATUSES and not path.exists():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(prepared.markdown, encoding="utf-8")
+        if prepared.status in ACTIVE_PLAN_STATUSES:
+            try:
+                existing = path.read_text(encoding="utf-8")
+            except OSError:
+                existing = prepared.markdown
+            if existing != prepared.markdown and prepared.source != "user_edit":
+                path.write_text(prepared.markdown, encoding="utf-8")
+            prepared.file_hash = _hash_text(prepared.markdown)
+        return prepared
+
+    def _plan_markdown_path(self, plan: PlanArtifact) -> Path:
+        raw = plan.file_path or f"{PLANS_DIR}/{_safe_artifact_name(plan.plan_id)}.md"
+        candidate = (self.session_dir / raw).resolve()
+        plans_root = self.plans_dir.resolve()
+        try:
+            candidate.relative_to(plans_root)
+        except ValueError:
+            candidate = plans_root / f"{_safe_artifact_name(plan.plan_id)}.md"
+        return candidate
+
     def _should_spill_tool_result(self, message: dict[str, Any], content: str, metadata: dict[str, Any]) -> bool:
         if message.get("role") != "tool":
             return False
@@ -719,6 +877,7 @@ class SessionStore:
             "chars": len(content),
             "lines": line_count,
             "sha256": digest[:16],
+            "read_with": "read_tool_result",
         }
         replacement = "\n".join(
             part
