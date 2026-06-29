@@ -19,6 +19,7 @@ def test_context_injects_builtin_subagent_registry(tmp_path: Path) -> None:
     assert "Available subagents:" in text
     assert "Use spawn_subagent with agent=<name>" in text
     assert "Use spawn_subagent(background=true)" in text
+    assert "Do not poll subagents/ files" in text
     assert "spawn_parallel_subagents is deprecated compatibility" in text
     assert "- explore [builtin, plan]:" in text
     assert "- plan [builtin, plan]:" in text
@@ -78,5 +79,6 @@ def test_context_injects_background_subagent_snapshot(tmp_path: Path) -> None:
     text = message_contents(context.build_messages())
 
     assert "Background subagents:" in text
+    assert "Only read a handoff file after this snapshot shows status completed/blocked/failed" in text
     assert "[running] subrun-1 explore: inspect auth" in text
-    assert "handoff=subagents/subrun-1/handoff.json" in text
+    assert "handoff=subagents/subrun-1/handoff.json(pending)" in text

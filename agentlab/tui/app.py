@@ -58,6 +58,7 @@ from agentlab.tui.models import (
     TaskItemViewModel,
     ToolStepStatus,
     ToolStepViewModel,
+    ToolStatsViewModel,
     excerpt,
 )
 
@@ -456,6 +457,75 @@ class ActivityItemWidget(Vertical):
         return text
 
 
+class ToolSummaryWidget(Static):
+    """Compact one-line summary for successful low-signal tool calls."""
+
+    def __init__(self, stats: ToolStatsViewModel, **kwargs: Any) -> None:
+        self.stats = stats
+        super().__init__("", classes="tool-summary-row", **kwargs)
+
+    def refresh_from_model(self) -> None:
+        summary = self.stats.summary()
+        self.display = bool(summary)
+        if not summary:
+            self.update("")
+            return
+        text = Text()
+        text.append("▸ ", style="dim")
+        text.append(summary, style="dim")
+        self.update(text)
+
+
+class SubagentGroupWidget(Static):
+    """Compact run-level view of delegated subagent work."""
+
+    def __init__(self, run: RunViewModel, **kwargs: Any) -> None:
+        self.run = run
+        super().__init__("", classes="subagent-group-row", **kwargs)
+
+    def refresh_from_model(self) -> None:
+        summary = self.run.subagent_group_summary
+        self.display = bool(summary)
+        if not summary:
+            self.update("")
+            return
+        active = int(summary.get("active") or 0)
+        completed = int(summary.get("completed") or 0)
+        blocked = int(summary.get("blocked") or 0)
+        failed = int(summary.get("failed") or 0)
+        paused = int(summary.get("paused") or 0)
+        total = int(summary.get("total") or 0)
+        text = Text()
+        if active:
+            text.append(f"• Running {active} agent{'s' if active != 1 else ''}", style="bold magenta")
+        elif blocked or failed:
+            text.append(f"• {blocked + failed} agent{'s' if blocked + failed != 1 else ''} blocked", style="bold yellow")
+        else:
+            text.append(f"• {completed}/{total} agents finished", style="bold green")
+        facts = []
+        if completed:
+            facts.append(f"{completed} done")
+        if blocked:
+            facts.append(f"{blocked} blocked")
+        if failed:
+            facts.append(f"{failed} failed")
+        if paused:
+            facts.append(f"{paused} paused")
+        if facts:
+            text.append(" · " + " · ".join(facts), style="dim")
+        for subagent in list(summary.get("items") or [])[:5]:
+            text.append("\n  ")
+            text.append(subagent_status_marker(subagent), style=subagent_status_style(subagent.status))
+            text.append(" ")
+            text.append(excerpt(subagent.task or subagent.summary or subagent.sub_run_id, 42).replace("\n", " "), style="bold")
+            details = compact_subagent_facts(subagent, include_status=True)
+            if details:
+                text.append(" · " + " · ".join(details), style="dim")
+        if total > 5:
+            text.append(f"\n  ... {total - 5} more", style="dim")
+        self.update(text)
+
+
 class SubagentRunWidget(Vertical):
     """Expandable subagent stream with its own scrollable detail area."""
 
@@ -464,7 +534,9 @@ class SubagentRunWidget(Vertical):
         self.loader = loader
         self.collapsed = subagent.collapsed
         self._tool_widgets: dict[str, ToolStepWidget] = {}
-        super().__init__(classes="subagent-run", **kwargs)
+        extra_classes = str(kwargs.pop("classes", "") or "")
+        classes = "subagent-run" if not extra_classes else f"subagent-run {extra_classes}"
+        super().__init__(classes=classes, **kwargs)
 
     def compose(self) -> ComposeResult:
         yield Static("", classes="subagent-summary")
@@ -542,6 +614,60 @@ class SubagentRunWidget(Vertical):
         return text
 
 
+class SubagentDockRow(Static):
+    """Single-line subagent worker row for the bottom dock."""
+
+    STYLES = {
+        "queued": "dim",
+        "running": "magenta",
+        "waiting_permission": "yellow",
+        "completed": "green",
+        "blocked": "yellow",
+        "failed": "red",
+        "cancelled": "yellow",
+        "paused": "yellow",
+        "dismissed": "dim",
+        "ok": "green",
+        "error": "red",
+    }
+
+    MARKERS = {
+        "queued": "○",
+        "running": "○",
+        "waiting_permission": "?",
+        "completed": "✓",
+        "blocked": "!",
+        "failed": "×",
+        "cancelled": "-",
+        "paused": "‖",
+        "dismissed": "-",
+        "ok": "✓",
+        "error": "×",
+    }
+
+    def __init__(self, subagent: SubagentRunViewModel, **kwargs: Any) -> None:
+        self.subagent = subagent
+        super().__init__("", classes="subagent-dock-row", **kwargs)
+
+    def refresh_from_model(self) -> None:
+        self.update(self._line())
+
+    def _line(self) -> Text:
+        status = self.subagent.status or "running"
+        style = subagent_status_style(status)
+        marker = subagent_status_marker(self.subagent)
+        label = self.subagent.task or self.subagent.summary or self.subagent.sub_run_id
+        text = Text()
+        text.append(f"{marker} ", style=style)
+        text.append(self.subagent.agent or "subagent", style="bold magenta")
+        if label:
+            text.append(f"  {excerpt(label, 50).replace(chr(10), ' ')}", style=style)
+        facts = compact_subagent_facts(self.subagent, include_status=True)
+        if facts:
+            text.append("  " + " · ".join(facts), style="dim")
+        return text
+
+
 class ActivityPanel(Vertical):
     """Run activity panel that separates tool/runtime details from conversation."""
 
@@ -550,6 +676,8 @@ class ActivityPanel(Vertical):
         self.loader = loader
         self._tool_widgets: dict[str, ToolStepWidget] = {}
         self._activity_widgets: dict[str, ActivityItemWidget] = {}
+        self._tool_summary_widget: ToolSummaryWidget | None = None
+        self._subagent_group_widget: SubagentGroupWidget | None = None
         super().__init__(classes="activity-panel", **kwargs)
 
     def compose(self) -> ComposeResult:
@@ -565,16 +693,46 @@ class ActivityPanel(Vertical):
             body = self.query_one(".activity-body", Vertical)
         except NoMatches:
             return
-        count = len(self.run.tool_steps) + len(self.run.activities)
+        visible_tool_ids = [
+            tool_call_id
+            for tool_call_id in [
+                *self.run.tool_order,
+                *(tool_call_id for tool_call_id in self.run.tool_steps if tool_call_id not in self.run.tool_order),
+            ]
+            if self.run.tool_steps[tool_call_id].should_show_inline
+        ]
+        visible_activities = [item for item in self.run.activities if item.kind != ActivityItemKind.SUBAGENT]
+        has_subagent_group = bool(self.run.subagent_group_summary)
+        count = len(visible_tool_ids) + len(visible_activities) + (1 if self.run.tool_stats.total else 0) + (1 if has_subagent_group else 0)
         self.display = count > 0
         title.update(self._title_text(count))
         if not count:
+            self._clear_body()
             return
-        ordered_tool_ids = [
-            *self.run.tool_order,
-            *(tool_call_id for tool_call_id in self.run.tool_steps if tool_call_id not in self.run.tool_order),
-        ]
-        for tool_call_id in ordered_tool_ids:
+        if has_subagent_group:
+            if self._subagent_group_widget is None:
+                self._subagent_group_widget = SubagentGroupWidget(self.run)
+                body.mount(self._subagent_group_widget)
+            else:
+                self._subagent_group_widget.run = self.run
+            self._subagent_group_widget.refresh_from_model()
+        elif self._subagent_group_widget is not None:
+            self._subagent_group_widget.remove()
+            self._subagent_group_widget = None
+        if self.run.tool_stats.total:
+            if self._tool_summary_widget is None:
+                self._tool_summary_widget = ToolSummaryWidget(self.run.tool_stats)
+                body.mount(self._tool_summary_widget)
+            else:
+                self._tool_summary_widget.stats = self.run.tool_stats
+            self._tool_summary_widget.refresh_from_model()
+        elif self._tool_summary_widget is not None:
+            self._tool_summary_widget.remove()
+            self._tool_summary_widget = None
+        stale_tool_ids = set(self._tool_widgets) - set(visible_tool_ids)
+        for tool_call_id in stale_tool_ids:
+            self._tool_widgets.pop(tool_call_id).remove()
+        for tool_call_id in visible_tool_ids:
             step = self.run.tool_steps[tool_call_id]
             widget = self._tool_widgets.get(tool_call_id)
             if widget is None:
@@ -584,7 +742,10 @@ class ActivityPanel(Vertical):
             else:
                 widget.step = step
                 widget.refresh_from_model()
-        for item in self.run.activities:
+        stale_activity_ids = set(self._activity_widgets) - {item.id for item in visible_activities}
+        for item_id in stale_activity_ids:
+            self._activity_widgets.pop(item_id).remove()
+        for item in visible_activities:
             widget = self._activity_widgets.get(item.id)
             if widget is None:
                 widget = ActivityItemWidget(item)
@@ -594,17 +755,42 @@ class ActivityPanel(Vertical):
                 widget.item = item
                 widget.refresh_from_model()
 
+    def _clear_body(self) -> None:
+        for widget in self._tool_widgets.values():
+            widget.remove()
+        self._tool_widgets.clear()
+        for widget in self._activity_widgets.values():
+            widget.remove()
+        self._activity_widgets.clear()
+        if self._tool_summary_widget is not None:
+            self._tool_summary_widget.remove()
+            self._tool_summary_widget = None
+        if self._subagent_group_widget is not None:
+            self._subagent_group_widget.remove()
+            self._subagent_group_widget = None
+
     def _title_text(self, count: int) -> Text:
         text = Text()
         if self.run.status == RunStatus.AWAITING_APPROVAL:
-            text.append("等待确认", style="bold yellow")
+            text.append("Waiting for confirmation", style="bold yellow")
         elif self.run.status == RunStatus.RUNNING:
-            text.append("正在处理", style="bold blue")
+            summary = self.run.subagent_group_summary
+            running = int(summary.get("active") or 0) if summary else 0
+            if running:
+                text.append(f"Running {running} agent{'s' if running != 1 else ''}...", style="bold magenta")
+            elif summary and int(summary.get("blocked") or 0):
+                text.append("Waiting for subagent handoff...", style="bold yellow")
+            elif self.run.tool_stats.subagent_artifact_polls:
+                text.append("Collecting handoffs...", style="bold yellow")
+            elif self.run.tool_steps:
+                text.append("Running tools...", style="bold blue")
+            else:
+                text.append("Computing...", style="bold blue")
         elif any(step.status == ToolStepStatus.ERROR for step in self.run.tool_steps.values()) or any(item.status in {"error", "failed"} for item in self.run.activities):
-            text.append("处理时遇到问题", style="bold red")
+            text.append("Issue found", style="bold red")
         else:
-            text.append("处理过程", style="bold dim")
-        text.append(f" ({count} 项，可展开查看)", style="dim")
+            text.append("Activity", style="bold dim")
+        text.append(f" ({count} items)", style="dim")
         return text
 
 
@@ -616,6 +802,8 @@ class RunBlock(Vertical):
         self.loader = loader
         self._message_count = 0
         self._message_widgets: list[Static] = []
+        self._question_signature: tuple[tuple[str, bool, str], ...] = ()
+        self._plan_signature: tuple[tuple[str, str, str], ...] = ()
         super().__init__(classes="run-block", **kwargs)
 
     def compose(self) -> ComposeResult:
@@ -630,11 +818,11 @@ class RunBlock(Vertical):
     def on_mount(self) -> None:
         self.refresh_from_model()
 
-    def refresh_from_model(self) -> None:
+    def refresh_messages_from_model(self) -> bool:
         try:
             messages = self.query_one(".run-messages", Vertical)
         except NoMatches:
-            return
+            return False
         for index, message in enumerate(self.model.messages[: self._message_count]):
             if index >= len(self._message_widgets):
                 continue
@@ -652,26 +840,50 @@ class RunBlock(Vertical):
             self._message_widgets.append(widget)
             messages.mount(widget)
         self._message_count = len(self.model.messages)
+        return True
 
-        activity = self.query_one(ActivityPanel)
+    def refresh_activity_from_model(self) -> bool:
+        try:
+            activity = self.query_one(ActivityPanel)
+            footer = self.query_one(".run-footer", Static)
+            status = self.query_one(".run-agent-status", Static)
+        except NoMatches:
+            return False
         activity.run = self.model
         activity.refresh_from_model()
+        footer.update(self._footer_text())
+        status_text = self._agent_status_text()
+        status.display = bool(status_text.plain)
+        status.update(status_text)
+        return True
+
+    def refresh_from_model(self) -> None:
+        if not self.refresh_messages_from_model():
+            return
+
+        self.refresh_activity_from_model()
 
         questions = self.query_one(".run-questions", Vertical)
-        questions.remove_children()
-        for question in self.model.plan_questions:
-            if not question.resolved:
-                questions.mount(PlanQuestionPrompt(question))
-            else:
-                questions.mount(Static(Text(f"plan question answered: {question.answer}", style="dim"), classes="plan-summary"))
+        question_signature = tuple((question.question, question.resolved, question.answer) for question in self.model.plan_questions)
+        if question_signature != self._question_signature:
+            questions.remove_children()
+            for question in self.model.plan_questions:
+                if not question.resolved:
+                    questions.mount(PlanQuestionPrompt(question))
+                else:
+                    questions.mount(Static(Text(f"plan question answered: {question.answer}", style="dim"), classes="plan-summary"))
+            self._question_signature = question_signature
 
         plans = self.query_one(".run-plans", Vertical)
-        plans.remove_children()
-        for plan in self.model.plans:
-            if plan.status.value == "proposed":
-                plans.mount(PlanReviewPrompt(plan))
-            else:
-                plans.mount(PlanSummary(plan))
+        plan_signature = tuple((plan.plan_id, plan.status.value, plan.updated_at or plan.decision or plan.feedback) for plan in self.model.plans)
+        if plan_signature != self._plan_signature:
+            plans.remove_children()
+            for plan in self.model.plans:
+                if plan.status.value == "proposed":
+                    plans.mount(PlanReviewPrompt(plan))
+                else:
+                    plans.mount(PlanSummary(plan))
+            self._plan_signature = plan_signature
 
         footer = self.query_one(".run-footer", Static)
         footer.update(self._footer_text())
@@ -804,6 +1016,22 @@ class TranscriptView(VerticalScroll):
             self.mount(widget)
         else:
             widget.refresh_from_model()
+        self.follow_end()
+
+    def refresh_run_messages(self, run_id: str) -> None:
+        widget = self._run_widgets.get(run_id)
+        if widget is None:
+            self.refresh_run(run_id)
+            return
+        widget.refresh_messages_from_model()
+        self.follow_end()
+
+    def refresh_run_activity(self, run_id: str) -> None:
+        widget = self._run_widgets.get(run_id)
+        if widget is None:
+            self.refresh_run(run_id)
+            return
+        widget.refresh_activity_from_model()
         self.follow_end()
 
     def clear_transcript(self) -> None:
@@ -953,6 +1181,17 @@ class CommandFlowPanel(Vertical):
             self.mount(Static(line, classes="command-flow-item"))
 
 
+class TaskDockRow(Static):
+    """Single task row keyed by task id."""
+
+    def __init__(self, task: TaskItemViewModel, **kwargs: Any) -> None:
+        self.task_item = task
+        super().__init__("", classes="task-dock-item", **kwargs)
+
+    def refresh_from_model(self) -> None:
+        self.update(task_line_text(self.task_item))
+
+
 class TaskDock(Vertical):
     """Persistent bottom task list."""
 
@@ -980,29 +1219,57 @@ class TaskDock(Vertical):
         super().__init__(id="task-dock", classes="task-dock", **kwargs)
         self.tasks: list[TaskItemViewModel] = []
         self.collapsed = False
+        self._header: Static | None = None
+        self._rows: dict[str, TaskDockRow] = {}
+        self._more: Static | None = None
 
     def update_tasks(self, tasks: list[TaskItemViewModel], *, collapsed: bool | None = None) -> None:
         self.tasks = tasks
         if collapsed is not None:
             self.collapsed = collapsed
-        self.remove_children()
         self.display = bool(tasks)
         if not tasks:
+            for row in self._rows.values():
+                row.remove()
+            self._rows.clear()
+            if self._header is not None:
+                self._header.remove()
+                self._header = None
+            if self._more is not None:
+                self._more.remove()
+                self._more = None
             return
-        completed = sum(1 for task in tasks if task.status == TaskItemStatus.COMPLETED)
-        active = next((task for task in tasks if task.status == TaskItemStatus.IN_PROGRESS), None)
-        header = Text("Tasks ", style="bold")
-        header.append(f"{completed}/{len(tasks)} completed", style="dim")
-        if active:
-            header.append("  now ", style="dim")
-            header.append(active.active_form or active.subject, style="blue")
-        self.mount(Static(header, classes="task-dock-header"))
+        if self._header is None:
+            self._header = Static("", classes="task-dock-header")
+            self.mount(self._header)
+        self._header.update(self._header_text())
         if self.collapsed:
+            self._clear_rows()
             return
-        for task in tasks[:8]:
-            self.mount(Static(self._task_line(task), classes="task-dock-item"))
+        visible = tasks[:8]
+        visible_ids = {task.id for task in visible if task.id}
+        for task_id in list(self._rows):
+            if task_id not in visible_ids:
+                self._rows.pop(task_id).remove()
+        for task in visible:
+            if not task.id:
+                continue
+            row = self._rows.get(task.id)
+            if row is None:
+                row = TaskDockRow(task)
+                self._rows[task.id] = row
+                self.mount(row)
+            else:
+                row.task_item = task
+            row.refresh_from_model()
         if len(tasks) > 8:
-            self.mount(Static(Text(f"... {len(tasks) - 8} more", style="dim"), classes="task-dock-item"))
+            if self._more is None:
+                self._more = Static("", classes="task-dock-item")
+                self.mount(self._more)
+            self._more.update(Text(f"... {len(tasks) - 8} more", style="dim"))
+        elif self._more is not None:
+            self._more.remove()
+            self._more = None
 
     async def on_click(self, event) -> None:
         node = getattr(event, "widget", None) or getattr(event, "control", None)
@@ -1011,20 +1278,24 @@ class TaskDock(Vertical):
             self.update_tasks(self.tasks)
             event.stop()
 
-    def _task_line(self, task: TaskItemViewModel) -> Text:
-        marker = self.MARKERS.get(task.status, "?")
-        style = self.STYLES.get(task.status, "dim")
-        label = task.active_form if task.status == TaskItemStatus.IN_PROGRESS and task.active_form else task.subject
-        text = Text()
-        text.append(f"{marker} ", style=style)
-        text.append(label or task.id or "untitled task", style=style)
-        if task.owner and task.owner != "main":
-            text.append(f"  {task.owner}", style="dim")
-        if task.blocker_reason:
-            text.append(f"  {excerpt(task.blocker_reason, 80)}", style="yellow")
-        elif task.next_action:
-            text.append(f"  next {excerpt(task.next_action, 80)}", style="dim")
-        return text
+    def _header_text(self) -> Text:
+        completed = sum(1 for task in self.tasks if task.status == TaskItemStatus.COMPLETED)
+        active = next((task for task in self.tasks if task.status == TaskItemStatus.IN_PROGRESS), None)
+        marker = "▸" if self.collapsed else "▾"
+        header = Text(f"{marker} Tasks ", style="bold")
+        header.append(f"{completed}/{len(self.tasks)} completed", style="dim")
+        if active:
+            header.append("  now ", style="dim")
+            header.append(active.active_form or active.subject, style="blue")
+        return header
+
+    def _clear_rows(self) -> None:
+        for row in self._rows.values():
+            row.remove()
+        self._rows.clear()
+        if self._more is not None:
+            self._more.remove()
+            self._more = None
 
 
 class SubagentDock(Vertical):
@@ -1063,25 +1334,56 @@ class SubagentDock(Vertical):
         self.loader = loader
         self.subagents: list[SubagentRunViewModel] = []
         self.collapsed = False
-        self._widgets: dict[str, SubagentRunWidget] = {}
+        self._header: Static | None = None
+        self._rows: dict[str, SubagentDockRow] = {}
+        self._more: Static | None = None
+        self._detail_widget: SubagentRunWidget | None = None
+        self._detail_sub_run_id: str = ""
 
     def update_subagents(self, subagents: list[SubagentRunViewModel], *, collapsed: bool | None = None) -> None:
         self.subagents = subagents
         if collapsed is not None:
             self.collapsed = collapsed
-        self.remove_children()
         self.display = bool(subagents)
         if not subagents:
+            self._clear_rows()
+            if self._header is not None:
+                self._header.remove()
+                self._header = None
             return
-        self.mount(Static(self._header_text(), classes="subagent-dock-header"))
+        if self._header is None:
+            self._header = Static("", classes="subagent-dock-header")
+            self.mount(self._header)
+        self._header.update(self._header_text())
         if self.collapsed:
+            self._clear_rows()
             return
         for subagent in subagents[:6]:
-            widget = SubagentRunWidget(subagent, loader=self.loader)
-            self._widgets[subagent.sub_run_id] = widget
-            self.mount(widget)
+            row = self._rows.get(subagent.sub_run_id)
+            if row is None:
+                row = SubagentDockRow(subagent)
+                self._rows[subagent.sub_run_id] = row
+                self.mount(row)
+            else:
+                row.subagent = subagent
+            row.refresh_from_model()
+            if self._detail_sub_run_id == subagent.sub_run_id and self._detail_widget is not None:
+                self._detail_widget.subagent = subagent
+                self._detail_widget.refresh_from_model()
+        visible_ids = {subagent.sub_run_id for subagent in subagents[:6]}
+        for sub_run_id in list(self._rows):
+            if sub_run_id not in visible_ids:
+                self._rows.pop(sub_run_id).remove()
+        if self._detail_sub_run_id and self._detail_sub_run_id not in visible_ids:
+            self._close_detail()
         if len(subagents) > 6:
-            self.mount(Static(Text(f"... {len(subagents) - 6} more", style="dim"), classes="subagent-dock-item"))
+            if self._more is None:
+                self._more = Static("", classes="subagent-dock-item")
+                self.mount(self._more)
+            self._more.update(Text(f"... {len(subagents) - 6} more", style="dim"))
+        elif self._more is not None:
+            self._more.remove()
+            self._more = None
 
     async def on_click(self, event) -> None:
         node = getattr(event, "widget", None) or getattr(event, "control", None)
@@ -1090,7 +1392,34 @@ class SubagentDock(Vertical):
             self.update_subagents(self.subagents)
             event.stop()
             return
+        if isinstance(node, SubagentDockRow):
+            await self._toggle_detail(node.subagent)
+            event.stop()
+            return
         event.stop()
+
+    async def _toggle_detail(self, subagent: SubagentRunViewModel) -> None:
+        if self._detail_sub_run_id == subagent.sub_run_id and self._detail_widget is not None:
+            self._close_detail()
+            return
+        self._close_detail()
+        subagent.collapsed = False
+        subagent.user_toggled = True
+        if self.loader is not None:
+            await self.loader(subagent)
+        row = self._rows.get(subagent.sub_run_id)
+        if row is None:
+            return
+        detail = SubagentRunWidget(subagent, loader=self.loader, classes="subagent-detail")
+        self._detail_widget = detail
+        self._detail_sub_run_id = subagent.sub_run_id
+        self.mount(detail, after=row)
+
+    def _close_detail(self) -> None:
+        if self._detail_widget is not None:
+            self._detail_widget.remove()
+        self._detail_widget = None
+        self._detail_sub_run_id = ""
 
     def _header_text(self) -> Text:
         running = sum(1 for item in self.subagents if item.status in {"running", "queued"})
@@ -1120,6 +1449,15 @@ class SubagentDock(Vertical):
             text.append(f"  {excerpt(detail, 60).replace(chr(10), ' ')}", style="dim")
         text.append(f" {status}", style=activity_status_style(status))
         return text
+
+    def _clear_rows(self) -> None:
+        self._close_detail()
+        for row in self._rows.values():
+            row.remove()
+        self._rows.clear()
+        if self._more is not None:
+            self._more.remove()
+            self._more = None
 
 
 class WorkspaceDock(Horizontal):
@@ -1572,10 +1910,21 @@ class AgentLabApp(App):
         display: none;
     }
 
-    .subagent-dock-header, .subagent-dock-item, .task-dock-header, .task-dock-item {
+    .subagent-dock-header, .subagent-dock-item, .subagent-dock-row, .task-dock-header, .task-dock-item {
         height: 1;
         margin: 0;
         padding: 0;
+    }
+
+    .tool-summary-row, .subagent-group-row {
+        height: 1;
+        margin: 0;
+        padding: 0;
+        color: $text-muted;
+    }
+
+    .subagent-group-row {
+        height: auto;
     }
 
     #subagent-dock .subagent-run {
@@ -1775,6 +2124,7 @@ class AgentLabApp(App):
         self._task_dock_collapsed = False
         self._subagent_dock_collapsed = False
         self._workspace_dock_hidden = False
+        self._restoring_runtime_events = False
         self._command_flow: CommandFlow | None = None
         self._approval_guidance_mode = False
         self._interrupt_armed_at: float = 0.0
@@ -1841,8 +2191,12 @@ class AgentLabApp(App):
         await transcript.add_system(f"Restored session {self.store.session_id}")
         runtime_events = self.store.load_runtime_events()
         if runtime_events:
-            for event in runtime_events:
-                await self._restore_runtime_event(event)
+            try:
+                self._restoring_runtime_events = True
+                for event in runtime_events:
+                    await self._restore_runtime_event(event)
+            finally:
+                self._restoring_runtime_events = False
             transcript.scroll_transcript_end()
             self._refresh_task_dock()
             self._restore_subagent_snapshot()
@@ -2228,6 +2582,8 @@ class AgentLabApp(App):
             delta = str(payload.get("delta", ""))
             if delta:
                 run.append_assistant_delta(delta)
+                transcript.refresh_run_messages(run_id)
+            return
         elif canonical_type == "assistant_message":
             content = str(payload.get("content", ""))
             run.finalize_streaming_assistant(content)
@@ -2292,9 +2648,8 @@ class AgentLabApp(App):
                     step.result_excerpt = excerpt(excerpt_text, 600)
         elif canonical_type == "tool_finished":
             tool_call_id = str(payload.get("tool_call_id", ""))
-            step = run.tool_steps.get(tool_call_id)
+            step = run.mark_tool_finished(tool_call_id, str(payload.get("status", "ok")), str(payload.get("result", "")))
             if step:
-                step.mark_finished(str(payload.get("status", "ok")), str(payload.get("result", "")))
                 metadata = dict(payload.get("metadata") or {})
                 step.metadata.update(metadata)
                 step.stdout = str(metadata.get("stdout", step.stdout))
@@ -2410,6 +2765,7 @@ class AgentLabApp(App):
             self._handle_subagent_lifecycle(run, canonical_type, payload)
         elif canonical_type in {"subagent_model_started", "subagent_assistant_message", "subagent_tool_requested", "subagent_tool_started", "subagent_tool_finished"}:
             self._handle_subagent_stream(run, canonical_type, payload)
+            transcript.refresh_run_activity(run_id)
             refresh_run = False
         elif canonical_type == "parallel_subagents_started":
             total = len(payload.get("task_ids", []) or [])
@@ -2535,6 +2891,20 @@ class AgentLabApp(App):
                 existing.last_event = str(payload.get("last_event"))
             if payload.get("waiting_for"):
                 existing.waiting_for = str(payload.get("waiting_for"))
+            if payload.get("tool_count") or payload.get("toolCount"):
+                existing.tool_count = int(payload.get("tool_count") or payload.get("toolCount") or existing.tool_count)
+            if payload.get("phase"):
+                existing.phase = str(payload.get("phase"))
+            if payload.get("current_tool") or payload.get("currentTool"):
+                existing.current_tool = str(payload.get("current_tool") or payload.get("currentTool"))
+            if payload.get("artifact_state") or payload.get("artifactState"):
+                existing.artifact_state = str(payload.get("artifact_state") or payload.get("artifactState"))
+            if payload.get("started_at") or payload.get("startedAt"):
+                existing.started_at = str(payload.get("started_at") or payload.get("startedAt"))
+            if payload.get("updated_at") or payload.get("updatedAt"):
+                existing.updated_at = str(payload.get("updated_at") or payload.get("updatedAt"))
+            if payload.get("completed_at") or payload.get("completedAt"):
+                existing.completed_at = str(payload.get("completed_at") or payload.get("completedAt"))
             return existing
         subagent = SubagentRunViewModel(
             run_id=run.run_id,
@@ -2551,6 +2921,12 @@ class AgentLabApp(App):
             last_event=str(payload.get("last_event") or ""),
             waiting_for=str(payload.get("waiting_for") or ""),
             parent_run_id=str(payload.get("parent_run_id") or payload.get("run_id") or ""),
+            phase=str(payload.get("phase") or "initializing"),
+            current_tool=str(payload.get("current_tool") or payload.get("currentTool") or ""),
+            artifact_state=str(payload.get("artifact_state") or payload.get("artifactState") or "pending"),
+            started_at=str(payload.get("started_at") or payload.get("startedAt") or ""),
+            updated_at=str(payload.get("updated_at") or payload.get("updatedAt") or ""),
+            completed_at=str(payload.get("completed_at") or payload.get("completedAt") or ""),
         )
         return run.upsert_subagent(subagent)
 
@@ -2558,6 +2934,8 @@ class AgentLabApp(App):
         subagent = self._subagent_from_payload(run, payload)
         if event_type == "subagent_started":
             subagent.status = "running"
+            subagent.phase = "initializing"
+            subagent.artifact_state = "pending"
             subagent.add_line("started")
             if subagent.tools:
                 subagent.add_line("tools " + ", ".join(subagent.tools[:10]))
@@ -2566,9 +2944,11 @@ class AgentLabApp(App):
             return
         payload_status = str(payload.get("status") or "ok")
         subagent.status = "failed" if event_type == "subagent_failed" else ("completed" if payload_status == "ok" else payload_status)
+        subagent.phase = subagent.status
         subagent.summary = str(payload.get("summary") or subagent.summary)
         subagent.handoff_ref = str(payload.get("handoff_ref") or subagent.handoff_ref)
         subagent.transcript_ref = str(payload.get("transcript_ref") or subagent.transcript_ref)
+        subagent.artifact_state = "ready" if subagent.handoff_ref else "missing"
         subagent.last_event = str(payload.get("headline") or payload.get("last_event") or subagent.summary or subagent.last_event)
         subagent.waiting_for = ""
         if event_type == "subagent_failed" and not subagent.user_toggled:
@@ -2579,6 +2959,8 @@ class AgentLabApp(App):
         self._upsert_global_subagent(subagent)
 
     def _upsert_subagent_activity(self, run: RunViewModel, subagent: SubagentRunViewModel, status: str) -> None:
+        if self._restoring_runtime_events:
+            return
         detail_parts = [subagent.agent or "subagent"]
         label = subagent.task or subagent.summary or subagent.sub_run_id
         if label:
@@ -2604,6 +2986,8 @@ class AgentLabApp(App):
         subagent = self._subagent_from_payload(run, payload)
         if event_type == "subagent_model_started":
             subagent.status = "running"
+            subagent.phase = "thinking"
+            subagent.current_tool = ""
             model = str(payload.get("model") or "")
             model_call = str(payload.get("model_call") or "")
             subagent.add_line("model call " + " ".join(part for part in [model_call, model] if part))
@@ -2612,6 +2996,8 @@ class AgentLabApp(App):
             return
         if event_type == "subagent_assistant_message":
             subagent.status = str(payload.get("status") or subagent.status or "running")
+            if subagent.status == "running":
+                subagent.phase = "waiting_result"
             subagent.add_message(MessageRole.ASSISTANT, str(payload.get("content") or ""))
             subagent.last_event = excerpt(str(payload.get("content") or ""), 120)
             self._upsert_global_subagent(subagent)
@@ -2619,6 +3005,9 @@ class AgentLabApp(App):
         if event_type == "subagent_tool_requested":
             step = self._subagent_step_from_payload(run.run_id, payload)
             subagent.upsert_tool(step)
+            subagent.tool_count = max(subagent.tool_count, len(subagent.tool_steps))
+            subagent.current_tool = step.name
+            subagent.phase = "waiting_result" if str(payload.get("decision") or "") == "ask" else "running"
             subagent.add_line(f"tool requested {tool_label(step.name)}")
             if str(payload.get("decision") or "") == "ask":
                 subagent.status = "waiting_permission"
@@ -2630,7 +3019,10 @@ class AgentLabApp(App):
             tool_call_id = str(payload.get("tool_call_id") or "")
             step = subagent.tool_steps.get(tool_call_id) or subagent.upsert_tool(self._subagent_step_from_payload(run.run_id, payload))
             step.mark_running()
+            subagent.tool_count = max(subagent.tool_count, len(subagent.tool_steps))
             subagent.status = "running"
+            subagent.phase = "running"
+            subagent.current_tool = step.name
             subagent.waiting_for = ""
             subagent.last_event = f"tool running {tool_label(step.name)}"
             self._upsert_global_subagent(subagent)
@@ -2641,10 +3033,13 @@ class AgentLabApp(App):
             status = str(payload.get("status") or "ok")
             step.mark_finished(status, str(payload.get("result") or ""))
             step.metadata.update(dict(payload.get("metadata") or {}))
+            subagent.tool_count = max(subagent.tool_count, len(subagent.tool_steps))
+            subagent.current_tool = ""
             if payload.get("checkpoint_id"):
                 step.undo_id = str(payload.get("checkpoint_id"))
             subagent.add_line(f"tool finished {tool_label(step.name)} {status}")
             subagent.status = "running"
+            subagent.phase = "waiting_result"
             subagent.waiting_for = ""
             subagent.last_event = subagent.activity_lines[-1]
             self._upsert_global_subagent(subagent)
@@ -3877,7 +4272,6 @@ class AgentLabApp(App):
     def _refresh_status(self) -> None:
         self._refresh_context_usage()
         self._refresh_decision_bar()
-        self._refresh_task_dock()
         state = "approval" if self.pending_approval else ("plan input" if self.pending_plan_question or self.pending_plan_review else ("busy" if self.busy else "idle"))
         theme = mode_theme(self.permission_mode)
         self._apply_mode_theme()
@@ -3976,6 +4370,140 @@ def compact_arguments(tool_name: str, arguments: dict[str, Any]) -> str:
     if not arguments:
         return ""
     return excerpt(str(arguments), 120).replace("\n", " ")
+
+
+def task_line_text(task: TaskItemViewModel) -> Text:
+    markers = {
+        TaskItemStatus.COMPLETED: "✓",
+        TaskItemStatus.IN_PROGRESS: "→",
+        TaskItemStatus.READY: "•",
+        TaskItemStatus.PENDING: "…",
+        TaskItemStatus.BLOCKED: "!",
+        TaskItemStatus.FAILED: "×",
+        TaskItemStatus.CANCELLED: "-",
+    }
+    styles = {
+        TaskItemStatus.COMPLETED: "green",
+        TaskItemStatus.IN_PROGRESS: "blue",
+        TaskItemStatus.READY: "white",
+        TaskItemStatus.PENDING: "dim",
+        TaskItemStatus.BLOCKED: "yellow",
+        TaskItemStatus.FAILED: "red",
+        TaskItemStatus.CANCELLED: "yellow",
+    }
+    marker = markers.get(task.status, "?")
+    style = styles.get(task.status, "dim")
+    label = task.active_form if task.status == TaskItemStatus.IN_PROGRESS and task.active_form else task.subject
+    text = Text()
+    text.append(f"{marker} ", style=style)
+    text.append(label or task.id or "untitled task", style=style)
+    if task.owner and task.owner != "main":
+        text.append(f"  {task.owner}", style="dim")
+    if task.blocker_reason:
+        text.append(f"  {excerpt(task.blocker_reason, 80)}", style="yellow")
+    elif task.next_action:
+        text.append(f"  next {excerpt(task.next_action, 80)}", style="dim")
+    return text
+
+
+def subagent_status_marker(subagent: SubagentRunViewModel) -> str:
+    markers = {
+        "queued": "○",
+        "running": "○",
+        "waiting_permission": "?",
+        "completed": "✓",
+        "ok": "✓",
+        "blocked": "!",
+        "failed": "×",
+        "error": "×",
+        "cancelled": "-",
+        "paused": "‖",
+        "dismissed": "-",
+    }
+    return markers.get(subagent.status or "", "•")
+
+
+def subagent_status_style(status: str) -> str:
+    styles = {
+        "queued": "dim",
+        "running": "magenta",
+        "waiting_permission": "yellow",
+        "completed": "green",
+        "ok": "green",
+        "blocked": "yellow",
+        "failed": "red",
+        "error": "red",
+        "cancelled": "yellow",
+        "paused": "yellow",
+        "dismissed": "dim",
+    }
+    return styles.get(status, "dim")
+
+
+def compact_subagent_facts(subagent: SubagentRunViewModel, *, include_status: bool = False) -> list[str]:
+    facts: list[str] = []
+    if include_status:
+        facts.append(subagent.display_phase)
+    elapsed = subagent_elapsed_text(subagent)
+    if elapsed:
+        facts.append(elapsed)
+    facts.append(f"{subagent.tool_count} tools")
+    token_text = token_usage_text(subagent.input_tokens, subagent.output_tokens)
+    if token_text:
+        facts.append(token_text)
+    elif subagent.usage_unknown:
+        facts.append("tokens unknown")
+    if subagent.handoff_ref and subagent.terminal:
+        facts.append("handoff")
+    elif subagent.waiting_for_handoff:
+        facts.append("handoff pending")
+    if subagent.waiting_for:
+        facts.append(f"needs {excerpt(subagent.waiting_for, 24)}")
+    return facts
+
+
+def subagent_elapsed_text(subagent: SubagentRunViewModel) -> str:
+    elapsed = parse_elapsed_seconds(subagent.started_at, subagent.completed_at)
+    if elapsed is None:
+        return ""
+    if elapsed < 60:
+        return f"{elapsed}s"
+    minutes, seconds = divmod(elapsed, 60)
+    return f"{minutes}m{seconds:02d}s"
+
+
+def parse_elapsed_seconds(started_at: str, completed_at: str = "") -> int | None:
+    if not started_at:
+        return None
+    from datetime import datetime, timezone
+
+    try:
+        started = datetime.fromisoformat(started_at.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if completed_at:
+        try:
+            completed = datetime.fromisoformat(completed_at.replace("Z", "+00:00"))
+        except ValueError:
+            completed = datetime.now(timezone.utc)
+    else:
+        completed = datetime.now(timezone.utc)
+    if started.tzinfo is None:
+        started = started.replace(tzinfo=timezone.utc)
+    if completed.tzinfo is None:
+        completed = completed.replace(tzinfo=timezone.utc)
+    return max(0, int((completed - started).total_seconds()))
+
+
+def token_usage_text(input_tokens: int | None, output_tokens: int | None) -> str:
+    total = (input_tokens or 0) + (output_tokens or 0)
+    if total <= 0:
+        return ""
+    if total >= 1000:
+        value = f"{total / 1000:.1f}k".rstrip("0").rstrip(".")
+    else:
+        value = str(total)
+    return f"{value} tokens"
 
 
 def tool_summary(name: str, arguments: dict[str, Any]) -> str:

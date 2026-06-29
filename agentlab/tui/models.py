@@ -30,6 +30,7 @@ class TaskItemStatus(StrEnum):
 
 class ActivityItemKind(StrEnum):
     TOOL = "tool"
+    TOOL_SUMMARY = "tool_summary"
     SUBAGENT = "subagent"
     SYSTEM = "system"
     BATCH = "batch"
@@ -193,6 +194,35 @@ class ToolStepViewModel:
     duration_ms: int | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
 
+    @property
+    def display_group(self) -> str:
+        if is_subagent_artifact_poll(self):
+            return "subagent_artifact_poll"
+        if self.status in {
+            ToolStepStatus.AWAITING_APPROVAL,
+            ToolStepStatus.ERROR,
+            ToolStepStatus.DENIED,
+            ToolStepStatus.CANCELLED,
+        }:
+            return "visible_tool"
+        if self.diff_preview:
+            return "visible_tool"
+        if self.name in {"write_file", "edit_file", "batch_replace", "run_shell", "sandbox_apply"}:
+            return "visible_tool"
+        if self.name == "spawn_subagent":
+            return "subagent_dispatch"
+        if self.name in {"read_file", "read_tool_result", "list_dir", "search_text", "glob_files"}:
+            return "minor_read"
+        return "visible_tool"
+
+    @property
+    def is_minor_success(self) -> bool:
+        return self.display_group in {"minor_read", "subagent_dispatch"} and self.status == ToolStepStatus.OK
+
+    @property
+    def should_show_inline(self) -> bool:
+        return not self.is_minor_success and self.display_group != "subagent_artifact_poll"
+
     def mark_requested(self) -> None:
         self.status = ToolStepStatus.REQUESTED
         self.started_at = None
@@ -270,6 +300,16 @@ class SubagentRunViewModel:
     user_toggled: bool = False
     transcript_loaded: bool = False
     transcript_missing: bool = False
+    tool_count: int = 0
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    phase: str = "initializing"
+    current_tool: str = ""
+    artifact_state: str = "pending"
+    started_at: str = ""
+    updated_at: str = ""
+    completed_at: str = ""
+    usage_unknown: bool = True
 
     @classmethod
     def from_payload(cls, payload: dict[str, Any]) -> "SubagentRunViewModel":
@@ -291,7 +331,48 @@ class SubagentRunViewModel:
             previous_sub_run_id=str(payload.get("previous_sub_run_id") or payload.get("previousSubRunId") or ""),
             parent_run_id=str(payload.get("parent_run_id") or payload.get("parentRunId") or payload.get("run_id") or ""),
             tools=[str(item) for item in payload.get("tools", []) or []],
+            tool_count=int(payload.get("tool_count") or payload.get("toolCount") or 0),
+            input_tokens=_optional_int(payload.get("input_tokens") or payload.get("inputTokens")),
+            output_tokens=_optional_int(payload.get("output_tokens") or payload.get("outputTokens")),
+            phase=str(payload.get("phase") or ""),
+            current_tool=str(payload.get("current_tool") or payload.get("currentTool") or ""),
+            artifact_state=str(payload.get("artifact_state") or payload.get("artifactState") or ""),
+            started_at=str(payload.get("started_at") or payload.get("startedAt") or ""),
+            updated_at=str(payload.get("updated_at") or payload.get("updatedAt") or ""),
+            completed_at=str(payload.get("completed_at") or payload.get("completedAt") or ""),
         )
+
+    @property
+    def display_phase(self) -> str:
+        if self.phase:
+            return self.phase
+        if self.status in {"queued"}:
+            return "initializing"
+        if self.status in {"waiting_permission"}:
+            return "waiting_result"
+        if self.status in {"completed", "ok"}:
+            return "completed"
+        if self.status in {"blocked", "failed", "error", "cancelled", "paused"}:
+            return self.status
+        if self.current_tool:
+            return f"running {self.current_tool}"
+        if self.last_event:
+            event = self.last_event.lower()
+            if "model call" in event:
+                return "thinking"
+            if "tool running" in event or "running tool" in event:
+                return "running"
+            if "tool finished" in event:
+                return "waiting_result"
+        return "running" if self.status == "running" else "initializing"
+
+    @property
+    def terminal(self) -> bool:
+        return self.status in {"completed", "ok", "blocked", "failed", "error", "cancelled", "paused"}
+
+    @property
+    def waiting_for_handoff(self) -> bool:
+        return self.status in {"running", "queued", "waiting_permission"} and self.artifact_state in {"pending", "missing", "waiting", ""}
 
     def add_line(self, line: str) -> None:
         if line:
@@ -306,13 +387,79 @@ class SubagentRunViewModel:
         if existing is None:
             self.tool_steps[step.tool_call_id] = step
             self.tool_order.append(step.tool_call_id)
+            self.tool_count = max(self.tool_count, len(self.tool_steps))
             return step
         existing.name = step.name
         existing.arguments = step.arguments
         existing.diff_preview = step.diff_preview
         existing.permission_decision = step.permission_decision
         existing.metadata.update(step.metadata)
+        self.tool_count = max(self.tool_count, len(self.tool_steps))
         return existing
+
+
+@dataclass(slots=True)
+class ToolStatsViewModel:
+    read_files: int = 0
+    read_results: int = 0
+    listed_dirs: int = 0
+    searched: int = 0
+    globbed: int = 0
+    subagents_started: int = 0
+    subagent_artifact_polls: int = 0
+    other_minor: int = 0
+
+    def record(self, step: ToolStepViewModel) -> None:
+        if step.display_group == "subagent_artifact_poll":
+            self.subagent_artifact_polls += 1
+        elif step.name == "read_file":
+            self.read_files += 1
+        elif step.name == "read_tool_result":
+            self.read_results += 1
+        elif step.name == "list_dir":
+            self.listed_dirs += 1
+        elif step.name == "search_text":
+            self.searched += 1
+        elif step.name == "glob_files":
+            self.globbed += 1
+        elif step.name == "spawn_subagent":
+            self.subagents_started += 1
+        else:
+            self.other_minor += 1
+
+    @property
+    def total(self) -> int:
+        return (
+            self.read_files
+            + self.read_results
+            + self.listed_dirs
+            + self.searched
+            + self.globbed
+            + self.subagents_started
+            + self.subagent_artifact_polls
+            + self.other_minor
+        )
+
+    def summary(self) -> str:
+        parts: list[str] = []
+        if self.read_files:
+            parts.append(f"Read {self.read_files} files")
+        if self.read_results:
+            parts.append(f"read {self.read_results} tool results")
+        if self.listed_dirs:
+            parts.append(f"listed {self.listed_dirs} dirs")
+        if self.searched:
+            parts.append(f"searched {self.searched} times")
+        if self.globbed:
+            parts.append(f"globbed {self.globbed} patterns")
+        if self.subagents_started:
+            label = "subagent" if self.subagents_started == 1 else "subagents"
+            parts.append(f"started {self.subagents_started} {label}")
+        if self.subagent_artifact_polls:
+            parts.append(f"waiting for {self.subagent_artifact_polls} subagent handoffs")
+        if self.other_minor:
+            parts.append(f"{self.other_minor} minor tools")
+        return " · ".join(parts)
 
 
 @dataclass(slots=True)
@@ -395,6 +542,7 @@ class RunViewModel:
     sandbox_review: SandboxReviewViewModel | None = None
     compact: bool = True
     usage: UsagePlaceholder = field(default_factory=UsagePlaceholder)
+    tool_stats: ToolStatsViewModel = field(default_factory=ToolStatsViewModel)
 
     @property
     def assistant_messages(self) -> list[str]:
@@ -434,10 +582,23 @@ class RunViewModel:
             return step
         existing.name = step.name
         existing.arguments = step.arguments
-        existing.diff_preview = step.diff_preview
-        existing.permission_decision = step.permission_decision
-        existing.metadata = dict(step.metadata)
+        existing.diff_preview = step.diff_preview or existing.diff_preview
+        existing.permission_decision = step.permission_decision or existing.permission_decision
+        existing.metadata.update(step.metadata)
         return existing
+
+    def mark_tool_finished(self, tool_call_id: str, status: str, result: str) -> ToolStepViewModel | None:
+        step = self.tool_steps.get(tool_call_id)
+        if step is None:
+            return None
+        was_minor_success = step.is_minor_success
+        was_finished = step.ended_at is not None
+        step.mark_finished(status, result)
+        if step.is_minor_success and not was_minor_success:
+            self.tool_stats.record(step)
+        if step.display_group == "subagent_artifact_poll" and not was_finished:
+            self.tool_stats.record(step)
+        return step
 
     def add_activity(
         self,
@@ -489,9 +650,46 @@ class RunViewModel:
         existing.dispatch_id = subagent.dispatch_id or existing.dispatch_id
         existing.status = subagent.status or existing.status
         existing.tools = subagent.tools or existing.tools
+        existing.mode = subagent.mode or existing.mode
+        existing.transcript_ref = subagent.transcript_ref or existing.transcript_ref
+        existing.handoff_ref = subagent.handoff_ref or existing.handoff_ref
+        existing.summary = subagent.summary or existing.summary
+        existing.last_event = subagent.last_event or existing.last_event
+        existing.waiting_for = subagent.waiting_for or existing.waiting_for
+        existing.previous_sub_run_id = subagent.previous_sub_run_id or existing.previous_sub_run_id
+        existing.parent_run_id = subagent.parent_run_id or existing.parent_run_id
+        existing.tool_count = max(existing.tool_count, subagent.tool_count)
+        existing.input_tokens = subagent.input_tokens if subagent.input_tokens is not None else existing.input_tokens
+        existing.output_tokens = subagent.output_tokens if subagent.output_tokens is not None else existing.output_tokens
+        existing.phase = subagent.phase or existing.phase
+        existing.current_tool = subagent.current_tool or existing.current_tool
+        existing.artifact_state = subagent.artifact_state or existing.artifact_state
+        existing.started_at = subagent.started_at or existing.started_at
+        existing.updated_at = subagent.updated_at or existing.updated_at
+        existing.completed_at = subagent.completed_at or existing.completed_at
         if subagent.agent and subagent.agent not in self.subagents:
             self.subagents.append(subagent.agent)
         return existing
+
+    @property
+    def subagent_group_summary(self) -> dict[str, Any]:
+        items = [self.subagent_runs[sub_run_id] for sub_run_id in self.subagent_order if sub_run_id in self.subagent_runs]
+        if not items:
+            return {}
+        active = [item for item in items if item.status in {"queued", "running", "waiting_permission"}]
+        completed = [item for item in items if item.status in {"completed", "ok"}]
+        blocked = [item for item in items if item.status == "blocked"]
+        failed = [item for item in items if item.status in {"failed", "error"}]
+        paused = [item for item in items if item.status == "paused"]
+        return {
+            "total": len(items),
+            "active": len(active),
+            "completed": len(completed),
+            "blocked": len(blocked),
+            "failed": len(failed),
+            "paused": len(paused),
+            "items": items,
+        }
 
     def finish(self, status: RunStatus | str = RunStatus.OK, final_text: str = "") -> None:
         self.status = RunStatus(status)
@@ -542,3 +740,32 @@ def excerpt(value: str, limit: int = 600) -> str:
     if len(value) <= limit:
         return value
     return value[: limit - 15].rstrip() + "\n[truncated]"
+
+
+def is_subagent_artifact_poll(step: ToolStepViewModel) -> bool:
+    path_values = [
+        str(step.arguments.get("path") or ""),
+        str(step.arguments.get("file_path") or ""),
+        str(step.arguments.get("target") or ""),
+        str(step.arguments.get("command") or ""),
+    ]
+    text = " ".join(path_values)
+    if "subagents/" not in text and "subagents" not in text:
+        return False
+    if step.name in {"read_file", "read_tool_result"}:
+        return "handoff" in text or "transcript" in text
+    if step.name == "list_dir":
+        return "subagents" in text
+    if step.name == "run_shell":
+        lowered = text.lower()
+        return ("handoff" in lowered or "transcript" in lowered or "subagents" in lowered) and any(token in lowered for token in {"sleep", "find", "ls", "test", "cat"})
+    return False
+
+
+def _optional_int(value: Any) -> int | None:
+    if value is None or value == "":
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None

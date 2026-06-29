@@ -245,6 +245,7 @@ class ContextManager:
             "Available subagents:",
             "Use spawn_subagent with agent=<name> when a subtask should run in an isolated context.",
             "Use spawn_subagent(background=true) when the user asks for background or parallel subagent work; results arrive later as compact handoff refs.",
+            "Do not poll subagents/ files, list the subagents directory, sleep, or run shell find/ls loops to check background completion; wait for the Background subagents snapshot to show completed/blocked/failed with handoff=...",
             "spawn_parallel_subagents is deprecated compatibility; prefer multiple background spawn_subagent calls.",
         ]
         for profile in registry.list_profiles():
@@ -270,7 +271,10 @@ class ContextManager:
             return ""
         active = [record for record in visible if record.status.value in {"queued", "running", "waiting_permission"}]
         recent_done = [record for record in visible if record.status.value in {"completed", "blocked", "failed", "paused"}][-5:]
-        lines = ["Background subagents:"]
+        lines = [
+            "Background subagents:",
+            "Status source of truth for background workers. Only read a handoff file after this snapshot shows status completed/blocked/failed and includes handoff=...; otherwise continue useful work or report that you are waiting.",
+        ]
         if active:
             lines.append("Active:")
             for record in active[:8]:
@@ -285,7 +289,8 @@ class ContextManager:
         task = " ".join(str(record.task or "").split())[:160]
         refs = []
         if record.handoff_ref:
-            refs.append(f"handoff={record.handoff_ref}")
+            handoff_state = "ready" if record.status.value in {"completed", "blocked", "failed"} else "pending"
+            refs.append(f"handoff={record.handoff_ref}({handoff_state})")
         if record.transcript_ref:
             refs.append(f"transcript={record.transcript_ref}")
         if record.waiting_for:

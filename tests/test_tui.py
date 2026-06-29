@@ -13,7 +13,7 @@ from agentlab.mcp import McpToolInfo
 from agentlab.providers import ToolCall
 from agentlab.session import SessionStore
 from agentlab.tui import clipboard
-from agentlab.tui.app import ActivityItemWidget, ActivityPanel, AgentLabApp, AssistantMessage, CommandFlowPanel, DecisionBar, PlanQuestionPrompt, PlanReviewPrompt, PlanSummary, RunBlock, StatusBar, SubagentDock, SubagentRunWidget, SystemMessage, TaskDock, ToolStepWidget, TranscriptView, UserMessage, format_context_usage
+from agentlab.tui.app import ActivityItemWidget, ActivityPanel, AgentLabApp, AssistantMessage, CommandFlowPanel, DecisionBar, PlanQuestionPrompt, PlanReviewPrompt, PlanSummary, RunBlock, StatusBar, SubagentDock, SubagentDockRow, SubagentGroupWidget, SubagentRunWidget, SystemMessage, TaskDock, TaskDockRow, ToolStepWidget, ToolSummaryWidget, TranscriptView, UserMessage, format_context_usage
 from agentlab.tui.models import ActivityItemKind, ActivityItemViewModel, ApprovalViewModel, MessageRole, PlanCardStatus, PlanQuestionViewModel, PlanReviewViewModel, RunStatus, TaskItemStatus, ToolStepStatus, ToolStepViewModel
 from tests.conftest import FakeMcpManager, FakeProvider, FakeTurn, init_git_repo
 
@@ -472,8 +472,8 @@ async def test_mouse_scroll_targeting_tool_step_scrolls_transcript(tmp_path: Pat
         step = ToolStepViewModel(
             run_id="run",
             tool_call_id="tool",
-            name="read_file",
-            arguments={"path": "README.md"},
+            name="run_shell",
+            arguments={"command": "pytest -q"},
             status=ToolStepStatus.OK,
         )
         run.tool_steps[step.tool_call_id] = step
@@ -808,6 +808,51 @@ async def test_streaming_delta_updates_existing_widget(tmp_path: Path) -> None:
         widget = pilot.app.query_one(AssistantMessage)
         assert widget.raw_content == "hello"
         assert str(widget.content) == "hello"
+
+
+@pytest.mark.asyncio
+async def test_assistant_delta_only_refreshes_message_widget(tmp_path: Path) -> None:
+    async with AgentLabApp(cwd=tmp_path, provider=FakeProvider([])).run_test() as pilot:
+        await pilot.app._handle_agent_event("run_started", {"run_id": "run-1", "user_text": "hi"})
+        transcript = pilot.app.query_one("#transcript", TranscriptView)
+        message_refreshes: list[str] = []
+        full_refreshes: list[str] = []
+        dock_refreshes: list[str] = []
+        status_refreshes: list[str] = []
+        original_message_refresh = transcript.refresh_run_messages
+        original_full_refresh = transcript.refresh_run
+        original_dock_refresh = pilot.app._refresh_subagent_dock
+        original_status_refresh = pilot.app._refresh_status
+
+        def spy_message_refresh(run_id: str) -> None:
+            message_refreshes.append(run_id)
+            original_message_refresh(run_id)
+
+        def spy_full_refresh(run_id: str) -> None:
+            full_refreshes.append(run_id)
+            original_full_refresh(run_id)
+
+        def spy_dock_refresh() -> None:
+            dock_refreshes.append("dock")
+            original_dock_refresh()
+
+        def spy_status_refresh() -> None:
+            status_refreshes.append("status")
+            original_status_refresh()
+
+        transcript.refresh_run_messages = spy_message_refresh  # type: ignore[method-assign]
+        transcript.refresh_run = spy_full_refresh  # type: ignore[method-assign]
+        pilot.app._refresh_subagent_dock = spy_dock_refresh  # type: ignore[method-assign]
+        pilot.app._refresh_status = spy_status_refresh  # type: ignore[method-assign]
+
+        await pilot.app._handle_agent_event("assistant_delta", {"run_id": "run-1", "delta": "hello"})
+        await pilot.pause()
+
+        assert message_refreshes == ["run-1"]
+        assert full_refreshes == []
+        assert dock_refreshes == []
+        assert status_refreshes == []
+        assert transcript.runs["run-1"].assistant_messages == ["hello"]
 
 
 @pytest.mark.asyncio
@@ -1339,9 +1384,9 @@ async def test_subagent_dock_restores_updates_and_toggles(tmp_path: Path) -> Non
         assert dock.display
         assert [item.sub_run_id for item in dock.subagents] == ["subrun-1"]
         assert dock.subagents[0].status == "paused"
-        widget = dock.query_one(SubagentRunWidget)
+        widget = dock.query_one(SubagentDockRow)
         assert widget.subagent.sub_run_id == "subrun-1"
-        assert widget.subagent.collapsed
+        assert not dock.query(SubagentRunWidget)
 
         await pilot.app._handle_agent_event(
             "subagent_finished",
@@ -1357,12 +1402,39 @@ async def test_subagent_dock_restores_updates_and_toggles(tmp_path: Path) -> Non
         await pilot.pause()
 
         assert pilot.app._subagents["subrun-1"].status == "completed"
-        await widget.on_click(type("ClickEvent", (), {"widget": widget, "stop": lambda self: None})())
-        assert widget.subagent.collapsed is False
+        assert dock.query_one(SubagentDockRow) is widget
         await pilot.app._cmd_dock("subagents")
         assert pilot.app._subagent_dock_collapsed is True
         await pilot.app._cmd_dock("none")
         assert pilot.app._workspace_dock_hidden is True
+
+
+@pytest.mark.asyncio
+async def test_task_dock_reuses_keyed_rows(tmp_path: Path) -> None:
+    async with AgentLabApp(cwd=tmp_path, provider=FakeProvider([])).run_test() as pilot:
+        await pilot.app._handle_agent_event(
+            "subagent_task_updated",
+            {
+                "run_id": "run-1",
+                "task": {"schema_version": 2, "id": "task-1", "subject": "Inspect", "status": "ready"},
+            },
+        )
+        await pilot.pause()
+
+        dock = pilot.app.query_one(TaskDock)
+        row = dock.query_one(TaskDockRow)
+
+        await pilot.app._handle_agent_event(
+            "subagent_task_updated",
+            {
+                "run_id": "run-1",
+                "task": {"schema_version": 2, "id": "task-1", "subject": "Inspect", "status": "completed"},
+            },
+        )
+        await pilot.pause()
+
+        assert dock.query_one(TaskDockRow) is row
+        assert dock.tasks[0].status == TaskItemStatus.COMPLETED
 
 
 @pytest.mark.asyncio
@@ -1426,10 +1498,205 @@ async def test_subagent_internal_events_render_only_in_dock_stream(tmp_path: Pat
         assert subagent.tool_steps["read-1"].result_excerpt == "hello"
         activity = pilot.app.query_one(ActivityPanel)
         assert not activity.query(SubagentRunWidget)
-        dock_widget = pilot.app.query_one(SubagentDock).query_one(SubagentRunWidget)
+        dock_widget = pilot.app.query_one(SubagentDock).query_one(SubagentDockRow)
         assert dock_widget.subagent.sub_run_id == "subrun-1"
-        await dock_widget.on_click(type("ClickEvent", (), {"widget": dock_widget, "stop": lambda self: None})())
-        assert dock_widget.subagent.collapsed is False
+        assert not pilot.app.query_one(SubagentDock).query(SubagentRunWidget)
+
+
+@pytest.mark.asyncio
+async def test_subagent_lifecycle_collapses_into_group(tmp_path: Path) -> None:
+    async with AgentLabApp(cwd=tmp_path, provider=FakeProvider([])).run_test() as pilot:
+        await pilot.app._handle_agent_event("run_started", {"run_id": "run-1", "user_text": "delegate"})
+        for index, name in enumerate(["Anthropic", "OpenAI", "DeepSeek"], start=1):
+            await pilot.app._handle_agent_event(
+                "subagent_started",
+                {
+                    "run_id": "run-1",
+                    "agent": "explore",
+                    "sub_run_id": f"subrun-{index}",
+                    "task": f"Research {name} news today",
+                    "mode": "background",
+                    "tools": ["mcp__tavily__search"],
+                },
+            )
+        await pilot.pause()
+
+        activity = pilot.app.query_one(ActivityPanel)
+        group = activity.query_one(SubagentGroupWidget)
+        text = str(group.content.plain if hasattr(group.content, "plain") else group.content)
+        assert "Running 3 agents" in text
+        assert "Research Anthropic news today" in text
+        assert not activity.query(ActivityItemWidget)
+
+        await pilot.app._handle_agent_event(
+            "subagent_finished",
+            {
+                "run_id": "run-1",
+                "agent": "explore",
+                "sub_run_id": "subrun-2",
+                "task": "Research OpenAI news today",
+                "status": "ok",
+                "summary": "OpenAI done",
+                "handoff_ref": "subagents/subrun-2/handoff.json",
+            },
+        )
+        await pilot.pause()
+
+        text = str(group.content.plain if hasattr(group.content, "plain") else group.content)
+        assert "Running 2 agents" in text
+        assert "1 done" in text
+        assert not activity.query(ActivityItemWidget)
+
+
+@pytest.mark.asyncio
+async def test_subagent_artifact_polling_errors_are_aggregated(tmp_path: Path) -> None:
+    async with AgentLabApp(cwd=tmp_path, provider=FakeProvider([])).run_test() as pilot:
+        await pilot.app._handle_agent_event("run_started", {"run_id": "run-1", "user_text": "poll"})
+        await pilot.app._handle_agent_event(
+            "tool_requested",
+            {
+                "run_id": "run-1",
+                "tool_call_id": "poll-1",
+                "name": "read_file",
+                "arguments": {"path": "subagents/subrun-1/handoff.json"},
+                "decision": "allow",
+            },
+        )
+        await pilot.app._handle_agent_event(
+            "tool_finished",
+            {
+                "run_id": "run-1",
+                "tool_call_id": "poll-1",
+                "name": "read_file",
+                "arguments": {"path": "subagents/subrun-1/handoff.json"},
+                "status": "error",
+                "result": "missing",
+            },
+        )
+        await pilot.pause()
+
+        activity = pilot.app.query_one(ActivityPanel)
+        assert activity.query_one(ToolSummaryWidget)
+        assert not activity.query(ToolStepWidget)
+        run = pilot.app.query_one("#transcript", TranscriptView).runs["run-1"]
+        assert run.tool_stats.subagent_artifact_polls == 1
+
+
+@pytest.mark.asyncio
+async def test_subagent_dock_row_shows_phase_elapsed_and_handoff(tmp_path: Path) -> None:
+    async with AgentLabApp(cwd=tmp_path, provider=FakeProvider([])).run_test() as pilot:
+        await pilot.app._handle_agent_event("run_started", {"run_id": "run-1", "user_text": "delegate"})
+        await pilot.app._handle_agent_event(
+            "subagent_started",
+            {
+                "run_id": "run-1",
+                "agent": "explore",
+                "sub_run_id": "subrun-1",
+                "task": "Research Gemini news today",
+                "started_at": "2026-06-30T00:00:00+00:00",
+            },
+        )
+        await pilot.app._handle_agent_event(
+            "subagent_tool_started",
+            {
+                "run_id": "run-1",
+                "agent": "explore",
+                "sub_run_id": "subrun-1",
+                "tool_call_id": "search-1",
+                "name": "mcp__tavily__search",
+                "arguments": {"query": "Gemini news"},
+            },
+        )
+        await pilot.pause()
+
+        row = pilot.app.query_one(SubagentDock).query_one(SubagentDockRow)
+        row_text = str(row.content.plain if hasattr(row.content, "plain") else row.content)
+        assert "running" in row_text
+        assert "1 tools" in row_text
+        assert "tokens unknown" in row_text
+
+        await pilot.app._handle_agent_event(
+            "subagent_finished",
+            {
+                "run_id": "run-1",
+                "agent": "explore",
+                "sub_run_id": "subrun-1",
+                "task": "Research Gemini news today",
+                "status": "ok",
+                "summary": "done",
+                "handoff_ref": "subagents/subrun-1/handoff.json",
+                "completed_at": "2026-06-30T00:00:21+00:00",
+            },
+        )
+        await pilot.pause()
+
+        row_text = str(row.content.plain if hasattr(row.content, "plain") else row.content)
+        assert "completed" in row_text
+        assert "handoff" in row_text
+
+
+@pytest.mark.asyncio
+async def test_subagent_group_updates_worker_phase_from_stream_events(tmp_path: Path) -> None:
+    async with AgentLabApp(cwd=tmp_path, provider=FakeProvider([])).run_test() as pilot:
+        await pilot.app._handle_agent_event("run_started", {"run_id": "run-1", "user_text": "delegate"})
+        await pilot.app._handle_agent_event(
+            "subagent_started",
+            {
+                "run_id": "run-1",
+                "agent": "explore",
+                "sub_run_id": "subrun-1",
+                "task": "Research Claude Code TUI",
+                "mode": "background",
+            },
+        )
+        await pilot.app._handle_agent_event(
+            "subagent_tool_started",
+            {
+                "run_id": "run-1",
+                "agent": "explore",
+                "sub_run_id": "subrun-1",
+                "tool_call_id": "search-1",
+                "name": "search_text",
+                "arguments": {"query": "SubagentGroupWidget"},
+            },
+        )
+        await pilot.pause()
+
+        activity = pilot.app.query_one(ActivityPanel)
+        group = activity.query_one(SubagentGroupWidget)
+        text = str(group.content.plain if hasattr(group.content, "plain") else group.content)
+        assert "Research Claude Code TUI" in text
+        assert "running" in text
+        assert "1 tools" in text
+
+
+@pytest.mark.asyncio
+async def test_subagent_dock_row_opens_single_bounded_detail(tmp_path: Path) -> None:
+    async with AgentLabApp(cwd=tmp_path, provider=FakeProvider([])).run_test() as pilot:
+        await pilot.app._handle_agent_event("run_started", {"run_id": "run-1", "user_text": "delegate"})
+        await pilot.app._handle_agent_event(
+            "subagent_started",
+            {"run_id": "run-1", "agent": "explore", "sub_run_id": "subrun-1", "task": "inspect readme"},
+        )
+        await pilot.pause()
+
+        dock = pilot.app.query_one(SubagentDock)
+        row = dock.query_one(SubagentDockRow)
+        assert not dock.query(SubagentRunWidget)
+
+        await dock.on_click(type("ClickEvent", (), {"widget": row, "stop": lambda self: None})())
+        await pilot.pause()
+
+        details = list(dock.query(SubagentRunWidget))
+        assert len(details) == 1
+        assert details[0].has_class("subagent-detail")
+        assert details[0].subagent.sub_run_id == "subrun-1"
+        assert not details[0].subagent.collapsed
+
+        await dock.on_click(type("ClickEvent", (), {"widget": row, "stop": lambda self: None})())
+        await pilot.pause()
+
+        assert not dock.query(SubagentRunWidget)
 
 
 @pytest.mark.asyncio
@@ -1469,9 +1736,9 @@ async def test_subagent_stream_does_not_force_open_after_manual_collapse(tmp_pat
         )
         await pilot.pause()
 
-        widget = pilot.app.query_one(SubagentDock).query_one(SubagentRunWidget)
-        await widget.on_click(type("ClickEvent", (), {"widget": widget, "stop": lambda self: None})())
-        await widget.on_click(type("ClickEvent", (), {"widget": widget, "stop": lambda self: None})())
+        subagent = pilot.app.query_one("#transcript", TranscriptView).runs["run-1"].subagent_runs["subrun-1"]
+        subagent.collapsed = True
+        subagent.user_toggled = True
         await pilot.app._handle_agent_event(
             "subagent_assistant_message",
             {"run_id": "run-1", "agent": "explore", "sub_run_id": "subrun-1", "content": "new detail"},
@@ -1482,6 +1749,95 @@ async def test_subagent_stream_does_not_force_open_after_manual_collapse(tmp_pat
         subagent = run.subagent_runs["subrun-1"]
         assert subagent.collapsed
         assert subagent.user_toggled
+
+
+@pytest.mark.asyncio
+async def test_subagent_dock_reuses_keyed_row_for_stream_updates(tmp_path: Path) -> None:
+    async with AgentLabApp(cwd=tmp_path, provider=FakeProvider([])).run_test() as pilot:
+        await pilot.app._handle_agent_event("run_started", {"run_id": "run-1", "user_text": "delegate"})
+        await pilot.app._handle_agent_event(
+            "subagent_started",
+            {"run_id": "run-1", "agent": "explore", "sub_run_id": "subrun-1", "task": "inspect readme"},
+        )
+        await pilot.pause()
+
+        dock = pilot.app.query_one(SubagentDock)
+        row = dock.query_one(SubagentDockRow)
+
+        await pilot.app._handle_agent_event(
+            "subagent_tool_finished",
+            {"run_id": "run-1", "agent": "explore", "sub_run_id": "subrun-1", "tool_call_id": "read-1", "name": "read_file", "status": "ok", "result": "hello"},
+        )
+        await pilot.pause()
+
+        assert dock.query_one(SubagentDockRow) is row
+        assert row.subagent.tool_count == 1
+
+
+@pytest.mark.asyncio
+async def test_minor_successful_tools_roll_up_into_summary(tmp_path: Path) -> None:
+    async with AgentLabApp(cwd=tmp_path, provider=FakeProvider([])).run_test() as pilot:
+        await pilot.app._handle_agent_event("run_started", {"run_id": "run-1", "user_text": "inspect"})
+        for tool_call_id, name, arguments in [
+            ("list-1", "list_dir", {"path": "."}),
+            ("glob-1", "glob_files", {"path": ".", "pattern": "*.py"}),
+            ("read-1", "read_file", {"path": "README.md"}),
+        ]:
+            await pilot.app._handle_agent_event(
+                "tool_requested",
+                {"run_id": "run-1", "tool_call_id": tool_call_id, "name": name, "arguments": arguments, "decision": "allow"},
+            )
+            await pilot.app._handle_agent_event(
+                "tool_finished",
+                {"run_id": "run-1", "tool_call_id": tool_call_id, "name": name, "arguments": arguments, "status": "ok", "result": "ok"},
+            )
+        await pilot.pause()
+
+        activity = pilot.app.query_one(ActivityPanel)
+        assert activity.query_one(ToolSummaryWidget)
+        assert not activity.query(ToolStepWidget)
+        run = pilot.app.query_one("#transcript", TranscriptView).runs["run-1"]
+        assert run.tool_stats.summary() == "Read 1 files · listed 1 dirs · globbed 1 patterns"
+
+
+@pytest.mark.asyncio
+async def test_minor_tool_widget_is_removed_after_successful_aggregation(tmp_path: Path) -> None:
+    async with AgentLabApp(cwd=tmp_path, provider=FakeProvider([])).run_test() as pilot:
+        await pilot.app._handle_agent_event("run_started", {"run_id": "run-1", "user_text": "inspect"})
+        await pilot.app._handle_agent_event(
+            "tool_requested",
+            {"run_id": "run-1", "tool_call_id": "read-1", "name": "read_file", "arguments": {"path": "README.md"}, "decision": "allow"},
+        )
+        await pilot.pause()
+
+        activity = pilot.app.query_one(ActivityPanel)
+        assert activity.query_one(ToolStepWidget)
+
+        await pilot.app._handle_agent_event(
+            "tool_finished",
+            {"run_id": "run-1", "tool_call_id": "read-1", "name": "read_file", "arguments": {"path": "README.md"}, "status": "ok", "result": "ok"},
+        )
+        await pilot.pause()
+
+        assert activity.query_one(ToolSummaryWidget)
+        assert not activity.query(ToolStepWidget)
+
+
+@pytest.mark.asyncio
+async def test_failed_read_tool_stays_visible(tmp_path: Path) -> None:
+    async with AgentLabApp(cwd=tmp_path, provider=FakeProvider([])).run_test() as pilot:
+        await pilot.app._handle_agent_event("run_started", {"run_id": "run-1", "user_text": "inspect"})
+        await pilot.app._handle_agent_event(
+            "tool_requested",
+            {"run_id": "run-1", "tool_call_id": "read-1", "name": "read_file", "arguments": {"path": "missing.md"}, "decision": "allow"},
+        )
+        await pilot.app._handle_agent_event(
+            "tool_finished",
+            {"run_id": "run-1", "tool_call_id": "read-1", "name": "read_file", "arguments": {"path": "missing.md"}, "status": "error", "result": "missing"},
+        )
+        await pilot.pause()
+
+        assert pilot.app.query_one(ActivityPanel).query_one(ToolStepWidget)
 
 
 @pytest.mark.asyncio
