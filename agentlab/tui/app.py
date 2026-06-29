@@ -7,6 +7,7 @@ import json
 import os
 import re
 import shlex
+import subprocess
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -20,7 +21,7 @@ from rich.text import Text
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Container, Horizontal, Vertical, VerticalScroll
-from textual.events import Key, MouseScrollDown, MouseScrollUp
+from textual.events import Key, MouseScrollDown, MouseScrollUp, MouseUp
 from textual.message import Message
 from textual.css.query import NoMatches
 from textual.widgets import Button, Footer, Input, Label, Static
@@ -38,6 +39,7 @@ from agentlab.providers import DeepSeekProvider, LLMProvider, ToolCall
 from agentlab.session import CheckpointRecord, SessionStore, SessionSummary
 from agentlab.shell_config import ShellNetworkPolicy, ShellSandboxBackend, apply_shell_config_overrides, load_shell_config, validate_shell_config
 from agentlab.tools import ToolResult, ToolStatus, create_default_registry
+from agentlab.tui.clipboard import copy_to_system_clipboard
 from agentlab.tui.models import (
     ActivityItemKind,
     ActivityItemViewModel,
@@ -1242,6 +1244,12 @@ class StatusBar(Static):
         line.append(f"  |  ctx {view.context}  cost {view.cost}", style="dim")
         self.update(line)
 
+    def update_clipboard_notice(self, copied_chars: int) -> None:
+        line = Text(" ")
+        line.append("Copied selection", style="bold green")
+        line.append(f"  {copied_chars} chars", style="dim")
+        self.update(line)
+
 
 @dataclass(slots=True)
 class SlashCommand:
@@ -1771,6 +1779,8 @@ class AgentLabApp(App):
         self._approval_guidance_mode = False
         self._interrupt_armed_at: float = 0.0
         self._interrupt_reset_task: asyncio.Task[Any] | None = None
+        self._last_auto_copied_selection = ""
+        self._clipboard_notice_until = 0.0
         self._prompt_placeholder = "Ask AgentLab, type / for commands"
         self._register_commands()
 
@@ -2004,6 +2014,9 @@ class AgentLabApp(App):
             return
         self.query_one("#transcript", TranscriptView).scroll_transcript_down(SCROLL_SPEED)
 
+    async def on_mouse_up(self, event: MouseUp) -> None:
+        self.call_later(self._copy_selected_text_after_mouse_up)
+
     async def on_approval_prompt_resolved(self, event: ApprovalPrompt.Resolved) -> None:
         event.stop()
         if event.action == ApprovalAction.GUIDANCE:
@@ -2082,6 +2095,48 @@ class AgentLabApp(App):
             self._request_run_cancel()
             return
         self.exit()
+
+    def _copy_selected_text_after_mouse_up(self) -> None:
+        if not self._selection_is_in_transcript():
+            return
+        selected = self.screen.get_selected_text()
+        if not selected:
+            return
+        selected = selected.rstrip()
+        if not selected or selected == self._last_auto_copied_selection:
+            return
+        if self._copy_text_to_clipboard(selected):
+            self._last_auto_copied_selection = selected
+            self._show_clipboard_notice(len(selected))
+
+    def _selection_is_in_transcript(self) -> bool:
+        for widget in self.screen.selections:
+            node: Any = widget
+            while node is not None:
+                if isinstance(node, TranscriptView):
+                    return True
+                node = getattr(node, "parent", None)
+        return False
+
+    def _copy_text_to_clipboard(self, text: str) -> bool:
+        if copy_to_system_clipboard(text):
+            return True
+        try:
+            self.copy_to_clipboard(text)
+        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+            return False
+        return True
+
+    def _show_clipboard_notice(self, copied_chars: int) -> None:
+        self._clipboard_notice_until = monotonic() + 1.5
+        self.query_one("#status", StatusBar).update_clipboard_notice(copied_chars)
+        self.set_timer(1.5, self._clear_clipboard_notice)
+
+    def _clear_clipboard_notice(self) -> None:
+        if monotonic() < self._clipboard_notice_until:
+            return
+        self._clipboard_notice_until = 0.0
+        self._refresh_status()
 
     async def _handle_run_interrupt_key(self) -> None:
         now = monotonic()

@@ -12,6 +12,7 @@ from agentlab.permissions import PermissionMode
 from agentlab.mcp import McpToolInfo
 from agentlab.providers import ToolCall
 from agentlab.session import SessionStore
+from agentlab.tui import clipboard
 from agentlab.tui.app import ActivityItemWidget, ActivityPanel, AgentLabApp, AssistantMessage, CommandFlowPanel, DecisionBar, PlanQuestionPrompt, PlanReviewPrompt, PlanSummary, RunBlock, StatusBar, SubagentDock, SubagentRunWidget, SystemMessage, TaskDock, ToolStepWidget, TranscriptView, UserMessage, format_context_usage
 from agentlab.tui.models import ActivityItemKind, ActivityItemViewModel, ApprovalViewModel, MessageRole, PlanCardStatus, PlanQuestionViewModel, PlanReviewViewModel, RunStatus, TaskItemStatus, ToolStepStatus, ToolStepViewModel
 from tests.conftest import FakeMcpManager, FakeProvider, FakeTurn, init_git_repo
@@ -53,6 +54,72 @@ def sample_mcp_manager() -> FakeMcpManager:
             )
         ]
     )
+
+
+def test_clipboard_command_prefers_pbcopy_on_macos(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(clipboard.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(clipboard.shutil, "which", lambda command: f"/usr/bin/{command}" if command == "pbcopy" else None)
+
+    assert clipboard._clipboard_command() == ["pbcopy"]
+
+
+def test_copy_to_system_clipboard_writes_text(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[tuple[list[str], str | None]] = []
+
+    def fake_run(command, *, input=None, **kwargs):
+        calls.append((command, input))
+
+    monkeypatch.setattr(clipboard, "_clipboard_command", lambda: ["pbcopy"])
+    monkeypatch.setattr(clipboard.subprocess, "run", fake_run)
+
+    assert clipboard.copy_to_system_clipboard("agent log")
+    assert calls == [(["pbcopy"], "agent log")]
+
+
+@pytest.mark.asyncio
+async def test_auto_copy_selected_text_uses_clipboard(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    copied: list[str] = []
+
+    async with AgentLabApp(cwd=tmp_path, provider=FakeProvider([])).run_test() as pilot:
+        monkeypatch.setattr(pilot.app.screen, "get_selected_text", lambda: "debug transcript\n")
+        monkeypatch.setattr(pilot.app, "_selection_is_in_transcript", lambda: True)
+        monkeypatch.setattr(pilot.app, "_copy_text_to_clipboard", lambda text: copied.append(text) or True)
+
+        pilot.app._copy_selected_text_after_mouse_up()
+        await pilot.pause()
+
+        assert copied == ["debug transcript"]
+        assert pilot.app._last_auto_copied_selection == "debug transcript"
+        assert "Copied selection" in str(pilot.app.query_one(StatusBar).content)
+
+
+@pytest.mark.asyncio
+async def test_auto_copy_selected_text_deduplicates_selection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    copied: list[str] = []
+
+    async with AgentLabApp(cwd=tmp_path, provider=FakeProvider([])).run_test() as pilot:
+        monkeypatch.setattr(pilot.app.screen, "get_selected_text", lambda: "same text")
+        monkeypatch.setattr(pilot.app, "_selection_is_in_transcript", lambda: True)
+        monkeypatch.setattr(pilot.app, "_copy_text_to_clipboard", lambda text: copied.append(text) or True)
+
+        pilot.app._copy_selected_text_after_mouse_up()
+        pilot.app._copy_selected_text_after_mouse_up()
+
+        assert copied == ["same text"]
+
+
+@pytest.mark.asyncio
+async def test_auto_copy_ignores_non_transcript_selection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    copied: list[str] = []
+
+    async with AgentLabApp(cwd=tmp_path, provider=FakeProvider([])).run_test() as pilot:
+        monkeypatch.setattr(pilot.app.screen, "get_selected_text", lambda: "prompt text")
+        monkeypatch.setattr(pilot.app, "_selection_is_in_transcript", lambda: False)
+        monkeypatch.setattr(pilot.app, "_copy_text_to_clipboard", lambda text: copied.append(text) or True)
+
+        pilot.app._copy_selected_text_after_mouse_up()
+
+        assert copied == []
 
 
 @pytest.mark.asyncio

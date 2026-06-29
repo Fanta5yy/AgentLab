@@ -128,6 +128,7 @@ Slash commands 由 TUI 本地处理：
 - `Ctrl+Home` / `Ctrl+End`：跳到顶部或底部。
 - `Up` / `Down`：输入框为空时按行滚动 transcript。
 - 鼠标滚轮/触控板：滚动 transcript。
+- 鼠标选中 transcript 文本：自动复制到剪切板，方便把 agent 对话记录贴到调试工具或 issue 里。
 - `y` / `Enter`：批准当前确认。
 - `n` / `Esc`：拒绝当前确认；计划卡片中 `Esc` 表示取消计划。
 - 运行中 `Esc`：第一次只提示，5 秒内第二次中断当前 run。
