@@ -3,6 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from agentlab.core.context import ContextManager
+from agentlab.core.models import SubagentRunRecord, SubagentRunStatus
 from agentlab.session import SessionStore
 
 
@@ -17,7 +18,8 @@ def test_context_injects_builtin_subagent_registry(tmp_path: Path) -> None:
 
     assert "Available subagents:" in text
     assert "Use spawn_subagent with agent=<name>" in text
-    assert "Use spawn_parallel_subagents only when the user explicitly asks for parallel research/subagents" in text
+    assert "Use spawn_subagent(background=true)" in text
+    assert "spawn_parallel_subagents is deprecated compatibility" in text
     assert "- explore [builtin, plan]:" in text
     assert "- plan [builtin, plan]:" in text
     assert "- general-purpose [builtin, ask]:" in text
@@ -56,3 +58,25 @@ def test_context_injects_subagent_config_warnings(tmp_path: Path) -> None:
     assert "Subagent config warnings:" in text
     assert ".agentlab/agents/broken.md" in text
     assert "missing YAML frontmatter" in text
+
+
+def test_context_injects_background_subagent_snapshot(tmp_path: Path) -> None:
+    store = SessionStore(tmp_path)
+    store.upsert_subagent_record(
+        SubagentRunRecord(
+            sub_run_id="subrun-1",
+            agent="explore",
+            task="inspect auth",
+            status=SubagentRunStatus.RUNNING,
+            transcript_ref="subagents/subrun-1/transcript.jsonl",
+            handoff_ref="subagents/subrun-1/handoff.json",
+            last_event="reading auth.py",
+        )
+    )
+    context = ContextManager(tmp_path, store, "system")
+
+    text = message_contents(context.build_messages())
+
+    assert "Background subagents:" in text
+    assert "[running] subrun-1 explore: inspect auth" in text
+    assert "handoff=subagents/subrun-1/handoff.json" in text

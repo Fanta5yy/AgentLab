@@ -6,8 +6,8 @@ AgentLab 是一个用 Python 实现的 Claude Code 风格终端编码代理。�
 
 ## 当前能力
 
-- Textual fullscreen TUI：顶部 session line、中间结构化 transcript、底部固定 TaskDock / DecisionBar / prompt、单行 status bar。
-- Claude Code 风格 transcript：用户消息为 `> text`，assistant 最终回复为轻量文本块；agent loop 中的“我正在做什么”显示为状态行，工具、sandbox、verification、compaction 和 subagent 都进入可折叠处理过程区；普通过程默认收起，用“运行命令 / 读取文件 / 子代理处理中”这类用户能读懂的摘要说明正在做什么。
+- Textual fullscreen TUI：顶部 session line、中间结构化 transcript、底部并排 SubagentDock / TaskDock、固定 DecisionBar / prompt、单行 status bar。
+- Claude Code 风格 transcript：用户消息为 `> text`，assistant 最终回复为轻量文本块；agent loop 中的“我正在做什么”显示为状态行，主工具、sandbox、verification、compaction 和 subagent 生命周期通知进入可折叠处理过程区；subagent 的实时过程固定留在底部 SubagentDock，避免主线日志被 worker 日志刷屏。
 - 鼠标滚轮/触控板滚动：App 层全局捕获滚动事件，转发到 transcript。
 - Auto-follow：默认跟随到底部；用户向上滚动后暂停；回到底部后恢复。
 - Slash command 菜单：输入 `/` 展示可过滤命令列表，`/resume`、`/rename`、legacy `/rewind` 支持二级交互。
@@ -18,7 +18,7 @@ AgentLab 是一个用 Python 实现的 Claude Code 风格终端编码代理。�
 - 选择性目标驱动 Agent loop：简单问答和一次性工具任务自然收尾；只有 task list、已批准 plan 或显式 `always` 模式才进入 verification，预算用尽会暂停而不是直接失败。
 - 内置工具：`read_file`、`read_tool_result`、`list_dir`、`search_text`、`glob_files`、`edit_file`、`batch_replace`、`write_file`、`run_shell`、`spawn_subagent`、`spawn_parallel_subagents`、`ask_user_question`、`propose_plan`、`task_create`、`task_update`、`task_replan`、`task_list`、`task_next`、`task_get`。
 - Task List V2：复杂任务可维护轻量 DAG 依赖、`ready/in_progress/blocked/failed/completed` 状态、执行提示、验收条件、验证命令和 curated evidence，写入 session 并在底部 TaskDock 中持续显示和恢复；它约束主 agent 推进任务，但不是后台 workflow engine。
-- 会话持久化：每个 session 是 `.agentlab/sessions/<session_id>/` 目录，`transcript.jsonl` 保存 append-only 事件流，`tasks.json` 保存当前 Task List 快照，`plans/` 保存 plan 快照和 Markdown artifact，subagent transcript 和大工具输出分别落到 `subagents/`、`tool-results/`；模型可用 `read_tool_result` 读取被 spill 的完整工具结果。
+- 会话持久化：每个 session 是 `.agentlab/sessions/<session_id>/` 目录，`transcript.jsonl` 保存 append-only 事件流，`tasks.json` 保存当前 Task List 快照，`subagents.json` 保存当前 subagent worker 快照，`plans/` 保存 plan 快照和 Markdown artifact，subagent transcript 和大工具输出分别落到 `subagents/`、`tool-results/`；模型可用 `read_tool_result` 读取被 spill 的完整工具结果。
 - 快捷输入：`!cmd` 直接走同一套 shell 工具审批、OS sandbox 和 worktree apply 链路；`@path` 将文件内容注入 prompt。
 - Token-native 上下文预算：默认有效窗口 `200k tokens`，DeepSeek v4 profile 记录 provider 最大 `1M tokens`，自动压缩在 70% 左右触发并尽量收敛到 `40k tokens`。
 - 长任务预算：默认 `40` 次 provider turn、`240` 个工具步骤；最后一轮禁用工具生成阶段性总结，工具步骤只作为防循环保险丝。
@@ -27,10 +27,10 @@ AgentLab 是一个用 Python 实现的 Claude Code 风格终端编码代理。�
 - Git worktree sandbox：写工具和可变 shell 先在 `.agentlab/worktrees/<session>/<run>/` 中修改，最终 diff 通过后才 apply 回主 workspace。
 - `/undo` 支持撤销最近一次 apply transaction；legacy `/rewind` 只服务旧 checkpoint session。
 - 状态栏 `ctx` 显示当前 active context token 估算，例如 `30k/200k (15%)`。
-- Claude Code 风格 subagent：内置 `explore`、`plan`、`general-purpose`，支持 `.agentlab/agents/*.md` 项目级自定义 agent；`spawn_subagent` 会在独立上下文中执行子任务并把摘要、文件引用和风险回传主上下文，同时把子 agent 的模型消息、工具步骤和 task 更新实时转发到 TUI 的可展开 subagent stream。subagent 默认只显示一行摘要，用户展开后才看内部滚动流，避免主 transcript 被子任务日志顶动；`/parallel research` 或用户明确要求并行调研时，主 agent 可用 `spawn_parallel_subagents` 把多个 ready task 派给只读 research subagents。
+- Claude Code 风格 subagent：内置 `explore`、`plan`、`general-purpose`，支持 `.agentlab/agents/*.md` 项目级自定义 agent；`spawn_subagent` 会在独立上下文中执行子任务并把摘要、文件引用和风险回传主上下文，也可以用 `background=true` 作为当前 session 内后台 worker 继续运行。TUI 底部左侧 SubagentDock 固定显示 worker 状态，展开后复用可折叠 subagent stream；完成后通过 `handoff.json` + compact refs 交接。
 - MCP 集成：读取 `~/.agentlab/mcp.json`、workspace `.mcp.json` 和 legacy `.agentlab/mcp.json`，支持 stdio 和 Streamable HTTP server；模型每轮都能看到当前 MCP server 摘要，可按需 discovery 并调用 `mcp__server__tool`，read-only/safe 工具自动执行，外部副作用工具走审批。
 
-以下入口仍然是占位或后续增强：hooks 配置、状态栏脚本、theme editor、provider 精确 tokenizer/rate limit、后台 subagent 调度和 Dynamic Workflow。
+以下入口仍然是占位或后续增强：hooks 配置、状态栏脚本、theme editor、provider 精确 tokenizer/rate limit、跨进程后台 supervisor 和 Dynamic Workflow。
 
 ## 安装和运行
 
@@ -231,7 +231,7 @@ agentlab/
 
 ## 结构化事件
 
-Agent loop 会发送结构化 runtime event，TUI 根据 `run_id` 和 `tool_call_id` 更新同一个 run block：
+Agent loop 会发送结构化 runtime event，TUI 根据 `run_id` 和 `tool_call_id` 更新同一个 run block。持久化到主 session 的常见事件包括：
 
 ```text
 run_started
@@ -257,11 +257,7 @@ task_created
 task_updated
 task_listed
 subagent_started
-subagent_model_started
-subagent_assistant_message
 subagent_tool_requested
-subagent_tool_started
-subagent_tool_finished
 subagent_task_updated
 subagent_finished
 subagent_failed
@@ -280,7 +276,7 @@ run_failed
 run_cancelled
 ```
 
-这些 runtime event 是 TUI 恢复结构化 transcript 的主要来源；本版已清理旧 session，不再维护旧 lifecycle 事件兼容层。
+这些 runtime event 是 TUI 恢复结构化 transcript 的主要来源。subagent 内部的 `subagent_model_started`、`subagent_assistant_message`、`subagent_tool_started` 和 `subagent_tool_finished` 默认只作为实时 progress event 送到 TUI，并写入子 session 的 `subagents/<sub_run_id>/transcript.jsonl`，不再全量落进主 session runtime event。本版已清理旧 session，不再维护旧 lifecycle 事件兼容层。
 
 ## Plan artifact
 
@@ -298,11 +294,15 @@ Task 可以带 `execution_hint`、`workspace_scope` 和 `parallel_group`。这�
 
 `spawn_subagent` 会启动一个独立 subagent。内置 profile 包括只读 `explore`、plan mode 专用 `plan` 和受控写入的 `general-purpose`；项目也可以在 `.agentlab/agents/*.md` 中用 Markdown frontmatter 定义自定义 agent。每个 subagent 都有独立 context window、工具白名单、权限模式和预算，完整 transcript 写到父 session 的 `subagents/<sub_run_id>/transcript.jsonl`。中间工具结果留在子上下文里，子 agent 自己产生的 spill 结果也从自己的 `tool-results/` 读取；结束时会额外写出 `subagents/<sub_run_id>/handoff.json`，主上下文默认只接收 compact handoff 和 handoff/transcript 引用。联网调研、Tavily、latest/news/research/调研/搜索这类只读任务应使用 `explore`，`general-purpose` 主要用于编码或 workspace-changing 任务。
 
-并行 subagents 是显式 opt-in，不是 Task List 的默认调度器。只有用户当前消息明确要求 parallel subagents/parallel research/并行调研，或使用 `/parallel research [task_id ...] [--max N] [--focus TEXT]`，主 agent 才能调用 `spawn_parallel_subagents`。第一版只支持 `mode=research`，默认派发 `ready` task；如果用户显式传入 task id，工具也可以接管 main-owned `in_progress` task，避免模型先标记任务后反而无法并行派发。这些 research subagent 可以使用 plan-safe/read-only MCP 工具；Tavily 默认收窄到 search/extract，搜索结果会先压成可消费摘要回填给子 agent，避免为了读大结果反复搜索。子 agent 只写回 compact evidence、blocked/failed 信号和 handoff 引用，不能直接完成 task；如果耗尽 turn/tool 预算，会把父 task 标为 `blocked`，最终验收和重规划仍由主 agent 负责。
+`spawn_subagent(background=true)` 会把 subagent 作为当前 TUI 进程内的后台 worker 启动，工具调用立即返回 `sub_run_id`、`transcript_ref` 和预留 `handoff_ref`；worker 后续状态写入 `subagents.json`，完成后写 `handoff.json`、task evidence 和 runtime event。后台 worker 退出 AgentLab 后不会继续跑，正在运行或等待权限的记录会标为 `paused`；`/agents resume <sub_run_id>` 会启动一个新的 linked continuation，并用 `previous_sub_run_id` 指回旧记录，而不是恢复半截 tool call。
 
-每轮模型调用前，主 agent 会看到一段轻量 `Available subagents` 列表，只包含 agent 名称、description、权限模式、来源类型和工具摘要，不注入自定义 agent 的完整 prompt。这样模型可以根据 description 主动选择 `spawn_subagent`，但不会自动把每个 backend task 都派发出去；`spawn_parallel_subagents` 也只能在用户显式要求并行时使用，防止普通任务被重型编排拖慢。
+SubagentDock 和 TaskDock 在底部并排展示：左边是 worker 状态，右边是目标状态。两栏都可以用 `/dock tasks|subagents|all|none|toggle` 或快捷键折叠/隐藏；SubagentDock 的每个 worker 行都可以点击展开，展开后才看内部模型消息和工具流。主 transcript 只保留启动、完成、失败和 handoff 引用这类短通知。后台 subagent 需要权限时，状态会变成 `waiting_permission`，DecisionBar 会标明是哪个 subagent 请求哪个工具；拒绝只影响当前 tool call，不会直接杀掉整个 subagent。
 
-`general-purpose` 可以改文件或运行 shell，但不会绕过主系统的权限、workspace path guard、审批、OS shell sandbox 和 worktree sandbox。主 run 中派发的写入型 subagent 会复用同一个 sandbox，最终仍由主 run 的 apply 策略决定是否落回 workspace。传入 `task_id` 时，subagent 会把对应 task 标为 `in_progress` 并写入 subagent evidence；成功返回不会直接 `completed`，最终完成仍由父 run 根据 compact handoff、handoff.json、acceptance criteria 和 verify commands 验收。subagent 自己也会按上下文预算触发 compaction，避免长日志、搜索结果或多轮探索把子上下文撑爆。第一版不做后台 worker、嵌套 subagent 或跨 run 自动调度。
+并行 subagents 现在收敛到多个后台 `spawn_subagent(background=true)`。`/parallel research [task_id ...] [--max N] [--focus TEXT]` 会提示模型批量启动后台 `explore` worker；旧的 `spawn_parallel_subagents` 暂时保留为兼容工具，但不再是推荐路径。
+
+每轮模型调用前，主 agent 会看到一段轻量 `Available subagents` 列表，只包含 agent 名称、description、权限模式、来源类型和工具摘要，不注入自定义 agent 的完整 prompt；同时还会看到一段 `Background subagents` 快照，列出 running/waiting worker 和最近完成的 handoff refs。这样模型可以根据 description 主动选择 `spawn_subagent`，也能在下一轮消费后台结果，但不会自动把每个 backend task 都派发出去。
+
+`general-purpose` 可以改文件或运行 shell，但不会绕过主系统的权限、workspace path guard、审批、OS shell sandbox 和 worktree sandbox。主 run 中派发的写入型 subagent 会复用同一个 sandbox，最终仍由主 run 的 apply 策略决定是否落回 workspace。传入 `task_id` 时，subagent 会把对应 task 标为 `in_progress` 并写入 subagent evidence；成功返回不会直接 `completed`，最终完成仍由父 run 根据 compact handoff、handoff.json、acceptance criteria 和 verify commands 验收。subagent 自己也会按上下文预算触发 compaction，避免长日志、搜索结果或多轮探索把子上下文撑爆。第一版不做嵌套 subagent、跨进程后台执行或跨 run 自动调度。
 
 ## Git Worktree Sandbox 和 Undo
 

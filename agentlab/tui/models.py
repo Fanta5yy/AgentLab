@@ -254,6 +254,13 @@ class SubagentRunViewModel:
     dispatch_id: str = ""
     status: str = "running"
     summary: str = ""
+    mode: str = "foreground"
+    transcript_ref: str = ""
+    handoff_ref: str = ""
+    last_event: str = ""
+    waiting_for: str = ""
+    previous_sub_run_id: str = ""
+    parent_run_id: str = ""
     messages: list[MessageViewModel] = field(default_factory=list)
     tool_steps: dict[str, ToolStepViewModel] = field(default_factory=dict)
     tool_order: list[str] = field(default_factory=list)
@@ -263,6 +270,28 @@ class SubagentRunViewModel:
     user_toggled: bool = False
     transcript_loaded: bool = False
     transcript_missing: bool = False
+
+    @classmethod
+    def from_payload(cls, payload: dict[str, Any]) -> "SubagentRunViewModel":
+        return cls(
+            run_id=str(payload.get("run_id") or payload.get("parent_run_id") or payload.get("parentRunId") or ""),
+            sub_run_id=str(payload.get("sub_run_id") or payload.get("subRunId") or ""),
+            agent=str(payload.get("agent") or "subagent"),
+            task_id=str(payload.get("task_id") or payload.get("taskId") or ""),
+            task=str(payload.get("task") or ""),
+            focus=str(payload.get("focus") or ""),
+            dispatch_id=str(payload.get("dispatch_id") or payload.get("dispatchId") or ""),
+            status=str(payload.get("status") or "running"),
+            summary=str(payload.get("summary") or ""),
+            mode=str(payload.get("mode") or "foreground"),
+            transcript_ref=str(payload.get("transcript_ref") or payload.get("transcriptRef") or ""),
+            handoff_ref=str(payload.get("handoff_ref") or payload.get("handoffRef") or ""),
+            last_event=str(payload.get("last_event") or payload.get("lastEvent") or ""),
+            waiting_for=str(payload.get("waiting_for") or payload.get("waitingFor") or ""),
+            previous_sub_run_id=str(payload.get("previous_sub_run_id") or payload.get("previousSubRunId") or ""),
+            parent_run_id=str(payload.get("parent_run_id") or payload.get("parentRunId") or payload.get("run_id") or ""),
+            tools=[str(item) for item in payload.get("tools", []) or []],
+        )
 
     def add_line(self, line: str) -> None:
         if line:

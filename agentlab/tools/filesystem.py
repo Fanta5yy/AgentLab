@@ -352,6 +352,7 @@ class SpawnSubagentArgs(BaseModel):
     allowed_tools: list[str] = Field(default_factory=list)
     max_turns: int = Field(default=0, ge=0, le=12)
     max_tool_steps: int = Field(default=0, ge=0, le=40)
+    background: bool = False
 
 
 class SpawnParallelSubagentsArgs(BaseModel):
@@ -373,7 +374,8 @@ class SpawnSubagentTool(WorkspaceTool):
     annotations = ToolAnnotations(read_only=True, side_effects=False)
 
     async def run(self, args: SpawnSubagentArgs, ctx: ToolExecutionContext) -> ToolResult:
-        from agentlab.core.subagent import SubagentRunner, choose_subagent_profile, effective_subagent_permission, load_subagent_registry
+        from agentlab.core.models import SubagentRunMode
+        from agentlab.core.subagent import HANDOFF_FILE, SubagentRunner, SubagentSupervisor, choose_subagent_profile, effective_subagent_permission, load_subagent_registry
         from agentlab.permissions import PermissionMode
 
         parent_mode = ctx.permission_mode or PermissionMode.ASK
@@ -396,16 +398,6 @@ class SpawnSubagentTool(WorkspaceTool):
             return ToolResult(ToolStatus.ERROR, str(exc), {"error_type": "tool_error", "agent_errors": registry.errors})
         effective_mode = effective_subagent_permission(parent_mode, profile.permission_mode)
         sub_run_id = f"subrun-{uuid4().hex[:10]}"
-        await ctx.emit_progress(
-            {
-                "event": "subagent_started",
-                "agent": profile.name,
-                "sub_run_id": sub_run_id,
-                "task": args.task,
-                "focus": args.focus,
-                "tools": sorted(set(args.allowed_tools) if args.allowed_tools else profile.tools),
-            }
-        )
         runner = SubagentRunner(
             self.cwd,
             profile=profile,
@@ -426,13 +418,68 @@ class SpawnSubagentTool(WorkspaceTool):
             max_tool_steps=args.max_tool_steps or None,
             sub_run_id=sub_run_id,
             task_id=args.task_id,
+            parent_run_id=ctx.run_id,
+            run_mode=SubagentRunMode.BACKGROUND if args.background else SubagentRunMode.FOREGROUND,
             record_lifecycle_events=False,
             parent_sandbox=ctx.sandbox,
             emit_progress=ctx.emit_progress,
         )
+        if args.background:
+            if ctx.session is None:
+                return ToolResult(ToolStatus.ERROR, "background subagents require an active session.", {"error_type": "tool_error"})
+            supervisor = ctx.subagent_supervisor or SubagentSupervisor(ctx.session)
+            record = supervisor.start(runner, task=args.task, focus=args.focus, parent_run_id=ctx.run_id)
+            await ctx.emit_progress(
+                {
+                    "event": "subagent_started",
+                    "agent": profile.name,
+                    "sub_run_id": sub_run_id,
+                    "task_id": args.task_id,
+                    "task": args.task,
+                    "focus": args.focus,
+                    "tools": sorted(set(args.allowed_tools) if args.allowed_tools else profile.tools),
+                    "background": True,
+                    "status": record.status.value,
+                }
+            )
+            metadata = {
+                "source": "subagent",
+                "agent": profile.name,
+                "sub_run_id": sub_run_id,
+                "status": "running",
+                "subagent_status": record.status.value,
+                "background": True,
+                "task_id": args.task_id,
+                "handoff_ref": record.handoff_ref,
+                "transcript_ref": record.transcript_ref,
+                "agent_errors": registry.errors,
+            }
+            content = "\n".join(
+                [
+                    f"Background subagent {profile.name} started: {args.task}",
+                    f"Sub run: {sub_run_id}",
+                    f"Handoff: {record.handoff_ref or f'subagents/{sub_run_id}/{HANDOFF_FILE}'}",
+                    f"Transcript: {record.transcript_ref}",
+                ]
+            )
+            return ToolResult(ToolStatus.OK, content, metadata)
+        await ctx.emit_progress(
+            {
+                "event": "subagent_started",
+                "agent": profile.name,
+                "sub_run_id": sub_run_id,
+                "task_id": args.task_id,
+                "task": args.task,
+                "focus": args.focus,
+                "tools": sorted(set(args.allowed_tools) if args.allowed_tools else profile.tools),
+                "background": False,
+                "status": "running",
+            }
+        )
         result = await runner.run(task=args.task, focus=args.focus)
         metadata = result.to_metadata()
         metadata["agent_errors"] = registry.errors
+        metadata["background"] = False
         await ctx.emit_progress({"event": "subagent_failed" if result.status == "error" else "subagent_finished", **metadata})
         return ToolResult(
             ToolStatus.OK,
@@ -443,7 +490,7 @@ class SpawnSubagentTool(WorkspaceTool):
 
 class SpawnParallelSubagentsTool(WorkspaceTool):
     name = "spawn_parallel_subagents"
-    description = "Explicitly spawn multiple ready backend tasks as read-only research subagents in parallel. Use agent=explore for Tavily/latest/news/research/调研/搜索 tasks."
+    description = "Deprecated compatibility: explicit synchronous parallel research subagents. Prefer multiple spawn_subagent(background=true) calls."
     args_model = SpawnParallelSubagentsArgs
     annotations = ToolAnnotations(read_only=True, side_effects=False)
 

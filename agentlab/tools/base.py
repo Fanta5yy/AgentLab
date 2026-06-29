@@ -59,6 +59,7 @@ class ToolExecutionContext:
     sandbox: Any | None = None
     mcp_manager: Any | None = None
     mcp_lock: Any | None = None
+    subagent_supervisor: Any | None = None
 
 
 @dataclass(slots=True)

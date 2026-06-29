@@ -12,7 +12,7 @@ from agentlab.permissions import PermissionMode
 from agentlab.mcp import McpToolInfo
 from agentlab.providers import ToolCall
 from agentlab.session import SessionStore
-from agentlab.tui.app import ActivityItemWidget, ActivityPanel, AgentLabApp, AssistantMessage, CommandFlowPanel, DecisionBar, PlanQuestionPrompt, PlanReviewPrompt, PlanSummary, RunBlock, StatusBar, SubagentRunWidget, SystemMessage, TaskDock, ToolStepWidget, TranscriptView, UserMessage, format_context_usage
+from agentlab.tui.app import ActivityItemWidget, ActivityPanel, AgentLabApp, AssistantMessage, CommandFlowPanel, DecisionBar, PlanQuestionPrompt, PlanReviewPrompt, PlanSummary, RunBlock, StatusBar, SubagentDock, SubagentRunWidget, SystemMessage, TaskDock, ToolStepWidget, TranscriptView, UserMessage, format_context_usage
 from agentlab.tui.models import ActivityItemKind, ActivityItemViewModel, ApprovalViewModel, MessageRole, PlanCardStatus, PlanQuestionViewModel, PlanReviewViewModel, RunStatus, TaskItemStatus, ToolStepStatus, ToolStepViewModel
 from tests.conftest import FakeMcpManager, FakeProvider, FakeTurn, init_git_repo
 
@@ -1064,7 +1064,8 @@ async def test_parallel_research_command_starts_explicit_parallel_prompt(tmp_pat
 
         assert prompts
         assert "explicitly requested parallel research subagents" in prompts[0]
-        assert "Use spawn_parallel_subagents with mode=research." in prompts[0]
+        assert "Use multiple spawn_subagent calls with agent=explore and background=true." in prompts[0]
+        assert "deprecated spawn_parallel_subagents" in prompts[0]
         assert "max_agents=2" in prompts[0]
         assert "task_ids=task-a, task-b" in prompts[0]
         assert "focus=auth files" in prompts[0]
@@ -1250,6 +1251,54 @@ async def test_task_dock_restores_and_updates_task_snapshot(tmp_path: Path) -> N
 
 
 @pytest.mark.asyncio
+async def test_subagent_dock_restores_updates_and_toggles(tmp_path: Path) -> None:
+    async with AgentLabApp(cwd=tmp_path, provider=FakeProvider([])).run_test() as pilot:
+        pilot.app.store.upsert_subagent_record(
+            {
+                "sub_run_id": "subrun-1",
+                "agent": "explore",
+                "task": "Inspect auth",
+                "status": "running",
+                "mode": "background",
+                "transcript_ref": "subagents/subrun-1/transcript.jsonl",
+                "handoff_ref": "subagents/subrun-1/handoff.json",
+                "last_event": "reading files",
+            }
+        )
+        session_id = pilot.app.store.session_id
+
+    async with AgentLabApp(cwd=tmp_path, provider=FakeProvider([]), resume_session=session_id).run_test() as pilot:
+        dock = pilot.app.query_one(SubagentDock)
+        assert dock.display
+        assert [item.sub_run_id for item in dock.subagents] == ["subrun-1"]
+        assert dock.subagents[0].status == "paused"
+        widget = dock.query_one(SubagentRunWidget)
+        assert widget.subagent.sub_run_id == "subrun-1"
+        assert widget.subagent.collapsed
+
+        await pilot.app._handle_agent_event(
+            "subagent_finished",
+            {
+                "run_id": "run-1",
+                "sub_run_id": "subrun-1",
+                "agent": "explore",
+                "status": "ok",
+                "summary": "Subagent explore ok: done",
+                "handoff_ref": "subagents/subrun-1/handoff.json",
+            },
+        )
+        await pilot.pause()
+
+        assert pilot.app._subagents["subrun-1"].status == "completed"
+        await widget.on_click(type("ClickEvent", (), {"widget": widget, "stop": lambda self: None})())
+        assert widget.subagent.collapsed is False
+        await pilot.app._cmd_dock("subagents")
+        assert pilot.app._subagent_dock_collapsed is True
+        await pilot.app._cmd_dock("none")
+        assert pilot.app._workspace_dock_hidden is True
+
+
+@pytest.mark.asyncio
 async def test_parallel_subagent_events_update_run_summary(tmp_path: Path) -> None:
     async with AgentLabApp(cwd=tmp_path, provider=FakeProvider([])).run_test() as pilot:
         await pilot.app._handle_agent_event(
@@ -1278,7 +1327,7 @@ async def test_parallel_subagent_events_update_run_summary(tmp_path: Path) -> No
 
 
 @pytest.mark.asyncio
-async def test_subagent_internal_events_render_expandable_stream(tmp_path: Path) -> None:
+async def test_subagent_internal_events_render_only_in_dock_stream(tmp_path: Path) -> None:
     async with AgentLabApp(cwd=tmp_path, provider=FakeProvider([])).run_test() as pilot:
         await pilot.app._handle_agent_event("run_started", {"run_id": "run-1", "user_text": "delegate"})
         await pilot.app._handle_agent_event(
@@ -1308,7 +1357,39 @@ async def test_subagent_internal_events_render_expandable_stream(tmp_path: Path)
         assert subagent.collapsed
         assert subagent.messages[-1].content == "I will inspect README."
         assert subagent.tool_steps["read-1"].result_excerpt == "hello"
-        assert pilot.app.query_one(SubagentRunWidget)
+        activity = pilot.app.query_one(ActivityPanel)
+        assert not activity.query(SubagentRunWidget)
+        dock_widget = pilot.app.query_one(SubagentDock).query_one(SubagentRunWidget)
+        assert dock_widget.subagent.sub_run_id == "subrun-1"
+        await dock_widget.on_click(type("ClickEvent", (), {"widget": dock_widget, "stop": lambda self: None})())
+        assert dock_widget.subagent.collapsed is False
+
+
+@pytest.mark.asyncio
+async def test_subagent_stream_does_not_refresh_main_transcript(tmp_path: Path) -> None:
+    async with AgentLabApp(cwd=tmp_path, provider=FakeProvider([])).run_test() as pilot:
+        await pilot.app._handle_agent_event("run_started", {"run_id": "run-1", "user_text": "delegate"})
+        transcript = pilot.app.query_one("#transcript", TranscriptView)
+        calls: list[str] = []
+        original_refresh = transcript.refresh_run
+
+        def spy_refresh(run_id: str) -> None:
+            calls.append(run_id)
+            original_refresh(run_id)
+
+        transcript.refresh_run = spy_refresh  # type: ignore[method-assign]
+        await pilot.app._handle_agent_event(
+            "subagent_started",
+            {"run_id": "run-1", "agent": "explore", "sub_run_id": "subrun-1", "task": "inspect readme"},
+        )
+        await pilot.app._handle_agent_event(
+            "subagent_assistant_message",
+            {"run_id": "run-1", "agent": "explore", "sub_run_id": "subrun-1", "content": "detail"},
+        )
+        await pilot.pause()
+
+        assert calls == ["run-1"]
+        assert pilot.app._subagents["subrun-1"].messages[-1].content == "detail"
 
 
 @pytest.mark.asyncio
@@ -1321,7 +1402,7 @@ async def test_subagent_stream_does_not_force_open_after_manual_collapse(tmp_pat
         )
         await pilot.pause()
 
-        widget = pilot.app.query_one(SubagentRunWidget)
+        widget = pilot.app.query_one(SubagentDock).query_one(SubagentRunWidget)
         await widget.on_click(type("ClickEvent", (), {"widget": widget, "stop": lambda self: None})())
         await widget.on_click(type("ClickEvent", (), {"widget": widget, "stop": lambda self: None})())
         await pilot.app._handle_agent_event(

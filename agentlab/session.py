@@ -11,7 +11,18 @@ from typing import Any
 from uuid import uuid4
 
 from agentlab.config import DEFAULT_SESSION_DIR, TOOL_RESULT_TOKEN_LIMIT
-from agentlab.core.models import AgentEvent, PlanArtifact, PlanDecision, PlanStatus, TaskEvidence, TaskExecutionHint, TaskItem, TaskStatus
+from agentlab.core.models import (
+    AgentEvent,
+    PlanArtifact,
+    PlanDecision,
+    PlanStatus,
+    SubagentRunRecord,
+    SubagentRunStatus,
+    TaskEvidence,
+    TaskExecutionHint,
+    TaskItem,
+    TaskStatus,
+)
 
 TRANSCRIPT_FILE = "transcript.jsonl"
 TASKS_FILE = "tasks.json"
@@ -20,9 +31,11 @@ PLANS_FILE = "plans.json"
 CHECKPOINT_DIR = "checkpoints"
 APPLY_TRANSACTION_DIR = "apply-transactions"
 SUBAGENTS_DIR = "subagents"
+SUBAGENTS_FILE = "subagents.json"
 TOOL_RESULTS_DIR = "tool-results"
 TASK_SNAPSHOT_SCHEMA_VERSION = 1
 PLAN_SNAPSHOT_SCHEMA_VERSION = 1
+SUBAGENT_SNAPSHOT_SCHEMA_VERSION = 1
 TOOL_RESULT_SPILL_CHAR_LIMIT = TOOL_RESULT_TOKEN_LIMIT * 4
 ACTIVE_PLAN_STATUSES = {PlanStatus.PROPOSED, PlanStatus.APPROVED, PlanStatus.FEEDBACK}
 
@@ -127,6 +140,7 @@ class SessionStore:
         self.transcript_path = self.session_dir / TRANSCRIPT_FILE
         self.path = self.transcript_path
         self.tasks_path = self.session_dir / TASKS_FILE
+        self.subagents_path = self.session_dir / SUBAGENTS_FILE
         self.plans_dir = self.session_dir / PLANS_DIR
         self.plans_path = self.plans_dir / PLANS_FILE
         self.subagents_dir = self.session_dir / SUBAGENTS_DIR
@@ -402,6 +416,69 @@ class SessionStore:
             if task.id == task_id:
                 return task
         return None
+
+    def latest_subagents(self) -> list[SubagentRunRecord]:
+        snapshot = self._load_subagent_snapshot()
+        return snapshot or []
+
+    def get_subagent(self, sub_run_id: str) -> SubagentRunRecord | None:
+        for record in self.latest_subagents():
+            if record.sub_run_id == sub_run_id:
+                return record
+        return None
+
+    def upsert_subagent_record(self, record: SubagentRunRecord | dict[str, Any]) -> SubagentRunRecord:
+        prepared = record if isinstance(record, SubagentRunRecord) else SubagentRunRecord.from_payload(record)
+        if not prepared.sub_run_id:
+            raise ValueError("sub_run_id is required")
+        existing = self.get_subagent(prepared.sub_run_id)
+        now = now_iso()
+        if existing is not None:
+            data = existing.to_dict()
+            data.update({key: value for key, value in prepared.to_dict().items() if _has_subagent_value(value)})
+            data["updated_at"] = prepared.updated_at or now
+            prepared = SubagentRunRecord.from_payload(data)
+        else:
+            if not prepared.started_at:
+                prepared.started_at = now
+            if not prepared.updated_at:
+                prepared.updated_at = prepared.started_at
+        if prepared.status in {SubagentRunStatus.COMPLETED, SubagentRunStatus.BLOCKED, SubagentRunStatus.FAILED, SubagentRunStatus.CANCELLED, SubagentRunStatus.PAUSED} and not prepared.completed_at:
+            prepared.completed_at = now
+        self._upsert_subagent_snapshot(prepared)
+        self.append(
+            "subagent_event",
+            {
+                "subagent_event_id": f"subagent-evt-{uuid4().hex[:12]}",
+                "created_at": now,
+                **prepared.to_dict(),
+            },
+        )
+        return prepared
+
+    def update_subagent_record(self, sub_run_id: str, **updates: Any) -> SubagentRunRecord | None:
+        existing = self.get_subagent(sub_run_id)
+        if existing is None:
+            return None
+        data = existing.to_dict()
+        data.update(updates)
+        data["updated_at"] = str(updates.get("updated_at") or now_iso())
+        return self.upsert_subagent_record(SubagentRunRecord.from_payload(data))
+
+    def mark_active_subagents_paused(self) -> list[SubagentRunRecord]:
+        paused: list[SubagentRunRecord] = []
+        for record in self.latest_subagents():
+            if record.status not in {SubagentRunStatus.QUEUED, SubagentRunStatus.RUNNING, SubagentRunStatus.WAITING_PERMISSION}:
+                continue
+            updated = self.update_subagent_record(
+                record.sub_run_id,
+                status=SubagentRunStatus.PAUSED.value,
+                last_event="paused because AgentLab exited before this background subagent finished",
+                waiting_for="",
+            )
+            if updated is not None:
+                paused.append(updated)
+        return paused
 
     def latest_plans(self) -> list[PlanArtifact]:
         self.sync_plan_files()
@@ -713,6 +790,49 @@ class SessionStore:
         tmp_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
         tmp_path.replace(self.tasks_path)
 
+    def _load_subagent_snapshot(self) -> list[SubagentRunRecord] | None:
+        if not self.subagents_path.exists():
+            return None
+        try:
+            data = json.loads(self.subagents_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return None
+        if int(data.get("schema_version") or 0) != SUBAGENT_SNAPSHOT_SCHEMA_VERSION:
+            return None
+        raw = dict(data.get("subagents") or {})
+        order = [str(item) for item in data.get("order", [])]
+        records: dict[str, SubagentRunRecord] = {}
+        for sub_run_id, payload in raw.items():
+            if not isinstance(payload, dict):
+                continue
+            record = SubagentRunRecord.from_payload(payload)
+            if record.sub_run_id:
+                records[record.sub_run_id or str(sub_run_id)] = record
+        return [records[sub_run_id] for sub_run_id in order if sub_run_id in records]
+
+    def _upsert_subagent_snapshot(self, record: SubagentRunRecord) -> None:
+        existing = self._load_subagent_snapshot()
+        records = {item.sub_run_id: item for item in existing or [] if item.sub_run_id}
+        order = [item.sub_run_id for item in existing or [] if item.sub_run_id]
+        if record.sub_run_id not in records:
+            order.append(record.sub_run_id)
+        records[record.sub_run_id] = record
+        self._write_subagent_snapshot([records[sub_run_id] for sub_run_id in order if sub_run_id in records])
+
+    def _write_subagent_snapshot(self, records: list[SubagentRunRecord]) -> None:
+        record_map = {record.sub_run_id: record for record in records if record.sub_run_id}
+        order = [record.sub_run_id for record in records if record.sub_run_id in record_map]
+        payload = {
+            "schema_version": SUBAGENT_SNAPSHOT_SCHEMA_VERSION,
+            "session_id": self.session_id,
+            "updated_at": now_iso(),
+            "order": order,
+            "subagents": {sub_run_id: record_map[sub_run_id].to_dict() for sub_run_id in order},
+        }
+        tmp_path = self.subagents_path.with_suffix(".json.tmp")
+        tmp_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp_path.replace(self.subagents_path)
+
     def sync_plan_files(self) -> list[PlanArtifact]:
         snapshot = self._load_plan_snapshot()
         if snapshot is None:
@@ -1022,6 +1142,10 @@ def _one_line(text: str, limit: int = 80) -> str:
 
 def _hash_text(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _has_subagent_value(value: Any) -> bool:
+    return value is not None and value != ""
 
 
 def _safe_artifact_name(value: str) -> str:

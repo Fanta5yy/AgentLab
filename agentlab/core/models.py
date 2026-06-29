@@ -56,6 +56,23 @@ class TaskStatus(StrEnum):
     FAILED = "failed"
 
 
+class SubagentRunStatus(StrEnum):
+    QUEUED = "queued"
+    RUNNING = "running"
+    WAITING_PERMISSION = "waiting_permission"
+    COMPLETED = "completed"
+    BLOCKED = "blocked"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+    PAUSED = "paused"
+    DISMISSED = "dismissed"
+
+
+class SubagentRunMode(StrEnum):
+    FOREGROUND = "foreground"
+    BACKGROUND = "background"
+
+
 class TaskExecutionHint(StrEnum):
     AUTO = "auto"
     MAIN_SERIAL = "main_serial"
@@ -245,6 +262,77 @@ class TaskEvidence:
             tool_call_id=str(payload.get("tool_call_id") or payload.get("toolCallId") or ""),
             status=str(payload.get("status") or ""),
             created_at=str(payload.get("created_at") or payload.get("createdAt") or ""),
+        )
+
+
+@dataclass(slots=True)
+class SubagentRunRecord:
+    sub_run_id: str
+    agent: str
+    task: str
+    focus: str = ""
+    task_id: str = ""
+    parent_run_id: str = ""
+    status: SubagentRunStatus = SubagentRunStatus.QUEUED
+    mode: SubagentRunMode = SubagentRunMode.FOREGROUND
+    transcript_ref: str = ""
+    handoff_ref: str = ""
+    last_event: str = ""
+    waiting_for: str = ""
+    previous_sub_run_id: str = ""
+    started_at: str = ""
+    updated_at: str = ""
+    completed_at: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "sub_run_id": self.sub_run_id,
+            "agent": self.agent,
+            "task": self.task,
+            "focus": self.focus,
+            "task_id": self.task_id,
+            "parent_run_id": self.parent_run_id,
+            "status": self.status.value,
+            "mode": self.mode.value,
+            "transcript_ref": self.transcript_ref,
+            "handoff_ref": self.handoff_ref,
+            "last_event": self.last_event,
+            "waiting_for": self.waiting_for,
+            "previous_sub_run_id": self.previous_sub_run_id,
+            "started_at": self.started_at,
+            "updated_at": self.updated_at,
+            "completed_at": self.completed_at,
+        }
+
+    @classmethod
+    def from_payload(cls, payload: dict[str, Any]) -> "SubagentRunRecord":
+        status_value = str(payload.get("status") or SubagentRunStatus.QUEUED.value)
+        try:
+            status = SubagentRunStatus(status_value)
+        except ValueError:
+            status = SubagentRunStatus.QUEUED
+        mode_value = str(payload.get("mode") or SubagentRunMode.FOREGROUND.value)
+        try:
+            mode = SubagentRunMode(mode_value)
+        except ValueError:
+            mode = SubagentRunMode.FOREGROUND
+        return cls(
+            sub_run_id=str(payload.get("sub_run_id") or payload.get("subRunId") or ""),
+            agent=str(payload.get("agent") or "subagent"),
+            task=str(payload.get("task") or ""),
+            focus=str(payload.get("focus") or ""),
+            task_id=str(payload.get("task_id") or payload.get("taskId") or ""),
+            parent_run_id=str(payload.get("parent_run_id") or payload.get("parentRunId") or ""),
+            status=status,
+            mode=mode,
+            transcript_ref=str(payload.get("transcript_ref") or payload.get("transcriptRef") or ""),
+            handoff_ref=str(payload.get("handoff_ref") or payload.get("handoffRef") or ""),
+            last_event=str(payload.get("last_event") or payload.get("lastEvent") or ""),
+            waiting_for=str(payload.get("waiting_for") or payload.get("waitingFor") or ""),
+            previous_sub_run_id=str(payload.get("previous_sub_run_id") or payload.get("previousSubRunId") or ""),
+            started_at=str(payload.get("started_at") or payload.get("startedAt") or ""),
+            updated_at=str(payload.get("updated_at") or payload.get("updatedAt") or ""),
+            completed_at=str(payload.get("completed_at") or payload.get("completedAt") or ""),
         )
 
 

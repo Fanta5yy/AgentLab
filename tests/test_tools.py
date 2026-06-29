@@ -7,6 +7,8 @@ from typing import Any
 import pytest
 
 from agentlab.providers import ProviderResponse
+from agentlab.core.subagent import SubagentSupervisor
+from agentlab.session import SessionStore
 from agentlab.tools import ToolStatus, create_default_registry
 from agentlab.tools.base import ToolExecutionContext
 from tests.conftest import FakeMcpManager, FakeProvider, FakeTurn, init_git_repo
@@ -143,6 +145,69 @@ async def test_spawn_subagent_tool_returns_summary(tmp_path: Path) -> None:
     assert result.metadata["agent"] == "explore"
     assert "files_read" in result.metadata
     assert result.metadata["handoff_ref"] == "handoff.json"
+
+
+@pytest.mark.asyncio
+async def test_spawn_subagent_background_returns_running_ref(tmp_path: Path) -> None:
+    registry = create_default_registry(tmp_path)
+    session = SessionStore(tmp_path)
+    supervisor = SubagentSupervisor(session)
+
+    result = await registry.run_validated(
+        "spawn_subagent",
+        {"task": "inspect slowly", "background": True},
+        ToolExecutionContext(
+            session=session,
+            provider=HangingProvider([]),
+            model="fake-model",
+            subagent_supervisor=supervisor,
+        ),
+    )
+
+    assert result.status == ToolStatus.OK
+    assert result.metadata["background"] is True
+    assert result.metadata["subagent_status"] == "running"
+    record = session.get_subagent(result.metadata["sub_run_id"])
+    assert record is not None
+    assert record.status.value == "running"
+    assert record.transcript_ref.endswith("/transcript.jsonl")
+    await supervisor.stop_all()
+
+
+@pytest.mark.asyncio
+async def test_spawn_subagent_background_writes_handoff_and_emits_finish(tmp_path: Path) -> None:
+    registry = create_default_registry(tmp_path)
+    session = SessionStore(tmp_path)
+    supervisor = SubagentSupervisor(session)
+    progress: list[dict] = []
+
+    async def capture(payload: dict) -> None:
+        progress.append(payload)
+
+    result = await registry.run_validated(
+        "spawn_subagent",
+        {"task": "inspect quickly", "background": True},
+        ToolExecutionContext(
+            session=session,
+            provider=FakeProvider([FakeTurn(content='{"status":"ok","headline":"done","findings":["ok"]}')]),
+            model="fake-model",
+            emit_progress=capture,
+            subagent_supervisor=supervisor,
+        ),
+    )
+
+    sub_run_id = result.metadata["sub_run_id"]
+    for _ in range(20):
+        record = session.get_subagent(sub_run_id)
+        if record is not None and record.status.value == "completed":
+            break
+        await asyncio.sleep(0.01)
+
+    record = session.get_subagent(sub_run_id)
+    assert record is not None
+    assert record.status.value == "completed"
+    assert (session.subagents_dir / sub_run_id / "handoff.json").exists()
+    assert any(item.get("event") == "subagent_finished" and item.get("background") is True for item in progress)
 
 
 def test_subagent_registry_loads_builtin_and_custom_profiles(tmp_path: Path) -> None:

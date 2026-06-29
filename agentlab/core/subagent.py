@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import Awaitable, Callable
+from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -13,7 +14,7 @@ from uuid import uuid4
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from agentlab.core.context import ContextManager
-from agentlab.core.models import AgentRunConfig, ApprovalAction, ApprovalDecision, TaskEvidence, TaskStatus
+from agentlab.core.models import AgentRunConfig, ApprovalAction, ApprovalDecision, SubagentRunMode, SubagentRunRecord, SubagentRunStatus, TaskEvidence, TaskStatus
 from agentlab.core.sandbox import GitWorktreeSandbox, SandboxError
 from agentlab.core.tool_executor import PlannedToolCall, ToolExecutor
 from agentlab.permissions import PermissionDecision, PermissionMode
@@ -30,6 +31,13 @@ async def _noop_subagent_progress(_: dict[str, Any]) -> None:
 READ_ONLY_TOOLS = {"read_file", "read_tool_result", "list_dir", "search_text", "glob_files", "task_update", "task_replan", "task_list", "task_next"}
 READ_ONLY_MCP_TOOLS = {"mcp_list_servers", "mcp_list_tools", "mcp_call_tool"}
 HANDOFF_FILE = "handoff.json"
+TERMINAL_SUBAGENT_STATUSES = {
+    SubagentRunStatus.COMPLETED,
+    SubagentRunStatus.BLOCKED,
+    SubagentRunStatus.FAILED,
+    SubagentRunStatus.CANCELLED,
+    SubagentRunStatus.PAUSED,
+}
 COMPACT_FINDING_LIMIT = 5
 COMPACT_EVIDENCE_LIMIT = 5
 COMPACT_RISK_LIMIT = 3
@@ -221,6 +229,114 @@ class SubagentResult:
         return metadata
 
 
+class SubagentSupervisor:
+    """Session-local background subagent task manager."""
+
+    def __init__(self, session: SessionStore | None) -> None:
+        self.session = session
+        self._tasks: dict[str, asyncio.Task[SubagentResult]] = {}
+
+    def active_ids(self) -> list[str]:
+        return [sub_run_id for sub_run_id, task in self._tasks.items() if not task.done()]
+
+    def start(self, runner: "SubagentRunner", *, task: str, focus: str = "", parent_run_id: str = "", previous_sub_run_id: str = "") -> SubagentRunRecord:
+        if self.session is None:
+            raise ValueError("background subagents require an active session")
+        record = SubagentRunRecord(
+            sub_run_id=runner.sub_run_id,
+            agent=runner.profile.name,
+            task=task,
+            focus=focus,
+            task_id=runner.task_id,
+            parent_run_id=parent_run_id,
+            status=SubagentRunStatus.RUNNING,
+            mode=SubagentRunMode.BACKGROUND,
+            transcript_ref=runner._subagent_relative_path("transcript.jsonl"),
+            handoff_ref=runner._subagent_relative_path(HANDOFF_FILE),
+            last_event="started",
+            previous_sub_run_id=previous_sub_run_id,
+            started_at=now_iso(),
+            updated_at=now_iso(),
+        )
+        self.session.upsert_subagent_record(record)
+        background_task = asyncio.create_task(self._run_background(runner, task=task, focus=focus), name=f"agentlab-subagent-{runner.sub_run_id}")
+        self._tasks[runner.sub_run_id] = background_task
+        return record
+
+    async def stop(self, sub_run_id: str) -> bool:
+        task = self._tasks.get(sub_run_id)
+        if task is None or task.done():
+            if self.session is not None:
+                updated = self.session.update_subagent_record(sub_run_id, status=SubagentRunStatus.CANCELLED.value, last_event="cancelled")
+                return updated is not None
+            return False
+        task.cancel()
+        with suppress(asyncio.CancelledError):
+            await task
+        return True
+
+    async def stop_all(self, *, status: SubagentRunStatus = SubagentRunStatus.CANCELLED, reason: str = "cancelled") -> None:
+        running = [task for task in self._tasks.values() if not task.done()]
+        for task in running:
+            task.cancel()
+        if running:
+            await asyncio.gather(*running, return_exceptions=True)
+        if self.session is not None:
+            for record in self.session.latest_subagents():
+                if record.status in {SubagentRunStatus.QUEUED, SubagentRunStatus.RUNNING, SubagentRunStatus.WAITING_PERMISSION}:
+                    self.session.update_subagent_record(record.sub_run_id, status=status.value, last_event=reason, waiting_for="")
+
+    async def pause_all(self) -> None:
+        await self.stop_all(status=SubagentRunStatus.PAUSED, reason="paused because AgentLab exited before this background subagent finished")
+
+    async def _run_background(self, runner: "SubagentRunner", *, task: str, focus: str) -> SubagentResult:
+        try:
+            result = await runner.run(task=task, focus=focus)
+            await runner.emit_progress(
+                {
+                    "event": "subagent_failed" if result.status == "error" else "subagent_finished",
+                    **result.to_metadata(),
+                    "background": True,
+                }
+            )
+        except asyncio.CancelledError:
+            if self.session is not None:
+                self.session.update_subagent_record(runner.sub_run_id, status=SubagentRunStatus.CANCELLED.value, last_event="cancelled", waiting_for="")
+            await runner.emit_progress(
+                {
+                    "event": "subagent_failed",
+                    "agent": runner.profile.name,
+                    "sub_run_id": runner.sub_run_id,
+                    "status": "cancelled",
+                    "background": True,
+                    "summary": "Background subagent was cancelled.",
+                }
+            )
+            raise
+        except Exception as exc:
+            if self.session is not None:
+                self.session.update_subagent_record(
+                    runner.sub_run_id,
+                    status=SubagentRunStatus.FAILED.value,
+                    last_event=str(exc) or exc.__class__.__name__,
+                    waiting_for="",
+                )
+            await runner.emit_progress(
+                {
+                    "event": "subagent_failed",
+                    "agent": runner.profile.name,
+                    "sub_run_id": runner.sub_run_id,
+                    "status": "error",
+                    "background": True,
+                    "summary": str(exc) or exc.__class__.__name__,
+                }
+            )
+            raise
+        finally:
+            self._tasks.pop(runner.sub_run_id, None)
+        return result
+
+
 class CustomAgentConfig(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
@@ -314,6 +430,9 @@ class SubagentRunner:
         task_owner_prefix: str = "subagent",
         task_owner: str = "",
         record_lifecycle_events: bool = True,
+        parent_run_id: str = "",
+        run_mode: SubagentRunMode = SubagentRunMode.FOREGROUND,
+        previous_sub_run_id: str = "",
         parent_sandbox: GitWorktreeSandbox | None = None,
         emit_progress: SubagentProgressCallback | None = None,
     ) -> None:
@@ -335,6 +454,9 @@ class SubagentRunner:
         self.context = ContextManager(self.cwd, self.session, profile.system_prompt, run_config=self.run_config)
         self.delegated_task = ""
         self.focus = ""
+        self.parent_run_id = parent_run_id
+        self.run_mode = run_mode
+        self.previous_sub_run_id = previous_sub_run_id
         self.mcp_manager = mcp_manager
         self.mcp_lock = mcp_lock
         self.allow_plan_safe_mcp = allow_plan_safe_mcp
@@ -361,6 +483,7 @@ class SubagentRunner:
     async def run(self, task: str, focus: str = "") -> SubagentResult:
         self.delegated_task = task
         self.focus = focus
+        self._upsert_run_record(SubagentRunStatus.RUNNING, task=task, focus=focus, last_event="started")
         self.session.append_message({"role": "user", "content": self._task_prompt(task, focus)})
         await self._update_parent_task("in_progress")
         if self.parent_session is not None and self.record_lifecycle_events:
@@ -421,6 +544,7 @@ class SubagentRunner:
                 compacted = self.context.compact(focus=self.delegated_task or "subagent task", trigger_reason="auto", phase="subagent")
                 self.session.append_compaction({"run_id": self.sub_run_id, **compacted.payload})
             model_calls += 1
+            self._update_run_record(SubagentRunStatus.RUNNING, last_event=f"model call {model_calls}", waiting_for="")
             await self._emit_progress("subagent_model_started", {"model_call": model_calls, "model": self.model})
             async with asyncio.timeout(max(1, self.run_config.subagent_model_timeout_seconds)):
                 response = await self.provider.complete(
@@ -535,7 +659,21 @@ class SubagentRunner:
         }
         await self._emit_progress("subagent_tool_requested", base_payload)
         if decision == PermissionDecision.ASK:
-            approval = await self.approve(tool_call, decision)
+            self._update_run_record(SubagentRunStatus.WAITING_PERMISSION, last_event=f"waiting for permission: {tool_call.name}", waiting_for=tool_call.name)
+            approval_call = ToolCall(
+                id=tool_call.id,
+                name=tool_call.name,
+                arguments={
+                    **tool_call.arguments,
+                    "_agentlab_subagent": {
+                        "sub_run_id": self.sub_run_id,
+                        "agent": self.profile.name,
+                        "task": self.delegated_task,
+                    },
+                },
+            )
+            approval = await self.approve(approval_call, decision)
+            self._update_run_record(SubagentRunStatus.RUNNING, last_event=f"permission resolved: {tool_call.name}", waiting_for="")
             if isinstance(approval, bool):
                 approval = ApprovalDecision(approved=approval, remember="none")
             executor.remember_approval(tool_call, approval)
@@ -566,6 +704,7 @@ class SubagentRunner:
             await self._emit_progress("subagent_tool_finished", {**base_payload, "status": result.status.value, "result": result.content, "metadata": result.metadata})
             return result
         planned = [PlannedToolCall(step=step, tool_call=tool_call, decision=decision, outcome=outcome)]
+        self._update_run_record(SubagentRunStatus.RUNNING, last_event=f"running tool: {tool_call.name}", waiting_for="")
         await self._emit_progress("subagent_tool_started", base_payload)
         if tool_call.name == "mcp_call_tool" or str(tool_call.name).startswith("mcp__"):
             outcomes = await executor.execute_many(planned)
@@ -677,9 +816,11 @@ class SubagentRunner:
         elif result.status == "blocked":
             await self._record_parent_task_result(result, forced_status=TaskStatus.BLOCKED)
         if self.parent_session is None or not self.record_lifecycle_events:
+            self._update_run_record(_result_run_status(result), last_event=_result_last_event(result), waiting_for="", handoff_ref=result.handoff.handoff_ref if result.handoff else "")
             return
         event_name = "subagent_failed" if result.status == "error" else "subagent_finished"
         self.parent_session.append_runtime_event(_runtime_event(event_name, self.sub_run_id, result.to_metadata()))
+        self._update_run_record(_result_run_status(result), last_event=_result_last_event(result), waiting_for="", handoff_ref=result.handoff.handoff_ref if result.handoff else "")
 
     async def _update_parent_task(self, status: str) -> None:
         if self.parent_session is None or not self.task_id:
@@ -739,6 +880,41 @@ class SubagentRunner:
                 "task_id": self.task_id,
                 **payload,
             }
+        )
+
+    def _upsert_run_record(self, status: SubagentRunStatus, *, task: str = "", focus: str = "", last_event: str = "", waiting_for: str = "", handoff_ref: str = "") -> None:
+        if self.parent_session is None:
+            return
+        now = now_iso()
+        self.parent_session.upsert_subagent_record(
+            SubagentRunRecord(
+                sub_run_id=self.sub_run_id,
+                agent=self.profile.name,
+                task=task or self.delegated_task,
+                focus=focus or self.focus,
+                task_id=self.task_id,
+                parent_run_id=self.parent_run_id,
+                status=status,
+                mode=self.run_mode,
+                transcript_ref=self._subagent_relative_path("transcript.jsonl"),
+                handoff_ref=handoff_ref or self._subagent_relative_path(HANDOFF_FILE),
+                last_event=last_event,
+                waiting_for=waiting_for,
+                previous_sub_run_id=self.previous_sub_run_id,
+                started_at=now,
+                updated_at=now,
+            )
+        )
+
+    def _update_run_record(self, status: SubagentRunStatus, *, last_event: str = "", waiting_for: str = "", handoff_ref: str = "") -> None:
+        if self.parent_session is None:
+            return
+        self.parent_session.update_subagent_record(
+            self.sub_run_id,
+            status=status.value,
+            last_event=last_event,
+            waiting_for=waiting_for,
+            handoff_ref=handoff_ref,
         )
 
     def _task_owner(self) -> str:
@@ -1143,3 +1319,18 @@ def _runtime_event(event: str, run_id: str, payload: dict[str, Any]):
     from agentlab.core.models import AgentEvent
 
     return AgentEvent(event=event, run_id=run_id, payload=payload)
+
+
+def _result_run_status(result: SubagentResult) -> SubagentRunStatus:
+    if result.status == "error":
+        return SubagentRunStatus.FAILED
+    if result.status == "blocked" or result.open_questions:
+        return SubagentRunStatus.BLOCKED
+    return SubagentRunStatus.COMPLETED
+
+
+def _result_last_event(result: SubagentResult) -> str:
+    if result.handoff is not None and result.handoff.headline:
+        return result.handoff.headline
+    first_line = next((line.strip() for line in result.summary.splitlines() if line.strip()), "")
+    return first_line[:300] or f"finished with status {result.status}"

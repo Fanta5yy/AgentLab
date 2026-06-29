@@ -76,6 +76,7 @@ class ToolExecutor:
         sandbox: GitWorktreeSandbox | None = None,
         artifact_session=None,
         mcp_lock=None,
+        subagent_supervisor=None,
     ) -> None:
         self.cwd = cwd
         self.registry = registry
@@ -88,6 +89,7 @@ class ToolExecutor:
         self.sandbox = sandbox
         self.artifact_session = artifact_session
         self.mcp_lock = mcp_lock
+        self.subagent_supervisor = subagent_supervisor
         self.emit_progress = emit_progress
         self.is_cancelled = is_cancelled
         self.request_user_input = request_user_input
@@ -282,6 +284,7 @@ class ToolExecutor:
             sandbox=self.sandbox,
             mcp_manager=getattr(self.registry, "mcp_manager", None),
             mcp_lock=self.mcp_lock,
+            subagent_supervisor=self.subagent_supervisor,
         )
         try:
             if self.sandbox is not None and self.permission_mode != PermissionMode.PLAN:

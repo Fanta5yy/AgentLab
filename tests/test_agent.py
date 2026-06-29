@@ -1779,6 +1779,33 @@ async def test_agent_forwards_subagent_internal_events(tmp_path: Path) -> None:
     assert "subagent_assistant_message" in event_names
     forwarded = [payload for event_type, payload in events if event_type == "subagent_tool_finished"]
     assert forwarded and forwarded[0]["parent_tool_call_id"] == "dispatch-1"
+    persisted = [event.event for event in agent.session.load_runtime_events()]
+    assert "subagent_started" in persisted
+    assert "subagent_finished" in persisted
+    assert "subagent_model_started" not in persisted
+    assert "subagent_tool_requested" not in persisted
+    assert "subagent_tool_finished" not in persisted
+    assert "subagent_assistant_message" not in persisted
+
+
+@pytest.mark.asyncio
+async def test_agent_persists_subagent_permission_wait_events(tmp_path: Path) -> None:
+    init_git_repo(tmp_path)
+    provider = FakeProvider(
+        [
+            FakeTurn(tool_calls=[ToolCall("dispatch-1", "spawn_subagent", {"task": "write app", "agent": "general-purpose"})]),
+            FakeTurn(tool_calls=[ToolCall("write-1", "write_file", {"path": "app.py", "content": "print('hi')\n"})]),
+            FakeTurn(content="wrote app.py"),
+        ]
+    )
+    agent = make_agent(tmp_path, provider, mode=PermissionMode.ASK, approve=approve_all, run_config=AgentRunConfig(max_model_calls=2))
+
+    await agent.run("delegate write")
+
+    persisted = [event for event in agent.session.load_runtime_events() if event.event == "subagent_tool_requested"]
+    assert persisted
+    assert persisted[0].payload["decision"] == "ask"
+    assert persisted[0].payload["name"] == "write_file"
 
 
 @pytest.mark.asyncio
