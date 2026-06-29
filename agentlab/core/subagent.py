@@ -592,6 +592,10 @@ class SubagentRunner:
                         "metadata": result.metadata,
                     }
                 )
+                if result.metadata.get("subagent_blocked"):
+                    final_text = result.content
+                    final_status = "blocked"
+                    break
             if final_text:
                 break
         if not final_text:
@@ -659,37 +663,31 @@ class SubagentRunner:
         }
         await self._emit_progress("subagent_tool_requested", base_payload)
         if decision == PermissionDecision.ASK:
-            self._update_run_record(SubagentRunStatus.WAITING_PERMISSION, last_event=f"waiting for permission: {tool_call.name}", waiting_for=tool_call.name)
-            approval_call = ToolCall(
-                id=tool_call.id,
-                name=tool_call.name,
-                arguments={
-                    **tool_call.arguments,
-                    "_agentlab_subagent": {
-                        "sub_run_id": self.sub_run_id,
-                        "agent": self.profile.name,
-                        "task": self.delegated_task,
-                    },
+            self._update_run_record(SubagentRunStatus.BLOCKED, last_event=f"parent permission required: {tool_call.name}", waiting_for="")
+            content = "\n\n".join(
+                part
+                for part in (
+                    f"Subagent {self.profile.name} needs parent permission for {tool_call.name}.",
+                    f"Reason: {outcome.reason}",
+                    f"Agent instruction: {outcome.agent_instruction}" if outcome.agent_instruction else "",
+                    f"Safer alternative: {outcome.safer_alternative}" if outcome.safer_alternative else "",
+                    "Parent agent should decide whether to run this tool itself, change permission mode, or re-dispatch the subagent with narrower read-only scope.",
+                )
+                if part
+            )
+            result = ToolResult(
+                ToolStatus.DENIED,
+                content,
+                {
+                    "error_type": "subagent_parent_permission_required",
+                    "subagent_blocked": True,
+                    "requested_tool": tool_call.name,
+                    "requested_arguments": tool_call.arguments,
+                    **outcome.metadata_dict(),
                 },
             )
-            approval = await self.approve(approval_call, decision)
-            self._update_run_record(SubagentRunStatus.RUNNING, last_event=f"permission resolved: {tool_call.name}", waiting_for="")
-            if isinstance(approval, bool):
-                approval = ApprovalDecision(approved=approval, remember="none")
-            executor.remember_approval(tool_call, approval)
-            if approval.action == ApprovalAction.GUIDANCE:
-                command = str(tool_call.arguments.get("command") or "")
-                result = ToolResult(
-                    ToolStatus.DENIED,
-                    f"User provided guidance instead of approving {tool_call.name}: {approval.feedback}",
-                    {"error_type": "needs_user_guidance", "status": "needs_user_guidance", "feedback": approval.feedback, "original_command": command, **outcome.metadata_dict()},
-                )
-                await self._emit_progress("subagent_tool_finished", {**base_payload, "status": result.status.value, "result": result.content, "metadata": result.metadata})
-                return result
-            if not approval.approved:
-                result = ToolResult(ToolStatus.DENIED, f"User denied tool: {tool_call.name}", {"error_type": "user_denied", **outcome.metadata_dict()})
-                await self._emit_progress("subagent_tool_finished", {**base_payload, "status": result.status.value, "result": result.content, "metadata": result.metadata})
-                return result
+            await self._emit_progress("subagent_tool_finished", {**base_payload, "status": result.status.value, "result": result.content, "metadata": result.metadata})
+            return result
         if decision == PermissionDecision.DENY:
             content = "\n\n".join(
                 part
@@ -1166,7 +1164,7 @@ def _builtin_profiles() -> dict[str, SubagentProfile]:
             description="General coding subagent with controlled workspace tools.",
             system_prompt=GENERAL_PURPOSE_PROMPT,
             tools=set(GENERAL_PURPOSE_TOOLS),
-            permission_mode=PermissionMode.ASK,
+            permission_mode=PermissionMode.AUTO,
             max_turns=5,
             max_tool_steps=16,
         ),

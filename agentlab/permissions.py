@@ -105,6 +105,7 @@ def _outcome(
 
 READ_TOOLS = {
     "read_file",
+    "read_tool_result",
     "list_dir",
     "search_text",
     "glob_files",

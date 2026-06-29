@@ -8,7 +8,9 @@ import pytest
 
 from agentlab.providers import ProviderResponse
 from agentlab.core.subagent import SubagentSupervisor
+from agentlab.core.models import AgentRunConfig
 from agentlab.session import SessionStore
+from agentlab.shell_config import ShellRuleConfig
 from agentlab.tools import ToolStatus, create_default_registry
 from agentlab.tools.base import ToolExecutionContext
 from tests.conftest import FakeMcpManager, FakeProvider, FakeTurn, init_git_repo
@@ -534,7 +536,6 @@ async def test_spawn_parallel_subagents_times_out_hanging_subagent(tmp_path: Pat
 @pytest.mark.asyncio
 async def test_spawn_subagent_times_out_hanging_non_mcp_tool_call(tmp_path: Path) -> None:
     from agentlab.core.models import ApprovalDecision
-    from agentlab.core.models import AgentRunConfig
     from agentlab.permissions import PermissionMode
     from agentlab.session import SessionStore
 
@@ -565,8 +566,8 @@ async def test_spawn_subagent_times_out_hanging_non_mcp_tool_call(tmp_path: Path
             session=session,
             provider=HangingToolProvider([]),
             model="fake-model",
-            run_config=AgentRunConfig(subagent_tool_timeout_seconds=1),
-            permission_mode=PermissionMode.ASK,
+            run_config=AgentRunConfig(subagent_tool_timeout_seconds=1, shell_rules=ShellRuleConfig(allow=["sleep"])),
+            permission_mode=PermissionMode.AUTO,
             approve=approve,
         ),
     )

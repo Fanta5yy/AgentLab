@@ -22,7 +22,7 @@ def test_context_injects_builtin_subagent_registry(tmp_path: Path) -> None:
     assert "spawn_parallel_subagents is deprecated compatibility" in text
     assert "- explore [builtin, plan]:" in text
     assert "- plan [builtin, plan]:" in text
-    assert "- general-purpose [builtin, ask]:" in text
+    assert "- general-purpose [builtin, auto]:" in text
 
 
 def test_context_injects_custom_subagent_without_prompt_body(tmp_path: Path) -> None:

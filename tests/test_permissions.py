@@ -48,6 +48,15 @@ def test_default_write_asks_but_read_allows(tmp_path: Path) -> None:
     assert (
         decide_tool_permission(
             mode=PermissionMode.ASK,
+            tool_name="read_tool_result",
+            arguments={"path": "tool-results/read.txt"},
+            cwd=tmp_path,
+        )
+        == PermissionDecision.ALLOW
+    )
+    assert (
+        decide_tool_permission(
+            mode=PermissionMode.ASK,
             tool_name="write_file",
             arguments={"path": "hello.py"},
             cwd=tmp_path,

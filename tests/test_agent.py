@@ -1789,16 +1789,22 @@ async def test_agent_forwards_subagent_internal_events(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_agent_persists_subagent_permission_wait_events(tmp_path: Path) -> None:
+async def test_agent_turns_subagent_permission_request_into_blocked_handoff(tmp_path: Path) -> None:
     init_git_repo(tmp_path)
     provider = FakeProvider(
         [
             FakeTurn(tool_calls=[ToolCall("dispatch-1", "spawn_subagent", {"task": "write app", "agent": "general-purpose"})]),
             FakeTurn(tool_calls=[ToolCall("write-1", "write_file", {"path": "app.py", "content": "print('hi')\n"})]),
-            FakeTurn(content="wrote app.py"),
+            FakeTurn(content="parent saw blocked handoff"),
         ]
     )
-    agent = make_agent(tmp_path, provider, mode=PermissionMode.ASK, approve=approve_all, run_config=AgentRunConfig(max_model_calls=2))
+    approvals: list[str] = []
+
+    async def approve_should_not_be_called(tool_call: ToolCall, *_: object) -> ApprovalDecision:
+        approvals.append(tool_call.name)
+        return ApprovalDecision.approve()
+
+    agent = make_agent(tmp_path, provider, mode=PermissionMode.ASK, approve=approve_should_not_be_called, run_config=AgentRunConfig(max_model_calls=2))
 
     await agent.run("delegate write")
 
@@ -1806,6 +1812,11 @@ async def test_agent_persists_subagent_permission_wait_events(tmp_path: Path) ->
     assert persisted
     assert persisted[0].payload["decision"] == "ask"
     assert persisted[0].payload["name"] == "write_file"
+    assert approvals == []
+    handoff = json.loads(next(agent.session.subagents_dir.glob("subrun-*/handoff.json")).read_text(encoding="utf-8"))
+    assert handoff["status"] == "blocked"
+    assert "needs parent permission for write_file" in handoff["headline"]
+    assert "write_file writes a workspace file" in handoff["risks"][0]
 
 
 @pytest.mark.asyncio
