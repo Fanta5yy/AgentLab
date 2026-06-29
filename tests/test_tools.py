@@ -19,8 +19,8 @@ READ_ONLY_SCHEMA_NAMES = {
     "search_text",
     "glob_files",
     "run_shell",
-    "dispatch_subagent",
-    "dispatch_parallel_subagents",
+    "spawn_subagent",
+    "spawn_parallel_subagents",
     "mcp_list_servers",
     "mcp_list_tools",
     "mcp_call_tool",
@@ -132,10 +132,10 @@ async def test_plan_mode_schemas_are_read_only(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_dispatch_subagent_tool_returns_summary(tmp_path: Path) -> None:
+async def test_spawn_subagent_tool_returns_summary(tmp_path: Path) -> None:
     (tmp_path / "notes.txt").write_text("hello", encoding="utf-8")
     registry = create_default_registry(tmp_path)
-    result = await registry.run_validated("dispatch_subagent", {"task": "inspect workspace"})
+    result = await registry.run_validated("spawn_subagent", {"task": "inspect workspace"})
     assert result.status == ToolStatus.OK
     assert "explore task: inspect workspace" in result.content
     assert result.metadata and result.metadata["source"] == "subagent"
@@ -170,7 +170,7 @@ You review code without editing files.
 
 
 @pytest.mark.asyncio
-async def test_dispatch_subagent_explicit_custom_agent_limits_tools(tmp_path: Path) -> None:
+async def test_spawn_subagent_explicit_custom_agent_limits_tools(tmp_path: Path) -> None:
     agents_dir = tmp_path / ".agentlab" / "agents"
     agents_dir.mkdir(parents=True)
     (agents_dir / "reviewer.md").write_text(
@@ -195,7 +195,7 @@ You are a reviewer.
     registry = create_default_registry(tmp_path)
 
     result = await registry.run_validated(
-        "dispatch_subagent",
+        "spawn_subagent",
         {"task": "review readme", "agent": "reviewer"},
         ToolExecutionContext(provider=provider, model="fake-model"),
     )
@@ -207,11 +207,11 @@ You are a reviewer.
 
 
 @pytest.mark.asyncio
-async def test_dispatch_subagent_rejects_general_purpose_for_read_only_research(tmp_path: Path) -> None:
+async def test_spawn_subagent_rejects_general_purpose_for_read_only_research(tmp_path: Path) -> None:
     registry = create_default_registry(tmp_path)
 
     result = await registry.run_validated(
-        "dispatch_subagent",
+        "spawn_subagent",
         {"task": "使用 Tavily 调研 Anthropic 最新动向", "agent": "general-purpose"},
         ToolExecutionContext(provider=FakeProvider([]), model="fake-model"),
     )
@@ -222,7 +222,7 @@ async def test_dispatch_subagent_rejects_general_purpose_for_read_only_research(
 
 
 @pytest.mark.asyncio
-async def test_dispatch_parallel_subagents_selects_ready_tasks_and_caps(tmp_path: Path) -> None:
+async def test_spawn_parallel_subagents_selects_ready_tasks_and_caps(tmp_path: Path) -> None:
     from agentlab.core.models import AgentRunConfig
     from agentlab.providers import ToolCall
     from agentlab.session import SessionStore
@@ -251,7 +251,7 @@ async def test_dispatch_parallel_subagents_selects_ready_tasks_and_caps(tmp_path
         events.append(payload)
 
     result = await registry.run_validated(
-        "dispatch_parallel_subagents",
+        "spawn_parallel_subagents",
         {"maxAgents": 3},
         ToolExecutionContext(
             run_id="run-1",
@@ -277,7 +277,7 @@ async def test_dispatch_parallel_subagents_selects_ready_tasks_and_caps(tmp_path
 
 
 @pytest.mark.asyncio
-async def test_dispatch_parallel_subagents_uses_research_only_tools(tmp_path: Path) -> None:
+async def test_spawn_parallel_subagents_uses_research_only_tools(tmp_path: Path) -> None:
     from agentlab.core.models import AgentRunConfig
     from agentlab.mcp import McpToolInfo
     from agentlab.session import SessionStore
@@ -310,7 +310,7 @@ async def test_dispatch_parallel_subagents_uses_research_only_tools(tmp_path: Pa
     session.append_task_event({"schema_version": 2, "id": "task-a", "subject": "Inspect", "status": "ready", "owner": "main"})
 
     result = await registry.run_validated(
-        "dispatch_parallel_subagents",
+        "spawn_parallel_subagents",
         {"taskIds": ["task-a"]},
         ToolExecutionContext(session=session, provider=provider, model="fake-model", run_config=AgentRunConfig(), mcp_manager=manager),
     )
@@ -336,7 +336,7 @@ async def test_dispatch_parallel_subagents_uses_research_only_tools(tmp_path: Pa
 
 
 @pytest.mark.asyncio
-async def test_dispatch_parallel_subagents_skips_non_ready_and_handles_no_ready(tmp_path: Path) -> None:
+async def test_spawn_parallel_subagents_skips_non_ready_and_handles_no_ready(tmp_path: Path) -> None:
     from agentlab.core.models import AgentRunConfig
     from agentlab.session import SessionStore
 
@@ -347,7 +347,7 @@ async def test_dispatch_parallel_subagents_skips_non_ready_and_handles_no_ready(
     )
 
     result = await registry.run_validated(
-        "dispatch_parallel_subagents",
+        "spawn_parallel_subagents",
         {"taskIds": ["task-a", "missing"]},
         ToolExecutionContext(session=session, provider=FakeProvider([]), model="fake-model", run_config=AgentRunConfig()),
     )
@@ -362,7 +362,7 @@ async def test_dispatch_parallel_subagents_skips_non_ready_and_handles_no_ready(
 
 
 @pytest.mark.asyncio
-async def test_dispatch_parallel_subagents_can_take_over_explicit_main_in_progress_task(tmp_path: Path) -> None:
+async def test_spawn_parallel_subagents_can_take_over_explicit_main_in_progress_task(tmp_path: Path) -> None:
     from agentlab.core.models import AgentRunConfig
     from agentlab.session import SessionStore
 
@@ -372,7 +372,7 @@ async def test_dispatch_parallel_subagents_can_take_over_explicit_main_in_progre
     session.append_task_event({"schema_version": 2, "id": "task-a", "subject": "Inspect", "status": "in_progress", "owner": "main"})
 
     result = await registry.run_validated(
-        "dispatch_parallel_subagents",
+        "spawn_parallel_subagents",
         {"taskIds": ["task-a"]},
         ToolExecutionContext(session=session, provider=provider, model="fake-model", run_config=AgentRunConfig()),
     )
@@ -387,7 +387,7 @@ async def test_dispatch_parallel_subagents_can_take_over_explicit_main_in_progre
 
 
 @pytest.mark.asyncio
-async def test_dispatch_parallel_subagents_blocks_parent_task_on_open_questions(tmp_path: Path) -> None:
+async def test_spawn_parallel_subagents_blocks_parent_task_on_open_questions(tmp_path: Path) -> None:
     from agentlab.core.models import AgentRunConfig
     from agentlab.session import SessionStore
 
@@ -401,7 +401,7 @@ async def test_dispatch_parallel_subagents_blocks_parent_task_on_open_questions(
     session.append_task_event({"schema_version": 2, "id": "task-a", "subject": "Clarify", "status": "ready", "owner": "main"})
 
     result = await registry.run_validated(
-        "dispatch_parallel_subagents",
+        "spawn_parallel_subagents",
         {"maxAgents": 1},
         ToolExecutionContext(session=session, provider=provider, model="fake-model", run_config=AgentRunConfig()),
     )
@@ -412,7 +412,7 @@ async def test_dispatch_parallel_subagents_blocks_parent_task_on_open_questions(
 
 
 @pytest.mark.asyncio
-async def test_dispatch_parallel_subagents_fails_parent_task_on_subagent_error(tmp_path: Path) -> None:
+async def test_spawn_parallel_subagents_fails_parent_task_on_subagent_error(tmp_path: Path) -> None:
     from agentlab.core.models import AgentRunConfig
     from agentlab.session import SessionStore
 
@@ -423,7 +423,7 @@ async def test_dispatch_parallel_subagents_fails_parent_task_on_subagent_error(t
     session.append_task_event({"schema_version": 2, "id": "task-a", "subject": "Fail", "status": "ready", "owner": "main"})
 
     result = await registry.run_validated(
-        "dispatch_parallel_subagents",
+        "spawn_parallel_subagents",
         {"taskIds": ["task-a"]},
         ToolExecutionContext(session=session, provider=provider, model="fake-model", run_config=AgentRunConfig()),
     )
@@ -435,7 +435,7 @@ async def test_dispatch_parallel_subagents_fails_parent_task_on_subagent_error(t
 
 
 @pytest.mark.asyncio
-async def test_dispatch_parallel_subagents_times_out_hanging_subagent(tmp_path: Path) -> None:
+async def test_spawn_parallel_subagents_times_out_hanging_subagent(tmp_path: Path) -> None:
     from agentlab.core.models import AgentRunConfig
     from agentlab.session import SessionStore
 
@@ -444,7 +444,7 @@ async def test_dispatch_parallel_subagents_times_out_hanging_subagent(tmp_path: 
     session.append_task_event({"schema_version": 2, "id": "task-a", "subject": "Slow research", "status": "ready", "owner": "main"})
 
     result = await registry.run_validated(
-        "dispatch_parallel_subagents",
+        "spawn_parallel_subagents",
         {"taskIds": ["task-a"]},
         ToolExecutionContext(
             session=session,
@@ -463,7 +463,7 @@ async def test_dispatch_parallel_subagents_times_out_hanging_subagent(tmp_path: 
 
 
 @pytest.mark.asyncio
-async def test_dispatch_subagent_times_out_hanging_non_mcp_tool_call(tmp_path: Path) -> None:
+async def test_spawn_subagent_times_out_hanging_non_mcp_tool_call(tmp_path: Path) -> None:
     from agentlab.core.models import ApprovalDecision
     from agentlab.core.models import AgentRunConfig
     from agentlab.permissions import PermissionMode
@@ -490,7 +490,7 @@ async def test_dispatch_subagent_times_out_hanging_non_mcp_tool_call(tmp_path: P
     session = SessionStore(tmp_path)
 
     result = await registry.run_validated(
-        "dispatch_subagent",
+        "spawn_subagent",
         {"task": "run slow shell", "agent": "shell-research", "maxTurns": 2, "maxToolSteps": 2},
         ToolExecutionContext(
             session=session,
@@ -508,7 +508,7 @@ async def test_dispatch_subagent_times_out_hanging_non_mcp_tool_call(tmp_path: P
 
 
 @pytest.mark.asyncio
-async def test_dispatch_parallel_subagents_blocks_parent_task_on_max_turns(tmp_path: Path) -> None:
+async def test_spawn_parallel_subagents_blocks_parent_task_on_max_turns(tmp_path: Path) -> None:
     from agentlab.core.models import AgentRunConfig
     from agentlab.providers import ToolCall
     from agentlab.session import SessionStore
@@ -519,7 +519,7 @@ async def test_dispatch_parallel_subagents_blocks_parent_task_on_max_turns(tmp_p
     session.append_task_event({"schema_version": 2, "id": "task-a", "subject": "Research", "status": "ready", "owner": "main"})
 
     result = await registry.run_validated(
-        "dispatch_parallel_subagents",
+        "spawn_parallel_subagents",
         {"taskIds": ["task-a"], "maxTurns": 1},
         ToolExecutionContext(session=session, provider=provider, model="fake-model", run_config=AgentRunConfig()),
     )
@@ -618,7 +618,7 @@ async def test_task_create_inherits_active_approved_plan_id(tmp_path: Path) -> N
 
 
 @pytest.mark.asyncio
-async def test_task_graph_dependencies_and_next(tmp_path: Path) -> None:
+async def test_task_list_dependencies_and_next(tmp_path: Path) -> None:
     from agentlab.session import SessionStore
 
     registry = create_default_registry(tmp_path)

@@ -342,7 +342,7 @@ class BatchReplaceTool(WorkspaceTool):
         return ToolResult(ToolStatus.OK, f"Edited {path.relative_to(cwd)}; replacements={applied}", {"files_modified": [str(path.relative_to(cwd))]})
 
 
-class DispatchSubagentArgs(BaseModel):
+class SpawnSubagentArgs(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
     task: str = Field(min_length=1)
@@ -354,7 +354,7 @@ class DispatchSubagentArgs(BaseModel):
     max_tool_steps: int = Field(default=0, ge=0, le=40)
 
 
-class DispatchParallelSubagentsArgs(BaseModel):
+class SpawnParallelSubagentsArgs(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
     task_ids: list[str] = Field(default_factory=list, validation_alias=AliasChoices("task_ids", "taskIds"))
@@ -366,13 +366,13 @@ class DispatchParallelSubagentsArgs(BaseModel):
     max_tool_steps: int = Field(default=0, ge=0, le=40, validation_alias=AliasChoices("max_tool_steps", "maxToolSteps"))
 
 
-class DispatchSubagentTool(WorkspaceTool):
-    name = "dispatch_subagent"
-    description = "Dispatch an isolated AgentLab subagent. Use agent=explore for Tavily/latest/news/research/调研/搜索 tasks; use general-purpose only for coding or workspace-changing tasks."
-    args_model = DispatchSubagentArgs
+class SpawnSubagentTool(WorkspaceTool):
+    name = "spawn_subagent"
+    description = "Spawn an isolated AgentLab subagent. Use agent=explore for Tavily/latest/news/research/调研/搜索 tasks; use general-purpose only for coding or workspace-changing tasks."
+    args_model = SpawnSubagentArgs
     annotations = ToolAnnotations(read_only=True, side_effects=False)
 
-    async def run(self, args: DispatchSubagentArgs, ctx: ToolExecutionContext) -> ToolResult:
+    async def run(self, args: SpawnSubagentArgs, ctx: ToolExecutionContext) -> ToolResult:
         from agentlab.core.subagent import SubagentRunner, choose_subagent_profile, effective_subagent_permission, load_subagent_registry
         from agentlab.permissions import PermissionMode
 
@@ -441,20 +441,20 @@ class DispatchSubagentTool(WorkspaceTool):
         )
 
 
-class DispatchParallelSubagentsTool(WorkspaceTool):
-    name = "dispatch_parallel_subagents"
-    description = "Explicitly dispatch multiple ready backend tasks to read-only research subagents in parallel. Use agent=explore for Tavily/latest/news/research/调研/搜索 tasks."
-    args_model = DispatchParallelSubagentsArgs
+class SpawnParallelSubagentsTool(WorkspaceTool):
+    name = "spawn_parallel_subagents"
+    description = "Explicitly spawn multiple ready backend tasks as read-only research subagents in parallel. Use agent=explore for Tavily/latest/news/research/调研/搜索 tasks."
+    args_model = SpawnParallelSubagentsArgs
     annotations = ToolAnnotations(read_only=True, side_effects=False)
 
-    async def run(self, args: DispatchParallelSubagentsArgs, ctx: ToolExecutionContext) -> ToolResult:
+    async def run(self, args: SpawnParallelSubagentsArgs, ctx: ToolExecutionContext) -> ToolResult:
         from agentlab.core.models import AgentRunConfig, TaskStatus
         from agentlab.core.subagent import SubagentRunner, effective_subagent_permission, load_subagent_registry
         from agentlab.permissions import PermissionMode
 
         session = ctx.session
         if session is None:
-            return ToolResult(ToolStatus.ERROR, "dispatch_parallel_subagents requires an active session.", {"error_type": "tool_error"})
+            return ToolResult(ToolStatus.ERROR, "spawn_parallel_subagents requires an active session.", {"error_type": "tool_error"})
         run_config = ctx.run_config or AgentRunConfig()
         parent_mode = ctx.permission_mode or PermissionMode.ASK
         registry = load_subagent_registry(self.cwd)
@@ -464,7 +464,7 @@ class DispatchParallelSubagentsTool(WorkspaceTool):
         if profile.permission_mode != PermissionMode.PLAN:
             return ToolResult(
                 ToolStatus.ERROR,
-                "dispatch_parallel_subagents research mode requires agent=explore or another plan/read-only research agent.",
+                "spawn_parallel_subagents research mode requires agent=explore or another plan/read-only research agent.",
                 {"error_type": "validation_error", "agent": profile.name},
             )
         allowed_tools = {"read_file", "read_tool_result", "list_dir", "search_text", "glob_files", "task_list", "task_get", "mcp_list_servers", "mcp_list_tools", "mcp_call_tool"}
@@ -472,7 +472,7 @@ class DispatchParallelSubagentsTool(WorkspaceTool):
         if not set(profile.tools).issubset({"read_file", "read_tool_result", "list_dir", "search_text", "glob_files", "task_list", "task_get", "task_update", "task_replan", "task_next"}):
             return ToolResult(
                 ToolStatus.ERROR,
-                "dispatch_parallel_subagents research mode requires agent=explore or another plan/read-only research agent.",
+                "spawn_parallel_subagents research mode requires agent=explore or another plan/read-only research agent.",
                 {"error_type": "validation_error", "agent": profile.name},
             )
         limit = max(1, min(args.max_agents, run_config.max_parallel_subagents))

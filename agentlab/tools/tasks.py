@@ -1,4 +1,4 @@
-"""Structured task graph tools for agent progress tracking and verification."""
+"""Structured task list tools for agent progress tracking and verification."""
 
 from __future__ import annotations
 
@@ -233,7 +233,7 @@ class TaskTool(Tool):
 
 class TaskCreateTool(TaskTool):
     name = "task_create"
-    description = "Create one v2 backend task or a small dependency task graph for complex work."
+    description = "Create one v2 backend task or a small dependency task list for complex work."
     args_model = TaskCreateArgs
 
     async def run(self, args: TaskCreateArgs, ctx: ToolExecutionContext) -> ToolResult:
@@ -278,7 +278,7 @@ class TaskCreateTool(TaskTool):
                 task.status = TaskStatus.PENDING
             self._append_task(ctx, task)
         payload = [task.to_dict() for task in tasks]
-        event_name = "task_graph_created" if len(payload) > 1 else "task_created"
+        event_name = "task_list_created" if len(payload) > 1 else "task_created"
         return ToolResult(
             ToolStatus.OK,
             json.dumps({"tasks": payload, "task": payload[0]}, ensure_ascii=False),
@@ -516,7 +516,7 @@ class TaskReplanTool(TaskTool):
             evidence=[*existing.evidence, *(item.to_evidence() for item in args.evidence)],
             blocker_reason=existing.blocker_reason,
             blocked_by=list(existing.blocked_by),
-            next_action="Use replacement task graph.",
+            next_action="Use replacement task list.",
             attempts=existing.attempts,
             supersedes=list(existing.supersedes),
             replan_reason=args.reason,
@@ -540,7 +540,7 @@ class TaskReplanTool(TaskTool):
 
 class TaskListTool(TaskTool):
     name = "task_list"
-    description = "List v2 backend task graph items for the current session."
+    description = "List v2 backend task list items for the current session."
     args_model = TaskListArgs
 
     async def run(self, args: TaskListArgs, ctx: ToolExecutionContext) -> ToolResult:

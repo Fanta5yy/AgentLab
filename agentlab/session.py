@@ -391,7 +391,7 @@ class SessionStore:
             if task.id not in tasks:
                 order.append(task.id)
             tasks[task.id] = task
-        self._refresh_task_graph_statuses(tasks)
+        self._refresh_task_list_statuses(tasks)
         rebuilt = [tasks[task_id] for task_id in order if task_id in tasks]
         if write:
             self._write_task_snapshot(rebuilt)
@@ -665,7 +665,7 @@ class SessionStore:
             task = self._task_from_payload(payload)
             if task.id:
                 tasks[task.id or str(task_id)] = task
-        self._refresh_task_graph_statuses(tasks)
+        self._refresh_task_list_statuses(tasks)
         return [tasks[task_id] for task_id in order if task_id in tasks]
 
     def _merge_task_payload_defaults(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -695,12 +695,12 @@ class SessionStore:
         if task.id not in tasks:
             order.append(task.id)
         tasks[task.id] = task
-        self._refresh_task_graph_statuses(tasks)
+        self._refresh_task_list_statuses(tasks)
         self._write_task_snapshot([tasks[task_id] for task_id in order if task_id in tasks])
 
     def _write_task_snapshot(self, tasks: list[TaskItem]) -> None:
         task_map = {task.id: task for task in tasks if task.id}
-        self._refresh_task_graph_statuses(task_map)
+        self._refresh_task_list_statuses(task_map)
         order = [task.id for task in tasks if task.id in task_map]
         payload = {
             "schema_version": TASK_SNAPSHOT_SCHEMA_VERSION,
@@ -983,7 +983,7 @@ class SessionStore:
             completed_at=str(payload.get("completed_at") or payload.get("completedAt") or ""),
         )
 
-    def _refresh_task_graph_statuses(self, tasks: dict[str, TaskItem]) -> None:
+    def _refresh_task_list_statuses(self, tasks: dict[str, TaskItem]) -> None:
         completed = {task_id for task_id, task in tasks.items() if task.status == TaskStatus.COMPLETED}
         for task in tasks.values():
             if task.status not in {TaskStatus.PENDING, TaskStatus.READY}:

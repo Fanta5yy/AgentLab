@@ -1064,7 +1064,7 @@ async def test_parallel_research_command_starts_explicit_parallel_prompt(tmp_pat
 
         assert prompts
         assert "explicitly requested parallel research subagents" in prompts[0]
-        assert "Use dispatch_parallel_subagents with mode=research." in prompts[0]
+        assert "Use spawn_parallel_subagents with mode=research." in prompts[0]
         assert "max_agents=2" in prompts[0]
         assert "task_ids=task-a, task-b" in prompts[0]
         assert "focus=auth files" in prompts[0]

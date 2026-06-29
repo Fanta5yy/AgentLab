@@ -26,8 +26,8 @@ READ_ONLY_SCHEMA_NAMES = {
     "search_text",
     "glob_files",
     "run_shell",
-    "dispatch_subagent",
-    "dispatch_parallel_subagents",
+    "spawn_subagent",
+    "spawn_parallel_subagents",
     "mcp_list_servers",
     "mcp_list_tools",
     "mcp_call_tool",
@@ -1443,13 +1443,13 @@ async def test_agent_task_tools_emit_events_and_snapshot_context(tmp_path: Path)
     tasks = agent.session.latest_tasks()
     assert tasks and tasks[0].subject == "Inspect auth"
     second_request_messages = provider.requests[1]["messages"]
-    assert any("Current backend task graph" in message["content"] for message in second_request_messages)
+    assert any("Current backend task list" in message["content"] for message in second_request_messages)
     assert any("Available subagents:" in message["content"] for message in provider.requests[0]["messages"])
-    assert any("Use dispatch_subagent with agent=<name>" in message["content"] for message in provider.requests[0]["messages"])
+    assert any("Use spawn_subagent with agent=<name>" in message["content"] for message in provider.requests[0]["messages"])
 
 
 @pytest.mark.asyncio
-async def test_dispatch_subagent_uses_read_only_subagent_tools(tmp_path: Path) -> None:
+async def test_spawn_subagent_uses_read_only_subagent_tools(tmp_path: Path) -> None:
     (tmp_path / "README.md").write_text("hello", encoding="utf-8")
     provider = FakeProvider(
         [
@@ -1462,7 +1462,7 @@ async def test_dispatch_subagent_uses_read_only_subagent_tools(tmp_path: Path) -
     from agentlab.tools.base import ToolExecutionContext
 
     result = await registry.run_validated(
-        "dispatch_subagent",
+        "spawn_subagent",
         {"task": "inspect readme", "max_turns": 3, "max_tool_steps": 4},
         ToolExecutionContext(session=session, provider=provider, model="fake-model", run_config=AgentRunConfig()),
     )
@@ -1477,7 +1477,7 @@ async def test_dispatch_subagent_uses_read_only_subagent_tools(tmp_path: Path) -
 
 
 @pytest.mark.asyncio
-async def test_dispatch_subagent_emits_internal_progress_events(tmp_path: Path) -> None:
+async def test_spawn_subagent_emits_internal_progress_events(tmp_path: Path) -> None:
     (tmp_path / "README.md").write_text("hello", encoding="utf-8")
     provider = FakeProvider(
         [
@@ -1495,7 +1495,7 @@ async def test_dispatch_subagent_emits_internal_progress_events(tmp_path: Path) 
     from agentlab.tools.base import ToolExecutionContext
 
     result = await registry.run_validated(
-        "dispatch_subagent",
+        "spawn_subagent",
         {"task": "inspect readme", "max_turns": 3, "max_tool_steps": 4},
         ToolExecutionContext(session=session, provider=provider, model="fake-model", run_config=AgentRunConfig(), emit_progress=capture),
     )
@@ -1511,7 +1511,7 @@ async def test_dispatch_subagent_emits_internal_progress_events(tmp_path: Path) 
 
 
 @pytest.mark.asyncio
-async def test_dispatch_subagent_reads_spilled_result_from_subagent_session(tmp_path: Path) -> None:
+async def test_spawn_subagent_reads_spilled_result_from_subagent_session(tmp_path: Path) -> None:
     (tmp_path / "large.txt").write_text("payload-" + "x" * 40_000, encoding="utf-8")
     provider = FakeProvider(
         [
@@ -1525,7 +1525,7 @@ async def test_dispatch_subagent_reads_spilled_result_from_subagent_session(tmp_
     from agentlab.tools.base import ToolExecutionContext
 
     result = await registry.run_validated(
-        "dispatch_subagent",
+        "spawn_subagent",
         {"task": "inspect large file", "max_turns": 4, "max_tool_steps": 4},
         ToolExecutionContext(session=session, provider=provider, model="fake-model", run_config=AgentRunConfig()),
     )
@@ -1543,7 +1543,7 @@ async def test_dispatch_subagent_reads_spilled_result_from_subagent_session(tmp_
 
 
 @pytest.mark.asyncio
-async def test_dispatch_subagent_general_purpose_uses_permission_and_transaction(tmp_path: Path) -> None:
+async def test_spawn_subagent_general_purpose_uses_permission_and_transaction(tmp_path: Path) -> None:
     (tmp_path / "app.py").write_text("old", encoding="utf-8")
     init_git_repo(tmp_path)
     provider = FakeProvider(
@@ -1557,7 +1557,7 @@ async def test_dispatch_subagent_general_purpose_uses_permission_and_transaction
     from agentlab.tools.base import ToolExecutionContext
 
     result = await registry.run_validated(
-        "dispatch_subagent",
+        "spawn_subagent",
         {"task": "modify app.py", "agent": "general-purpose"},
         ToolExecutionContext(
             session=session,
@@ -1577,14 +1577,14 @@ async def test_dispatch_subagent_general_purpose_uses_permission_and_transaction
 
 
 @pytest.mark.asyncio
-async def test_dispatch_subagent_plan_mode_caps_general_purpose_tools(tmp_path: Path) -> None:
+async def test_spawn_subagent_plan_mode_caps_general_purpose_tools(tmp_path: Path) -> None:
     provider = FakeProvider([FakeTurn(content="planned")])
     registry = create_default_registry(tmp_path)
     session = SessionStore(tmp_path)
     from agentlab.tools.base import ToolExecutionContext
 
     result = await registry.run_validated(
-        "dispatch_subagent",
+        "spawn_subagent",
         {"task": "modify app.py", "agent": "general-purpose"},
         ToolExecutionContext(
             session=session,
@@ -1604,7 +1604,7 @@ async def test_dispatch_subagent_plan_mode_caps_general_purpose_tools(tmp_path: 
 
 
 @pytest.mark.asyncio
-async def test_dispatch_subagent_updates_parent_task_owner(tmp_path: Path) -> None:
+async def test_spawn_subagent_updates_parent_task_owner(tmp_path: Path) -> None:
     provider = FakeProvider([FakeTurn(content="done")])
     registry = create_default_registry(tmp_path)
     session = SessionStore(tmp_path)
@@ -1612,7 +1612,7 @@ async def test_dispatch_subagent_updates_parent_task_owner(tmp_path: Path) -> No
     from agentlab.tools.base import ToolExecutionContext
 
     result = await registry.run_validated(
-        "dispatch_subagent",
+        "spawn_subagent",
         {"task": "inspect", "agent": "explore", "task_id": "task-1"},
         ToolExecutionContext(session=session, provider=provider, model="fake-model", run_config=AgentRunConfig()),
     )
@@ -1626,7 +1626,7 @@ async def test_dispatch_subagent_updates_parent_task_owner(tmp_path: Path) -> No
 
 
 @pytest.mark.asyncio
-async def test_dispatch_subagent_task_updates_emit_runtime_event(tmp_path: Path) -> None:
+async def test_spawn_subagent_task_updates_emit_runtime_event(tmp_path: Path) -> None:
     provider = FakeProvider([FakeTurn(content="done")])
     session = SessionStore(tmp_path)
     session.append_task_event({"schema_version": 2, "id": "task-1", "subject": "Inspect", "status": "ready", "owner": "main"})
@@ -1637,7 +1637,7 @@ async def test_dispatch_subagent_task_updates_emit_runtime_event(tmp_path: Path)
 
     agent = make_agent(tmp_path, provider, session=session, emit=capture, run_config=AgentRunConfig(max_model_calls=2))
     provider.turns = [
-        FakeTurn(tool_calls=[ToolCall("dispatch-1", "dispatch_subagent", {"task": "inspect", "agent": "explore", "task_id": "task-1"})]),
+        FakeTurn(tool_calls=[ToolCall("dispatch-1", "spawn_subagent", {"task": "inspect", "agent": "explore", "task_id": "task-1"})]),
         FakeTurn(content="done"),
     ]
 
@@ -1655,7 +1655,7 @@ async def test_agent_forwards_subagent_internal_events(tmp_path: Path) -> None:
     (tmp_path / "README.md").write_text("hello", encoding="utf-8")
     provider = FakeProvider(
         [
-            FakeTurn(tool_calls=[ToolCall("dispatch-1", "dispatch_subagent", {"task": "inspect readme", "agent": "explore"})]),
+            FakeTurn(tool_calls=[ToolCall("dispatch-1", "spawn_subagent", {"task": "inspect readme", "agent": "explore"})]),
             FakeTurn(tool_calls=[ToolCall("read-1", "read_file", {"path": "README.md"})]),
             FakeTurn(content="README says hello."),
         ]
@@ -1679,7 +1679,7 @@ async def test_agent_forwards_subagent_internal_events(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_agent_can_explicitly_dispatch_parallel_subagents_and_gate_continues(tmp_path: Path) -> None:
+async def test_agent_can_explicitly_spawn_parallel_subagents_and_gate_continues(tmp_path: Path) -> None:
     (tmp_path / "README.md").write_text("hello", encoding="utf-8")
     provider = FakeProvider(
         [
@@ -1687,7 +1687,7 @@ async def test_agent_can_explicitly_dispatch_parallel_subagents_and_gate_continu
                 tool_calls=[
                     ToolCall(
                         "parallel-1",
-                        "dispatch_parallel_subagents",
+                        "spawn_parallel_subagents",
                         {"taskIds": ["task-a"], "maxAgents": 1, "focus": "readme"},
                     )
                 ]
@@ -1734,7 +1734,7 @@ async def test_parallel_subagents_emit_stable_progress_order(tmp_path: Path) -> 
     from agentlab.tools.base import ToolExecutionContext
 
     result = await registry.run_validated(
-        "dispatch_parallel_subagents",
+        "spawn_parallel_subagents",
         {"task_ids": ["task-a", "task-b"], "max_agents": 2, "focus": "readme"},
         ToolExecutionContext(session=session, provider=provider, model="fake-model", run_config=AgentRunConfig(max_parallel_subagents=2), emit_progress=capture),
     )

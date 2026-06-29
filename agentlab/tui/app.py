@@ -3135,7 +3135,7 @@ class AgentLabApp(App):
             return
         prompt_lines = [
             "The user explicitly requested parallel research subagents.",
-            "Use dispatch_parallel_subagents with mode=research.",
+            "Use spawn_parallel_subagents with mode=research.",
             f"max_agents={max_agents}",
         ]
         if task_ids:

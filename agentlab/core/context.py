@@ -240,8 +240,8 @@ class ContextManager:
             return ""
         lines = [
             "Available subagents:",
-            "Use dispatch_subagent with agent=<name> when a subtask should run in an isolated context.",
-            "Use dispatch_parallel_subagents only when the user explicitly asks for parallel research/subagents; it dispatches ready tasks to read-only research subagents and leaves completion to the parent agent.",
+            "Use spawn_subagent with agent=<name> when a subtask should run in an isolated context.",
+            "Use spawn_parallel_subagents only when the user explicitly asks for parallel research/subagents; it dispatches ready tasks to read-only research subagents and leaves completion to the parent agent.",
         ]
         for profile in registry.list_profiles():
             source = "builtin" if profile.source == "builtin" else "project"
@@ -265,7 +265,7 @@ class ContextManager:
         tasks = self.session.latest_tasks()
         if not tasks:
             return ""
-        lines = ["Current backend task graph:"]
+        lines = ["Current backend task list:"]
         current = [task for task in tasks if task.status.value == "in_progress"]
         ready = [task for task in tasks if task.status.value == "ready"]
         failed = [task for task in tasks if task.status.value == "failed"]

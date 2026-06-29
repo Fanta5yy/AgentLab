@@ -16,9 +16,9 @@ AgentLab 是一个用 Python 实现的 Claude Code 风格终端编码代理。�
 - Plan Mode V2：`plan` 模式下先只读探索，必要时用选项向用户提问，完成后用结构化计划卡片等待批准、继续规划或取消；计划同时写入 session 的 `plans.json` 当前快照和可编辑 Markdown artifact。
 - Diff 预览：`write_file` 和 `edit_file` 在审批前生成只读 unified diff。
 - 选择性目标驱动 Agent loop：简单问答和一次性工具任务自然收尾；只有 task list、已批准 plan 或显式 `always` 模式才进入 verification，预算用尽会暂停而不是直接失败。
-- 内置工具：`read_file`、`read_tool_result`、`list_dir`、`search_text`、`glob_files`、`edit_file`、`batch_replace`、`write_file`、`run_shell`、`dispatch_subagent`、`dispatch_parallel_subagents`、`ask_user_question`、`propose_plan`、`task_create`、`task_update`、`task_replan`、`task_list`、`task_next`、`task_get`。
-- Task Graph V2：复杂任务可维护轻量 DAG 依赖、`ready/in_progress/blocked/failed/completed` 状态、执行提示、验收条件、验证命令和 curated evidence，写入 session 并在底部 TaskDock 中持续显示和恢复；它约束主 agent 推进任务，但不是后台 workflow engine。
-- 会话持久化：每个 session 是 `.agentlab/sessions/<session_id>/` 目录，`transcript.jsonl` 保存 append-only 事件流，`tasks.json` 保存当前 Task Graph 快照，`plans/` 保存 plan 快照和 Markdown artifact，subagent transcript 和大工具输出分别落到 `subagents/`、`tool-results/`；模型可用 `read_tool_result` 读取被 spill 的完整工具结果。
+- 内置工具：`read_file`、`read_tool_result`、`list_dir`、`search_text`、`glob_files`、`edit_file`、`batch_replace`、`write_file`、`run_shell`、`spawn_subagent`、`spawn_parallel_subagents`、`ask_user_question`、`propose_plan`、`task_create`、`task_update`、`task_replan`、`task_list`、`task_next`、`task_get`。
+- Task List V2：复杂任务可维护轻量 DAG 依赖、`ready/in_progress/blocked/failed/completed` 状态、执行提示、验收条件、验证命令和 curated evidence，写入 session 并在底部 TaskDock 中持续显示和恢复；它约束主 agent 推进任务，但不是后台 workflow engine。
+- 会话持久化：每个 session 是 `.agentlab/sessions/<session_id>/` 目录，`transcript.jsonl` 保存 append-only 事件流，`tasks.json` 保存当前 Task List 快照，`plans/` 保存 plan 快照和 Markdown artifact，subagent transcript 和大工具输出分别落到 `subagents/`、`tool-results/`；模型可用 `read_tool_result` 读取被 spill 的完整工具结果。
 - 快捷输入：`!cmd` 直接走同一套 shell 工具审批、OS sandbox 和 worktree apply 链路；`@path` 将文件内容注入 prompt。
 - Token-native 上下文预算：默认有效窗口 `200k tokens`，DeepSeek v4 profile 记录 provider 最大 `1M tokens`，自动压缩在 70% 左右触发并尽量收敛到 `40k tokens`。
 - 长任务预算：默认 `40` 次 provider turn、`240` 个工具步骤；最后一轮禁用工具生成阶段性总结，工具步骤只作为防循环保险丝。
@@ -27,7 +27,7 @@ AgentLab 是一个用 Python 实现的 Claude Code 风格终端编码代理。�
 - Git worktree sandbox：写工具和可变 shell 先在 `.agentlab/worktrees/<session>/<run>/` 中修改，最终 diff 通过后才 apply 回主 workspace。
 - `/undo` 支持撤销最近一次 apply transaction；legacy `/rewind` 只服务旧 checkpoint session。
 - 状态栏 `ctx` 显示当前 active context token 估算，例如 `30k/200k (15%)`。
-- Claude Code 风格 subagent：内置 `explore`、`plan`、`general-purpose`，支持 `.agentlab/agents/*.md` 项目级自定义 agent；`dispatch_subagent` 会在独立上下文中执行子任务并把摘要、文件引用和风险回传主上下文，同时把子 agent 的模型消息、工具步骤和 task 更新实时转发到 TUI 的可展开 subagent stream。subagent 默认只显示一行摘要，用户展开后才看内部滚动流，避免主 transcript 被子任务日志顶动；`/parallel research` 或用户明确要求并行调研时，主 agent 可用 `dispatch_parallel_subagents` 把多个 ready task 派给只读 research subagents。
+- Claude Code 风格 subagent：内置 `explore`、`plan`、`general-purpose`，支持 `.agentlab/agents/*.md` 项目级自定义 agent；`spawn_subagent` 会在独立上下文中执行子任务并把摘要、文件引用和风险回传主上下文，同时把子 agent 的模型消息、工具步骤和 task 更新实时转发到 TUI 的可展开 subagent stream。subagent 默认只显示一行摘要，用户展开后才看内部滚动流，避免主 transcript 被子任务日志顶动；`/parallel research` 或用户明确要求并行调研时，主 agent 可用 `spawn_parallel_subagents` 把多个 ready task 派给只读 research subagents。
 - MCP 集成：读取 `~/.agentlab/mcp.json`、workspace `.mcp.json` 和 legacy `.agentlab/mcp.json`，支持 stdio 和 Streamable HTTP server；模型每轮都能看到当前 MCP server 摘要，可按需 discovery 并调用 `mcp__server__tool`，read-only/safe 工具自动执行，外部副作用工具走审批。
 
 以下入口仍然是占位或后续增强：hooks 配置、状态栏脚本、theme editor、provider 精确 tokenizer/rate limit、后台 subagent 调度和 Dynamic Workflow。
@@ -227,7 +227,7 @@ agentlab/
 - TUI 只处理交互展示：输入、模式切换、slash command、审批、计划卡片、diff 展示和 transcript 更新。
 - `SessionStore` 负责 append-only event log、任务快照、plan 快照和 Markdown artifact、compaction boundary、apply transaction、`/undo` 和 legacy checkpoint/rewind。
 - `ContextManager` 把完整 transcript、任务快照、plan snapshot、活跃 prompt window 和项目指令文件分开；项目指令、任务状态和计划状态每轮重新注入，不进入压缩摘要。
-- 提示词工程采用分层装配：主 agent 保持短系统提示词，项目规则、subagent 快照、Task Graph、Plan Snapshot、compaction summary 和 recent tail 每轮动态注入；subagent、verifier 和 compaction summary 各自使用专门 prompt，避免把所有控制逻辑堆进一段巨型 system prompt。详见 `notes/20-提示词工程设计.md`。
+- 提示词工程采用分层装配：主 agent 保持短系统提示词，项目规则、subagent 快照、Task List、Plan Snapshot、compaction summary 和 recent tail 每轮动态注入；subagent、verifier 和 compaction summary 各自使用专门 prompt，避免把所有控制逻辑堆进一段巨型 system prompt。详见 `notes/20-提示词工程设计.md`。
 
 ## 结构化事件
 
@@ -286,21 +286,21 @@ run_cancelled
 
 计划不是只存在 assistant 消息里的 markdown。`propose_plan` 会先写 `plan_event` 审计账本，再维护 session 内的 `plans/plans.json` 当前快照，并把正文落到 `plans/<plan_id>.md`。用户可以用 `/plan show` 查看当前计划状态，用 `/plan open` 拿到 Markdown 文件路径后自行编辑；下一轮模型调用或 resume 前，AgentLab 会检测文件 hash，发现改动就追加 `source=user_edit` 的 `plan_event` 并更新快照。
 
-`ContextManager` 每轮注入的是 Plan Snapshot，而不是从聊天历史猜计划。这样 compaction 可以压缩旧对话，但不会把当前 approved plan 压没。批准计划后，后续 `task_create` 默认带上 active `plan_id`，让 Task Graph 负责执行进度、证据和验收；run 验证成功且关联 task 都结束后，plan 会进入 `completed`。
+`ContextManager` 每轮注入的是 Plan Snapshot，而不是从聊天历史猜计划。这样 compaction 可以压缩旧对话，但不会把当前 approved plan 压没。批准计划后，后续 `task_create` 默认带上 active `plan_id`，让 Task List 负责执行进度、证据和验收；run 验证成功且关联 task 都结束后，plan 会进入 `completed`。
 
 ## 任务列表和 subagent
 
-任务列表不是从 assistant 的 markdown checkbox 解析出来的 UI 装饰，而是 agent loop 可读写的后端 Task Graph。模型通过 `task_create`、`task_update`、`task_replan`、`task_next`、`task_list` 和 `task_get` 更新状态；`SessionStore` 把每次变化追加为 `task_event`，同时维护 session 内的 `tasks.json` 当前快照；`ContextManager` 每轮注入精简 task graph snapshot；TUI 只负责展示同一份状态。
+任务列表不是从 assistant 的 markdown checkbox 解析出来的 UI 装饰，而是 agent loop 可读写的后端 Task List。模型通过 `task_create`、`task_update`、`task_replan`、`task_next`、`task_list` 和 `task_get` 更新状态；`SessionStore` 把每次变化追加为 `task_event`，同时维护 session 内的 `tasks.json` 当前快照；`ContextManager` 每轮注入精简 task list snapshot；TUI 只负责展示同一份状态。
 
-Task Graph V2 支持 `pending`、`ready`、`in_progress`、`completed`、`blocked`、`cancelled`、`failed`。无依赖任务默认进入 `ready`；带依赖任务在依赖完成前保持 `pending`。`task_next` 会优先让主 agent 继续 `in_progress`，其次处理 `failed`，最后才选择 `ready`；同一时间只允许一个 main-owned task 处于 `in_progress`，避免模型还没收尾就开启另一条主线。任务完成必须带 curated evidence，或配置 `verify_commands` 由系统通过现有 `run_shell` 权限链路执行并记录 command evidence。验证失败时任务进入 `failed`，模型需要修复或用 `task_replan` 替换任务。
+Task List V2 支持 `pending`、`ready`、`in_progress`、`completed`、`blocked`、`cancelled`、`failed`。无依赖任务默认进入 `ready`；带依赖任务在依赖完成前保持 `pending`。`task_next` 会优先让主 agent 继续 `in_progress`，其次处理 `failed`，最后才选择 `ready`；同一时间只允许一个 main-owned task 处于 `in_progress`，避免模型还没收尾就开启另一条主线。任务完成必须带 curated evidence，或配置 `verify_commands` 由系统通过现有 `run_shell` 权限链路执行并记录 command evidence。验证失败时任务进入 `failed`，模型需要修复或用 `task_replan` 替换任务。
 
 Task 可以带 `execution_hint`、`workspace_scope` 和 `parallel_group`。这些字段只帮助主 agent 判断“主线串行、只读 subagent、未来隔离写入或并行分组”，不会自动启动后台 worker，也不会把每个 task 默认派给 subagent。当前状态始终以 session 目录中的 `tasks.json` 为准；聊天历史被 compaction 后，主 agent 仍会在每轮上下文里看到精简 task snapshot。
 
-`dispatch_subagent` 会启动一个独立 subagent。内置 profile 包括只读 `explore`、plan mode 专用 `plan` 和受控写入的 `general-purpose`；项目也可以在 `.agentlab/agents/*.md` 中用 Markdown frontmatter 定义自定义 agent。每个 subagent 都有独立 context window、工具白名单、权限模式和预算，完整 transcript 写到父 session 的 `subagents/<sub_run_id>/transcript.jsonl`。中间工具结果留在子上下文里，主上下文只接收 summary、`files_read`、`files_modified`、risk/open question 等结构化结果；子 agent 自己产生的 spill 结果也从自己的 `tool-results/` 读取。联网调研、Tavily、latest/news/research/调研/搜索这类只读任务应使用 `explore`，`general-purpose` 主要用于编码或 workspace-changing 任务。
+`spawn_subagent` 会启动一个独立 subagent。内置 profile 包括只读 `explore`、plan mode 专用 `plan` 和受控写入的 `general-purpose`；项目也可以在 `.agentlab/agents/*.md` 中用 Markdown frontmatter 定义自定义 agent。每个 subagent 都有独立 context window、工具白名单、权限模式和预算，完整 transcript 写到父 session 的 `subagents/<sub_run_id>/transcript.jsonl`。中间工具结果留在子上下文里，主上下文只接收 summary、`files_read`、`files_modified`、risk/open question 等结构化结果；子 agent 自己产生的 spill 结果也从自己的 `tool-results/` 读取。联网调研、Tavily、latest/news/research/调研/搜索这类只读任务应使用 `explore`，`general-purpose` 主要用于编码或 workspace-changing 任务。
 
-并行 subagents 是显式 opt-in，不是 Task Graph 的默认调度器。只有用户当前消息明确要求 parallel subagents/parallel research/并行调研，或使用 `/parallel research [task_id ...] [--max N] [--focus TEXT]`，主 agent 才能调用 `dispatch_parallel_subagents`。第一版只支持 `mode=research`，默认派发 `ready` task；如果用户显式传入 task id，工具也可以接管 main-owned `in_progress` task，避免模型先标记任务后反而无法并行派发。这些 research subagent 可以使用 plan-safe/read-only MCP 工具；Tavily 默认收窄到 search/extract，搜索结果会先压成可消费摘要回填给子 agent，避免为了读大结果反复搜索。子 agent 只写回 evidence、blocked/failed 信号，不能直接完成 task；如果耗尽 turn/tool 预算，会把父 task 标为 `blocked`，最终验收和重规划仍由主 agent 负责。
+并行 subagents 是显式 opt-in，不是 Task List 的默认调度器。只有用户当前消息明确要求 parallel subagents/parallel research/并行调研，或使用 `/parallel research [task_id ...] [--max N] [--focus TEXT]`，主 agent 才能调用 `spawn_parallel_subagents`。第一版只支持 `mode=research`，默认派发 `ready` task；如果用户显式传入 task id，工具也可以接管 main-owned `in_progress` task，避免模型先标记任务后反而无法并行派发。这些 research subagent 可以使用 plan-safe/read-only MCP 工具；Tavily 默认收窄到 search/extract，搜索结果会先压成可消费摘要回填给子 agent，避免为了读大结果反复搜索。子 agent 只写回 evidence、blocked/failed 信号，不能直接完成 task；如果耗尽 turn/tool 预算，会把父 task 标为 `blocked`，最终验收和重规划仍由主 agent 负责。
 
-每轮模型调用前，主 agent 会看到一段轻量 `Available subagents` 列表，只包含 agent 名称、description、权限模式、来源类型和工具摘要，不注入自定义 agent 的完整 prompt。这样模型可以根据 description 主动选择 `dispatch_subagent`，但不会自动把每个 backend task 都派发出去；`dispatch_parallel_subagents` 也只能在用户显式要求并行时使用，防止普通任务被重型编排拖慢。
+每轮模型调用前，主 agent 会看到一段轻量 `Available subagents` 列表，只包含 agent 名称、description、权限模式、来源类型和工具摘要，不注入自定义 agent 的完整 prompt。这样模型可以根据 description 主动选择 `spawn_subagent`，但不会自动把每个 backend task 都派发出去；`spawn_parallel_subagents` 也只能在用户显式要求并行时使用，防止普通任务被重型编排拖慢。
 
 `general-purpose` 可以改文件或运行 shell，但不会绕过主系统的权限、workspace path guard、审批、OS shell sandbox 和 worktree sandbox。主 run 中派发的写入型 subagent 会复用同一个 sandbox，最终仍由主 run 的 apply 策略决定是否落回 workspace。传入 `task_id` 时，subagent 会把对应 task 标为 `in_progress` 并写入 subagent evidence；成功返回不会直接 `completed`，最终完成仍由父 run 根据 evidence 和 verify commands 验收。第一版不做后台 worker、嵌套 subagent 或跨 run 自动调度。
 
@@ -367,7 +367,7 @@ uv run agentlab --help
 - diff preview 的新建、覆盖、替换和失败场景。
 - TUI prompt 提交、模式切换、slash command、固定 DecisionBar 审批 Approve / Reject / Tell Agent、最终 sandbox diff 确认、计划卡片、diff、streaming delta、TaskDock、ActivityPanel、subagent 信息流、`/clear`、`/plan`、`/compact`、`/compact list/show`、`/undo`、legacy `/rewind`、`/agents`、`/mcp`、session 恢复。
 - 鼠标滚动、键盘滚动、auto-follow、紧凑消息和工具折叠状态。
-- apply transaction undo、legacy checkpoint restore / rewind、task event、expanded compaction payload、压缩后新消息保留、dispatch_subagent 和并行 subagent 事件转发。
+- apply transaction undo、legacy checkpoint restore / rewind、task event、expanded compaction payload、压缩后新消息保留、spawn_subagent 和并行 subagent 事件转发。
 
 ## 后续路线
 

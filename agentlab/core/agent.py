@@ -48,7 +48,7 @@ If task_next returns in_progress or failed work, resolve that task before starti
 Only mark a task completed with curated evidence or successful verify_commands; evidence should say what was done, what proves it, and which acceptance criteria it covers.
 Subagent evidence is intermediate material for the parent agent to judge; do not mark tasks completed only because a subagent returned unless you have summarized and accepted that evidence.
 If the plan is wrong or blocked, use blocked/failed status or task_replan.
-Only call dispatch_parallel_subagents when the current user message explicitly asks for parallel subagents, parallel research, or 并行调研. Do not automatically parallelize every task graph.
+Only call spawn_parallel_subagents when the current user message explicitly asks for parallel subagents, parallel research, or 并行调研. Do not automatically parallelize every task list.
 You may use MCP tools for external context in any permission mode. Safe/read-only MCP tools can run automatically; MCP tools that may affect external services require approval and are denied in plan mode.
 For simple web, ranking, news, GitHub Trending, or current-information queries, prefer Tavily/read-only MCP/browser snapshot tools first. If you already have a page snapshot or text file, extract with read_file/search_text instead of writing Python, grep, or sed shell scripts. Only use shell for web-data extraction after read-only tools are insufficient and shell is available/approved. If shell is denied or unavailable, stop retrying shell and summarize from existing evidence or explain the gap.
 Keep final answers concise and include verification steps when relevant."""
@@ -534,7 +534,7 @@ class CodingAgent:
                     await self._emit_event("tool_finished", run_state, finished_payload)
                     await self._emit_task_event_if_needed(run_state, result)
                     await self._emit_plan_event_if_needed(run_state, result, user_text)
-                    if str(result.metadata.get("event") or "") in {"task_created", "task_graph_created", "task_updated", "task_replanned", "parallel_subagents_finished"}:
+                    if str(result.metadata.get("event") or "") in {"task_created", "task_list_created", "task_updated", "task_replanned", "parallel_subagents_finished"}:
                         has_run_task_activity = True
                     if tool_call.name == "run_shell" and result.metadata.get("error_code") == SHELL_UNAVAILABLE_CODE:
                         shell_workspace_unavailable = True
@@ -648,7 +648,7 @@ class CodingAgent:
         if decision.status == "complete" and self.run_verifier.has_unfinished_tasks():
             decision = VerificationDecision(
                 status="continue",
-                reason="Backend task graph still has unfinished items.",
+                reason="Backend task list still has unfinished items.",
                 next_action="Continue by calling task_next, resolving ready/failed/blocked tasks, or using task_replan before verifying the result.",
             )
         await self._emit_event(
@@ -1399,7 +1399,7 @@ class CodingAgent:
         event = str(result.metadata.get("event") or "")
         if event == "task_created":
             await self._emit_event("task_created", run_state, {"task": result.metadata.get("task", {})})
-        elif event == "task_graph_created":
+        elif event == "task_list_created":
             await self._emit_event("task_created", run_state, {"task": result.metadata.get("task", {})})
             await self._emit_event("task_listed", run_state, {"tasks": result.metadata.get("tasks", [])})
         elif event == "task_updated":

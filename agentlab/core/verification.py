@@ -192,7 +192,7 @@ class RunVerifier:
                 status="continue",
                 reason=reason,
                 next_action=(
-                    "Continue the current task graph. Call task_next, resolve ready/failed/blocked items, "
+                    "Continue the current task list. Call task_next, resolve ready/failed/blocked items, "
                     "and only provide a final answer after verification."
                 ),
             )

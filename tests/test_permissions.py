@@ -93,7 +93,7 @@ def test_plan_mode_allows_read_only_annotations(tmp_path: Path) -> None:
     assert (
         decide_tool_permission(
             mode=PermissionMode.PLAN,
-            tool_name="dispatch_subagent",
+            tool_name="spawn_subagent",
             tool_annotations=ToolAnnotations(read_only=True, side_effects=False),
             arguments={"task": "inspect"},
             cwd=tmp_path,
