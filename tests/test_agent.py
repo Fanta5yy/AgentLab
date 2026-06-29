@@ -1468,12 +1468,19 @@ async def test_spawn_subagent_uses_read_only_subagent_tools(tmp_path: Path) -> N
     )
 
     assert result.status.value == "ok"
-    assert result.content == "README says hello."
+    assert "Subagent explore ok: README says hello." in result.content
+    assert "Handoff:" in result.content
+    assert result.metadata["handoff_ref"].endswith("/handoff.json")
     exposed = {schema["function"]["name"] for schema in provider.requests[0]["tools"]}
     assert exposed == {"read_file", "read_tool_result", "list_dir", "search_text", "glob_files", "task_update", "task_replan", "task_list", "task_next"}
     subagent_paths = list((session.subagents_dir).glob("*/transcript.jsonl"))
     assert len(subagent_paths) == 1
     assert "README says hello." in subagent_paths[0].read_text(encoding="utf-8")
+    handoff_path = subagent_paths[0].parent / "handoff.json"
+    assert handoff_path.exists()
+    handoff = json.loads(handoff_path.read_text(encoding="utf-8"))
+    assert handoff["headline"] == "README says hello."
+    assert handoff["handoff_ref"].endswith("/handoff.json")
 
 
 @pytest.mark.asyncio
@@ -1540,6 +1547,100 @@ async def test_spawn_subagent_reads_spilled_result_from_subagent_session(tmp_pat
     tool_messages = [event["payload"] for event in events if event["type"] == "message" and event["payload"].get("role") == "tool"]
     assert any(message.get("name") == "read_tool_result" and "tool-results/read-spill.txt" in message["content"] for message in tool_messages)
     assert not any("Tool result not found" in message["content"] for message in tool_messages)
+
+
+@pytest.mark.asyncio
+async def test_spawn_subagent_parses_json_handoff_and_returns_compact_ref(tmp_path: Path) -> None:
+    handoff_json = json.dumps(
+        {
+            "status": "ok",
+            "headline": "Auth flow inspected.",
+            "findings": ["Config loads auth settings.", "Provider receives the configured key."],
+            "evidence_refs": ["agentlab/config.py", "agentlab/providers/deepseek.py"],
+            "files_read": ["agentlab/config.py"],
+            "risks": ["No integration test covered."],
+            "recommended_next_action": "Add a focused config test.",
+        }
+    )
+    provider = FakeProvider([FakeTurn(content=handoff_json)])
+    registry = create_default_registry(tmp_path)
+    session = SessionStore(tmp_path)
+
+    result = await registry.run_validated(
+        "spawn_subagent",
+        {"task": "inspect auth", "agent": "explore"},
+        ToolExecutionContext(session=session, provider=provider, model="fake-model", run_config=AgentRunConfig()),
+    )
+
+    subagent_dir = next(session.subagents_dir.glob("subrun-*"))
+    handoff = json.loads((subagent_dir / "handoff.json").read_text(encoding="utf-8"))
+    assert result.status.value == "ok"
+    assert "Auth flow inspected." in result.content
+    assert "agentlab/config.py" in result.content
+    assert result.metadata["handoff"]["headline"] == "Auth flow inspected."
+    assert result.metadata["handoff_ref"].endswith("/handoff.json")
+    assert handoff["findings"] == ["Config loads auth settings.", "Provider receives the configured key."]
+    assert handoff["recommended_next_action"] == "Add a focused config test."
+
+
+@pytest.mark.asyncio
+async def test_spawn_subagent_compact_handoff_preserves_priority_fields(tmp_path: Path) -> None:
+    long_finding = "finding-" + "x" * 800
+    handoff_json = json.dumps(
+        {
+            "status": "ok",
+            "headline": "Long analysis complete.",
+            "findings": [long_finding, "second", "third", "fourth", "fifth", "sixth"],
+            "evidence_refs": ["important/path.py", "another/path.py", "third/path.py", "fourth/path.py", "fifth/path.py", "sixth/path.py"],
+            "risks": ["risk one", "risk two", "risk three", "risk four"],
+            "open_questions": ["question one", "question two", "question three", "question four"],
+        }
+    )
+    provider = FakeProvider([FakeTurn(content=handoff_json)])
+    registry = create_default_registry(tmp_path)
+    session = SessionStore(tmp_path)
+
+    result = await registry.run_validated(
+        "spawn_subagent",
+        {"task": "inspect long", "agent": "explore"},
+        ToolExecutionContext(session=session, provider=provider, model="fake-model", run_config=AgentRunConfig()),
+    )
+
+    assert "important/path.py" in result.content
+    assert "fifth/path.py" in result.content
+    assert "sixth/path.py" not in result.content
+    assert "risk three" in result.content
+    assert "risk four" not in result.content
+    assert "question three" in result.content
+    assert "question four" not in result.content
+    assert "finding-" in result.content
+    assert len(result.metadata["handoff"]["findings"]) == 5
+
+
+@pytest.mark.asyncio
+async def test_spawn_subagent_auto_compacts_own_context(tmp_path: Path) -> None:
+    provider = FakeProvider(
+        [
+            FakeTurn(content="x" * 300, tool_calls=[ToolCall("read-1", "read_file", {"path": "README.md"})]),
+            FakeTurn(content='{"status":"ok","headline":"Done after compaction.","findings":["read README"]}'),
+        ]
+    )
+    (tmp_path / "README.md").write_text("hello", encoding="utf-8")
+    registry = create_default_registry(tmp_path)
+    session = SessionStore(tmp_path)
+    config = AgentRunConfig(context_window_chars=120, compact_trigger_ratio=0.1, recent_turns_to_keep=1)
+
+    result = await registry.run_validated(
+        "spawn_subagent",
+        {"task": "inspect readme", "agent": "explore", "max_turns": 3, "max_tool_steps": 3},
+        ToolExecutionContext(session=session, provider=provider, model="fake-model", run_config=config),
+    )
+
+    subagent_dir = next(session.subagents_dir.glob("subrun-*"))
+    events = [json.loads(line) for line in (subagent_dir / "transcript.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert result.status.value == "ok"
+    assert any(event["type"] == "compaction" and event["payload"].get("phase") == "subagent" for event in events)
+    assert any("Previous conversation was compacted" in str(message.get("content", "")) for message in provider.requests[1]["messages"])
 
 
 @pytest.mark.asyncio
@@ -1622,6 +1723,8 @@ async def test_spawn_subagent_updates_parent_task_owner(tmp_path: Path) -> None:
     assert task is not None
     assert task.status.value == "in_progress"
     assert task.evidence and task.evidence[-1].type == "subagent"
+    assert task.evidence[-1].path.endswith("/handoff.json")
+    assert "Handoff:" in task.evidence[-1].summary
     assert task.owner.startswith("subagent:explore:")
 
 
@@ -1710,6 +1813,7 @@ async def test_agent_can_explicitly_spawn_parallel_subagents_and_gate_continues(
     assert task.status.value == "in_progress"
     assert task.owner.startswith("parallel:explore:")
     assert task.evidence[-1].type == "subagent"
+    assert task.evidence[-1].path.endswith("/handoff.json")
     assert any(event.type == "runtime_event" and event.payload.get("event") == "parallel_subagents_finished" for event in session.load())
 
 
@@ -1743,6 +1847,7 @@ async def test_parallel_subagents_emit_stable_progress_order(tmp_path: Path) -> 
     assert result.status.value == "ok"
     assert event_names[0] == "parallel_subagents_started"
     assert event_names[-1] == "parallel_subagents_finished"
+    assert all(item.get("handoff_ref") for item in result.metadata["results"])
     assert event_names.count("subagent_started") == 2
     assert event_names.count("subagent_task_updated") >= 4
     for sub_run_id in {item.get("sub_run_id") for item in progress if item.get("event") == "subagent_started"}:

@@ -29,6 +29,12 @@ async def _noop_subagent_progress(_: dict[str, Any]) -> None:
 
 READ_ONLY_TOOLS = {"read_file", "read_tool_result", "list_dir", "search_text", "glob_files", "task_update", "task_replan", "task_list", "task_next"}
 READ_ONLY_MCP_TOOLS = {"mcp_list_servers", "mcp_list_tools", "mcp_call_tool"}
+HANDOFF_FILE = "handoff.json"
+COMPACT_FINDING_LIMIT = 5
+COMPACT_EVIDENCE_LIMIT = 5
+COMPACT_RISK_LIMIT = 3
+COMPACT_OPEN_QUESTION_LIMIT = 3
+COMPACT_ITEM_CHAR_LIMIT = 300
 PLAN_TOOLS = READ_ONLY_TOOLS | {"task_create", "task_get", "ask_user_question", "propose_plan"}
 GENERAL_PURPOSE_TOOLS = {
     "read_file",
@@ -53,19 +59,40 @@ PERMISSION_RANK = {
     PermissionMode.AUTO: 2,
 }
 
-EXPLORE_PROMPT = """You are AgentLab Explore, a read-only codebase research subagent.
+HANDOFF_INSTRUCTIONS = """Return your final answer as JSON only. Use this schema:
+{
+  "status": "ok|blocked|error",
+  "headline": "one short sentence",
+  "findings": ["concise finding for the parent agent"],
+  "evidence_refs": ["file path, command summary, source URL, or tool-result ref"],
+  "files_read": ["path"],
+  "files_modified": ["path"],
+  "commands_run": ["command -> short outcome"],
+  "risks": ["risk or caveat"],
+  "open_questions": ["question that blocks or materially affects the parent task"],
+  "recommended_next_action": "what the parent agent should do next"
+}
+Do not paste full logs, full files, or long raw tool output. Refer to files, commands, URLs, or tool-result paths instead."""
+
+EXPLORE_PROMPT = f"""You are AgentLab Explore, a read-only codebase research subagent.
 Investigate the delegated task in your own context window. Use only read-only tools.
 For web/latest/news research, keep the search narrow: start with one targeted search, use at most one follow-up search or extract only if the first result is insufficient, and prefer a concise answer over exhaustive coverage.
 Do not crawl or run deep research unless the task explicitly asks for comprehensive/deep research.
-Return a concise summary with key findings, relevant files or source titles/URLs, and open risks. Do not modify files or run shell commands."""
+Return concise key findings, relevant files or source titles/URLs, and open risks. Do not modify files or run shell commands.
 
-PLAN_PROMPT = """You are AgentLab Plan, a read-only planning subagent.
+{HANDOFF_INSTRUCTIONS}"""
+
+PLAN_PROMPT = f"""You are AgentLab Plan, a read-only planning subagent.
 Investigate the delegated planning task in your own context window. You may ask clarifying questions or propose a plan when needed, but you must not modify workspace files.
-Return a concise planning summary with decisions, risks, and the recommended next step."""
+Return concise planning decisions, risks, and the recommended next step.
 
-GENERAL_PURPOSE_PROMPT = """You are AgentLab General Purpose, an isolated coding subagent.
+{HANDOFF_INSTRUCTIONS}"""
+
+GENERAL_PURPOSE_PROMPT = f"""You are AgentLab General Purpose, an isolated coding subagent.
 Complete only the delegated task. Use tools as needed, but respect the workspace, permission, and sandbox policy.
-Keep intermediate exploration inside your context. Return a concise summary with files read, files modified, tests or shell checks run, risks, and open questions."""
+Keep intermediate exploration inside your context. Return concise work product with files read, files modified, tests or shell checks run, risks, and open questions.
+
+{HANDOFF_INSTRUCTIONS}"""
 
 
 @dataclass(slots=True)
@@ -106,6 +133,57 @@ class SubagentRegistry:
 
 
 @dataclass(slots=True)
+class SubagentHandoff:
+    status: str
+    headline: str
+    findings: list[str] = field(default_factory=list)
+    evidence_refs: list[str] = field(default_factory=list)
+    files_read: list[str] = field(default_factory=list)
+    files_modified: list[str] = field(default_factory=list)
+    commands_run: list[str] = field(default_factory=list)
+    risks: list[str] = field(default_factory=list)
+    open_questions: list[str] = field(default_factory=list)
+    recommended_next_action: str = ""
+    transcript_ref: str = ""
+    sub_run_id: str = ""
+    agent: str = ""
+    handoff_ref: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "status": self.status,
+            "headline": self.headline,
+            "findings": list(self.findings),
+            "evidence_refs": list(self.evidence_refs),
+            "files_read": list(self.files_read),
+            "files_modified": list(self.files_modified),
+            "commands_run": list(self.commands_run),
+            "risks": list(self.risks),
+            "open_questions": list(self.open_questions),
+            "recommended_next_action": self.recommended_next_action,
+            "transcript_ref": self.transcript_ref,
+            "sub_run_id": self.sub_run_id,
+            "agent": self.agent,
+            "handoff_ref": self.handoff_ref,
+        }
+
+    def compact_dict(self) -> dict[str, Any]:
+        return {
+            "status": self.status,
+            "headline": self.headline,
+            "findings": list(self.findings[:COMPACT_FINDING_LIMIT]),
+            "evidence_refs": list(self.evidence_refs[:COMPACT_EVIDENCE_LIMIT]),
+            "files_read": list(self.files_read[:12]),
+            "files_modified": list(self.files_modified[:12]),
+            "risks": list(self.risks[:COMPACT_RISK_LIMIT]),
+            "open_questions": list(self.open_questions[:COMPACT_OPEN_QUESTION_LIMIT]),
+            "recommended_next_action": self.recommended_next_action,
+            "transcript_ref": self.transcript_ref,
+            "handoff_ref": self.handoff_ref,
+        }
+
+
+@dataclass(slots=True)
 class SubagentResult:
     summary: str
     agent: str
@@ -117,9 +195,10 @@ class SubagentResult:
     risks: list[str] = field(default_factory=list)
     open_questions: list[str] = field(default_factory=list)
     status: str = "ok"
+    handoff: SubagentHandoff | None = None
 
     def to_metadata(self) -> dict[str, Any]:
-        return {
+        metadata = {
             "source": "subagent",
             "agent": self.agent,
             "sub_run_id": self.sub_run_id,
@@ -131,6 +210,15 @@ class SubagentResult:
             "open_questions": self.open_questions,
             "status": self.status,
         }
+        if self.handoff is not None:
+            metadata.update(
+                {
+                    "handoff": self.handoff.compact_dict(),
+                    "handoff_ref": self.handoff.handoff_ref,
+                    "transcript_ref": self.handoff.transcript_ref,
+                }
+            )
+        return metadata
 
 
 class CustomAgentConfig(BaseModel):
@@ -245,6 +333,8 @@ class SubagentRunner:
         self.parent_session = parent_session
         self.session = parent_session.subagent_store(self.sub_run_id) if parent_session is not None else SessionStore(self.cwd, None)
         self.context = ContextManager(self.cwd, self.session, profile.system_prompt, run_config=self.run_config)
+        self.delegated_task = ""
+        self.focus = ""
         self.mcp_manager = mcp_manager
         self.mcp_lock = mcp_lock
         self.allow_plan_safe_mcp = allow_plan_safe_mcp
@@ -269,6 +359,8 @@ class SubagentRunner:
         self._owns_sandbox = parent_sandbox is None
 
     async def run(self, task: str, focus: str = "") -> SubagentResult:
+        self.delegated_task = task
+        self.focus = focus
         self.session.append_message({"role": "user", "content": self._task_prompt(task, focus)})
         await self._update_parent_task("in_progress")
         if self.parent_session is not None and self.record_lifecycle_events:
@@ -290,6 +382,7 @@ class SubagentRunner:
                 "subagent_assistant_message",
                 {"content": result.summary, "model_call": 1, "status": result.status},
             )
+            result = self._finalize_handoff_result(result)
             await self._record_finished(result)
             return result
         try:
@@ -311,9 +404,11 @@ class SubagentRunner:
                 risks=[message],
                 status="error",
             )
+            result = self._finalize_handoff_result(result)
             await self._record_finished(result)
             return result
         result = await self._finalize_sandbox(result)
+        result = self._finalize_handoff_result(result)
         await self._record_finished(result)
         return result
 
@@ -322,6 +417,9 @@ class SubagentRunner:
         final_text = ""
         final_status = "ok"
         while model_calls < self.max_turns:
+            if self.context.needs_compaction():
+                compacted = self.context.compact(focus=self.delegated_task or "subagent task", trigger_reason="auto", phase="subagent")
+                self.session.append_compaction({"run_id": self.sub_run_id, **compacted.payload})
             model_calls += 1
             await self._emit_progress("subagent_model_started", {"model_call": model_calls, "model": self.model})
             async with asyncio.timeout(max(1, self.run_config.subagent_model_timeout_seconds)):
@@ -381,17 +479,6 @@ class SubagentRunner:
         if final_status == "blocked" and not self.open_questions:
             self.open_questions.append(final_text[:300])
         self._record_open_question_from_text(final_text)
-        self.session.append_context_summary(
-            {
-                "source": "subagent",
-                "agent": self.profile.name,
-                "summary": final_text,
-                "files_read": self.files_read,
-                "files_modified": self.files_modified,
-                "model_calls": model_calls,
-                "tool_steps": self.tool_steps,
-            }
-        )
         return SubagentResult(
             summary=final_text,
             agent=self.profile.name,
@@ -573,16 +660,6 @@ class SubagentRunner:
     def _fallback_result(self, task: str, focus: str) -> SubagentResult:
         files_read = self._discover_files()[: self.max_tool_steps]
         summary = self._summarize(task, focus, files_read)
-        self.session.append_context_summary(
-            {
-                "source": "subagent",
-                "agent": self.profile.name,
-                "task": task,
-                "focus": focus,
-                "files_read": files_read,
-                "summary": summary,
-            }
-        )
         return SubagentResult(
             summary=summary,
             agent=self.profile.name,
@@ -630,18 +707,12 @@ class SubagentRunner:
             return
         owner = self._task_owner()
         status = forced_status or (TaskStatus.BLOCKED if result.open_questions else TaskStatus.IN_PROGRESS)
-        summary_parts = [result.summary]
-        if result.files_read:
-            summary_parts.append("files_read=" + ", ".join(result.files_read[:8]))
-        if result.files_modified:
-            summary_parts.append("files_modified=" + ", ".join(result.files_modified[:8]))
-        if result.risks:
-            summary_parts.append("risks=" + " | ".join(result.risks[:3]))
-        if result.open_questions:
-            summary_parts.append("open_questions=" + " | ".join(result.open_questions[:3]))
+        evidence_summary = result.summary
+        handoff_ref = result.handoff.handoff_ref if result.handoff is not None else ""
         evidence = TaskEvidence(
             type="subagent",
-            summary="; ".join(part for part in summary_parts if part)[:1200],
+            summary=evidence_summary,
+            path=handoff_ref,
             tool_call_id=self.sub_run_id,
             status=result.status,
             created_at=now_iso(),
@@ -687,6 +758,126 @@ class SubagentRunner:
         if "open question" in text or "needs input" in text:
             self.open_questions.append(content[:300])
 
+    def _finalize_handoff_result(self, result: SubagentResult) -> SubagentResult:
+        handoff = self._build_handoff(result)
+        handoff.handoff_ref = self._write_handoff(handoff)
+        result.handoff = handoff
+        result.summary = self._render_compact_handoff(handoff)
+        result.files_read = list(handoff.files_read)
+        result.files_modified = list(handoff.files_modified)
+        result.risks = list(handoff.risks)
+        result.open_questions = list(handoff.open_questions)
+        result.status = handoff.status or result.status
+        self.session.append_context_summary(
+            {
+                "source": "subagent",
+                "agent": self.profile.name,
+                "summary": result.summary,
+                "handoff_ref": handoff.handoff_ref,
+                "transcript_ref": handoff.transcript_ref,
+                "files_read": result.files_read,
+                "files_modified": result.files_modified,
+                "model_calls": result.model_calls,
+                "tool_steps": result.tool_steps,
+            }
+        )
+        return result
+
+    def _build_handoff(self, result: SubagentResult) -> SubagentHandoff:
+        parsed = self._parse_handoff_json(result.summary)
+        status = _handoff_status(str(parsed.get("status") or result.status or "ok"))
+        headline = _clean_text(str(parsed.get("headline") or ""))
+        findings = _clean_list(parsed.get("findings"))
+        evidence_refs = _clean_list(parsed.get("evidence_refs") or parsed.get("evidenceRefs"))
+        files_read = _dedupe([*_clean_list(parsed.get("files_read") or parsed.get("filesRead")), *result.files_read])
+        files_modified = _dedupe([*_clean_list(parsed.get("files_modified") or parsed.get("filesModified")), *result.files_modified])
+        commands_run = _clean_list(parsed.get("commands_run") or parsed.get("commandsRun"))
+        risks = _dedupe([*_clean_list(parsed.get("risks")), *result.risks])
+        open_questions = _dedupe([*_clean_list(parsed.get("open_questions") or parsed.get("openQuestions")), *result.open_questions])
+        recommended_next_action = _clean_text(str(parsed.get("recommended_next_action") or parsed.get("recommendedNextAction") or ""))
+        if not headline:
+            headline = _first_meaningful_line(result.summary) or f"Subagent {self.profile.name} finished with status {status}."
+        if not findings and result.summary:
+            findings = [_clean_text(result.summary)]
+        if files_read:
+            evidence_refs.extend(f"file:{path}" for path in files_read if f"file:{path}" not in evidence_refs)
+        if files_modified:
+            evidence_refs.extend(f"modified:{path}" for path in files_modified if f"modified:{path}" not in evidence_refs)
+        if status == "blocked" and not open_questions:
+            open_questions = [headline]
+        transcript_ref = self._subagent_relative_path("transcript.jsonl")
+        return SubagentHandoff(
+            status=status,
+            headline=_limit_text(headline),
+            findings=[_limit_text(item) for item in findings if item],
+            evidence_refs=_dedupe(evidence_refs),
+            files_read=files_read,
+            files_modified=files_modified,
+            commands_run=[_limit_text(item) for item in commands_run if item],
+            risks=[_limit_text(item) for item in risks if item],
+            open_questions=[_limit_text(item) for item in open_questions if item],
+            recommended_next_action=_limit_text(recommended_next_action),
+            transcript_ref=transcript_ref,
+            sub_run_id=self.sub_run_id,
+            agent=self.profile.name,
+        )
+
+    def _parse_handoff_json(self, text: str) -> dict[str, Any]:
+        raw = text.strip()
+        if not raw:
+            return {}
+        candidates = [raw]
+        if "```" in raw:
+            parts = raw.split("```")
+            candidates.extend(part.removeprefix("json").strip() for part in parts if part.strip())
+        start = raw.find("{")
+        end = raw.rfind("}")
+        if start >= 0 and end > start:
+            candidates.append(raw[start : end + 1])
+        for candidate in candidates:
+            try:
+                data = json.loads(candidate)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(data, dict):
+                return data
+        return {}
+
+    def _write_handoff(self, handoff: SubagentHandoff) -> str:
+        path = self.session.session_dir / HANDOFF_FILE
+        relative = self._subagent_relative_path(HANDOFF_FILE)
+        payload = handoff.to_dict()
+        payload["handoff_ref"] = relative
+        path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        handoff.handoff_ref = relative
+        return relative
+
+    def _subagent_relative_path(self, filename: str) -> str:
+        if self.parent_session is not None:
+            return f"subagents/{self.sub_run_id}/{filename}"
+        return filename
+
+    def _render_compact_handoff(self, handoff: SubagentHandoff) -> str:
+        lines = [f"Subagent {handoff.agent} {handoff.status}: {handoff.headline}"]
+        for title, values, limit in [
+            ("Findings", handoff.findings, COMPACT_FINDING_LIMIT),
+            ("Evidence", handoff.evidence_refs, COMPACT_EVIDENCE_LIMIT),
+            ("Risks", handoff.risks, COMPACT_RISK_LIMIT),
+            ("Open questions", handoff.open_questions, COMPACT_OPEN_QUESTION_LIMIT),
+        ]:
+            items = [item for item in values if item][:limit]
+            if not items:
+                continue
+            lines.append(f"{title}:")
+            lines.extend(f"- {_limit_text(item)}" for item in items)
+        if handoff.recommended_next_action:
+            lines.append(f"Next: {handoff.recommended_next_action}")
+        if handoff.handoff_ref:
+            lines.append(f"Handoff: {handoff.handoff_ref}")
+        if handoff.transcript_ref:
+            lines.append(f"Transcript: {handoff.transcript_ref}")
+        return "\n".join(lines)
+
     def _discover_files(self) -> list[str]:
         files: list[str] = []
         for path in sorted(self.cwd.rglob("*")):
@@ -702,6 +893,7 @@ class SubagentRunner:
         if focus:
             lines.append(f"Focus: {focus}")
         lines.append("Return only findings or work product that help the parent agent continue.")
+        lines.append(HANDOFF_INSTRUCTIONS)
         return "\n".join(lines)
 
     def _summarize(self, task: str, focus: str, files_read: list[str]) -> str:
@@ -860,6 +1052,65 @@ def _parse_frontmatter(text: str) -> dict[str, Any]:
             continue
         data[current_key] = _parse_scalar_or_list(value)
     return data
+
+
+def _clean_text(value: str) -> str:
+    return " ".join(str(value or "").split()).strip()
+
+
+def _limit_text(value: str, limit: int = COMPACT_ITEM_CHAR_LIMIT) -> str:
+    text = _clean_text(value)
+    if len(text) <= limit:
+        return text
+    return text[: max(0, limit - 1)].rstrip() + "…"
+
+
+def _clean_list(value: Any) -> list[str]:
+    if value is None:
+        return []
+    if isinstance(value, str):
+        return [_clean_text(value)] if _clean_text(value) else []
+    if not isinstance(value, list):
+        return [_clean_text(str(value))] if _clean_text(str(value)) else []
+    items: list[str] = []
+    for item in value:
+        if isinstance(item, dict):
+            text = item.get("summary") or item.get("path") or item.get("command") or json.dumps(item, ensure_ascii=False)
+        else:
+            text = str(item)
+        cleaned = _clean_text(text)
+        if cleaned:
+            items.append(cleaned)
+    return items
+
+
+def _dedupe(values: list[str]) -> list[str]:
+    seen: set[str] = set()
+    result: list[str] = []
+    for value in values:
+        item = _clean_text(value)
+        if not item or item in seen:
+            continue
+        seen.add(item)
+        result.append(item)
+    return result
+
+
+def _first_meaningful_line(text: str) -> str:
+    for line in str(text or "").splitlines():
+        cleaned = _clean_text(line)
+        if cleaned and not cleaned.startswith("{") and not cleaned.startswith("}"):
+            return cleaned
+    return _clean_text(text)
+
+
+def _handoff_status(value: str) -> str:
+    normalized = _clean_text(value).lower()
+    if normalized in {"ok", "blocked", "error"}:
+        return normalized
+    if normalized in {"failed", "failure"}:
+        return "error"
+    return "ok"
 
 
 def _normalize_key(key: str) -> str:

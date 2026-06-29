@@ -137,10 +137,12 @@ async def test_spawn_subagent_tool_returns_summary(tmp_path: Path) -> None:
     registry = create_default_registry(tmp_path)
     result = await registry.run_validated("spawn_subagent", {"task": "inspect workspace"})
     assert result.status == ToolStatus.OK
-    assert "explore task: inspect workspace" in result.content
+    assert "Subagent explore ok:" in result.content
+    assert "Handoff:" in result.content
     assert result.metadata and result.metadata["source"] == "subagent"
     assert result.metadata["agent"] == "explore"
     assert "files_read" in result.metadata
+    assert result.metadata["handoff_ref"] == "handoff.json"
 
 
 def test_subagent_registry_loads_builtin_and_custom_profiles(tmp_path: Path) -> None:
@@ -332,7 +334,8 @@ async def test_spawn_parallel_subagents_uses_research_only_tools(tmp_path: Path)
     }
     assert "mcp__github__create_issue" not in exposed
     assert session.get_task("task-a").status.value == "in_progress"
-    assert session.get_task("task-a").evidence[-1].summary.startswith("researched")
+    assert "Subagent explore ok: researched" in session.get_task("task-a").evidence[-1].summary
+    assert session.get_task("task-a").evidence[-1].path.endswith("/handoff.json")
 
 
 @pytest.mark.asyncio
@@ -383,7 +386,8 @@ async def test_spawn_parallel_subagents_can_take_over_explicit_main_in_progress_
     assert result.metadata["skipped"] == []
     assert task.status.value == "in_progress"
     assert task.owner.startswith("parallel:explore:")
-    assert task.evidence[-1].summary.startswith("researched")
+    assert "Subagent explore ok: researched" in task.evidence[-1].summary
+    assert task.evidence[-1].path.endswith("/handoff.json")
 
 
 @pytest.mark.asyncio
