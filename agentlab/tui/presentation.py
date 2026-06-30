@@ -22,6 +22,18 @@ from agentlab.tui.models import (
     ToolStepViewModel,
     excerpt,
 )
+from agentlab.tui.theme import (
+    STYLE_ERROR,
+    STYLE_INFO,
+    STYLE_MUTED,
+    STYLE_PLAN,
+    STYLE_RUNNING,
+    STYLE_SUBAGENT,
+    STYLE_SUCCESS,
+    STYLE_TEXT,
+    STYLE_WARNING,
+    style_for_status,
+)
 
 
 class RunDisplayKind(StrEnum):
@@ -145,20 +157,20 @@ def present_run_status(run: RunViewModel) -> PresentedRunStatus:
             RunDisplayKind.APPROVAL,
             "Waiting subagent approval",
             excerpt(detail, 80).replace("\n", " "),
-            style="bold yellow",
+            style=style_for_status("approval", bold=True),
             icon="!",
         )
 
     if run.status == RunStatus.AWAITING_APPROVAL:
-        return PresentedRunStatus(RunDisplayKind.APPROVAL, "Waiting for confirmation", style="bold yellow", icon="!")
+        return PresentedRunStatus(RunDisplayKind.APPROVAL, "Waiting for confirmation", style=style_for_status("approval", bold=True), icon="!")
     if run.status == RunStatus.PAUSED:
-        return PresentedRunStatus(RunDisplayKind.PAUSED, "Paused", run.pause_reason, style="yellow", icon="-")
+        return PresentedRunStatus(RunDisplayKind.PAUSED, "Paused", run.pause_reason, style=STYLE_WARNING, icon="-")
     if run.status == RunStatus.CANCELLED:
-        return PresentedRunStatus(RunDisplayKind.CANCELLED, "Cancelled", style="yellow", icon="-")
+        return PresentedRunStatus(RunDisplayKind.CANCELLED, "Cancelled", style=STYLE_WARNING, icon="-")
     if run.status == RunStatus.ERROR:
-        return PresentedRunStatus(RunDisplayKind.FAILED, "Failed", run.error, style="bold red", icon="x")
+        return PresentedRunStatus(RunDisplayKind.FAILED, "Failed", run.error, style=style_for_status("error", bold=True), icon="x")
     if run.status == RunStatus.OK:
-        return PresentedRunStatus(RunDisplayKind.DONE, "Done", style="green", icon="-")
+        return PresentedRunStatus(RunDisplayKind.DONE, "Done", style=STYLE_SUCCESS, icon="-")
 
     verifying = next(
         (
@@ -169,7 +181,7 @@ def present_run_status(run: RunViewModel) -> PresentedRunStatus:
         None,
     )
     if verifying is not None:
-        return PresentedRunStatus(RunDisplayKind.VERIFYING, "Verifying", verifying.detail, style="bold blue", icon="+")
+        return PresentedRunStatus(RunDisplayKind.VERIFYING, "Verifying", verifying.detail, style=STYLE_RUNNING, icon="+")
 
     active_subagents = [item for item in run.subagent_runs.values() if item.status in {"queued", "running", "waiting_permission"}]
     if active_subagents:
@@ -181,7 +193,7 @@ def present_run_status(run: RunViewModel) -> PresentedRunStatus:
             RunDisplayKind.SUBAGENTS_RUNNING,
             f"Running {count} agent{'s' if count != 1 else ''}",
             detail,
-            style="bold magenta",
+            style=f"bold {STYLE_SUBAGENT}",
             icon="+",
         )
 
@@ -191,17 +203,17 @@ def present_run_status(run: RunViewModel) -> PresentedRunStatus:
     )
     if running_tool is not None:
         tool = present_tool(running_tool)
-        return PresentedRunStatus(RunDisplayKind.TOOL_RUNNING, f"Running {tool.title}", tool.detail, style="bold blue", icon="+")
+        return PresentedRunStatus(RunDisplayKind.TOOL_RUNNING, f"Running {tool.title}", tool.detail, style=STYLE_RUNNING, icon="+")
 
     streaming = next((message for message in reversed(run.messages) if message.streaming), None)
     if streaming is not None:
-        return PresentedRunStatus(RunDisplayKind.STREAMING, "Writing response", style="bold blue", icon="+")
+        return PresentedRunStatus(RunDisplayKind.STREAMING, "Writing response", style=STYLE_RUNNING, icon="+")
 
     if run.agent_status:
-        return PresentedRunStatus(RunDisplayKind.THINKING, "Thought", run.agent_status, style="yellow", icon="+")
+        return PresentedRunStatus(RunDisplayKind.THINKING, "Thought", run.agent_status, style=STYLE_WARNING, icon="+")
 
     if run.status == RunStatus.RUNNING:
-        return PresentedRunStatus(RunDisplayKind.THINKING, "Thinking", style="yellow", icon="+")
+        return PresentedRunStatus(RunDisplayKind.THINKING, "Thinking", style=STYLE_WARNING, icon="+")
 
     return PresentedRunStatus(RunDisplayKind.IDLE, "Idle", style="dim", icon="-")
 
@@ -228,18 +240,7 @@ def present_tool(step: ToolStepViewModel) -> PresentedTool:
 
 
 def present_activity(item: ActivityItemViewModel) -> PresentedActivity:
-    style = {
-        "ok": "green",
-        "completed": "green",
-        "complete": "green",
-        "running": "blue",
-        "awaiting_approval": "yellow",
-        "blocked": "yellow",
-        "denied": "yellow",
-        "skipped": "dim",
-        "error": "red",
-        "failed": "red",
-    }.get(item.status, "dim")
+    style = style_for_status(item.status)
     icon = "!" if item.status in {"error", "failed", "blocked", "awaiting_approval"} else "+"
     return PresentedActivity(
         title=activity_label(item.title),
@@ -261,13 +262,13 @@ def present_task(task: TaskItemViewModel) -> PresentedTask:
         TaskItemStatus.CANCELLED: "-",
     }
     styles = {
-        TaskItemStatus.COMPLETED: "green",
-        TaskItemStatus.IN_PROGRESS: "blue",
-        TaskItemStatus.READY: "white",
-        TaskItemStatus.PENDING: "dim",
-        TaskItemStatus.BLOCKED: "yellow",
-        TaskItemStatus.FAILED: "red",
-        TaskItemStatus.CANCELLED: "yellow",
+        TaskItemStatus.COMPLETED: STYLE_SUCCESS,
+        TaskItemStatus.IN_PROGRESS: STYLE_INFO,
+        TaskItemStatus.READY: STYLE_TEXT,
+        TaskItemStatus.PENDING: STYLE_MUTED,
+        TaskItemStatus.BLOCKED: STYLE_WARNING,
+        TaskItemStatus.FAILED: STYLE_ERROR,
+        TaskItemStatus.CANCELLED: STYLE_WARNING,
     }
     title = task.active_form if task.status == TaskItemStatus.IN_PROGRESS and task.active_form else task.subject
     detail = task.blocker_reason or (f"next {task.next_action}" if task.next_action else "")
@@ -300,13 +301,13 @@ def present_task_line(task: TaskItemViewModel) -> PresentedTaskLine:
         TaskItemStatus.CANCELLED: "[-]",
     }
     styles = {
-        TaskItemStatus.COMPLETED: "dim",
-        TaskItemStatus.IN_PROGRESS: "bold yellow",
-        TaskItemStatus.READY: "dim",
-        TaskItemStatus.PENDING: "dim",
-        TaskItemStatus.BLOCKED: "yellow",
-        TaskItemStatus.FAILED: "bold red",
-        TaskItemStatus.CANCELLED: "dim",
+        TaskItemStatus.COMPLETED: STYLE_MUTED,
+        TaskItemStatus.IN_PROGRESS: style_for_status("approval", bold=True),
+        TaskItemStatus.READY: STYLE_MUTED,
+        TaskItemStatus.PENDING: STYLE_MUTED,
+        TaskItemStatus.BLOCKED: STYLE_WARNING,
+        TaskItemStatus.FAILED: style_for_status("error", bold=True),
+        TaskItemStatus.CANCELLED: STYLE_MUTED,
     }
     title = task.active_form if task.status == TaskItemStatus.IN_PROGRESS and task.active_form else task.subject
     detail = task.blocker_reason or (f"next {task.next_action}" if task.next_action else "")
@@ -320,18 +321,18 @@ def present_task_line(task: TaskItemViewModel) -> PresentedTaskLine:
 
 def present_subagent(subagent: SubagentRunViewModel) -> PresentedSubagent:
     style = {
-        "queued": "dim",
-        "running": "magenta",
-        "waiting_permission": "yellow",
-        "completed": "green",
-        "ok": "green",
-        "blocked": "yellow",
-        "failed": "red",
-        "error": "red",
-        "cancelled": "yellow",
-        "paused": "yellow",
-        "dismissed": "dim",
-    }.get(subagent.status or "", "dim")
+        "queued": STYLE_MUTED,
+        "running": STYLE_SUBAGENT,
+        "waiting_permission": STYLE_WARNING,
+        "completed": STYLE_SUCCESS,
+        "ok": STYLE_SUCCESS,
+        "blocked": STYLE_WARNING,
+        "failed": STYLE_ERROR,
+        "error": STYLE_ERROR,
+        "cancelled": STYLE_WARNING,
+        "paused": STYLE_WARNING,
+        "dismissed": STYLE_MUTED,
+    }.get(subagent.status or "", STYLE_MUTED)
     icon = {
         "queued": ".",
         "running": ">",
@@ -367,34 +368,34 @@ def present_subagent(subagent: SubagentRunViewModel) -> PresentedSubagent:
 
 def present_subagent_compact(subagent: SubagentRunViewModel) -> PresentedSubagentCompact:
     style = {
-        "queued": "dim",
-        "running": "magenta",
-        "waiting_permission": "bold yellow",
-        "completed": "green",
-        "ok": "green",
-        "blocked": "bold yellow",
-        "failed": "bold red",
-        "error": "bold red",
-        "cancelled": "yellow",
-        "paused": "yellow",
-        "dismissed": "dim",
-    }.get(subagent.status or "", "dim")
+        "queued": STYLE_MUTED,
+        "running": STYLE_SUBAGENT,
+        "waiting_permission": style_for_status("approval", bold=True),
+        "completed": STYLE_SUCCESS,
+        "ok": STYLE_SUCCESS,
+        "blocked": style_for_status("blocked", bold=True),
+        "failed": style_for_status("error", bold=True),
+        "error": style_for_status("error", bold=True),
+        "cancelled": STYLE_WARNING,
+        "paused": STYLE_WARNING,
+        "dismissed": STYLE_MUTED,
+    }.get(subagent.status or "", STYLE_MUTED)
     task = excerpt(subagent.task or subagent.summary or subagent.sub_run_id, 72).replace("\n", " ")
     title = f"{subagent.agent or 'Agent'} Task"
     if task:
         title += f" - {task}"
     detail_parts: list[str] = []
-    detail_style = "dim"
+    detail_style = STYLE_MUTED
     if subagent.status == "waiting_permission":
         waiting = subagent.waiting_for or subagent.current_tool or "permission"
         detail_parts.append(f"needs {tool_label(waiting)}")
-        detail_style = "yellow"
+        detail_style = STYLE_WARNING
     elif subagent.status in {"blocked"}:
         detail_parts.append(excerpt(subagent.last_event or subagent.summary or "blocked", 80).replace("\n", " "))
-        detail_style = "yellow"
+        detail_style = STYLE_WARNING
     elif subagent.status in {"failed", "error"}:
         detail_parts.append(excerpt(subagent.last_event or subagent.summary or "failed", 80).replace("\n", " "))
-        detail_style = "red"
+        detail_style = STYLE_ERROR
     elif subagent.current_tool and subagent.status in {"queued", "running"}:
         detail_parts.append(tool_label(subagent.current_tool))
         if subagent.tool_count:
@@ -402,7 +403,7 @@ def present_subagent_compact(subagent: SubagentRunViewModel) -> PresentedSubagen
             detail_parts.append(f"{subagent.tool_count} {label}")
         if subagent.last_event:
             detail_parts.append(excerpt(subagent.last_event, 60).replace("\n", " "))
-        detail_style = "magenta"
+        detail_style = STYLE_SUBAGENT
     elif subagent.status in {"running", "queued"}:
         if subagent.tool_count:
             detail_parts.append(f"{subagent.tool_count} toolcalls")
@@ -443,7 +444,7 @@ def present_workspace_summary(tasks: list[TaskItemViewModel], subagents: list[Su
     if active_subagents:
         waiting = sum(1 for item in active_subagents if item.status == "waiting_permission")
         failed = sum(1 for item in active_subagents if item.status in {"blocked", "failed", "error"})
-        style = "yellow" if waiting or failed else "magenta"
+        style = STYLE_WARNING if waiting or failed else STYLE_SUBAGENT
         detail = f"{len(active_subagents)} active"
         if waiting:
             detail += f" · {waiting} waiting"
@@ -453,7 +454,7 @@ def present_workspace_summary(tasks: list[TaskItemViewModel], subagents: list[Su
     if active_tasks:
         failed = sum(1 for task in active_tasks if task.status == TaskItemStatus.FAILED)
         blocked = sum(1 for task in active_tasks if task.status == TaskItemStatus.BLOCKED)
-        style = "red" if failed else ("yellow" if blocked else "dim")
+        style = STYLE_ERROR if failed else (STYLE_WARNING if blocked else STYLE_MUTED)
         return PresentedWorkspaceSummary("Tasks", f"{len(active_tasks)} open", style)
     return PresentedWorkspaceSummary("", "")
 
@@ -527,16 +528,16 @@ def tool_detail(name: str, arguments: dict[str, Any], metadata: dict[str, Any] |
 
 def tool_style(status: ToolStepStatus, *, attention: bool) -> str:
     if status == ToolStepStatus.RUNNING:
-        return "bold blue"
+        return STYLE_RUNNING
     if status == ToolStepStatus.AWAITING_APPROVAL:
-        return "bold yellow"
+        return style_for_status("approval", bold=True)
     if status == ToolStepStatus.ERROR:
-        return "bold red"
+        return style_for_status("error", bold=True)
     if status in {ToolStepStatus.DENIED, ToolStepStatus.CANCELLED}:
-        return "yellow"
+        return STYLE_WARNING
     if status == ToolStepStatus.OK:
-        return "white" if attention else "dim"
-    return "dim"
+        return STYLE_TEXT if attention else STYLE_MUTED
+    return STYLE_MUTED
 
 
 def activity_label(title: str) -> str:

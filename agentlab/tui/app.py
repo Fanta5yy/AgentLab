@@ -72,6 +72,27 @@ from agentlab.tui.presentation import (
     present_tool,
 )
 from agentlab.tui.state import TuiState, reduce_tui_event
+from agentlab.tui.theme import (
+    ASSISTANT_MARKDOWN_CODE_THEME,
+    ASSISTANT_MARKDOWN_STYLE,
+    DRACULA_BACKGROUND,
+    DRACULA_CYAN,
+    DRACULA_GREEN,
+    DRACULA_ORANGE,
+    DRACULA_PURPLE,
+    DRACULA_RED,
+    RICH_DRACULA_THEME,
+    STYLE_ERROR,
+    STYLE_INFO,
+    STYLE_MUTED,
+    STYLE_PLAN,
+    STYLE_RUNNING,
+    STYLE_SUBAGENT,
+    STYLE_SUCCESS,
+    STYLE_TEXT,
+    STYLE_WARNING,
+    style_for_status,
+)
 
 SCROLL_SPEED = 3
 MAX_INLINE_FILE_BYTES = 80_000
@@ -91,37 +112,37 @@ class ModeTheme:
 MODE_THEMES = {
     PermissionMode.DEFAULT: ModeTheme(
         label="default",
-        accent="#7dd3fc",
-        badge_style="bold white on #0e7490",
-        text_style="bold #67e8f9",
+        accent=DRACULA_CYAN,
+        badge_style=f"bold {DRACULA_BACKGROUND} on {DRACULA_CYAN}",
+        text_style=f"bold {DRACULA_CYAN}",
         hint="asks before writes",
     ),
     PermissionMode.ACCEPT_EDITS: ModeTheme(
         label="acceptEdits",
-        accent="#34d399",
-        badge_style="bold black on #34d399",
-        text_style="bold #6ee7b7",
+        accent=DRACULA_GREEN,
+        badge_style=f"bold {DRACULA_BACKGROUND} on {DRACULA_GREEN}",
+        text_style=f"bold {DRACULA_GREEN}",
         hint="edits allowed",
     ),
     PermissionMode.PLAN: ModeTheme(
         label="plan",
-        accent="#c084fc",
-        badge_style="bold white on #7e22ce",
-        text_style="bold #d8b4fe",
+        accent=DRACULA_PURPLE,
+        badge_style=f"bold {DRACULA_BACKGROUND} on {DRACULA_PURPLE}",
+        text_style=f"bold {DRACULA_PURPLE}",
         hint="read-only planning",
     ),
     PermissionMode.AUTO: ModeTheme(
         label="auto",
-        accent="#facc15",
-        badge_style="bold black on #facc15",
-        text_style="bold #fde047",
+        accent=DRACULA_ORANGE,
+        badge_style=f"bold {DRACULA_BACKGROUND} on {DRACULA_ORANGE}",
+        text_style=f"bold {DRACULA_ORANGE}",
         hint="guarded autonomy",
     ),
     PermissionMode.DONT_ASK: ModeTheme(
         label="dontAsk",
-        accent="#f87171",
-        badge_style="bold white on #b91c1c",
-        text_style="bold #fca5a5",
+        accent=DRACULA_RED,
+        badge_style=f"bold {DRACULA_BACKGROUND} on {DRACULA_RED}",
+        text_style=f"bold {DRACULA_RED}",
         hint="no prompts",
     ),
 }
@@ -151,11 +172,26 @@ class UserMessage(Static):
 
 
 class AssistantMessage(Static):
-    """Compact assistant response."""
+    """Compact assistant response rendered as Markdown."""
 
     def __init__(self, content: str, **kwargs: Any) -> None:
+        self.raw_content = ""
+        super().__init__(Text(""), classes="message assistant-message", **kwargs)
+        self.set_content(content)
+
+    def set_content(self, content: str) -> None:
         self.raw_content = content
-        super().__init__(content, classes="message assistant-message", **kwargs)
+        if not content:
+            self.update(Text(""))
+            return
+        self.update(
+            Markdown(
+                content,
+                code_theme=ASSISTANT_MARKDOWN_CODE_THEME,
+                inline_code_theme=ASSISTANT_MARKDOWN_CODE_THEME,
+                style=ASSISTANT_MARKDOWN_STYLE,
+            )
+        )
 
 
 class SystemMessage(Static):
@@ -182,11 +218,11 @@ class ApprovalPrompt(Static):
         args = compact_arguments(self.approval.tool_name, self.approval.arguments)
         metadata = self.approval.metadata
         title = Text()
-        title.append("Permission required", style="bold yellow")
-        title.append(f"  {self.approval.tool_name}", style="bold")
+        title.append("Permission required", style=f"bold {DRACULA_ORANGE}")
+        title.append(f"  {self.approval.tool_name}", style=f"bold {DRACULA_PURPLE}")
         if args:
-            title.append(f" {args}", style="yellow")
-        title.append(f"  {self.approval.risk}", style="dim")
+            title.append(f" {args}", style=DRACULA_ORANGE)
+        title.append(f"  {self.approval.risk}", style=STYLE_MUTED)
         yield Label(title, classes="approval-text")
         if self.approval.tool_name == "run_shell":
             purpose = str(self.approval.arguments.get("purpose") or "")
@@ -234,7 +270,7 @@ class PlanQuestionPrompt(Static):
         super().__init__("", classes="plan-card plan-question-card", **kwargs)
 
     def compose(self) -> ComposeResult:
-        yield Label(Text("Plan question", style="bold #d8b4fe"), classes="plan-kicker")
+        yield Label(Text("Plan question", style=f"bold {DRACULA_PURPLE}"), classes="plan-kicker")
         yield Label(self.question.question, classes="plan-title")
         with Horizontal(classes="plan-actions"):
             for index, option in enumerate(self.question.options):
@@ -278,7 +314,7 @@ class PlanReviewPrompt(Static):
         super().__init__("", classes="plan-card plan-review-card", **kwargs)
 
     def compose(self) -> ComposeResult:
-        yield Label(Text("Proposed plan", style="bold #d8b4fe"), classes="plan-kicker")
+        yield Label(Text("Proposed plan", style=f"bold {DRACULA_PURPLE}"), classes="plan-kicker")
         yield Label(self.plan.title or "Untitled plan", classes="plan-title")
         yield Static(Markdown(self.plan.markdown), classes="plan-body")
         with Horizontal(classes="plan-actions"):
@@ -306,21 +342,21 @@ class PlanSummary(Static):
 
     def _summary_text(self) -> Text:
         style = {
-            PlanCardStatus.APPROVED: "green",
-            PlanCardStatus.FEEDBACK: "#d8b4fe",
-            PlanCardStatus.CANCELLED: "yellow",
-            PlanCardStatus.PROPOSED: "#d8b4fe",
-            PlanCardStatus.COMPLETED: "green",
-            PlanCardStatus.SUPERSEDED: "yellow",
+            PlanCardStatus.APPROVED: STYLE_SUCCESS,
+            PlanCardStatus.FEEDBACK: STYLE_PLAN,
+            PlanCardStatus.CANCELLED: STYLE_WARNING,
+            PlanCardStatus.PROPOSED: STYLE_PLAN,
+            PlanCardStatus.COMPLETED: STYLE_SUCCESS,
+            PlanCardStatus.SUPERSEDED: STYLE_WARNING,
         }[self.plan.status]
         text = Text()
         text.append("plan ", style=style)
         text.append(self.plan.title or "Untitled plan", style="bold")
         text.append(f": {self.plan.status.value}", style=style)
         if self.plan.decision:
-            text.append(f" ({self.plan.decision})", style="dim")
+            text.append(f" ({self.plan.decision})", style=STYLE_MUTED)
         if self.plan.file_path:
-            text.append(f" {self.plan.file_path}", style="dim")
+            text.append(f" {self.plan.file_path}", style=STYLE_MUTED)
         return text
 
 
@@ -438,11 +474,11 @@ class ToolStepWidget(Vertical):
             diff = str(self.step.diff_preview.get("diff") or "")
             error = self.step.diff_preview.get("error")
             if error:
-                detail.mount(Static(Text(f"diff preview unavailable: {error}", style="yellow"), classes="tool-detail-line"))
+                detail.mount(Static(Text(f"diff preview unavailable: {error}", style=STYLE_WARNING), classes="tool-detail-line"))
             elif diff:
-                detail.mount(Static(Syntax(diff, "diff", theme="ansi_dark", word_wrap=True), classes="diff-preview"))
+                detail.mount(Static(Syntax(diff, "diff", theme="dracula", word_wrap=True), classes="diff-preview"))
         if self.step.approval and not self.step.approval.resolved:
-            detail.mount(Static(Text("approval waiting in the decision bar", style="yellow"), classes="tool-detail-line"))
+            detail.mount(Static(Text("approval waiting in the decision bar", style=STYLE_WARNING), classes="tool-detail-line"))
         output = self.step.result_excerpt
         if self.step.name == "run_shell":
             output = (self.step.stdout + ("\nSTDERR:\n" + self.step.stderr if self.step.stderr else "")).strip() or self.step.result_excerpt
@@ -581,7 +617,7 @@ class TaskBlockWidget(Vertical):
             self._rows.clear()
             return
         presentation = present_task_block(self.tasks)
-        title.update(Text(presentation.title, style="bold #d4d4d8"))
+        title.update(Text(presentation.title, style=f"bold {STYLE_TEXT}"))
         visible_keys: list[str] = []
         for index, task in enumerate(self.tasks):
             key = task.id or f"task-{index}"
@@ -603,7 +639,7 @@ class TaskBlockWidget(Vertical):
         text.append(f"{line.marker} ", style=line.style)
         text.append(line.title, style=line.style)
         if line.detail:
-            detail_style = "yellow" if task.status in {TaskItemStatus.BLOCKED, TaskItemStatus.FAILED} else "dim"
+            detail_style = STYLE_WARNING if task.status in {TaskItemStatus.BLOCKED, TaskItemStatus.FAILED} else STYLE_MUTED
             text.append(f"  {excerpt(line.detail, 100).replace(chr(10), ' ')}", style=detail_style)
         return text
 
@@ -697,7 +733,7 @@ class SubagentRunWidget(Vertical):
             lines.mount(Static(Text(line, style="dim"), classes="subagent-line"))
         for message in self.subagent.messages[-40:]:
             prefix = {"assistant": "assistant", "user": "user", "system": "system"}.get(message.role.value, message.role.value)
-            style = "cyan" if message.role == MessageRole.USER else ("dim" if message.role == MessageRole.SYSTEM else "$text")
+            style = STYLE_INFO if message.role == MessageRole.USER else (STYLE_MUTED if message.role == MessageRole.SYSTEM else STYLE_TEXT)
             lines.mount(Static(Text(f"{prefix}: {excerpt(message.content, 500)}", style=style), classes="subagent-line"))
         ordered_tool_ids = [
             *self.subagent.tool_order,
@@ -722,14 +758,14 @@ class SubagentRunWidget(Vertical):
         marker = "▸" if self.collapsed else "▾"
         text = Text()
         text.append(f"{marker} ", style="dim")
-        text.append(f"Agent {self.subagent.agent}", style="bold magenta")
+        text.append(f"Agent {self.subagent.agent}", style=f"bold {STYLE_SUBAGENT}")
         if self.subagent.task_id:
             text.append(f" {self.subagent.task_id}", style="dim")
         if self.subagent.dispatch_id:
-            text.append(f" batch {self.subagent.dispatch_id}", style="cyan")
+            text.append(f" batch {self.subagent.dispatch_id}", style=STYLE_INFO)
         label = self.subagent.task or self.subagent.summary
         if label:
-            text.append(f" {excerpt(label, 90).replace(chr(10), ' ')}", style="dim")
+            text.append(f" {excerpt(label, 90).replace(chr(10), ' ')}", style=STYLE_MUTED)
         text.append(f" {self.subagent.status}", style=activity_status_style(self.subagent.status))
         return text
 
@@ -738,17 +774,17 @@ class SubagentDockRow(Static):
     """Single-line subagent worker row for the bottom dock."""
 
     STYLES = {
-        "queued": "dim",
-        "running": "magenta",
-        "waiting_permission": "yellow",
-        "completed": "green",
-        "blocked": "yellow",
-        "failed": "red",
-        "cancelled": "yellow",
-        "paused": "yellow",
-        "dismissed": "dim",
-        "ok": "green",
-        "error": "red",
+        "queued": STYLE_MUTED,
+        "running": STYLE_SUBAGENT,
+        "waiting_permission": STYLE_WARNING,
+        "completed": STYLE_SUCCESS,
+        "blocked": STYLE_WARNING,
+        "failed": STYLE_ERROR,
+        "cancelled": STYLE_WARNING,
+        "paused": STYLE_WARNING,
+        "dismissed": STYLE_MUTED,
+        "ok": STYLE_SUCCESS,
+        "error": STYLE_ERROR,
     }
 
     MARKERS = {
@@ -940,12 +976,12 @@ class ActivityPanel(Vertical):
         if self.run.status in {RunStatus.RUNNING, RunStatus.AWAITING_APPROVAL, RunStatus.PAUSED, RunStatus.CANCELLED, RunStatus.ERROR}:
             text.append(presented.title, style=presented.style)
             if presented.detail:
-                text.append(f": {excerpt(presented.detail, 80).replace(chr(10), ' ')}", style="dim")
+                text.append(f": {excerpt(presented.detail, 80).replace(chr(10), ' ')}", style=STYLE_MUTED)
         elif any(step.status == ToolStepStatus.ERROR for step in self.run.tool_steps.values()) or any(item.status in {"error", "failed"} for item in self.run.activities):
-            text.append("Issue found", style="bold red")
+            text.append("Issue found", style=f"bold {STYLE_ERROR}")
         else:
-            text.append("Activity", style="bold dim")
-        text.append(f" ({count} items)", style="dim")
+            text.append("Activity", style=f"bold {STYLE_MUTED}")
+        text.append(f" ({count} items)", style=STYLE_MUTED)
         return text
 
 
@@ -1003,8 +1039,7 @@ class RunBlock(Vertical):
                 continue
             widget = self._message_widgets[index]
             if message.role == MessageRole.ASSISTANT and isinstance(widget, AssistantMessage):
-                widget.raw_content = message.content
-                widget.update(message.content)
+                widget.set_content(message.content)
         for message in self.model.messages[self._message_count :]:
             if message.role == MessageRole.ASSISTANT:
                 widget = AssistantMessage(message.content)
@@ -1077,16 +1112,16 @@ class RunBlock(Vertical):
             text.append(f"{presented.icon} ", style=presented.style)
             text.append(presented.title, style=presented.style)
             if presented.detail:
-                text.append(f": {excerpt(presented.detail, 120).replace(chr(10), ' ')}", style="dim")
+                text.append(f": {excerpt(presented.detail, 120).replace(chr(10), ' ')}", style=STYLE_MUTED)
             return text
         if self.model.status == RunStatus.AWAITING_APPROVAL:
-            return Text("! Waiting for confirmation", style="yellow")
+            return Text("! Waiting for confirmation", style=STYLE_WARNING)
         if self.model.status == RunStatus.ERROR:
-            return Text(self.model.error or "run failed", style="red")
+            return Text(self.model.error or "run failed", style=STYLE_ERROR)
         if self.model.status == RunStatus.PAUSED:
-            return Text(self.model.pause_reason or "paused", style="yellow")
+            return Text(self.model.pause_reason or "paused", style=STYLE_WARNING)
         if self.model.status == RunStatus.CANCELLED:
-            return Text("cancelled", style="yellow")
+            return Text("cancelled", style=STYLE_WARNING)
         return Text("")
 
     def _agent_status_text(self) -> Text:
@@ -1096,14 +1131,14 @@ class RunBlock(Vertical):
             text.append(f"{presented.icon} ", style=presented.style)
             text.append(presented.title, style=presented.style)
             if presented.detail:
-                text.append(f": {excerpt(presented.detail, 160).replace(chr(10), ' ')}", style="dim")
+                text.append(f": {excerpt(presented.detail, 160).replace(chr(10), ' ')}", style=STYLE_MUTED)
         if self.model.parallel_batches:
             prefix = " | " if text.plain else ""
-            text.append(f"{prefix}{self.model.parallel_batches[-1]}", style="cyan")
+            text.append(f"{prefix}{self.model.parallel_batches[-1]}", style=STYLE_INFO)
         if self.model.subagents:
             prefix = " | " if text.plain else ""
             active = sum(1 for item in self.model.subagent_runs.values() if item.status == "running")
-            text.append(f"{prefix}agents {active}/{len(self.model.subagent_runs) or len(self.model.subagents)} running", style="magenta")
+            text.append(f"{prefix}agents {active}/{len(self.model.subagent_runs) or len(self.model.subagents)} running", style=STYLE_SUBAGENT)
         return text
 
     def _task_text(self) -> Text:
@@ -1117,16 +1152,16 @@ class RunBlock(Vertical):
             ready = sum(1 for item in self.model.todo_items if item.status == TaskItemStatus.READY)
             blocked = sum(1 for item in self.model.todo_items if item.status == TaskItemStatus.BLOCKED)
             failed = sum(1 for item in self.model.todo_items if item.status == TaskItemStatus.FAILED)
-            text.append(f"tasks {completed}/{total} done r{ready} b{blocked} f{failed}", style="bold")
+            text.append(f"tasks {completed}/{total} done r{ready} b{blocked} f{failed}", style=f"bold {STYLE_TEXT}")
         if current:
             active = current.active_form or current.subject
-            text.append(f" | now {active}", style="blue")
+            text.append(f" | now {active}", style=STYLE_INFO)
         if self.model.subagents:
             prefix = " | " if text.plain else ""
-            text.append(f"{prefix}agents {', '.join(self.model.subagents)}", style="magenta")
+            text.append(f"{prefix}agents {', '.join(self.model.subagents)}", style=STYLE_SUBAGENT)
         if self.model.parallel_batches:
             prefix = " | " if text.plain else ""
-            text.append(f"{prefix}{self.model.parallel_batches[-1]}", style="cyan")
+            text.append(f"{prefix}{self.model.parallel_batches[-1]}", style=STYLE_INFO)
         for item in self.model.todo_items:
             marker = {
                 "pending": "[.]",
@@ -1138,20 +1173,20 @@ class RunBlock(Vertical):
                 "failed": "[x!]",
             }[item.status.value]
             style = {
-                TaskItemStatus.PENDING: "dim",
-                TaskItemStatus.READY: "white",
-                TaskItemStatus.IN_PROGRESS: "blue",
-                TaskItemStatus.COMPLETED: "green",
-                TaskItemStatus.BLOCKED: "yellow",
-                TaskItemStatus.CANCELLED: "yellow",
-                TaskItemStatus.FAILED: "red",
+                TaskItemStatus.PENDING: STYLE_MUTED,
+                TaskItemStatus.READY: STYLE_TEXT,
+                TaskItemStatus.IN_PROGRESS: STYLE_INFO,
+                TaskItemStatus.COMPLETED: STYLE_SUCCESS,
+                TaskItemStatus.BLOCKED: STYLE_WARNING,
+                TaskItemStatus.CANCELLED: STYLE_WARNING,
+                TaskItemStatus.FAILED: STYLE_ERROR,
             }[item.status]
             label = item.active_form if item.status == TaskItemStatus.IN_PROGRESS and item.active_form else item.subject
             text.append(f"\n{marker} {label}", style=style)
             if item.blocker_reason:
-                text.append(f" | blocked {item.blocker_reason[:80]}", style="yellow")
+                text.append(f" | blocked {item.blocker_reason[:80]}", style=STYLE_WARNING)
             elif item.next_action:
-                text.append(f" | next {item.next_action[:80]}", style="dim")
+                text.append(f" | next {item.next_action[:80]}", style=STYLE_MUTED)
         return text
 
 
@@ -1469,7 +1504,7 @@ class TaskDockRow(Static):
         text.append(f"{task.icon} ", style=task.style)
         text.append(task.title, style=task.style)
         if task.detail:
-            text.append(f"  {excerpt(task.detail, 80)}", style="dim" if self.task_item.status != TaskItemStatus.BLOCKED else "yellow")
+            text.append(f"  {excerpt(task.detail, 80)}", style=STYLE_MUTED if self.task_item.status != TaskItemStatus.BLOCKED else STYLE_WARNING)
         self.update(text)
 
 
@@ -1487,13 +1522,13 @@ class TaskDock(Vertical):
     }
 
     STYLES = {
-        TaskItemStatus.COMPLETED: "green",
-        TaskItemStatus.IN_PROGRESS: "blue",
-        TaskItemStatus.READY: "white",
-        TaskItemStatus.PENDING: "dim",
-        TaskItemStatus.BLOCKED: "yellow",
-        TaskItemStatus.FAILED: "red",
-        TaskItemStatus.CANCELLED: "yellow",
+        TaskItemStatus.COMPLETED: STYLE_SUCCESS,
+        TaskItemStatus.IN_PROGRESS: STYLE_INFO,
+        TaskItemStatus.READY: STYLE_TEXT,
+        TaskItemStatus.PENDING: STYLE_MUTED,
+        TaskItemStatus.BLOCKED: STYLE_WARNING,
+        TaskItemStatus.FAILED: STYLE_ERROR,
+        TaskItemStatus.CANCELLED: STYLE_WARNING,
     }
 
     def __init__(self, **kwargs: Any) -> None:
@@ -1566,11 +1601,11 @@ class TaskDock(Vertical):
         visible = self._visible_tasks(self.tasks)
         active = next((task for task in self.tasks if task.status == TaskItemStatus.IN_PROGRESS), None)
         marker = "▸" if self.collapsed else "▾"
-        header = Text(f"{marker} Tasks ", style="bold")
-        header.append(f"{len(visible)} open · {completed}/{len(self.tasks)} completed", style="dim")
+        header = Text(f"{marker} Tasks ", style=f"bold {STYLE_TEXT}")
+        header.append(f"{len(visible)} open · {completed}/{len(self.tasks)} completed", style=STYLE_MUTED)
         if active:
-            header.append("  now ", style="dim")
-            header.append(active.active_form or active.subject, style="blue")
+            header.append("  now ", style=STYLE_MUTED)
+            header.append(active.active_form or active.subject, style=STYLE_INFO)
         return header
 
     def _visible_tasks(self, tasks: list[TaskItemViewModel]) -> list[TaskItemViewModel]:
@@ -1599,17 +1634,17 @@ class SubagentDock(Vertical):
     """Transient bottom summary and entry point for subagent detail."""
 
     STYLES = {
-        "queued": "dim",
-        "running": "magenta",
-        "waiting_permission": "yellow",
-        "completed": "green",
-        "blocked": "yellow",
-        "failed": "red",
-        "cancelled": "yellow",
-        "paused": "yellow",
-        "dismissed": "dim",
-        "ok": "green",
-        "error": "red",
+        "queued": STYLE_MUTED,
+        "running": STYLE_SUBAGENT,
+        "waiting_permission": STYLE_WARNING,
+        "completed": STYLE_SUCCESS,
+        "blocked": STYLE_WARNING,
+        "failed": STYLE_ERROR,
+        "cancelled": STYLE_WARNING,
+        "paused": STYLE_WARNING,
+        "dismissed": STYLE_MUTED,
+        "ok": STYLE_SUCCESS,
+        "error": STYLE_ERROR,
     }
 
     MARKERS = {
@@ -1703,15 +1738,15 @@ class SubagentDock(Vertical):
         waiting = sum(1 for item in visible if item.status == "waiting_permission")
         failed = sum(1 for item in visible if item.status in {"blocked", "failed", "error"})
         marker = "▸" if self.collapsed else "▾"
-        text = Text(f"{marker} Agents ", style="bold magenta")
-        text.append(f"{len(visible)} active", style="dim")
+        text = Text(f"{marker} Agents ", style=f"bold {STYLE_SUBAGENT}")
+        text.append(f"{len(visible)} active", style=STYLE_MUTED)
         if running:
-            text.append(f" {running} running", style="magenta")
+            text.append(f" {running} running", style=STYLE_SUBAGENT)
         if waiting:
-            text.append(f" {waiting} waiting", style="yellow")
+            text.append(f" {waiting} waiting", style=STYLE_WARNING)
         if failed:
-            text.append(f" {failed} attention", style="red")
-        text.append("  ctrl+x view", style="dim")
+            text.append(f" {failed} attention", style=STYLE_ERROR)
+        text.append("  ctrl+x view", style=STYLE_MUTED)
         return text
 
     def _subagent_line(self, subagent: SubagentRunViewModel) -> Text:
@@ -1720,13 +1755,13 @@ class SubagentDock(Vertical):
         marker = self.MARKERS.get(status, "•")
         text = Text()
         text.append(f"{marker} ", style=style)
-        text.append(subagent.agent or "subagent", style="bold magenta")
+        text.append(subagent.agent or "subagent", style=f"bold {STYLE_SUBAGENT}")
         label = subagent.task or subagent.summary or subagent.sub_run_id
         if label:
             text.append(f" {excerpt(label, 54).replace(chr(10), ' ')}", style=style)
         detail = subagent.waiting_for or subagent.last_event
         if detail:
-            text.append(f"  {excerpt(detail, 60).replace(chr(10), ' ')}", style="dim")
+            text.append(f"  {excerpt(detail, 60).replace(chr(10), ' ')}", style=STYLE_MUTED)
         text.append(f" {status}", style=activity_status_style(status))
         return text
 
@@ -1795,14 +1830,14 @@ class DecisionBar(Vertical):
         if approval is None or approval.resolved:
             return
         args = compact_arguments(approval.tool_name, approval.arguments)
-        title = Text("Decision ", style="bold yellow")
+        title = Text("Decision ", style=f"bold {DRACULA_ORANGE}")
         subagent = dict(approval.metadata.get("subagent") or {})
         if subagent:
-            title.append(f"Subagent {subagent.get('agent') or subagent.get('sub_run_id') or 'worker'} requests ", style="bold magenta")
-        title.append(f"{approval.tool_name}", style="bold")
+            title.append(f"Subagent {subagent.get('agent') or subagent.get('sub_run_id') or 'worker'} requests ", style=f"bold {STYLE_SUBAGENT}")
+        title.append(f"{approval.tool_name}", style=f"bold {STYLE_TEXT}")
         if args:
-            title.append(f" {excerpt(args, 100).replace(chr(10), ' ')}", style="yellow")
-        title.append(f"  {approval.risk}", style="dim")
+            title.append(f" {excerpt(args, 100).replace(chr(10), ' ')}", style=STYLE_WARNING)
+        title.append(f"  {approval.risk}", style=STYLE_MUTED)
         self.mount(Static(title, classes="decision-title"))
         metadata = approval.metadata
         hints: list[str] = []
@@ -1818,7 +1853,7 @@ class DecisionBar(Vertical):
             reason = str(metadata.get("permission_reason") or "")
             hints.append("risk " + risk + (f" | {reason}" if reason else ""))
         if hints:
-            self.mount(Static(Text("  ".join(excerpt(item, 140) for item in hints), style="dim"), classes="decision-hint"))
+            self.mount(Static(Text("  ".join(excerpt(item, 140) for item in hints), style=STYLE_MUTED), classes="decision-hint"))
         self.mount(
             Horizontal(
                 Button("1 Approve", id="decision-approve", variant="default", classes="decision-button"),
@@ -1827,7 +1862,7 @@ class DecisionBar(Vertical):
                 classes="decision-actions",
             )
         )
-        self.mount(Static(Text("Enter/y approve | Esc/n reject | type feedback and press Enter", style="dim"), classes="decision-hint"))
+        self.mount(Static(Text("Enter/y approve | Esc/n reject | type feedback and press Enter", style=STYLE_MUTED), classes="decision-hint"))
 
     async def on_button_pressed(self, event: Button.Pressed) -> None:
         event.stop()
@@ -1871,21 +1906,21 @@ class StatusBar(Static):
         )
         line = Text(" ")
         line.append("Build", style=theme.text_style)
-        line.append(" · ", style="dim")
-        line.append(view.model, style="#d4d4d8")
-        line.append(" · ", style="dim")
+        line.append(" · ", style=STYLE_MUTED)
+        line.append(view.model, style=STYLE_TEXT)
+        line.append(" · ", style=STYLE_MUTED)
         line.append(theme.label, style=theme.text_style)
-        line.append(" · ", style="dim")
+        line.append(" · ", style=STYLE_MUTED)
         line.append(view.run_state, style=run_state_style(view.run_state))
-        line.append(f"    ctx {view.context}", style="dim")
-        line.append(f" · {view.cost}", style="dim")
-        line.append(" · / commands", style="dim")
+        line.append(f"    ctx {view.context}", style=STYLE_MUTED)
+        line.append(f" · {view.cost}", style=STYLE_MUTED)
+        line.append(" · / commands", style=STYLE_MUTED)
         self.update(line)
 
     def update_clipboard_notice(self, copied_chars: int) -> None:
         line = Text(" ")
-        line.append("Copied selection", style="bold green")
-        line.append(f"  {copied_chars} chars", style="dim")
+        line.append("Copied selection", style=f"bold {STYLE_SUCCESS}")
+        line.append(f"  {copied_chars} chars", style=STYLE_MUTED)
         self.update(line)
 
 
@@ -1958,27 +1993,27 @@ class AgentLabApp(App):
     CSS = """
     Screen {
         layout: vertical;
-        background: #111111;
+        background: #282A36;
     }
 
     #session-line {
         height: 1;
-        color: #a1a1aa;
+        color: #6272A4;
         padding: 0 1;
-        background: #151515;
+        background: #2B2E3B;
     }
 
     #transcript {
         height: 1fr;
         padding: 1 1;
         scrollbar-size-vertical: 1;
-        background: #111111;
+        background: #282A36;
     }
 
     #subagent-detail-view {
         height: 1fr;
         padding: 1 1;
-        background: #111111;
+        background: #282A36;
         display: none;
     }
 
@@ -1995,8 +2030,8 @@ class AgentLabApp(App):
 
     .subagent-detail-footer {
         height: 1;
-        color: #a1a1aa;
-        background: #151515;
+        color: #6272A4;
+        background: #2B2E3B;
         padding: 0 1;
     }
 
@@ -2016,7 +2051,7 @@ class AgentLabApp(App):
         height: auto;
         margin: 1 0 0 0;
         padding: 0 1 0 2;
-        color: #b9a66a;
+        color: #FFB86C;
     }
 
     .message {
@@ -2026,39 +2061,39 @@ class AgentLabApp(App):
     }
 
     .user-message {
-        color: #d4d4d8;
-        background: #222222;
-        border-left: solid #7aa2c7;
+        color: #F8F8F2;
+        background: #383A59;
+        border-left: solid #BD93F9;
         padding: 1 2;
         margin: 0 0 1 0;
     }
 
     .subagent-detail-run .user-message {
-        background: #17201a;
-        border-left: solid #22c55e;
+        background: #2B3A35;
+        border-left: solid #50FA7B;
     }
 
     .assistant-message {
-        color: #d4d4d8;
+        color: #F8F8F2;
         padding: 1 2;
     }
 
     .system-message {
-        color: #71717a;
+        color: #6272A4;
     }
 
     .activity-panel {
         height: auto;
         margin: 0 0 0 1;
         padding: 0 0 0 1;
-        border-left: solid #2f2f2f;
+        border-left: solid #44475A;
     }
 
     .activity-title {
         height: 1;
         margin: 0;
         padding: 0;
-        color: #a1a1aa;
+        color: #6272A4;
     }
 
     .activity-body, .activity-item, .activity-detail {
@@ -2071,8 +2106,8 @@ class AgentLabApp(App):
         height: auto;
         margin: 0 0 1 1;
         padding: 0 0 0 1;
-        border-left: solid #3f3f46;
-        color: #a1a1aa;
+        border-left: solid #44475A;
+        color: #6272A4;
     }
 
     .task-block-title, .task-block-line, .task-block-summary {
@@ -2105,7 +2140,7 @@ class AgentLabApp(App):
         margin: 0;
         padding: 0 0 0 2;
         scrollbar-size-vertical: 1;
-        border-left: solid #7c3aed;
+        border-left: solid #BD93F9;
     }
 
     .subagent-lines, .subagent-tools, .subagent-line {
@@ -2124,33 +2159,33 @@ class AgentLabApp(App):
         height: auto;
         margin: 0;
         padding: 0;
-        color: #71717a;
+        color: #6272A4;
     }
 
     .tool-block-summary {
-        color: #d4d4d8;
+        color: #F8F8F2;
     }
 
     .tool-detail {
         height: auto;
         margin: 0;
         padding: 0 0 0 2;
-        border-left: solid #333333;
+        border-left: solid #44475A;
     }
 
     .tool-detail-line, .tool-result, .diff-preview {
         height: auto;
         margin: 0;
         padding: 0;
-        color: #a1a1aa;
+        color: #6272A4;
     }
 
     .approval {
         height: auto;
         margin: 1 0 0 0;
         padding: 0 1;
-        border-left: thick yellow;
-        color: yellow;
+        border-left: thick #FFB86C;
+        color: #FFB86C;
     }
 
     .approval-actions {
@@ -2173,19 +2208,19 @@ class AgentLabApp(App):
         height: auto;
         margin: 1 0;
         padding: 1 2;
-        border: solid #a78bfa;
-        background: #18181b;
-        color: #d4d4d8;
+        border: solid #BD93F9;
+        background: #313442;
+        color: #F8F8F2;
     }
 
     .plan-question-card {
-        border: round #67e8f9;
-        background: #0d1720;
+        border: round #8BE9FD;
+        background: #2B2E3B;
     }
 
     .plan-review-card {
-        border: round #c084fc;
-        background: #171322;
+        border: round #BD93F9;
+        background: #313442;
     }
 
     .plan-kicker, .plan-title, .plan-body, .plan-hint, .plan-summary {
@@ -2210,19 +2245,19 @@ class AgentLabApp(App):
     .plan-summary {
         margin: 0 0 0 2;
         padding: 0 1;
-        border-left: solid #c084fc;
+        border-left: solid #BD93F9;
     }
 
     .plan-summary-approved {
-        border-left: solid green;
+        border-left: solid #50FA7B;
     }
 
     .plan-summary-feedback {
-        border-left: solid #c084fc;
+        border-left: solid #BD93F9;
     }
 
     .plan-summary-cancelled {
-        border-left: solid yellow;
+        border-left: solid #FFB86C;
     }
 
     .plan-actions {
@@ -2240,8 +2275,8 @@ class AgentLabApp(App):
         height: auto;
         min-height: 3;
         padding: 0 1 1 1;
-        border-top: solid #262626;
-        background: #111111;
+        border-top: solid #44475A;
+        background: #282A36;
     }
 
     #workspace-dock {
@@ -2250,7 +2285,7 @@ class AgentLabApp(App):
         layout: horizontal;
         margin: 0;
         padding: 0;
-        border-bottom: solid #262626;
+        border-bottom: solid #44475A;
     }
 
     .dock-column {
@@ -2295,10 +2330,10 @@ class AgentLabApp(App):
     #slash-menu {
         height: auto;
         max-height: 9;
-        border: solid #3f3f46;
+        border: solid #44475A;
         padding: 0 1;
         display: none;
-        background: #18181b;
+        background: #313442;
     }
 
     .slash-item {
@@ -2310,10 +2345,10 @@ class AgentLabApp(App):
     #command-flow {
         height: auto;
         max-height: 10;
-        border: solid #3f3f46;
+        border: solid #44475A;
         padding: 0 1;
         display: none;
-        background: #18181b;
+        background: #313442;
     }
 
     .command-flow-title {
@@ -2339,8 +2374,8 @@ class AgentLabApp(App):
         max-height: 7;
         margin: 0;
         padding: 0 1;
-        border-left: solid #f59e0b;
-        background: #1c1917;
+        border-left: solid #FFB86C;
+        background: #332E2B;
         display: none;
     }
 
@@ -2364,74 +2399,74 @@ class AgentLabApp(App):
     #prompt {
         height: 3;
         margin: 0;
-        background: #222222;
-        color: #d4d4d8;
+        background: #383A59;
+        color: #F8F8F2;
     }
 
     #status {
         height: 1;
-        background: #111111;
-        color: #a1a1aa;
+        background: #282A36;
+        color: #6272A4;
     }
 
     Screen.mode-default #session-line {
-        color: #67e8f9;
+        color: #8BE9FD;
     }
 
     Screen.mode-default #prompt {
-        border: tall #0e7490;
+        border: tall #8BE9FD;
     }
 
     Screen.mode-default #status {
-        background: #111111;
+        background: #282A36;
     }
 
     Screen.mode-accept-edits #session-line {
-        color: #6ee7b7;
+        color: #50FA7B;
     }
 
     Screen.mode-accept-edits #prompt {
-        border: tall #059669;
+        border: tall #50FA7B;
     }
 
     Screen.mode-accept-edits #status {
-        background: #111111;
+        background: #282A36;
     }
 
     Screen.mode-plan #session-line {
-        color: #d8b4fe;
+        color: #BD93F9;
     }
 
     Screen.mode-plan #prompt {
-        border: tall #7e22ce;
+        border: tall #BD93F9;
     }
 
     Screen.mode-plan #status {
-        background: #111111;
+        background: #282A36;
     }
 
     Screen.mode-auto #session-line {
-        color: #fde047;
+        color: #FFB86C;
     }
 
     Screen.mode-auto #prompt {
-        border: tall #ca8a04;
+        border: tall #FFB86C;
     }
 
     Screen.mode-auto #status {
-        background: #111111;
+        background: #282A36;
     }
 
     Screen.mode-dont-ask #session-line {
-        color: #fca5a5;
+        color: #FF5555;
     }
 
     Screen.mode-dont-ask #prompt {
-        border: tall #b91c1c;
+        border: tall #FF5555;
     }
 
     Screen.mode-dont-ask #status {
-        background: #111111;
+        background: #282A36;
     }
 
     Footer {
@@ -2545,6 +2580,8 @@ class AgentLabApp(App):
         yield Footer()
 
     async def on_mount(self) -> None:
+        self.theme = "dracula"
+        self.console.push_theme(RICH_DRACULA_THEME)
         self._ensure_agent()
         self._refresh_status()
         await self._restore_session()
@@ -4987,12 +5024,12 @@ class AgentLabApp(App):
             cost=self._last_usage,
         )
         session_line = Text(" AgentLab ", style="bold")
-        session_line.append(f"| {self.cwd.name or self.cwd} | ", style="dim")
+        session_line.append(f"| {self.cwd.name or self.cwd} | ", style=STYLE_MUTED)
         session_line.append(f"{theme.label}", style=theme.text_style)
-        session_line.append(f" · {theme.hint}", style="dim")
+        session_line.append(f" · {theme.hint}", style=STYLE_MUTED)
         if self._view_mode == "subagent_detail" and self._selected_subagent_id:
-            session_line.append(f" · viewing {self._selected_subagent_id}", style="#86efac")
-        session_line.append(" · / commands", style="dim")
+            session_line.append(f" · viewing {self._selected_subagent_id}", style=STYLE_SUCCESS)
+        session_line.append(" · / commands", style=STYLE_MUTED)
         self.query_one("#session-line", Static).update(session_line)
 
     def _apply_mode_theme(self) -> None:
@@ -5090,13 +5127,13 @@ def task_line_text(task: TaskItemViewModel) -> Text:
         TaskItemStatus.CANCELLED: "-",
     }
     styles = {
-        TaskItemStatus.COMPLETED: "green",
-        TaskItemStatus.IN_PROGRESS: "blue",
-        TaskItemStatus.READY: "white",
-        TaskItemStatus.PENDING: "dim",
-        TaskItemStatus.BLOCKED: "yellow",
-        TaskItemStatus.FAILED: "red",
-        TaskItemStatus.CANCELLED: "yellow",
+        TaskItemStatus.COMPLETED: STYLE_SUCCESS,
+        TaskItemStatus.IN_PROGRESS: STYLE_INFO,
+        TaskItemStatus.READY: STYLE_TEXT,
+        TaskItemStatus.PENDING: STYLE_MUTED,
+        TaskItemStatus.BLOCKED: STYLE_WARNING,
+        TaskItemStatus.FAILED: STYLE_ERROR,
+        TaskItemStatus.CANCELLED: STYLE_WARNING,
     }
     marker = markers.get(task.status, "?")
     style = styles.get(task.status, "dim")
@@ -5105,11 +5142,11 @@ def task_line_text(task: TaskItemViewModel) -> Text:
     text.append(f"{marker} ", style=style)
     text.append(label or task.id or "untitled task", style=style)
     if task.owner and task.owner != "main":
-        text.append(f"  {task.owner}", style="dim")
+        text.append(f"  {task.owner}", style=STYLE_MUTED)
     if task.blocker_reason:
-        text.append(f"  {excerpt(task.blocker_reason, 80)}", style="yellow")
+        text.append(f"  {excerpt(task.blocker_reason, 80)}", style=STYLE_WARNING)
     elif task.next_action:
-        text.append(f"  next {excerpt(task.next_action, 80)}", style="dim")
+        text.append(f"  next {excerpt(task.next_action, 80)}", style=STYLE_MUTED)
     return text
 
 
@@ -5132,19 +5169,19 @@ def subagent_status_marker(subagent: SubagentRunViewModel) -> str:
 
 def subagent_status_style(status: str) -> str:
     styles = {
-        "queued": "dim",
-        "running": "magenta",
-        "waiting_permission": "yellow",
-        "completed": "green",
-        "ok": "green",
-        "blocked": "yellow",
-        "failed": "red",
-        "error": "red",
-        "cancelled": "yellow",
-        "paused": "yellow",
-        "dismissed": "dim",
+        "queued": STYLE_MUTED,
+        "running": STYLE_SUBAGENT,
+        "waiting_permission": STYLE_WARNING,
+        "completed": STYLE_SUCCESS,
+        "ok": STYLE_SUCCESS,
+        "blocked": STYLE_WARNING,
+        "failed": STYLE_ERROR,
+        "error": STYLE_ERROR,
+        "cancelled": STYLE_WARNING,
+        "paused": STYLE_WARNING,
+        "dismissed": STYLE_MUTED,
     }
-    return styles.get(status, "dim")
+    return styles.get(status, STYLE_MUTED)
 
 
 def compact_subagent_facts(subagent: SubagentRunViewModel, *, include_status: bool = False) -> list[str]:
@@ -5272,39 +5309,28 @@ def tool_label(name: str) -> str:
 
 def status_style(status: ToolStepStatus) -> str:
     return {
-        ToolStepStatus.OK: "green",
-        ToolStepStatus.ERROR: "red",
-        ToolStepStatus.DENIED: "yellow",
-        ToolStepStatus.CANCELLED: "yellow",
-        ToolStepStatus.AWAITING_APPROVAL: "yellow",
-        ToolStepStatus.RUNNING: "blue",
-        ToolStepStatus.REQUESTED: "dim",
+        ToolStepStatus.OK: STYLE_SUCCESS,
+        ToolStepStatus.ERROR: STYLE_ERROR,
+        ToolStepStatus.DENIED: STYLE_WARNING,
+        ToolStepStatus.CANCELLED: STYLE_WARNING,
+        ToolStepStatus.AWAITING_APPROVAL: STYLE_WARNING,
+        ToolStepStatus.RUNNING: STYLE_INFO,
+        ToolStepStatus.REQUESTED: STYLE_MUTED,
     }[status]
 
 
 def activity_status_style(status: str) -> str:
-    return {
-        "ok": "green",
-        "completed": "green",
-        "complete": "green",
-        "running": "blue",
-        "awaiting_approval": "yellow",
-        "blocked": "yellow",
-        "denied": "yellow",
-        "skipped": "dim",
-        "error": "red",
-        "failed": "red",
-    }.get(status, "dim")
+    return style_for_status(status)
 
 
 def run_state_style(state: str) -> str:
     return {
-        "idle": "dim",
-        "busy": "bold blue",
-        "approval": "bold yellow",
-        "plan input": "bold #d8b4fe",
-        "subagent detail": "bold #86efac",
-    }.get(state, "dim")
+        "idle": STYLE_MUTED,
+        "busy": STYLE_RUNNING,
+        "approval": style_for_status("approval", bold=True),
+        "plan input": f"bold {STYLE_PLAN}",
+        "subagent detail": f"bold {STYLE_SUCCESS}",
+    }.get(state, STYLE_MUTED)
 
 
 def canonical_event_name(event_type: str) -> str:

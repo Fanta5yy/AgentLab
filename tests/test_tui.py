@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import asyncio
 import json
+from io import StringIO
 from pathlib import Path
 
 import pytest
+from rich.console import Console
 from textual.events import MouseScrollDown, MouseScrollUp
 from textual.widgets import Label
 
@@ -45,6 +47,12 @@ def widget_content_text(widget) -> str:
     return str(content.plain if hasattr(content, "plain") else content)
 
 
+def render_rich_content(content, *, width: int = 80) -> str:
+    output = StringIO()
+    Console(file=output, force_terminal=False, width=width).print(content)
+    return output.getvalue()
+
+
 def task_block_text(block: TaskBlockWidget) -> str:
     parts = [widget_content_text(block.query_one(".task-block-title"))]
     parts.extend(widget_content_text(row) for row in block._rows.values())
@@ -53,7 +61,10 @@ def task_block_text(block: TaskBlockWidget) -> str:
 
 
 def subagent_detail_text(detail: SubagentDetailView) -> str:
-    parts = [widget_content_text(widget) for widget in detail.query("Static")]
+    parts = [
+        widget.raw_content if isinstance(widget, AssistantMessage) else widget_content_text(widget)
+        for widget in detail.query("Static")
+    ]
     if detail.subagent is not None:
         parts.extend(step.result or step.result_excerpt for step in detail.subagent.tool_steps.values())
     return "\n".join(part for part in parts if part)
@@ -566,9 +577,39 @@ async def test_messages_use_compact_text_blocks(tmp_path: Path) -> None:
 
         assert str(user.content) == "hello"
         assert user.has_class("user-message")
-        assert str(assistant.content) == "world"
+        assert assistant.raw_content == "world"
+        assert assistant.has_class("assistant-message")
         assert user.styles.margin.top == 0
         assert assistant.styles.margin.bottom == 0
+
+
+def test_assistant_message_renders_markdown_table_without_raw_separator() -> None:
+    assistant = AssistantMessage("| 名称 | 状态 |\n|---|---|\n| read_file | ok |")
+
+    rendered = render_rich_content(assistant.content)
+
+    assert assistant.raw_content.startswith("| 名称")
+    assert "|---|---|" not in rendered
+    assert "read_file" in rendered
+    assert "ok" in rendered
+
+
+def test_assistant_message_renders_code_block_text() -> None:
+    assistant = AssistantMessage("```python\nprint('hello')\n```")
+
+    rendered = render_rich_content(assistant.content)
+
+    assert "print" in rendered
+    assert "hello" in rendered
+
+
+def test_assistant_message_keeps_plain_text_readable() -> None:
+    assistant = AssistantMessage("plain response")
+
+    rendered = render_rich_content(assistant.content)
+
+    assert assistant.raw_content == "plain response"
+    assert "plain response" in rendered
 
 
 @pytest.mark.asyncio
@@ -890,7 +931,6 @@ async def test_streaming_delta_updates_existing_widget(tmp_path: Path) -> None:
 
         widget = pilot.app.query_one(AssistantMessage)
         assert widget.raw_content == "hello"
-        assert str(widget.content) == "hello"
 
 
 @pytest.mark.asyncio

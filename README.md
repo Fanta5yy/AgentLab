@@ -7,7 +7,7 @@ AgentLab 是一个用 Python 实现的 Claude Code 风格终端编码代理。�
 ## 当前能力
 
 - Textual fullscreen TUI：顶部 session line、中间内容主导的结构化 transcript、固定 DecisionBar / prompt、低噪 status bar，以及只在有活跃事项时出现的 workspace dock。
-- Claude Code / OpenCode 风格 transcript：用户消息渲染为左侧细线的深色输入块，assistant 最终回复是主视觉文本；agent loop 中的 `Thinking / Running tool / Waiting approval / Verifying` 显示为稳定状态行。成功只读小工具聚合成摘要，当前工具用一行式活动提示，审批、错误、写入、shell、sandbox diff 和 verification 保留独立块；Task List 在当前 run 中显示为 `# Todos` block，subagent 在父 transcript 中只显示 compact row，点进 child-session detail 才看子 agent 的完整执行流。
+- Claude Code / OpenCode 风格 transcript：用户消息渲染为左侧细线的深色输入块，assistant 最终回复是主视觉 Markdown 文本，表格、标题、列表、代码块和行内代码会在终端内渲染；agent loop 中的 `Thinking / Running tool / Waiting approval / Verifying` 显示为稳定状态行。成功只读小工具聚合成摘要，当前工具用一行式活动提示，审批、错误、写入、shell、sandbox diff 和 verification 保留独立块；Task List 在当前 run 中显示为 `# Todos` block，subagent 在父 transcript 中只显示 compact row，点进 child-session detail 才看子 agent 的完整执行流。
 - TUI 状态投影层：`runtime event -> TUI state -> presentation model -> widget`，把 pending 审批、plan 输入、task/subagent dock 和 status summary 从 Textual App 主体里拆出；工具、活动、任务、worker 和 run 状态都有独立 presentation helper。
 - 流式输出优化：assistant delta 会短暂批量刷新，tool progress 会节流到对应 activity/widget，不再每个 token 或 stdout chunk 都重刷整个 run block。
 - 鼠标滚轮/触控板滚动：App 层全局捕获滚动事件，转发到 transcript。
