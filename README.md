@@ -6,8 +6,10 @@ AgentLab 是一个用 Python 实现的 Claude Code 风格终端编码代理。�
 
 ## 当前能力
 
-- Textual fullscreen TUI：顶部 session line、中间结构化 transcript、底部并排一行式 SubagentDock / TaskDock、固定 DecisionBar / prompt、单行 status bar。
-- Claude Code 风格 transcript：用户消息为 `> text`，assistant 最终回复为轻量文本块；agent loop 中的“我正在做什么”显示为状态行，成功只读小工具聚合成摘要，审批、错误、写入、shell、sandbox diff 和 verification 保留独立活动；subagent 派发后在 ActivityPanel 合并成 `Running N agents...` worker group，底部 Dock 一行展示每个 worker 的阶段、工具数、耗时和 result 状态，避免主线日志被 worker 内部流刷屏。
+- Textual fullscreen TUI：顶部 session line、中间内容主导的结构化 transcript、固定 DecisionBar / prompt、低噪 status bar，以及只在有活跃事项时出现的 workspace dock。
+- Claude Code / OpenCode 风格 transcript：用户消息渲染为左侧细线的深色输入块，assistant 最终回复是主视觉文本；agent loop 中的 `Thinking / Running tool / Waiting approval / Verifying` 显示为稳定状态行。成功只读小工具聚合成摘要，当前工具用一行式活动提示，审批、错误、写入、shell、sandbox diff 和 verification 保留独立块；Task List 在当前 run 中显示为 `# Todos` block，subagent 在父 transcript 中只显示 compact row，点进 child-session detail 才看子 agent 的完整执行流。
+- TUI 状态投影层：`runtime event -> TUI state -> presentation model -> widget`，把 pending 审批、plan 输入、task/subagent dock 和 status summary 从 Textual App 主体里拆出；工具、活动、任务、worker 和 run 状态都有独立 presentation helper。
+- 流式输出优化：assistant delta 会短暂批量刷新，tool progress 会节流到对应 activity/widget，不再每个 token 或 stdout chunk 都重刷整个 run block。
 - 鼠标滚轮/触控板滚动：App 层全局捕获滚动事件，转发到 transcript。
 - Auto-follow：默认跟随到底部；用户向上滚动后暂停；回到底部后恢复。
 - Slash command 菜单：输入 `/` 展示可过滤命令列表，`/resume`、`/rename`、legacy `/rewind` 支持二级交互。
@@ -17,7 +19,7 @@ AgentLab 是一个用 Python 实现的 Claude Code 风格终端编码代理。�
 - Diff 预览：`write_file` 和 `edit_file` 在审批前生成只读 unified diff。
 - 选择性目标驱动 Agent loop：简单问答和一次性工具任务自然收尾；只有 task list、已批准 plan 或显式 `always` 模式才进入 verification，预算用尽会暂停而不是直接失败。
 - 内置工具：`read_file`、`read_tool_result`、`read_artifact`、`list_dir`、`search_text`、`glob_files`、`web_search`、`web_fetch`、`edit_file`、`batch_replace`、`write_file`、`run_shell`、`Agent`、`SendMessage`、`ask_user_question`、`propose_plan`、`task_create`、`task_update`、`task_replan`、`task_list`、`task_next`、`task_get`。
-- Task List V2：复杂任务可维护轻量 DAG 依赖、`ready/in_progress/blocked/failed/completed` 状态、执行提示、验收条件、验证命令和 curated evidence，写入 session 并在底部 TaskDock 中持续显示和恢复；它约束主 agent 推进任务，但不是后台 workflow engine。
+- Task List V2：复杂任务可维护轻量 DAG 依赖、`ready/in_progress/blocked/failed/completed` 状态、执行提示、验收条件、验证命令和 curated evidence，写入 session 并在当前 run 的 `# Todos` block 中展示；底部 TaskDock 只作为活跃/异常任务摘要，不再长期占高度。它约束主 agent 推进任务，但不是后台 workflow engine。
 - 会话持久化：每个 session 是 `.agentlab/sessions/<session_id>/` 目录，`transcript.jsonl` 保存 append-only 事件流，`tasks.json` 保存当前 Task List 快照，`agents.json` 保存当前 subagent worker 快照，`plans/` 保存 plan 快照和 Markdown artifact，子 agent transcript 和结构化结果落到 `agents/<agent_id>/transcript.jsonl`、`agents/<agent_id>/result.json`，大工具输出落到各自 session 的 `tool-results/`；模型用 `read_artifact` 读取 tool settlement 返回的 `artifact_ref/result_ref/transcript_ref`，`read_tool_result` 只保留给 legacy spill 路径。
 - 快捷输入：`!cmd` 直接走同一套 shell 工具审批、OS sandbox 和 worktree apply 链路；`@path` 将文件内容注入 prompt。
 - Token-native 上下文预算：默认有效窗口 `200k tokens`，DeepSeek v4 profile 记录 provider 最大 `1M tokens`，自动压缩在 70% 左右触发并尽量收敛到 `40k tokens`。
@@ -27,7 +29,7 @@ AgentLab 是一个用 Python 实现的 Claude Code 风格终端编码代理。�
 - Git worktree sandbox：写工具和可变 shell 先在 `.agentlab/worktrees/<session>/<run>/` 中修改，最终 diff 通过后才 apply 回主 workspace。
 - `/undo` 支持撤销最近一次 apply transaction；legacy `/rewind` 只服务旧 checkpoint session。
 - 状态栏 `ctx` 显示当前 active context token 估算，例如 `30k/200k (15%)`。
-- Claude Code 风格 subagent：内置只读 `explore`、`research`、`plan`，并预留 `general-purpose` 写入型 profile；支持 `.agentlab/agents/*.md` 项目级自定义 agent。模型通过 `Agent(...)` 启动前台或后台 worker，通过 `SendMessage(agent_id=..., wait=true)` join 或读取 terminal result。内置只读 subagent 默认自动允许，不再弹审批；子 agent 使用 fresh context，不继承父聊天历史；完整 transcript 和 `result.json` 留在 `agents/<agent_id>/`，主上下文直接拿 compact handoff 和 `result_ref/transcript_ref`。详见 `notes/24-Claude-Code风格Subagent底座设计.md` 和 `notes/25-Web调研委派设计.md`。
+- Claude Code 风格 subagent：内置只读 `explore`、`research`、`plan`，并预留 `general-purpose` 写入型 profile；支持 `.agentlab/agents/*.md` 项目级自定义 agent。模型通过 `Agent(...)` 启动前台或后台 worker，通过 `SendMessage(agent_id=..., wait=true)` join 或读取 terminal result。内置只读 subagent 默认自动允许，不再弹审批；子 agent 使用 fresh context，不继承父聊天历史；完整 transcript 和 `result.json` 留在 `agents/<agent_id>/`，父级只显示 compact row 和 `ctrl+x` 入口，`/agents show <id>` 或 `ctrl+x` 会打开 child-session detail。详见 `notes/24-Claude-Code风格Subagent底座设计.md` 和 `notes/25-Web调研委派设计.md`。
 - Web 调研闭环：`web_search` / `web_fetch` 是只读、plan-safe 的原生入口，底层优先复用 Tavily MCP；简单事实由主 agent 快速查询，多来源、最新动态、竞品或框架文档调研优先派 `Agent(agent="research")`。Tavily quota/plan limit 会被标成真实错误，预算或 artifact 猜路径连续失败会触发 research loop breaker，要求模型基于已有来源回答并说明限制。
 - MCP 集成：读取 `~/.agentlab/mcp.json`、workspace `.mcp.json` 和 legacy `.agentlab/mcp.json`，支持 stdio 和 Streamable HTTP server；模型每轮都能看到当前 MCP server 摘要，可按需 discovery 并调用 `mcp__server__tool`，read-only/safe 工具自动执行，外部副作用工具走审批。
 
@@ -96,6 +98,7 @@ Slash commands 由 TUI 本地处理：
 /undo [latest|transaction_id]
 /rewind [latest|checkpoint_id] [code|conversation|both]
 /agents
+/agents show <agent_id>
 /agents run <agent> <task>
 /mcp
 /mcp refresh [server]
@@ -211,6 +214,8 @@ agentlab/
   tui/
     app.py             Textual UI、transcript、slash command、审批和计划卡片
     models.py          TUI view model 和占位扩展字段
+    state.py           TUI 状态投影、pending 决策和 dock/status 摘要
+    presentation.py    run/tool/activity/task/subagent 的展示模型和降噪规则
   providers/           模型 provider 抽象和 DeepSeek 实现
   tools/               工具注册表、文件/shell 工具、计划工具和任务状态工具
   mcp/                 MCP 配置解析、客户端管理和工具发现
@@ -230,7 +235,7 @@ agentlab/
 - `VerificationGate` 负责判断一次候选收尾是否需要验收；`RunVerifier` 只在持久目标场景做无工具验证，决定完成、继续、需要用户输入或暂停阻塞。
 - `ToolExecutor` 负责批量工具调度、worktree sandbox 启动、审批记忆和读工具并发/写工具串行。
 - `ToolRegistry` 负责工具 schema、参数校验和执行分发；MCP discovery 后会把外部工具映射成 `mcp__server__tool` schema，plan 模式只暴露 safe/read-only，执行模式下非 safe 工具走审批。
-- TUI 只处理交互展示：输入、模式切换、slash command、审批、计划卡片、diff 展示和 transcript 更新。
+- TUI 只处理交互展示：输入、模式切换、slash command、审批、计划卡片、diff 展示和 transcript 更新；运行事件先进入 TUI 状态投影，再由 presentation helper 决定默认显示成状态行、inline tool row、block detail 还是 dock row。
 - `SessionStore` 负责 append-only event log、任务快照、plan 快照和 Markdown artifact、compaction boundary、apply transaction、`/undo` 和 legacy checkpoint/rewind。
 - `ContextManager` 把完整 transcript、任务快照、plan snapshot、活跃 prompt window 和项目指令文件分开；项目指令、任务状态和计划状态每轮重新注入，不进入压缩摘要。
 - 提示词工程采用分层装配：主 agent 保持短系统提示词，项目规则、subagent snapshot、Task List、Plan Snapshot、compaction summary 和 recent tail 每轮动态注入；subagent、verifier 和 compaction summary 各自使用专门 prompt，避免把所有控制逻辑堆进一段巨型 system prompt。详见 `notes/20-✅提示词工程设计.md` 和 `notes/24-Claude-Code风格Subagent底座设计.md`。
@@ -303,7 +308,9 @@ Task 可以带 `execution_hint`、`workspace_scope` 和 `parallel_group`。这�
 
 `Agent(background=true)` 会把子 agent 作为当前 TUI 进程内的后台 worker 启动，工具调用立即返回 `agent_id`、`transcript_ref` 和 `result_ref`；worker 后续状态写入 `agents.json`，完成后写 `result.json`、task evidence 和 runtime event。后台 worker 退出 AgentLab 后不会继续跑，正在运行的记录会标为 `paused`；`/agents resume <agent_id>` 复用同一个 agent id 和 transcript，不创建 linked continuation。
 
-SubagentDock 和 TaskDock 在底部并排展示：左边是 worker 状态，右边是目标状态。两栏都可以用 `/dock tasks|subagents|all|none|toggle` 或快捷键折叠/隐藏；Dock 默认一行一个 worker，只显示 agent、任务、阶段、工具数、耗时、token usage 和 result 标记，展开 detail 后才看内部模型消息和工具流。主 transcript 只保留一个 worker group 和启动、完成、失败、blocked、result 引用这类短生命周期摘要；worker 的 `model_started`、`tool_started`、`tool_finished` 等内部事件只更新 group/Dock，不再伪装成主 run 的普通工具流。子 agent 遇到写工具、危险 shell、非 safe MCP 或需要 ask 审批时，不在子循环里挂起等待 DecisionBar，而是直接产出 `blocked` result 交回父 agent。
+TUI 展示上，任务列表进入当前 run 的 transcript block，标题固定为 `# Todos`，用 `[ ]`、`[•]`、`[✓]`、`[!]` 这类短标记表达 pending/current/completed/failed。底部 TaskDock 只在存在 `ready`、`in_progress`、`blocked` 或 `failed` 任务时显示一行摘要；全部完成后自动折叠，完整列表仍可用 `/tasks` 查询。
+
+Subagent 在父级 transcript 中只显示 compact row，例如 `research Task - 调研 OpenAI 最新动态` 和 `↳ WebFetch · 3 toolcalls · result pending`。底部 SubagentDock 也只是活跃/异常 worker 的入口，无 active/blocked/failed/paused 内容时不占高度。`ctrl+x` 会进入第一个 subagent 的 child-session detail，`Esc` 返回父 transcript，左右键在 sibling subagents 间切换；`/agents show <agent_id>` 也会打开同一个 detail view。child view 读取 live view model 或 `agents/<agent_id>/transcript.jsonl`，再复用主 transcript 的 run 展示规则渲染子 agent 自己的 prompt、thinking/status、工具行、assistant 正文和 footer。子 agent 需要审批时会冒泡到父级 DecisionBar，父 row 显示 `needs <tool>`，run status 显示 `Waiting subagent approval`。
 
 并行 subagents 现在收敛到多个后台 `Agent(..., background=true)`。本地代码库并行探索使用 `Agent(agent="explore", background=true)`；外部资料深度调研使用 `Agent(agent="research", background=true)`。`/parallel research [task_id ...] [--max N] [--focus TEXT]` 会提示模型批量启动后台 worker，然后用 `SendMessage(wait=true)` join；旧的 `spawn_parallel_subagents` 不再暴露为模型工具。
 
@@ -372,7 +379,7 @@ uv run agentlab --help
 - agent loop 的多轮工具调用、审批和拒绝路径、plan mode 提问/审批/切模式、stream fallback、审批记忆、post-tool 压缩和 context overflow 压缩后重试。
 - verification gate 的跳过/继续、RunVerifier 的完成/继续/需要输入/阻塞、预算暂停和异常 fallback。
 - diff preview 的新建、覆盖、替换和失败场景。
-- TUI prompt 提交、模式切换、slash command、固定 DecisionBar 审批 Approve / Reject / Tell Agent、最终 sandbox diff 确认、计划卡片、diff、streaming delta、TaskDock、ActivityPanel、subagent worker group、artifact polling 聚合、`/clear`、`/plan`、`/compact`、`/compact list/show`、`/undo`、legacy `/rewind`、`/agents`、`/mcp`、session 恢复。
+- TUI prompt 提交、模式切换、slash command、固定 DecisionBar 审批 Approve / Reject / Tell Agent、最终 sandbox diff 确认、计划卡片、diff、streaming delta、Todos transcript block、transient TaskDock/SubagentDock、ActivityPanel、subagent compact row、child-session detail、artifact polling 聚合、`/clear`、`/plan`、`/compact`、`/compact list/show`、`/undo`、legacy `/rewind`、`/agents`、`/mcp`、session 恢复。
 - 鼠标滚动、键盘滚动、auto-follow、紧凑消息和工具折叠状态。
 - apply transaction undo、legacy checkpoint restore / rewind、task event、expanded compaction payload、压缩后新消息保留、`Agent` / `SendMessage`、并行 subagent 事件转发和后台 worker 快照展示。
 

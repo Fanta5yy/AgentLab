@@ -13,7 +13,7 @@ from agentlab.mcp import McpToolInfo
 from agentlab.providers import ToolCall
 from agentlab.session import SessionStore
 from agentlab.tui import clipboard
-from agentlab.tui.app import ActivityItemWidget, ActivityPanel, AgentLabApp, AssistantMessage, CommandFlowPanel, DecisionBar, PlanQuestionPrompt, PlanReviewPrompt, PlanSummary, RunBlock, StatusBar, SubagentDock, SubagentDockRow, SubagentGroupWidget, SubagentRunWidget, SystemMessage, TaskDock, TaskDockRow, ToolStepWidget, ToolSummaryWidget, TranscriptView, UserMessage, format_context_usage
+from agentlab.tui.app import ActivityItemWidget, ActivityPanel, AgentLabApp, AssistantMessage, CommandFlowPanel, DecisionBar, PlanQuestionPrompt, PlanReviewPrompt, PlanSummary, RunBlock, StatusBar, SubagentDetailView, SubagentDock, SubagentDockRow, SubagentGroupWidget, SubagentRunWidget, SystemMessage, TaskBlockWidget, TaskDock, TaskDockRow, ToolStepWidget, ToolSummaryWidget, TranscriptView, UserMessage, format_context_usage
 from agentlab.tui.models import ActivityItemKind, ActivityItemViewModel, ApprovalViewModel, MessageRole, PlanCardStatus, PlanQuestionViewModel, PlanReviewViewModel, RunStatus, TaskItemStatus, ToolStepStatus, ToolStepViewModel
 from tests.conftest import FakeMcpManager, FakeProvider, FakeTurn, init_git_repo
 
@@ -38,6 +38,29 @@ def transcript_system_text(transcript: TranscriptView) -> str:
             content = child.content
             parts.append(str(content.plain if hasattr(content, "plain") else content))
     return "\n".join(parts)
+
+
+def widget_content_text(widget) -> str:
+    content = widget.content
+    return str(content.plain if hasattr(content, "plain") else content)
+
+
+def task_block_text(block: TaskBlockWidget) -> str:
+    parts = [widget_content_text(block.query_one(".task-block-title"))]
+    parts.extend(widget_content_text(row) for row in block._rows.values())
+    parts.append(widget_content_text(block.query_one(".task-block-summary")))
+    return "\n".join(parts)
+
+
+def subagent_detail_text(detail: SubagentDetailView) -> str:
+    parts = [widget_content_text(widget) for widget in detail.query("Static")]
+    if detail.subagent is not None:
+        parts.extend(step.result or step.result_excerpt for step in detail.subagent.tool_steps.values())
+    return "\n".join(part for part in parts if part)
+
+
+def subagent_detail_run(detail: SubagentDetailView) -> RunBlock:
+    return detail.query_one(RunBlock)
 
 
 def sample_mcp_manager() -> FakeMcpManager:
@@ -441,7 +464,14 @@ async def test_mouse_scrolls_transcript_from_any_target(tmp_path: Path) -> None:
         transcript = pilot.app.query_one("#transcript", TranscriptView)
         await fill_transcript(transcript)
         await pilot.pause()
+        transcript.scroll_transcript_end()
+        await pilot.pause()
         bottom = transcript.scroll_y
+        if bottom <= 0:
+            await fill_transcript(transcript, 160)
+            transcript.scroll_transcript_end()
+            await pilot.pause()
+            bottom = transcript.scroll_y
         assert bottom > 0
 
         pilot.app.post_message(mouse_scroll_up(transcript))
@@ -534,7 +564,8 @@ async def test_messages_use_compact_text_blocks(tmp_path: Path) -> None:
         await pilot.app.mount(user)
         await pilot.app.mount(assistant)
 
-        assert str(user.content) == "> hello"
+        assert str(user.content) == "hello"
+        assert user.has_class("user-message")
         assert str(assistant.content) == "world"
         assert user.styles.margin.top == 0
         assert assistant.styles.margin.bottom == 0
@@ -710,6 +741,54 @@ async def test_decision_bar_shows_shell_purpose_effect_and_policy(tmp_path: Path
 
 
 @pytest.mark.asyncio
+async def test_subagent_permission_bubbles_to_parent_decision_bar(tmp_path: Path) -> None:
+    async with AgentLabApp(cwd=tmp_path, provider=FakeProvider([])).run_test() as pilot:
+        await pilot.app._handle_agent_event("run_started", {"run_id": "run-1", "user_text": "delegate"})
+        await pilot.app._handle_agent_event(
+            "subagent_started",
+            {"run_id": "run-1", "agent": "general", "sub_run_id": "subrun-1", "task": "edit config"},
+        )
+        await pilot.app._handle_agent_event(
+            "tool_requested",
+            {
+                "run_id": "run-1",
+                "tool_call_id": "shell-1",
+                "name": "run_shell",
+                "arguments": {"command": "npm install", "_agentlab_subagent": {"sub_run_id": "subrun-1", "agent": "general", "task": "edit config"}},
+                "decision": "ask",
+                "metadata": {"subagent": {"sub_run_id": "subrun-1", "agent": "general", "task": "edit config"}},
+            },
+        )
+        await pilot.app._handle_agent_event(
+            "permission_requested",
+            {
+                "run_id": "run-1",
+                "tool_call_id": "shell-1",
+                "name": "run_shell",
+                "arguments": {"command": "npm install"},
+                "decision": "ask",
+                "metadata": {"subagent": {"sub_run_id": "subrun-1", "agent": "general", "task": "edit config"}},
+            },
+        )
+        await pilot.pause()
+
+        bar = pilot.app.query_one(DecisionBar)
+        decision_text = "\n".join(widget_content_text(child) for child in bar.query("Static"))
+        assert "Subagent general requests" in decision_text
+        assert "run_shell" in decision_text
+        run = pilot.app.query_one("#transcript", TranscriptView).runs["run-1"]
+        assert run.subagent_runs["subrun-1"].status == "waiting_permission"
+        group_text = str(pilot.app.query_one(SubagentGroupWidget).content)
+        assert "needs Shell" in group_text
+        assert "Waiting subagent approval" in str(pilot.app.query_one(RunBlock)._agent_status_text())
+
+        await pilot.app._resolve_pending_approval(False)
+        await pilot.pause()
+
+        assert pilot.app._subagents["subrun-1"].status == "blocked"
+
+
+@pytest.mark.asyncio
 async def test_streaming_delta_renders_in_transcript(tmp_path: Path) -> None:
     provider = FakeProvider([FakeTurn(content="hello from stream")])
     async with AgentLabApp(cwd=tmp_path, provider=provider).run_test() as pilot:
@@ -850,6 +929,14 @@ async def test_assistant_delta_only_refreshes_message_widget(tmp_path: Path) -> 
         pilot.app._refresh_status = spy_status_refresh  # type: ignore[method-assign]
 
         await pilot.app._handle_agent_event("assistant_delta", {"run_id": "run-1", "delta": "hello"})
+
+        assert message_refreshes == []
+        assert full_refreshes == []
+        assert dock_refreshes == []
+        assert status_refreshes == []
+        assert transcript.runs["run-1"].assistant_messages == []
+
+        await asyncio.sleep(0.08)
         await pilot.pause()
 
         assert message_refreshes == ["run-1"]
@@ -857,6 +944,67 @@ async def test_assistant_delta_only_refreshes_message_widget(tmp_path: Path) -> 
         assert dock_refreshes == []
         assert status_refreshes == []
         assert transcript.runs["run-1"].assistant_messages == ["hello"]
+
+
+@pytest.mark.asyncio
+async def test_assistant_delta_batch_flushes_before_done(tmp_path: Path) -> None:
+    async with AgentLabApp(cwd=tmp_path, provider=FakeProvider([])).run_test() as pilot:
+        await pilot.app._handle_agent_event("run_started", {"run_id": "run-1", "user_text": "hi"})
+        await pilot.app._handle_agent_event("assistant_delta", {"run_id": "run-1", "delta": "hel"})
+        await pilot.app._handle_agent_event("assistant_delta", {"run_id": "run-1", "delta": "lo"})
+        await pilot.app._handle_agent_event("run_finished", {"run_id": "run-1", "final_text": "hello"})
+        await pilot.pause()
+
+        run = pilot.app.query_one("#transcript", TranscriptView).runs["run-1"]
+        assert run.assistant_messages == ["hello"]
+        assert run.status == RunStatus.OK
+
+
+@pytest.mark.asyncio
+async def test_tool_progress_refresh_is_throttled_to_activity(tmp_path: Path) -> None:
+    async with AgentLabApp(cwd=tmp_path, provider=FakeProvider([])).run_test() as pilot:
+        await pilot.app._handle_agent_event("run_started", {"run_id": "run-1", "user_text": "shell"})
+        await pilot.app._handle_agent_event(
+            "tool_requested",
+            {"run_id": "run-1", "tool_call_id": "shell-1", "name": "run_shell", "arguments": {"command": "pytest"}, "decision": "allow"},
+        )
+        await pilot.app._handle_agent_event("tool_started", {"run_id": "run-1", "tool_call_id": "shell-1"})
+        transcript = pilot.app.query_one("#transcript", TranscriptView)
+        activity_refreshes: list[str] = []
+        full_refreshes: list[str] = []
+        original_activity_refresh = transcript.refresh_run_activity
+        original_full_refresh = transcript.refresh_run
+
+        def spy_activity_refresh(run_id: str) -> None:
+            activity_refreshes.append(run_id)
+            original_activity_refresh(run_id)
+
+        def spy_full_refresh(run_id: str) -> None:
+            full_refreshes.append(run_id)
+            original_full_refresh(run_id)
+
+        transcript.refresh_run_activity = spy_activity_refresh  # type: ignore[method-assign]
+        transcript.refresh_run = spy_full_refresh  # type: ignore[method-assign]
+
+        await pilot.app._handle_agent_event(
+            "tool_progress",
+            {"run_id": "run-1", "tool_call_id": "shell-1", "progress": {"channel": "stdout", "chunk": "one\n"}},
+        )
+        await pilot.app._handle_agent_event(
+            "tool_progress",
+            {"run_id": "run-1", "tool_call_id": "shell-1", "progress": {"channel": "stdout", "chunk": "two\n"}},
+        )
+
+        assert full_refreshes == []
+        assert activity_refreshes == []
+
+        await asyncio.sleep(0.13)
+        await pilot.pause()
+
+        assert activity_refreshes == ["run-1"]
+        assert full_refreshes == []
+        run = transcript.runs["run-1"]
+        assert run.tool_steps["shell-1"].stdout == "one\ntwo\n"
 
 
 @pytest.mark.asyncio
@@ -1364,6 +1512,70 @@ async def test_task_dock_restores_and_updates_task_snapshot(tmp_path: Path) -> N
 
         assert pilot.app._tasks["task-1"].status == TaskItemStatus.COMPLETED
         assert dock.tasks[0].status == TaskItemStatus.COMPLETED
+        assert not dock.display
+
+
+@pytest.mark.asyncio
+async def test_task_events_render_todos_block_in_transcript(tmp_path: Path) -> None:
+    async with AgentLabApp(cwd=tmp_path, provider=FakeProvider([])).run_test() as pilot:
+        await pilot.app._handle_agent_event("run_started", {"run_id": "run-1", "user_text": "plan work"})
+        for task_id, subject, status in [
+            ("task-1", "调研 OpenAI 最新动态", "ready"),
+            ("task-2", "调用 subagent", "in_progress"),
+            ("task-3", "整理结论", "pending"),
+        ]:
+            await pilot.app._handle_agent_event(
+                "task_updated",
+                {
+                    "run_id": "run-1",
+                    "task": {
+                        "schema_version": 2,
+                        "id": task_id,
+                        "subject": subject,
+                        "status": status,
+                        "active_form": f"正在{subject}" if status == "in_progress" else "",
+                    },
+                },
+            )
+        await pilot.pause()
+
+        block = pilot.app.query_one(TaskBlockWidget)
+        text = task_block_text(block)
+        assert block.display
+        assert "# Todos" in text
+        assert "[ ] 调研 OpenAI 最新动态" in text
+        assert "[•] 正在调用 subagent" in text
+        assert "[ ] 整理结论" in text
+
+
+@pytest.mark.asyncio
+async def test_task_block_highlights_failed_and_blocked_tasks(tmp_path: Path) -> None:
+    async with AgentLabApp(cwd=tmp_path, provider=FakeProvider([])).run_test() as pilot:
+        await pilot.app._handle_agent_event("run_started", {"run_id": "run-1", "user_text": "plan work"})
+        for task_id, subject, status, reason in [
+            ("task-1", "等待确认", "blocked", "need approval"),
+            ("task-2", "跑测试", "failed", "pytest failed"),
+        ]:
+            await pilot.app._handle_agent_event(
+                "task_updated",
+                {
+                    "run_id": "run-1",
+                    "task": {
+                        "schema_version": 2,
+                        "id": task_id,
+                        "subject": subject,
+                        "status": status,
+                        "blocker_reason": reason,
+                    },
+                },
+            )
+        await pilot.pause()
+
+        block_text = task_block_text(pilot.app.query_one(TaskBlockWidget))
+        assert "[ ] 等待确认" in block_text
+        assert "need approval" in block_text
+        assert "[!] 跑测试" in block_text
+        assert "pytest failed" in block_text
 
 
 @pytest.mark.asyncio
@@ -1406,7 +1618,12 @@ async def test_subagent_dock_restores_updates_and_toggles(tmp_path: Path) -> Non
         await pilot.pause()
 
         assert pilot.app._subagents["subrun-1"].status == "completed"
-        assert dock.query_one(SubagentDockRow) is widget
+        assert not dock.display
+        assert not dock.query(SubagentDockRow)
+        await pilot.app._open_subagent_detail("subrun-1")
+        await pilot.pause()
+        assert pilot.app.query_one(SubagentDetailView).display
+        assert pilot.app.query_one(SubagentDetailView).subagent.sub_run_id == "subrun-1"
         await pilot.app._cmd_dock("subagents")
         assert pilot.app._subagent_dock_collapsed is True
         await pilot.app._cmd_dock("none")
@@ -1414,7 +1631,7 @@ async def test_subagent_dock_restores_updates_and_toggles(tmp_path: Path) -> Non
 
 
 @pytest.mark.asyncio
-async def test_task_dock_reuses_keyed_rows(tmp_path: Path) -> None:
+async def test_task_block_reuses_keyed_rows_and_dock_hides_completed(tmp_path: Path) -> None:
     async with AgentLabApp(cwd=tmp_path, provider=FakeProvider([])).run_test() as pilot:
         await pilot.app._handle_agent_event(
             "subagent_task_updated",
@@ -1427,6 +1644,8 @@ async def test_task_dock_reuses_keyed_rows(tmp_path: Path) -> None:
 
         dock = pilot.app.query_one(TaskDock)
         row = dock.query_one(TaskDockRow)
+        block = pilot.app.query_one(TaskBlockWidget)
+        task_row = block._rows["task-1"]
 
         await pilot.app._handle_agent_event(
             "subagent_task_updated",
@@ -1437,8 +1656,10 @@ async def test_task_dock_reuses_keyed_rows(tmp_path: Path) -> None:
         )
         await pilot.pause()
 
-        assert dock.query_one(TaskDockRow) is row
         assert dock.tasks[0].status == TaskItemStatus.COMPLETED
+        assert not dock.display
+        assert "task-1" in block._rows
+        assert block._rows["task-1"] is task_row
 
 
 @pytest.mark.asyncio
@@ -1528,8 +1749,9 @@ async def test_subagent_lifecycle_collapses_into_group(tmp_path: Path) -> None:
         activity = pilot.app.query_one(ActivityPanel)
         group = activity.query_one(SubagentGroupWidget)
         text = str(group.content.plain if hasattr(group.content, "plain") else group.content)
-        assert "Running 3 agents" in text
+        assert "explore Task - Research Anthropic news today" in text
         assert "Research Anthropic news today" in text
+        assert "ctrl+x view subagents" in text
         assert not activity.query(ActivityItemWidget)
 
         await pilot.app._handle_agent_event(
@@ -1547,8 +1769,8 @@ async def test_subagent_lifecycle_collapses_into_group(tmp_path: Path) -> None:
         await pilot.pause()
 
         text = str(group.content.plain if hasattr(group.content, "plain") else group.content)
-        assert "Running 2 agents" in text
-        assert "1 done" in text
+        assert "Research OpenAI news today" in text
+        assert "result ready" in text
         assert not activity.query(ActivityItemWidget)
 
 
@@ -1615,9 +1837,9 @@ async def test_subagent_dock_row_shows_phase_elapsed_and_handoff(tmp_path: Path)
 
         row = pilot.app.query_one(SubagentDock).query_one(SubagentDockRow)
         row_text = str(row.content.plain if hasattr(row.content, "plain") else row.content)
-        assert "running" in row_text
-        assert "1 tools" in row_text
-        assert "tokens unknown" in row_text
+        assert "Research Gemini news today" in row_text
+        assert "MCP tavily.search" in row_text
+        assert "1 toolcall" in row_text
 
         await pilot.app._handle_agent_event(
             "subagent_finished",
@@ -1634,9 +1856,11 @@ async def test_subagent_dock_row_shows_phase_elapsed_and_handoff(tmp_path: Path)
         )
         await pilot.pause()
 
-        row_text = str(row.content.plain if hasattr(row.content, "plain") else row.content)
-        assert "completed" in row_text
-        assert "result" in row_text
+        assert not pilot.app.query_one(SubagentDock).display
+        group = pilot.app.query_one(ActivityPanel).query_one(SubagentGroupWidget)
+        group_text = str(group.content.plain if hasattr(group.content, "plain") else group.content)
+        assert "1 toolcall" in group_text
+        assert "result ready" in group_text
 
 
 @pytest.mark.asyncio
@@ -1670,12 +1894,12 @@ async def test_subagent_group_updates_worker_phase_from_stream_events(tmp_path: 
         group = activity.query_one(SubagentGroupWidget)
         text = str(group.content.plain if hasattr(group.content, "plain") else group.content)
         assert "Research Claude Code TUI" in text
-        assert "running" in text
-        assert "1 tools" in text
+        assert "Search" in text
+        assert "1 toolcall" in text
 
 
 @pytest.mark.asyncio
-async def test_subagent_dock_row_opens_single_bounded_detail(tmp_path: Path) -> None:
+async def test_subagent_dock_row_opens_child_session_detail(tmp_path: Path) -> None:
     async with AgentLabApp(cwd=tmp_path, provider=FakeProvider([])).run_test() as pilot:
         await pilot.app._handle_agent_event("run_started", {"run_id": "run-1", "user_text": "delegate"})
         await pilot.app._handle_agent_event(
@@ -1691,16 +1915,126 @@ async def test_subagent_dock_row_opens_single_bounded_detail(tmp_path: Path) -> 
         await dock.on_click(type("ClickEvent", (), {"widget": row, "stop": lambda self: None})())
         await pilot.pause()
 
-        details = list(dock.query(SubagentRunWidget))
-        assert len(details) == 1
-        assert details[0].has_class("subagent-detail")
-        assert details[0].subagent.sub_run_id == "subrun-1"
-        assert not details[0].subagent.collapsed
+        detail = pilot.app.query_one(SubagentDetailView)
+        assert detail.display
+        assert detail.subagent.sub_run_id == "subrun-1"
+        assert not pilot.app.query_one("#transcript", TranscriptView).display
+        assert detail.query_one(RunBlock).model.user_text == "inspect readme"
+        assert not detail.query(SubagentRunWidget)
 
-        await dock.on_click(type("ClickEvent", (), {"widget": row, "stop": lambda self: None})())
+        await pilot.press("escape")
         await pilot.pause()
 
-        assert not dock.query(SubagentRunWidget)
+        assert not detail.display
+        assert pilot.app.query_one("#transcript", TranscriptView).display
+
+
+@pytest.mark.asyncio
+async def test_ctrl_x_and_arrows_navigate_subagent_detail(tmp_path: Path) -> None:
+    async with AgentLabApp(cwd=tmp_path, provider=FakeProvider([])).run_test() as pilot:
+        await pilot.app._handle_agent_event("run_started", {"run_id": "run-1", "user_text": "delegate"})
+        for index, task in enumerate(["inspect readme", "inspect tests"], start=1):
+            await pilot.app._handle_agent_event(
+                "subagent_started",
+                {"run_id": "run-1", "agent": "explore", "sub_run_id": f"subrun-{index}", "task": task},
+            )
+        await pilot.app._handle_agent_event(
+            "subagent_tool_finished",
+            {"run_id": "run-1", "agent": "explore", "sub_run_id": "subrun-1", "tool_call_id": "read-1", "name": "read_file", "status": "ok", "result": "first child result"},
+        )
+        await pilot.app._handle_agent_event(
+            "subagent_tool_finished",
+            {"run_id": "run-1", "agent": "explore", "sub_run_id": "subrun-2", "tool_call_id": "search-2", "name": "search_text", "status": "ok", "result": "second child result"},
+        )
+        await pilot.pause()
+
+        await pilot.press("ctrl+x")
+        await pilot.pause()
+
+        detail = pilot.app.query_one(SubagentDetailView)
+        assert detail.display
+        assert detail.subagent.sub_run_id == "subrun-1"
+        assert subagent_detail_run(detail).model.user_text == "inspect readme"
+        assert "first child result" in subagent_detail_text(detail)
+
+        await pilot.press("right")
+        await pilot.pause()
+        assert detail.subagent.sub_run_id == "subrun-2"
+        assert subagent_detail_run(detail).model.user_text == "inspect tests"
+        text = subagent_detail_text(detail)
+        assert "second child result" in text
+        assert "first child result" not in text
+
+        await pilot.press("left")
+        await pilot.pause()
+        assert detail.subagent.sub_run_id == "subrun-1"
+
+
+@pytest.mark.asyncio
+async def test_subagent_detail_uses_runblock_status_and_tool_presentation(tmp_path: Path) -> None:
+    async with AgentLabApp(cwd=tmp_path, provider=FakeProvider([])).run_test() as pilot:
+        await pilot.app._handle_agent_event("run_started", {"run_id": "run-1", "user_text": "delegate"})
+        await pilot.app._handle_agent_event(
+            "subagent_started",
+            {"run_id": "run-1", "agent": "explore", "sub_run_id": "subrun-1", "task": "inspect readme"},
+        )
+        await pilot.app._handle_agent_event(
+            "subagent_model_started",
+            {"run_id": "run-1", "agent": "explore", "sub_run_id": "subrun-1", "model": "deepseek"},
+        )
+        await pilot.app._open_subagent_detail("subrun-1")
+        await pilot.pause()
+
+        detail = pilot.app.query_one(SubagentDetailView)
+        block = detail.query_one(RunBlock)
+        assert "Thinking" in str(block._agent_status_text()) or "Thought" in str(block._agent_status_text())
+        assert block.model.user_text == "inspect readme"
+
+        await pilot.app._handle_agent_event(
+            "subagent_tool_started",
+            {"run_id": "run-1", "agent": "explore", "sub_run_id": "subrun-1", "tool_call_id": "shell-1", "name": "run_shell", "arguments": {"command": "pytest"}},
+        )
+        await pilot.pause()
+
+        block = detail.query_one(RunBlock)
+        assert "Running Shell" in str(block._agent_status_text())
+        tool = detail.query_one(ToolStepWidget)
+        assert "Shell" in widget_content_text(tool.query_one(".tool-summary"))
+
+
+@pytest.mark.asyncio
+async def test_agents_show_opens_child_session_detail(tmp_path: Path) -> None:
+    async with AgentLabApp(cwd=tmp_path, provider=FakeProvider([])).run_test() as pilot:
+        sub_dir = pilot.app.store.agents_dir / "agent-restored"
+        sub_dir.mkdir(parents=True)
+        events = [
+            {"type": "message", "payload": {"role": "assistant", "content": "restored summary"}, "created_at": "now"},
+            {"type": "message", "payload": {"role": "tool", "name": "read_file", "tool_call_id": "read-1", "content": "restored tool result"}, "created_at": "now"},
+        ]
+        (sub_dir / "transcript.jsonl").write_text("\n".join(json.dumps(item) for item in events), encoding="utf-8")
+        pilot.app.store.upsert_agent_record(
+            {
+                "agent_id": "agent-restored",
+                "agent_name": "explore",
+                "task": "restore child",
+                "status": "completed",
+                "transcript_ref": "agents/agent-restored/transcript.jsonl",
+                "result_ref": "agents/agent-restored/result.json",
+            }
+        )
+
+        await pilot.app._cmd_agents("show agent-restored")
+        await pilot.pause()
+
+        detail = pilot.app.query_one(SubagentDetailView)
+        assert detail.display
+        assert detail.subagent.sub_run_id == "agent-restored"
+        assert detail.subagent.task == "restore child"
+        assert subagent_detail_run(detail).model.user_text == "restore child"
+        assert not detail.query(SubagentRunWidget)
+        text = subagent_detail_text(detail)
+        assert "restored summary" in text
+        assert "restored tool result" in text
 
 
 @pytest.mark.asyncio
@@ -1728,6 +2062,37 @@ async def test_subagent_stream_does_not_refresh_main_transcript(tmp_path: Path) 
 
         assert calls == ["run-1"]
         assert pilot.app._subagents["subrun-1"].messages[-1].content == "detail"
+
+
+@pytest.mark.asyncio
+async def test_live_subagent_stream_refreshes_child_view_not_parent_transcript(tmp_path: Path) -> None:
+    async with AgentLabApp(cwd=tmp_path, provider=FakeProvider([])).run_test() as pilot:
+        await pilot.app._handle_agent_event("run_started", {"run_id": "run-1", "user_text": "delegate"})
+        await pilot.app._handle_agent_event(
+            "subagent_started",
+            {"run_id": "run-1", "agent": "explore", "sub_run_id": "subrun-1", "task": "inspect readme"},
+        )
+        await pilot.app._open_subagent_detail("subrun-1")
+        await pilot.pause()
+
+        await pilot.app._handle_agent_event(
+            "subagent_assistant_message",
+            {"run_id": "run-1", "agent": "explore", "sub_run_id": "subrun-1", "content": "child says hi"},
+        )
+        await pilot.app._handle_agent_event(
+            "subagent_tool_finished",
+            {"run_id": "run-1", "agent": "explore", "sub_run_id": "subrun-1", "tool_call_id": "read-1", "name": "read_file", "status": "ok", "result": "child tool result"},
+        )
+        await pilot.pause()
+
+        detail = pilot.app.query_one(SubagentDetailView)
+        text = subagent_detail_text(detail)
+        assert not detail.query(SubagentRunWidget)
+        assert detail.query_one(RunBlock).model.assistant_messages == ["child says hi"]
+        assert "child says hi" in text
+        assert "child tool result" in text
+        assert not pilot.app.query_one("#transcript", TranscriptView).display
+        assert not pilot.app.query_one(ActivityPanel).query(SubagentRunWidget)
 
 
 @pytest.mark.asyncio
