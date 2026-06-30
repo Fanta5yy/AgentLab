@@ -213,7 +213,7 @@ class ToolStepViewModel:
             return "visible_tool"
         if self.name == "Agent":
             return "subagent_dispatch"
-        if self.name in {"read_file", "read_tool_result", "list_dir", "search_text", "glob_files", "web_search", "web_fetch"}:
+        if self.name in {"read_file", "read_tool_result", "read_artifact", "list_dir", "search_text", "glob_files", "web_search", "web_fetch"}:
             return "minor_read"
         return "visible_tool"
 
@@ -418,7 +418,7 @@ class ToolStatsViewModel:
             self.subagent_artifact_polls += 1
         elif step.name == "read_file":
             self.read_files += 1
-        elif step.name == "read_tool_result":
+        elif step.name in {"read_tool_result", "read_artifact"}:
             self.read_results += 1
         elif step.name == "list_dir":
             self.listed_dirs += 1
@@ -766,7 +766,7 @@ def is_subagent_artifact_poll(step: ToolStepViewModel) -> bool:
     text = " ".join(path_values)
     if "agents/" not in text and "agents" not in text:
         return False
-    if step.name in {"read_file", "read_tool_result"}:
+    if step.name in {"read_file", "read_tool_result", "read_artifact"}:
         return "result" in text or "transcript" in text
     if step.name == "list_dir":
         return "agents" in text

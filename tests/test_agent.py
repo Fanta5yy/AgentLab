@@ -22,6 +22,7 @@ from tests.conftest import FakeProvider, FakeTurn, init_git_repo
 READ_ONLY_SCHEMA_NAMES = {
     "read_file",
     "read_tool_result",
+    "read_artifact",
     "list_dir",
     "search_text",
     "glob_files",
@@ -111,6 +112,105 @@ async def test_agent_reads_file_with_tool_call(tmp_path: Path) -> None:
     assert result.model_calls == 2
     assert result.verifications == 0
     assert not provider.verification_requests
+
+
+@pytest.mark.asyncio
+async def test_agent_reports_read_file_escape_as_recoverable_tool_error(tmp_path: Path) -> None:
+    outside = tmp_path.parent / "claude-code" / "tool-results" / "call_00_fake.txt"
+    session = SessionStore(tmp_path)
+    provider = FakeProvider(
+        [
+            FakeTurn(tool_calls=[ToolCall("bad-read", "read_file", {"path": str(outside)})]),
+            FakeTurn(content="Recovered from bad path."),
+        ]
+    )
+
+    result = await make_agent(tmp_path, provider, session=session).run("read spilled result")
+
+    assert result.stop_reason == StopReason.SUCCESS
+    assert result.final_text == "Recovered from bad path."
+    events = [json.loads(line) for line in session.path.read_text(encoding="utf-8").splitlines()]
+    tool_messages = [event["payload"] for event in events if event["type"] == "message" and event["payload"].get("role") == "tool"]
+    assert any(message["metadata"].get("error_type") == "path_escape" for message in tool_messages)
+
+
+@pytest.mark.asyncio
+async def test_research_loop_breaker_stops_repeated_bad_artifact_reads(tmp_path: Path) -> None:
+    session = SessionStore(tmp_path)
+    provider = FakeProvider(
+        [
+            FakeTurn(tool_calls=[ToolCall("bad-1", "read_tool_result", {"path": "tool-results/missing-1.txt"})]),
+            FakeTurn(tool_calls=[ToolCall("bad-2", "read_tool_result", {"path": "tool-results/missing-2.txt"})]),
+            FakeTurn(tool_calls=[ToolCall("bad-3", "read_tool_result", {"path": "tool-results/missing-3.txt"})]),
+            FakeTurn(content="Summarized existing evidence with limitations."),
+        ]
+    )
+
+    result = await make_agent(tmp_path, provider, session=session, run_config=AgentRunConfig(max_model_calls=5)).run("research latest news")
+
+    assert result.final_text == "Summarized existing evidence with limitations."
+    tool_messages = [message for message in session.messages() if message.get("role") == "tool"]
+    assert tool_messages[-1]["metadata"]["error_type"] == "research_loop_breaker_denied"
+    assert "Do not retry" in tool_messages[-1]["content"]
+
+
+@pytest.mark.asyncio
+async def test_research_loop_breaker_stops_repeated_bad_read_artifact_refs(tmp_path: Path) -> None:
+    session = SessionStore(tmp_path)
+    provider = FakeProvider(
+        [
+            FakeTurn(tool_calls=[ToolCall("bad-1", "read_artifact", {"path": "agents/missing-1/result.json"})]),
+            FakeTurn(tool_calls=[ToolCall("bad-2", "read_artifact", {"path": "agents/missing-2/result.json"})]),
+            FakeTurn(tool_calls=[ToolCall("bad-3", "read_artifact", {"path": "agents/missing-3/result.json"})]),
+            FakeTurn(content="Stopped guessing artifact refs and summarized the gap."),
+        ]
+    )
+
+    result = await make_agent(tmp_path, provider, session=session, run_config=AgentRunConfig(max_model_calls=5)).run("research latest news")
+
+    assert result.final_text == "Stopped guessing artifact refs and summarized the gap."
+    tool_messages = [message for message in session.messages() if message.get("role") == "tool"]
+    assert tool_messages[-1]["metadata"]["error_type"] == "research_loop_breaker_denied"
+    assert tool_messages[-1]["metadata"]["blocked_tool"] == "read_artifact"
+
+
+@pytest.mark.asyncio
+async def test_research_loop_breaker_stops_web_after_quota_error(tmp_path: Path) -> None:
+    session = SessionStore(tmp_path)
+    provider = FakeProvider(
+        [
+            FakeTurn(tool_calls=[ToolCall("web-1", "web_search", {"query": "Anthropic latest"})]),
+            FakeTurn(tool_calls=[ToolCall("web-2", "web_search", {"query": "Anthropic latest again"})]),
+            FakeTurn(content="Answered from existing sources and explained Tavily limit."),
+        ]
+    )
+    payload = {"error": "Research request failed", "status": 432, "detail": {"error": "usage limit"}}
+    from agentlab.mcp import McpToolInfo
+    from tests.conftest import FakeMcpManager
+
+    manager = FakeMcpManager(
+        [
+            McpToolInfo(
+                server="tavily",
+                name="tavily_search",
+                direct_name="mcp__tavily__tavily_search",
+                description="Search",
+                input_schema={"type": "object", "properties": {}},
+                read_only=True,
+                plan_safe=True,
+            )
+        ],
+        call_result={"content": [{"type": "text", "text": json.dumps(payload)}], "structuredContent": payload, "isError": False},
+    )
+    registry = create_default_registry(tmp_path, mcp_manager=manager)
+
+    result = await make_agent(tmp_path, provider, session=session, registry=registry, run_config=AgentRunConfig(max_model_calls=4)).run("research Anthropic")
+
+    assert result.final_text == "Answered from existing sources and explained Tavily limit."
+    tool_messages = [message for message in session.messages() if message.get("role") == "tool"]
+    assert tool_messages[0]["metadata"]["error_type"] == "web_quota_exceeded"
+    assert tool_messages[1]["metadata"]["error_type"] == "research_loop_breaker_denied"
+    assert manager.call_tool_calls == [("tavily", "tavily_search", {"query": "Anthropic latest", "max_results": 5})]
 
 
 @pytest.mark.asyncio
@@ -1468,7 +1568,7 @@ async def test_agent_tool_uses_read_only_agent_tools(tmp_path: Path) -> None:
     assert "Result:" in result.content
     assert result.metadata["result_ref"].endswith("/result.json")
     exposed = {schema["function"]["name"] for schema in provider.requests[0]["tools"]}
-    assert exposed == {"read_file", "read_tool_result", "list_dir", "search_text", "glob_files", "web_search", "web_fetch", "task_list", "task_get"}
+    assert exposed == {"read_file", "read_tool_result", "read_artifact", "list_dir", "search_text", "glob_files", "web_search", "web_fetch", "task_list", "task_get"}
     agent_paths = list((session.agents_dir).glob("agent-*/transcript.jsonl"))
     assert len(agent_paths) == 1
     assert "README says hello." in agent_paths[0].read_text(encoding="utf-8")
@@ -1522,7 +1622,7 @@ async def test_research_agent_uses_web_tools_and_returns_sources(tmp_path: Path)
 
     exposed = {schema["function"]["name"] for schema in provider.requests[0]["tools"]}
     assert result.status == ToolStatus.OK
-    assert {"web_search", "web_fetch", "read_tool_result"} <= exposed
+    assert {"web_search", "web_fetch", "read_tool_result", "read_artifact"} <= exposed
     assert "write_file" not in exposed
     assert "https://example.com/claude" in result.content
     assert manager.call_tool_calls == [("tavily", "tavily_search", {"query": "Claude Code research subagents", "max_results": 5})]
@@ -1637,6 +1737,7 @@ async def test_agent_parses_json_result_and_returns_compact_ref(tmp_path: Path) 
     assert "agentlab/config.py" in result.content
     assert result.metadata["result"]["headline"] == "Auth flow inspected."
     assert result.metadata["result_ref"].endswith("/result.json")
+    assert result.metadata["artifact_ref"].endswith("/result.json")
     assert payload["findings"] == ["Config loads auth settings.", "Provider receives the configured key."]
     assert payload["recommended_next_action"] == "Add a focused config test."
 
@@ -1819,7 +1920,7 @@ async def test_agent_turns_disallowed_write_tool_into_blocked_result(tmp_path: P
 
     persisted = [event for event in agent.session.load_runtime_events() if event.event == "agent_finished"]
     assert persisted
-    assert approvals == ["Agent"]
+    assert approvals == []
     result_payload = json.loads(next(agent.session.agents_dir.glob("agent-*/result.json")).read_text(encoding="utf-8"))
     assert result_payload["status"] == "blocked"
     assert "cannot use tool: write_file" in result_payload["headline"]

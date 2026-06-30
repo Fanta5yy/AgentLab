@@ -991,6 +991,7 @@ class SessionStore:
             {
                 "tool_result_spilled": True,
                 "tool_result_path": relative_path,
+                "artifact_ref": relative_path,
                 "full_char_count": len(content),
                 "full_sha256": digest,
                 "full_lines": line_count,
@@ -1002,7 +1003,8 @@ class SessionStore:
             "chars": len(content),
             "lines": line_count,
             "sha256": digest[:16],
-            "read_with": "read_tool_result",
+            "read_with": "read_artifact",
+            "legacy_read_with": "read_tool_result",
         }
         replacement = "\n".join(
             part

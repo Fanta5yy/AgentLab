@@ -40,7 +40,7 @@ SubagentProgressCallback = AgentProgressCallback
 async def _noop_subagent_progress(_: dict[str, Any]) -> None:
     return None
 
-READ_ONLY_TOOLS = {"read_file", "read_tool_result", "list_dir", "search_text", "glob_files", "web_search", "web_fetch", "task_list", "task_get"}
+READ_ONLY_TOOLS = {"read_file", "read_tool_result", "read_artifact", "list_dir", "search_text", "glob_files", "web_search", "web_fetch", "task_list", "task_get"}
 READ_ONLY_MCP_TOOLS = {"mcp_list_servers", "mcp_list_tools", "mcp_call_tool"}
 RESULT_FILE = "result.json"
 HANDOFF_FILE = RESULT_FILE
@@ -60,6 +60,7 @@ PLAN_TOOLS = READ_ONLY_TOOLS | {"ask_user_question", "propose_plan"}
 GENERAL_PURPOSE_TOOLS = {
     "read_file",
     "read_tool_result",
+    "read_artifact",
     "list_dir",
     "search_text",
     "glob_files",
@@ -313,6 +314,7 @@ class SubagentResult:
                 {
                     "result": self.handoff.compact_dict(),
                     "result_ref": self.handoff.result_ref or self.handoff.handoff_ref,
+                    "artifact_ref": self.handoff.result_ref or self.handoff.handoff_ref,
                     "handoff": self.handoff.compact_dict(),
                     "handoff_ref": self.handoff.handoff_ref or self.handoff.result_ref,
                     "transcript_ref": self.handoff.transcript_ref,
@@ -1305,7 +1307,7 @@ def _builtin_profiles() -> dict[str, SubagentProfile]:
             name="research",
             description="Read-only external web research with sources.",
             system_prompt=RESEARCH_PROMPT,
-            tools={"web_search", "web_fetch", "read_tool_result", "mcp_list_servers", "mcp_list_tools", "mcp_call_tool"},
+            tools={"web_search", "web_fetch", "read_tool_result", "read_artifact", "mcp_list_servers", "mcp_list_tools", "mcp_call_tool"},
             permission_mode=PermissionMode.PLAN,
             max_turns=4,
             max_tool_steps=10,

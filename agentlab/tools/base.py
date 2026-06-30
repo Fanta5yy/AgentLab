@@ -94,6 +94,10 @@ class ToolResult:
         metadata.setdefault("applied_transaction_id", None)
         metadata.setdefault("sandbox_changed_files", [])
         metadata.setdefault("error_type", None)
+        metadata.setdefault("artifact_ref", "")
+        metadata.setdefault("sources", [])
+        metadata.setdefault("retryable", None)
+        metadata.setdefault("recommended_next_action", "")
         self.metadata = metadata
 
     def to_model_content(self) -> str:

@@ -144,6 +144,33 @@ async def test_web_budget_exhaustion_is_non_retry_guidance(tmp_path: Path) -> No
 
 
 @pytest.mark.asyncio
+async def test_web_search_maps_tavily_plan_limit_to_error(tmp_path: Path) -> None:
+    payload = {
+        "error": "Research request failed",
+        "status": 432,
+        "detail": {"error": "This request exceeds your plan's set usage limit."},
+    }
+    manager = FakeMcpManager(
+        [tavily_tool("tavily_search")],
+        call_result={"content": [{"type": "text", "text": json.dumps(payload)}], "structuredContent": payload, "isError": False},
+    )
+    registry = create_default_registry(tmp_path, mcp_manager=manager)
+
+    result = await registry.run_validated(
+        "web_search",
+        {"query": "Anthropic latest news"},
+        ToolExecutionContext(mcp_manager=manager, web_budget=WebResearchBudget(max_searches=2, max_fetches=2)),
+    )
+
+    assert result.status == ToolStatus.ERROR
+    assert result.metadata["error_type"] == "web_quota_exceeded"
+    assert result.metadata["backend"] == "tavily"
+    assert result.metadata["quota_error"] is True
+    assert result.metadata["retryable"] is False
+    assert "existing sources" in result.metadata["recommended_next_action"]
+
+
+@pytest.mark.asyncio
 async def test_web_backend_unavailable_is_clear(tmp_path: Path) -> None:
     registry = create_default_registry(tmp_path, mcp_manager=FakeMcpManager([]))
 

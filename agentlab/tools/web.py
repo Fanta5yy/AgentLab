@@ -99,6 +99,14 @@ class WebSearchTool(Tool[WebSearchArgs]):
             mcp_args["exclude_domains"] = args.blocked_domains
         result = await call_mcp_tool(manager, tool, mcp_args, ctx)
         payload = _extract_payload(result)
+        web_error = _web_error_metadata(result, payload)
+        if web_error:
+            metadata = dict(result.metadata)
+            metadata.update(_web_metadata("search", budget, []))
+            metadata.update({"query": args.query, "raw_tool": tool.direct_name, **web_error})
+            content = _web_error_content("web_search", args.query, web_error)
+            metadata["model_content"] = content
+            return ToolResult(ToolStatus.ERROR, content, metadata)
         sources = _sources_from_search_payload(payload)
         metadata = dict(result.metadata)
         metadata.update(_web_metadata("search", budget, sources))
@@ -138,6 +146,14 @@ class WebFetchTool(Tool[WebFetchArgs]):
         mcp_args = {"urls": [url], "extract_depth": "basic" if args.summary_only else "advanced"}
         result = await call_mcp_tool(manager, tool, mcp_args, ctx)
         payload = _extract_payload(result)
+        web_error = _web_error_metadata(result, payload)
+        if web_error:
+            metadata = dict(result.metadata)
+            metadata.update(_web_metadata("fetch", budget, []))
+            metadata.update({"url": url, "raw_tool": tool.direct_name, **web_error})
+            content = _web_error_content("web_fetch", url, web_error)
+            metadata["model_content"] = content
+            return ToolResult(ToolStatus.ERROR, content, metadata)
         extracted = _extract_fetch_text(payload)
         truncated_text, truncated = _truncate_to_token_budget(extracted, args.max_content_tokens)
         source = _source_record(1, title=_fetch_title(payload) or url, url=url, snippet=truncated_text[:700], source_tool="web_fetch")
@@ -200,6 +216,7 @@ def _budget_result(tool_name: str, budget: WebResearchBudget, guidance: str) -> 
         "web": True,
         "web_action": tool_name.removeprefix("web_"),
         "retryable": False,
+        "recommended_next_action": guidance,
         **budget.metadata(),
     }
     content = f"{tool_name} budget exhausted ({budget.searches}/{budget.max_searches} searches, {budget.fetches}/{budget.max_fetches} fetches). {guidance}"
@@ -218,7 +235,9 @@ def _missing_tavily_result(tool_name: str, budget: WebResearchBudget) -> ToolRes
         {
             "error_type": "web_backend_unavailable",
             "web": True,
+            "backend": "tavily",
             "retryable": False,
+            "recommended_next_action": "Use existing evidence, ask the user to configure Tavily MCP/TAVILY_API_KEY, or use another configured read-only MCP source.",
             **budget.metadata(),
             "model_content": content,
         },
@@ -278,10 +297,52 @@ def _web_metadata(action: str, budget: WebResearchBudget, sources: list[dict[str
     return {
         "web": True,
         "web_action": action,
+        "backend": "tavily",
         "sources": sources,
         "source_count": len(sources),
+        "quota_error": False,
+        "rate_limited": False,
         **budget.metadata(),
     }
+
+
+def _web_error_metadata(result: ToolResult, payload: Any) -> dict[str, Any]:
+    data = payload if isinstance(payload, dict) else {}
+    status = data.get("status") or result.metadata.get("mcp_error_status")
+    try:
+        status_code = int(status)
+    except (TypeError, ValueError):
+        status_code = 0
+    error = str(data.get("error") or result.metadata.get("mcp_error_message") or "").strip()
+    detail = data.get("detail")
+    detail_text = ""
+    if isinstance(detail, dict):
+        detail_text = str(detail.get("error") or detail.get("message") or "")
+    elif detail is not None:
+        detail_text = str(detail)
+    text = " ".join(part for part in (error, detail_text) if part).strip()
+    lower = text.lower()
+    if result.status != ToolStatus.ERROR and not error and status_code < 400:
+        return {}
+    quota_error = bool(result.metadata.get("quota_error")) or status_code in {402, 429, 432} or "usage limit" in lower or "quota" in lower or "plan" in lower
+    rate_limited = bool(result.metadata.get("rate_limited")) or status_code == 429 or "rate limit" in lower or "too many requests" in lower
+    message = text or result.content or "Tavily returned an error."
+    return {
+        "error_type": "web_quota_exceeded" if quota_error else str(result.metadata.get("error_type") or "web_backend_error"),
+        "web_error_status": status_code or status,
+        "web_error_message": message[:500],
+        "quota_error": quota_error,
+        "rate_limited": rate_limited,
+        "retryable": False if quota_error else None,
+        "recommended_next_action": "Use existing sources and explain that Tavily quota or plan limits prevented deeper research." if quota_error else "Use existing evidence or try a narrower query later.",
+    }
+
+
+def _web_error_content(tool_name: str, target: str, metadata: dict[str, Any]) -> str:
+    status = metadata.get("web_error_status") or "unknown"
+    message = metadata.get("web_error_message") or "Tavily returned an error."
+    next_action = metadata.get("recommended_next_action") or "Use existing evidence instead of retrying the same request."
+    return f"{tool_name} failed via Tavily backend (status={status}) for {target}: {message}\n{next_action}"
 
 
 def _search_model_content(query: str, payload: Any, sources: list[dict[str, str]]) -> str:

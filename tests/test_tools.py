@@ -19,6 +19,7 @@ from tests.conftest import FakeMcpManager, FakeProvider, FakeTurn, init_git_repo
 READ_ONLY_SCHEMA_NAMES = {
     "read_file",
     "read_tool_result",
+    "read_artifact",
     "list_dir",
     "search_text",
     "glob_files",
@@ -88,6 +89,82 @@ async def test_read_tool_result_reads_session_spill_and_rejects_escape(tmp_path:
     assert result.metadata["truncated"] is True
     assert escaped.status == ToolStatus.ERROR
     assert workspace_file.status == ToolStatus.ERROR
+
+
+@pytest.mark.asyncio
+async def test_read_tool_result_accepts_spill_path_without_txt_suffix(tmp_path: Path) -> None:
+    from agentlab.session import SessionStore
+
+    registry = create_default_registry(tmp_path)
+    session = SessionStore(tmp_path)
+    large = "status=ok\n" + "x" * 40_000
+    event = session.append_message({"role": "tool", "tool_call_id": "call/1", "name": "web_search", "content": large})
+    path = event.payload["metadata"]["tool_result_path"]
+    without_suffix = path.removesuffix(".txt")
+
+    result = await registry.run_validated("read_tool_result", {"path": without_suffix, "max_bytes": 20}, ToolExecutionContext(session=session))
+
+    assert result.status == ToolStatus.OK
+    assert result.metadata["tool_result_path"] == path
+    assert result.content.startswith("status=ok")
+
+
+@pytest.mark.asyncio
+async def test_read_artifact_reads_tool_result_and_agent_result(tmp_path: Path) -> None:
+    from agentlab.session import SessionStore
+
+    registry = create_default_registry(tmp_path)
+    session = SessionStore(tmp_path)
+    large = "status=ok\n" + "x" * 40_000
+    event = session.append_message({"role": "tool", "tool_call_id": "call/1", "name": "web_search", "content": large})
+    agent_dir = session.agents_dir / "agent-1"
+    agent_dir.mkdir(parents=True)
+    (agent_dir / "result.json").write_text('{"headline":"done"}\n', encoding="utf-8")
+    (agent_dir / "transcript.jsonl").write_text('{"type":"message"}\n', encoding="utf-8")
+    ctx = ToolExecutionContext(session=session)
+
+    spill = await registry.run_validated("read_artifact", {"ref": event.payload["metadata"]["artifact_ref"], "max_bytes": 20}, ctx)
+    result = await registry.run_validated("read_artifact", {"path": "agents/agent-1/result.json"}, ctx)
+    transcript = await registry.run_validated("read_artifact", {"path": "agents/agent-1/transcript.jsonl"}, ctx)
+
+    assert spill.status == ToolStatus.OK
+    assert spill.metadata["artifact_ref"].startswith("tool-results/")
+    assert result.status == ToolStatus.OK
+    assert '"headline":"done"' in result.content
+    assert transcript.status == ToolStatus.OK
+    assert "message" in transcript.content
+
+
+@pytest.mark.asyncio
+async def test_read_artifact_rejects_workspace_and_escape_paths(tmp_path: Path) -> None:
+    from agentlab.session import SessionStore
+
+    registry = create_default_registry(tmp_path)
+    session = SessionStore(tmp_path)
+    (tmp_path / "README.md").write_text("hello", encoding="utf-8")
+    ctx = ToolExecutionContext(session=session)
+
+    workspace_file = await registry.run_validated("read_artifact", {"path": "README.md"}, ctx)
+    escaped = await registry.run_validated("read_artifact", {"path": "../secret.txt"}, ctx)
+    missing = await registry.run_validated("read_artifact", {"path": "agents/agent-1/result.json"}, ctx)
+
+    assert workspace_file.status == ToolStatus.ERROR
+    assert workspace_file.metadata["error_type"] == "artifact_path_invalid"
+    assert escaped.status == ToolStatus.ERROR
+    assert escaped.metadata["error_type"] == "artifact_path_invalid"
+    assert missing.status == ToolStatus.ERROR
+    assert missing.metadata["error_type"] == "artifact_not_found"
+
+
+@pytest.mark.asyncio
+async def test_read_file_escape_returns_tool_error(tmp_path: Path) -> None:
+    registry = create_default_registry(tmp_path)
+
+    result = await registry.run_validated("read_file", {"path": str(tmp_path.parent / "outside.txt")})
+
+    assert result.status == ToolStatus.ERROR
+    assert result.metadata["error_type"] == "path_escape"
+    assert "path escapes workspace" in result.content
 
 
 @pytest.mark.asyncio

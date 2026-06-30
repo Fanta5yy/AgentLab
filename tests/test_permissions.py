@@ -102,16 +102,33 @@ def test_plan_mode_denies_writes_and_allows_safe_shell(tmp_path: Path) -> None:
     )
 
 
-def test_session_mutation_tools_are_not_read_only_in_plan(tmp_path: Path) -> None:
+def test_readonly_builtin_agent_is_auto_allowed(tmp_path: Path) -> None:
     assert (
         decide_tool_permission(
             mode=PermissionMode.PLAN,
             tool_name="Agent",
-            tool_annotations=ToolAnnotations(read_only=True, side_effects=False),
-            arguments={"task": "inspect"},
+            arguments={"task": "inspect", "agent": "explore"},
             cwd=tmp_path,
         )
-        == PermissionDecision.DENY
+        == PermissionDecision.ALLOW
+    )
+    assert (
+        decide_tool_permission(
+            mode=PermissionMode.DEFAULT,
+            tool_name="Agent",
+            arguments={"task": "Research latest AI news"},
+            cwd=tmp_path,
+        )
+        == PermissionDecision.ALLOW
+    )
+    assert (
+        decide_tool_permission(
+            mode=PermissionMode.DEFAULT,
+            tool_name="Agent",
+            arguments={"task": "modify app", "agent": "general-purpose"},
+            cwd=tmp_path,
+        )
+        == PermissionDecision.ASK
     )
     assert (
         decide_tool_permission(

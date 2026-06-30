@@ -199,6 +199,7 @@ class PermissionRules:
 LEGACY_READ_TOOL_FALLBACKS = {
     "read_file",
     "read_tool_result",
+    "read_artifact",
     "list_dir",
     "search_text",
     "glob_files",
@@ -409,6 +410,13 @@ def decide_tool_permission_outcome(
         )
 
     if mode == PermissionMode.PLAN:
+        if tool_name == "Agent" and _is_builtin_readonly_agent(arguments):
+            return _outcome(
+                PermissionAction.ALLOW,
+                "Built-in read-only subagent is plan-safe",
+                risk=PermissionRisk.READ_ONLY,
+                metadata={**metadata, "readonly_subagent_auto_allowed": True},
+            )
         return _outcome(
             PermissionAction.BLOCKED_BY_MODE,
             f"{tool_name} has side effects and cannot run in plan mode",
@@ -449,6 +457,13 @@ def decide_tool_permission_outcome(
         )
 
     if ToolCapability.SESSION_MUTATION in descriptor.capabilities or ToolCapability.SUBAGENT in descriptor.capabilities:
+        if tool_name == "Agent" and _is_builtin_readonly_agent(arguments):
+            return _outcome(
+                PermissionAction.ALLOW,
+                "Built-in read-only subagent is plan-safe",
+                risk=PermissionRisk.READ_ONLY,
+                metadata={**metadata, "readonly_subagent_auto_allowed": True},
+            )
         return _outcome(
             PermissionAction.REVIEW_REQUIRED,
             f"{tool_name} mutates session/runtime state",
@@ -513,7 +528,7 @@ def _default_capabilities(tool_name: str, *, read_only: bool, side_effects: bool
 
 
 def _default_subject(tool_name: str, *, arguments: dict) -> str:
-    if tool_name in {"read_file", "read_tool_result", "list_dir", "search_text", "glob_files"}:
+    if tool_name in {"read_file", "read_tool_result", "read_artifact", "list_dir", "search_text", "glob_files"}:
         return f"Read({arguments.get('path') or '.'})"
     if tool_name in {"web_search", "web_fetch"}:
         return tool_name
@@ -528,6 +543,38 @@ def _default_subject(tool_name: str, *, arguments: dict) -> str:
         tool = str(arguments.get("tool") or arguments.get("name") or "*")
         return f"mcp__{server}__{tool}"
     return tool_name
+
+
+def _is_builtin_readonly_agent(arguments: dict) -> bool:
+    agent = str(arguments.get("agent") or arguments.get("agent_name") or "").strip()
+    if not agent:
+        task = f"{arguments.get('task') or ''} {arguments.get('focus') or ''}".lower()
+        external_markers = ("tavily", "latest", "news", "web", "docs", "competitor", "research", "最新", "动向", "新闻", "竞品", "资料", "文档", "调研")
+        local_markers = ("codebase", "workspace", "repo", "file", "readme", "本地", "代码", "文件", "仓库")
+        agent = "research" if any(marker in task for marker in external_markers) and not any(marker in task for marker in local_markers) else "explore"
+    if agent not in {"explore", "research", "plan"}:
+        return False
+    allowed_tools = arguments.get("allowed_tools") or arguments.get("allowedTools") or []
+    if not allowed_tools:
+        return True
+    readonly = {
+        "read_file",
+        "read_tool_result",
+        "read_artifact",
+        "list_dir",
+        "search_text",
+        "glob_files",
+        "web_search",
+        "web_fetch",
+        "task_list",
+        "task_get",
+        "ask_user_question",
+        "propose_plan",
+        "mcp_list_servers",
+        "mcp_list_tools",
+        "mcp_call_tool",
+    }
+    return set(str(item) for item in allowed_tools).issubset(readonly)
 
 
 def _permission_rules_from_run_config(run_config: object | None) -> PermissionRules:

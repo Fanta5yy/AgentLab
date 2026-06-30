@@ -49,9 +49,9 @@ If task_next returns in_progress or failed work, resolve that task before starti
 Only mark a task completed with curated evidence or successful verify_commands; evidence should say what was done, what proves it, and which acceptance criteria it covers.
 Subagent evidence is intermediate material for the parent agent to judge; do not mark tasks completed only because a subagent returned unless you have summarized and accepted that evidence.
 If the plan is wrong or blocked, use blocked/failed status or task_replan.
-For isolated or parallel read-only subagent work, use the Agent tool. For background subagents, use Agent(background=true) and join or read results with SendMessage(wait=true). Do not use spawn_subagent or spawn_parallel_subagents.
+For isolated or parallel read-only subagent work, use the Agent tool. Built-in read-only explore/research/plan agents are safe to run without user confirmation. For background subagents, use Agent(background=true) and join or read results with SendMessage(wait=true). Do not use spawn_subagent or spawn_parallel_subagents.
 You may use MCP tools for external context in any permission mode. Safe/read-only MCP tools can run automatically; MCP tools that may affect external services require approval and are denied in plan mode.
-For quick web lookup, a single URL, or one current fact, use web_search/web_fetch directly and cite source URLs. For broader external research involving multiple sources, latest developments, competitors, framework docs, or cross-checking, delegate to Agent(agent="research"); for deep research, start focused background research agents and join them with SendMessage(wait=true).
+For quick web lookup, a single URL, or one current fact, use web_search/web_fetch directly and cite source URLs. For broader external research involving multiple sources, latest developments, competitors, framework docs, or cross-checking, delegate to Agent(agent="research"); do not duplicate the delegated work while waiting. The research agent returns one compact handoff message plus result_ref/transcript_ref; use that handoff directly, and use read_artifact only with exact artifact_ref/result_ref/transcript_ref values returned by tools. Never use read_file for tool-results or agents/<id>/result.json. If web budget, Tavily quota, or artifact-path errors block research, stop retrying the same tool/path and summarize existing evidence with clear limitations.
 Use Tavily/read-only MCP/browser snapshot tools only when web_search/web_fetch or the research subagent are insufficient. If you already have a page snapshot, source URL, or text file, extract from existing evidence instead of writing Python, grep, sed, or shell web-scraping scripts. If shell is denied or unavailable, stop retrying shell and summarize from existing evidence or explain the gap.
 Keep final answers concise and include verification steps when relevant."""
 
@@ -227,6 +227,7 @@ class CodingAgent:
         usage = UsageInfo()
         shell_workspace_unavailable = False
         shell_denied_counts: dict[str, int] = {}
+        research_error_counts: dict[str, int] = {}
 
         try:
             while model_calls < self.max_model_calls:
@@ -444,6 +445,8 @@ class CodingAgent:
                         shell_workspace_unavailable=shell_workspace_unavailable,
                         shell_denied_counts=shell_denied_counts,
                     )
+                    if loop_result is None:
+                        loop_result = self._research_loop_breaker_result(tool_call, research_error_counts=research_error_counts)
                     if loop_result is not None:
                         decision = PermissionDecision.DENY
                         step.permission_decision = decision.value
@@ -547,6 +550,7 @@ class CodingAgent:
                         has_run_task_activity = True
                     if tool_call.name == "run_shell" and result.metadata.get("error_code") == SHELL_UNAVAILABLE_CODE:
                         shell_workspace_unavailable = True
+                    self._record_research_tool_error(tool_call.name, result, research_error_counts)
                     self.session.append_message(
                         {
                             "role": "tool",
@@ -1010,6 +1014,48 @@ class CodingAgent:
             return shell_policy_report(command=command, mode=self.permission_mode, cwd=self.cwd, run_config=self.run_config).normalized_command
         except Exception:
             return " ".join(command.split())
+
+    def _research_loop_breaker_result(self, tool_call: ToolCall, *, research_error_counts: dict[str, int]) -> ToolResult | None:
+        name = tool_call.name
+        if name in {"web_search", "web_fetch"} and research_error_counts.get("web_terminal", 0) >= 1:
+            return self._research_loop_breaker_tool_result(
+                "web research is already blocked by budget, quota, or backend availability in this run",
+                blocked_tool=name,
+            )
+        if name in {"read_artifact", "read_tool_result", "read_file", "list_dir", "search_text", "glob_files"} and research_error_counts.get("artifact_path", 0) >= 2:
+            return self._research_loop_breaker_tool_result(
+                "similar path/artifact reads already failed repeatedly in this run",
+                blocked_tool=name,
+            )
+        return None
+
+    def _record_research_tool_error(self, tool_name: str, result: ToolResult, research_error_counts: dict[str, int]) -> None:
+        error_type = str(result.metadata.get("error_type") or "")
+        if error_type in {"web_budget_exceeded", "web_quota_exceeded", "web_backend_unavailable", "mcp_quota_exceeded"} or bool(result.metadata.get("quota_error")):
+            research_error_counts["web_terminal"] = research_error_counts.get("web_terminal", 0) + 1
+        if error_type in {"path_escape", "artifact_not_found", "artifact_path_invalid"} or "Tool result not found" in result.content:
+            research_error_counts["artifact_path"] = research_error_counts.get("artifact_path", 0) + 1
+        if tool_name == "read_tool_result" and result.status == ToolStatus.ERROR:
+            research_error_counts["artifact_path"] = research_error_counts.get("artifact_path", 0) + 1
+
+    def _research_loop_breaker_tool_result(self, blocked_reason: str, *, blocked_tool: str) -> ToolResult:
+        content = (
+            f"Research loop breaker denied {blocked_tool}: {blocked_reason}.\n\n"
+            "Do not retry the same search, fetch, or guessed artifact path. Use existing sources and tool results to answer; "
+            "if evidence is incomplete, state the limitation and cite the sources already available. "
+            "Use read_artifact only with exact artifact_ref/result_ref/transcript_ref values returned by tools."
+        )
+        return ToolResult(
+            ToolStatus.DENIED,
+            content,
+            {
+                "error_type": "research_loop_breaker_denied",
+                "blocked_reason": blocked_reason,
+                "blocked_tool": blocked_tool,
+                "retryable": False,
+                "recommended_next_action": "Summarize existing evidence or explain the research limitation instead of retrying the same tool path.",
+            },
+        )
 
     async def _finalize_sandbox(self, run_state: RunState, final_text: str) -> str:
         sandbox = self._active_sandbox

@@ -128,9 +128,12 @@ async def call_mcp_tool(manager: McpManager, tool_info: McpToolInfo, arguments: 
     except Exception as exc:
         return ToolResult(ToolStatus.ERROR, f"MCP tool call failed: {_safe_error(exc)}", _metadata(tool_info, error_type="tool_error"))
     content, truncated = render_mcp_result(data, limit=ctx.output_limit)
-    status = ToolStatus.ERROR if data.get("isError") else ToolStatus.OK
+    mcp_error = _mcp_payload_error(data)
+    status = ToolStatus.ERROR if data.get("isError") or mcp_error else ToolStatus.OK
     metadata = _metadata(tool_info)
     metadata.update({"raw_result": data, "truncated": truncated})
+    if mcp_error:
+        metadata.update(mcp_error)
     model_content = _compact_mcp_model_content(tool_info, data)
     if model_content:
         metadata["model_content"] = model_content
@@ -209,6 +212,48 @@ def _safe_error(exc: Exception) -> str:
     return text[:500] or exc.__class__.__name__
 
 
+def _mcp_payload_error(data: dict[str, Any]) -> dict[str, Any] | None:
+    payload = data.get("structuredContent")
+    if not isinstance(payload, dict):
+        texts = [str(item.get("text") or "") for item in data.get("content") or [] if isinstance(item, dict) and item.get("type") == "text"]
+        if texts:
+            try:
+                parsed = json.loads(texts[0])
+            except json.JSONDecodeError:
+                parsed = None
+            if isinstance(parsed, dict):
+                payload = parsed
+    if not isinstance(payload, dict):
+        return None
+    status = payload.get("status")
+    try:
+        status_code = int(status)
+    except (TypeError, ValueError):
+        status_code = 0
+    has_error = bool(payload.get("error")) or status_code >= 400
+    if not has_error:
+        return None
+    detail = payload.get("detail")
+    detail_text = ""
+    if isinstance(detail, dict):
+        detail_text = str(detail.get("error") or detail.get("message") or "")
+    else:
+        detail_text = str(detail or "")
+    message = " ".join(str(payload.get("error") or detail_text or "MCP tool returned an error").split())
+    lower = f"{message} {detail_text}".lower()
+    quota_error = status_code in {402, 429, 432} or "quota" in lower or "usage limit" in lower or "plan" in lower
+    rate_limited = status_code == 429 or "rate limit" in lower or "too many requests" in lower
+    return {
+        "error_type": "mcp_quota_exceeded" if quota_error else "mcp_tool_error",
+        "mcp_error_status": status_code or status,
+        "mcp_error_message": message[:500],
+        "quota_error": quota_error,
+        "rate_limited": rate_limited,
+        "retryable": False if quota_error else None,
+        "recommended_next_action": "Use existing evidence and explain the MCP/Tavily limit instead of retrying the same request." if quota_error else "",
+    }
+
+
 def _compact_mcp_model_content(tool: McpToolInfo, data: dict[str, Any]) -> str:
     if tool.server != "tavily" or tool.name not in {"tavily_search", "tavily_research"}:
         return ""
@@ -242,5 +287,5 @@ def _compact_mcp_model_content(tool: McpToolInfo, data: dict[str, Any]) -> str:
                 lines.append(f"   snippet: {content[:700]}")
     if not lines:
         return texts[0][:6000]
-    lines.append("Use these compact results to answer. Do not call read_file for tool-results paths; use read_tool_result only if this summary is insufficient.")
+    lines.append("Use these compact results to answer. Do not call read_file for session artifacts; use read_artifact only with an exact artifact_ref/result_ref/transcript_ref if this summary is insufficient.")
     return "\n".join(lines)[:8000]

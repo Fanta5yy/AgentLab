@@ -15,6 +15,7 @@ from agentlab.tools.filesystem import (
     EditFileTool,
     GlobFilesTool,
     ListDirTool,
+    ReadArtifactTool,
     ReadFileTool,
     ReadToolResultTool,
     RunShellTool,
@@ -84,6 +85,7 @@ def create_default_registry(cwd: Path, *, mcp_manager=None) -> ToolRegistry:
         [
             ReadFileTool(cwd),
             ReadToolResultTool(cwd),
+            ReadArtifactTool(cwd),
             ListDirTool(cwd),
             SearchTextTool(cwd),
             GlobFilesTool(cwd),
@@ -174,7 +176,7 @@ def _bare_rule_hides_name(tool: str, name: str) -> bool:
     if fnmatch(name, tool):
         return True
     if tool == "Read":
-        return name in {"read_file", "read_tool_result", "list_dir", "search_text", "glob_files"}
+        return name in {"read_file", "read_tool_result", "read_artifact", "list_dir", "search_text", "glob_files"}
     if tool == "Edit":
         return name in {"write_file", "edit_file", "batch_replace"}
     if tool == "Bash":

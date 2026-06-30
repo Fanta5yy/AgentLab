@@ -459,7 +459,7 @@ def test_large_tool_result_spills_to_session_tool_results(tmp_path: Path) -> Non
 
     assert message["content"].startswith("status=ok")
     assert "tool_result_spilled=" in message["content"]
-    assert "read_tool_result" in message["content"]
+    assert "read_artifact" in message["content"]
     assert message["metadata"]["tool_result_spilled"] is True
     spilled = store.session_dir / message["metadata"]["tool_result_path"]
     assert spilled.exists()

@@ -21,7 +21,7 @@ def test_agent_definitions_load_builtin_readonly_and_reserved_profiles(tmp_path)
     assert "SendMessage" not in explore.tools
     assert research.permission_mode == PermissionMode.PLAN
     assert research.isolation == AgentIsolation.READONLY
-    assert {"web_search", "web_fetch", "read_tool_result"} <= research.tools
+    assert {"web_search", "web_fetch", "read_tool_result", "read_artifact"} <= research.tools
     assert "write_file" not in research.tools
     assert "Agent" not in research.tools
     assert plan.permission_mode == PermissionMode.PLAN
