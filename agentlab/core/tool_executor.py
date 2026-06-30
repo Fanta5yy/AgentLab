@@ -38,7 +38,7 @@ class PlannedToolCall:
     result: ToolResult | None = None
 
 
-def _session_memory_key(tool_name: str, arguments: dict[str, Any], cwd, *, permission_mode: PermissionMode = PermissionMode.ASK, run_config: AgentRunConfig | None = None) -> str | None:
+def _session_memory_key(tool_name: str, arguments: dict[str, Any], cwd, *, permission_mode: PermissionMode = PermissionMode.DEFAULT, run_config: AgentRunConfig | None = None) -> str | None:
     if tool_name in {"write_file", "edit_file", "batch_replace", "read_file", "list_dir", "search_text", "glob_files"}:
         path = arguments.get("path")
         if not path:
@@ -76,12 +76,13 @@ class ToolExecutor:
         sandbox: GitWorktreeSandbox | None = None,
         artifact_session=None,
         mcp_lock=None,
+        agent_supervisor=None,
         subagent_supervisor=None,
     ) -> None:
         self.cwd = cwd
         self.registry = registry
         self.session = session
-        self.permission_mode = permission_mode
+        self.permission_mode = PermissionMode.normalize(permission_mode)
         self.approve = approve
         self.run_config = run_config
         self.provider = provider
@@ -89,7 +90,8 @@ class ToolExecutor:
         self.sandbox = sandbox
         self.artifact_session = artifact_session
         self.mcp_lock = mcp_lock
-        self.subagent_supervisor = subagent_supervisor
+        self.agent_supervisor = agent_supervisor or subagent_supervisor
+        self.subagent_supervisor = self.agent_supervisor
         self.emit_progress = emit_progress
         self.is_cancelled = is_cancelled
         self.request_user_input = request_user_input
@@ -98,7 +100,7 @@ class ToolExecutor:
         self.auto_reviewer = RuleBasedAutoReviewer()
 
     def set_permission_mode(self, mode: PermissionMode) -> None:
-        self.permission_mode = mode
+        self.permission_mode = PermissionMode.normalize(mode)
 
     def plan(self, run_id: str, tool_call) -> tuple[ToolStepState, PermissionDecision, PermissionOutcome]:
         step = ToolStepState(run_id=run_id, tool_call_id=tool_call.id, name=tool_call.name, arguments=tool_call.arguments)
@@ -153,6 +155,8 @@ class ToolExecutor:
         return step, decision, outcome
 
     def _mcp_call_permission_outcome(self, arguments: dict, *, fallback: PermissionOutcome) -> PermissionOutcome:
+        if fallback.metadata.get("matched_rule") and fallback.action in {PermissionAction.ALLOW, PermissionAction.HARD_DENY, PermissionAction.BLOCKED_BY_MODE, PermissionAction.BLOCKED_BY_SANDBOX}:
+            return fallback
         manager = getattr(self.registry, "mcp_manager", None)
         lookup = getattr(manager, "cached_tool", None)
         tool_info = None
@@ -163,13 +167,21 @@ class ToolExecutor:
                 tool_info = lookup(server, tool)
         if tool_info is not None and getattr(tool_info, "plan_safe", False) and not getattr(tool_info, "destructive", False):
             return PermissionOutcome(PermissionAction.ALLOW, "MCP tool is plan-safe/read-only", risk=PermissionRisk.READ_ONLY, metadata=fallback.metadata)
-        if self.permission_mode == PermissionMode.PLAN:
+        if self.permission_mode in {PermissionMode.PLAN, PermissionMode.DONT_ASK}:
             return PermissionOutcome(
                 PermissionAction.BLOCKED_BY_MODE,
-                "MCP tool may affect external state and is blocked in plan mode",
+                f"MCP tool may affect external state and is blocked in {self.permission_mode.value} mode",
                 risk=PermissionRisk.EXTERNAL_SIDE_EFFECT,
                 agent_instruction="Use read-only MCP tools in plan mode or propose a plan before external side effects.",
                 safer_alternative="Use a safe/read-only MCP tool.",
+                metadata=fallback.metadata,
+            )
+        if tool_info is None and self.permission_mode == PermissionMode.DONT_ASK:
+            return PermissionOutcome(
+                PermissionAction.BLOCKED_BY_MODE,
+                "MCP tool is not cached/classified and dontAsk mode cannot prompt",
+                risk=PermissionRisk.UNKNOWN,
+                agent_instruction="Use cached safe/read-only MCP tools or explicit allow rules in dontAsk mode.",
                 metadata=fallback.metadata,
             )
         if tool_info is None:
@@ -180,8 +192,6 @@ class ToolExecutor:
                 agent_instruction="Wait for review before calling unclassified MCP tools.",
                 metadata=fallback.metadata,
             )
-        if fallback.action in {PermissionAction.HARD_DENY, PermissionAction.BLOCKED_BY_MODE, PermissionAction.BLOCKED_BY_SANDBOX}:
-            return fallback
         return PermissionOutcome(
             PermissionAction.REVIEW_REQUIRED,
             "MCP tool may affect external state and requires review",
@@ -192,6 +202,8 @@ class ToolExecutor:
         )
 
     def _mcp_direct_permission_outcome(self, tool_name: str, *, fallback: PermissionOutcome) -> PermissionOutcome:
+        if fallback.metadata.get("matched_rule") and fallback.action in {PermissionAction.ALLOW, PermissionAction.HARD_DENY, PermissionAction.BLOCKED_BY_MODE, PermissionAction.BLOCKED_BY_SANDBOX}:
+            return fallback
         manager = getattr(self.registry, "mcp_manager", None)
         lookup = getattr(manager, "cached_tool_by_direct_name", None)
         tool_info = lookup(tool_name) if lookup is not None else None
@@ -199,17 +211,15 @@ class ToolExecutor:
             return fallback
         if getattr(tool_info, "plan_safe", False) and not getattr(tool_info, "destructive", False):
             return PermissionOutcome(PermissionAction.ALLOW, "MCP tool is plan-safe/read-only", risk=PermissionRisk.READ_ONLY, metadata=fallback.metadata)
-        if self.permission_mode == PermissionMode.PLAN:
+        if self.permission_mode in {PermissionMode.PLAN, PermissionMode.DONT_ASK}:
             return PermissionOutcome(
                 PermissionAction.BLOCKED_BY_MODE,
-                "MCP tool may affect external state and is blocked in plan mode",
+                f"MCP tool may affect external state and is blocked in {self.permission_mode.value} mode",
                 risk=PermissionRisk.EXTERNAL_SIDE_EFFECT,
                 agent_instruction="Use read-only MCP tools in plan mode or propose a plan before external side effects.",
                 safer_alternative="Use a safe/read-only MCP tool.",
                 metadata=fallback.metadata,
             )
-        if fallback.action in {PermissionAction.HARD_DENY, PermissionAction.BLOCKED_BY_SANDBOX}:
-            return fallback
         return PermissionOutcome(
             PermissionAction.REVIEW_REQUIRED,
             "MCP tool may affect external state and requires review",
@@ -284,6 +294,7 @@ class ToolExecutor:
             sandbox=self.sandbox,
             mcp_manager=getattr(self.registry, "mcp_manager", None),
             mcp_lock=self.mcp_lock,
+            agent_supervisor=self.agent_supervisor,
             subagent_supervisor=self.subagent_supervisor,
         )
         try:

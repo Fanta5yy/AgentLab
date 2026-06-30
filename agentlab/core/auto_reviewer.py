@@ -29,11 +29,11 @@ class RuleBasedAutoReviewer:
         if outcome.action != PermissionAction.REVIEW_REQUIRED:
             return AutoReviewResult(AutoReviewAction.REJECT_WITH_GUIDANCE, "auto reviewer only handles review-required actions", outcome.safer_alternative)
 
-        if outcome.metadata.get("sensitive_path"):
+        if outcome.metadata.get("protected_path") or outcome.metadata.get("sensitive_path"):
             return AutoReviewResult(
                 AutoReviewAction.ESCALATE_TO_USER,
-                "sensitive path changes require human review",
-                outcome.safer_alternative or "Ask the user before modifying secrets, AgentLab state, or other sensitive paths.",
+                "protected path changes require human review",
+                outcome.safer_alternative or "Ask the user before modifying secrets, AgentLab state, or other protected paths.",
             )
 
         if tool_name in {"write_file", "edit_file", "batch_replace"} and outcome.risk == PermissionRisk.WORKSPACE_WRITE:

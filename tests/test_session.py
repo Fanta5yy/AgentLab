@@ -4,7 +4,7 @@ import hashlib
 import json
 from pathlib import Path
 
-from agentlab.core.models import AgentEvent, SubagentRunMode, SubagentRunRecord, SubagentRunStatus
+from agentlab.core.models import AgentEvent, AgentRunRecord, AgentWorkerMode, AgentWorkerStatus
 from agentlab.session import ApplyTransactionFile, SessionStore
 
 
@@ -22,51 +22,84 @@ def test_session_jsonl_roundtrip(tmp_path: Path) -> None:
     assert store.session_id in SessionStore.list_sessions(tmp_path)
     assert store.path == store.session_dir / "transcript.jsonl"
     assert store.path.exists()
-    assert store.subagents_dir.exists()
+    assert store.agents_dir.exists()
     assert store.tool_results_dir.exists()
 
 
-def test_subagent_snapshot_roundtrip_and_update(tmp_path: Path) -> None:
+def test_agent_snapshot_roundtrip_and_update(tmp_path: Path) -> None:
     store = SessionStore(tmp_path)
-    record = store.upsert_subagent_record(
-        SubagentRunRecord(
-            sub_run_id="subrun-1",
-            agent="explore",
+    record = store.upsert_agent_record(
+        AgentRunRecord(
+            agent_id="agent-1",
+            agent_name="explore",
             task="inspect auth",
-            status=SubagentRunStatus.RUNNING,
-            mode=SubagentRunMode.BACKGROUND,
-            transcript_ref="subagents/subrun-1/transcript.jsonl",
+            status=AgentWorkerStatus.RUNNING,
+            mode=AgentWorkerMode.BACKGROUND,
+            transcript_ref="agents/agent-1/transcript.jsonl",
         )
     )
 
     assert record.started_at
     restored = SessionStore(tmp_path, store.session_id)
-    assert restored.get_subagent("subrun-1") is not None
-    assert restored.latest_subagents()[0].status == SubagentRunStatus.RUNNING
+    assert restored.get_agent("agent-1") is not None
+    assert restored.latest_agents()[0].status == AgentWorkerStatus.RUNNING
 
-    updated = restored.update_subagent_record("subrun-1", status="completed", handoff_ref="subagents/subrun-1/handoff.json")
+    updated = restored.update_agent_record("agent-1", status="completed", result_ref="agents/agent-1/result.json")
 
     assert updated is not None
-    assert updated.status == SubagentRunStatus.COMPLETED
+    assert updated.status == AgentWorkerStatus.COMPLETED
     assert updated.completed_at
-    assert updated.handoff_ref == "subagents/subrun-1/handoff.json"
-    events = [event for event in restored.load() if event.type == "subagent_event"]
+    assert updated.result_ref == "agents/agent-1/result.json"
+    events = [event for event in restored.load() if event.type == "agent_event"]
     assert len(events) == 2
 
 
-def test_mark_active_subagents_paused(tmp_path: Path) -> None:
+def test_agent_record_can_resume_same_agent_id(tmp_path: Path) -> None:
     store = SessionStore(tmp_path)
-    store.upsert_subagent_record({"sub_run_id": "running", "agent": "explore", "task": "run", "status": "running", "mode": "background"})
-    store.upsert_subagent_record({"sub_run_id": "waiting", "agent": "explore", "task": "wait", "status": "waiting_permission", "mode": "background"})
-    store.upsert_subagent_record({"sub_run_id": "done", "agent": "explore", "task": "done", "status": "completed", "mode": "background"})
+    completed = store.upsert_agent_record(
+        {
+            "agent_id": "agent-1",
+            "agent_name": "explore",
+            "task": "inspect auth",
+            "status": "completed",
+            "mode": "background",
+            "result_ref": "agents/agent-1/result.json",
+            "transcript_ref": "agents/agent-1/transcript.jsonl",
+        }
+    )
 
-    paused = store.mark_active_subagents_paused()
+    resumed = store.upsert_agent_record(
+        {
+            "agent_id": "agent-1",
+            "agent_name": "explore",
+            "task": "inspect auth",
+            "status": "running",
+            "mode": "background",
+            "result_ref": "agents/agent-1/result.json",
+            "transcript_ref": "agents/agent-1/transcript.jsonl",
+        }
+    )
 
-    assert {item.sub_run_id for item in paused} == {"running", "waiting"}
-    statuses = {item.sub_run_id: item.status for item in store.latest_subagents()}
-    assert statuses["running"] == SubagentRunStatus.PAUSED
-    assert statuses["waiting"] == SubagentRunStatus.PAUSED
-    assert statuses["done"] == SubagentRunStatus.COMPLETED
+    assert completed.completed_at
+    assert resumed.agent_id == "agent-1"
+    assert resumed.status == AgentWorkerStatus.RUNNING
+    assert resumed.completed_at == ""
+    assert [record.agent_id for record in store.latest_agents()] == ["agent-1"]
+
+
+def test_mark_active_agents_paused(tmp_path: Path) -> None:
+    store = SessionStore(tmp_path)
+    store.upsert_agent_record({"agent_id": "running", "agent_name": "explore", "task": "run", "status": "running", "mode": "background"})
+    store.upsert_agent_record({"agent_id": "waiting", "agent_name": "explore", "task": "wait", "status": "waiting_permission", "mode": "background"})
+    store.upsert_agent_record({"agent_id": "done", "agent_name": "explore", "task": "done", "status": "completed", "mode": "background"})
+
+    paused = store.mark_active_agents_paused()
+
+    assert {item.agent_id for item in paused} == {"running", "waiting"}
+    statuses = {item.agent_id: item.status for item in store.latest_agents()}
+    assert statuses["running"] == AgentWorkerStatus.PAUSED
+    assert statuses["waiting"] == AgentWorkerStatus.PAUSED
+    assert statuses["done"] == AgentWorkerStatus.COMPLETED
 
 
 def test_legacy_flat_session_jsonl_is_ignored(tmp_path: Path) -> None:

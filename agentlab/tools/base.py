@@ -9,6 +9,8 @@ from typing import Any, Generic, TypeVar
 
 from pydantic import BaseModel
 
+from agentlab.permissions import ToolCapability
+
 ArgsT = TypeVar("ArgsT", bound=BaseModel)
 ProgressCallback = Callable[[dict[str, Any]], Awaitable[None]]
 
@@ -38,6 +40,14 @@ class ToolAnnotations:
     side_effects: bool = True
     needs_checkpoint: bool = False
     result_limit: int = 80_000
+    capabilities: tuple[ToolCapability | str, ...] = ()
+    permission_subject: str = ""
+    path_arg: str = ""
+    protected_path_arg: str = ""
+    session_mutation: bool = False
+    plan_only: bool = False
+    plan_safe: bool = False
+    destructive: bool = False
 
 
 @dataclass(slots=True)
@@ -59,6 +69,7 @@ class ToolExecutionContext:
     sandbox: Any | None = None
     mcp_manager: Any | None = None
     mcp_lock: Any | None = None
+    agent_supervisor: Any | None = None
     subagent_supervisor: Any | None = None
 
 

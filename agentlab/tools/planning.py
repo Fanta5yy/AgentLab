@@ -9,6 +9,7 @@ from uuid import uuid4
 from pydantic import BaseModel, Field, field_validator
 
 from agentlab.core.models import PlanArtifact, PlanDecision, PlanStatus
+from agentlab.permissions import ToolCapability
 from agentlab.session import now_iso
 from agentlab.tools.base import Tool, ToolAnnotations, ToolExecutionContext, ToolResult, ToolStatus
 
@@ -33,7 +34,7 @@ class ProposePlanArgs(BaseModel):
 
 
 class PlanOnlyTool(Tool):
-    annotations = ToolAnnotations(read_only=True, side_effects=False)
+    annotations = ToolAnnotations(read_only=True, side_effects=False, capabilities=(ToolCapability.READ_WORKSPACE,), plan_only=True)
     plan_only = True
 
     def __init__(self, cwd: Path) -> None:

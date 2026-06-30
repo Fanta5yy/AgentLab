@@ -62,6 +62,8 @@ class PlanCardStatus(StrEnum):
 
 
 class PlanCardDecision(StrEnum):
+    APPROVE_DEFAULT = "approve_default"
+    APPROVE_ACCEPT_EDITS = "approve_accept_edits"
     APPROVE_ASK = "approve_ask"
     APPROVE_AUTO = "approve_auto"
     CONTINUE_PLANNING = "continue_planning"
@@ -209,7 +211,7 @@ class ToolStepViewModel:
             return "visible_tool"
         if self.name in {"write_file", "edit_file", "batch_replace", "run_shell", "sandbox_apply"}:
             return "visible_tool"
-        if self.name == "spawn_subagent":
+        if self.name == "Agent":
             return "subagent_dispatch"
         if self.name in {"read_file", "read_tool_result", "list_dir", "search_text", "glob_files"}:
             return "minor_read"
@@ -315,8 +317,8 @@ class SubagentRunViewModel:
     def from_payload(cls, payload: dict[str, Any]) -> "SubagentRunViewModel":
         return cls(
             run_id=str(payload.get("run_id") or payload.get("parent_run_id") or payload.get("parentRunId") or ""),
-            sub_run_id=str(payload.get("sub_run_id") or payload.get("subRunId") or ""),
-            agent=str(payload.get("agent") or "subagent"),
+            sub_run_id=str(payload.get("agent_id") or payload.get("agentId") or payload.get("sub_run_id") or payload.get("subRunId") or ""),
+            agent=str(payload.get("agent_name") or payload.get("agentName") or payload.get("agent") or "agent"),
             task_id=str(payload.get("task_id") or payload.get("taskId") or ""),
             task=str(payload.get("task") or ""),
             focus=str(payload.get("focus") or ""),
@@ -325,7 +327,7 @@ class SubagentRunViewModel:
             summary=str(payload.get("summary") or ""),
             mode=str(payload.get("mode") or "foreground"),
             transcript_ref=str(payload.get("transcript_ref") or payload.get("transcriptRef") or ""),
-            handoff_ref=str(payload.get("handoff_ref") or payload.get("handoffRef") or ""),
+            handoff_ref=str(payload.get("result_ref") or payload.get("resultRef") or payload.get("handoff_ref") or payload.get("handoffRef") or ""),
             last_event=str(payload.get("last_event") or payload.get("lastEvent") or ""),
             waiting_for=str(payload.get("waiting_for") or payload.get("waitingFor") or ""),
             previous_sub_run_id=str(payload.get("previous_sub_run_id") or payload.get("previousSubRunId") or ""),
@@ -422,7 +424,7 @@ class ToolStatsViewModel:
             self.searched += 1
         elif step.name == "glob_files":
             self.globbed += 1
-        elif step.name == "spawn_subagent":
+        elif step.name == "Agent":
             self.subagents_started += 1
         else:
             self.other_minor += 1
@@ -453,10 +455,10 @@ class ToolStatsViewModel:
         if self.globbed:
             parts.append(f"globbed {self.globbed} patterns")
         if self.subagents_started:
-            label = "subagent" if self.subagents_started == 1 else "subagents"
+            label = "agent" if self.subagents_started == 1 else "agents"
             parts.append(f"started {self.subagents_started} {label}")
         if self.subagent_artifact_polls:
-            parts.append(f"waiting for {self.subagent_artifact_polls} subagent handoffs")
+            parts.append(f"waiting for {self.subagent_artifact_polls} agent results")
         if self.other_minor:
             parts.append(f"{self.other_minor} minor tools")
         return " · ".join(parts)
@@ -750,15 +752,15 @@ def is_subagent_artifact_poll(step: ToolStepViewModel) -> bool:
         str(step.arguments.get("command") or ""),
     ]
     text = " ".join(path_values)
-    if "subagents/" not in text and "subagents" not in text:
+    if "agents/" not in text and "agents" not in text:
         return False
     if step.name in {"read_file", "read_tool_result"}:
-        return "handoff" in text or "transcript" in text
+        return "result" in text or "transcript" in text
     if step.name == "list_dir":
-        return "subagents" in text
+        return "agents" in text
     if step.name == "run_shell":
         lowered = text.lower()
-        return ("handoff" in lowered or "transcript" in lowered or "subagents" in lowered) and any(token in lowered for token in {"sleep", "find", "ls", "test", "cat"})
+        return ("result" in lowered or "transcript" in lowered or "agents" in lowered) and any(token in lowered for token in {"sleep", "find", "ls", "test", "cat"})
     return False
 
 

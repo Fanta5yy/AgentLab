@@ -67,6 +67,8 @@ WORKSPACE_WRITE_COMMANDS = {
     "mkdir",
     "cp",
     "mv",
+    "rm",
+    "rmdir",
 }
 NETWORK_COMMANDS = {"curl", "wget", "ssh", "scp", "rsync", "nc", "ncat", "telnet", "ftp"}
 INSTALL_COMMANDS = {"npm", "pnpm", "yarn", "uv", "pip", "poetry"}
@@ -124,6 +126,7 @@ def shell_policy_for_command(
     config: ShellConfig | None = None,
 ) -> ShellPolicyReport:
     config = config or ShellConfig()
+    mode = PermissionMode.normalize(mode)
     normalized = normalize_shell_command(command)
     backend, available = resolve_shell_backend(config.sandbox_backend)
     rule = _matching_rule(normalized, config)
@@ -146,7 +149,7 @@ def shell_policy_for_command(
         normalized=normalized,
     )
     decision = outcome.decision
-    if not available and (workspace_write or network or mode == PermissionMode.PLAN):
+    if not available and (workspace_write or network):
         outcome = _shell_outcome(
             PermissionAction.BLOCKED_BY_SANDBOX,
             "shell sandbox backend is unavailable",
@@ -233,6 +236,8 @@ def _classify_risk(command: str) -> tuple[ShellRisk, str]:
         return "unknown", "git command is not in read-only allowlist"
     if executable in {"python", "python3"} and len(tokens) >= 3 and tokens[1] == "-m" and tokens[2] in READ_ONLY_PYTHON_MODULES:
         return "read_only", f"python -m {tokens[2]} is read-only/test command"
+    if executable == "sed" and any(token == "-i" or token.startswith("-i") for token in tokens[1:]):
+        return "workspace_write", "sed -i can modify files"
     if executable in READ_ONLY_COMMANDS and not SHELL_META_RE.search(command):
         return "read_only", f"{executable} is a read-only exploration command"
     if executable in WORKSPACE_WRITE_COMMANDS or WRITE_HINT_RE.search(command):
@@ -302,6 +307,16 @@ def _outcome_for(
             agent_instruction="Do not retry this command. Explain the safety issue and choose a safer alternative.",
             safer_alternative="Use read-only inspection, a dry-run command, or ask the user to perform the dangerous operation manually.",
         )
+    if mode == PermissionMode.DONT_ASK:
+        if risk == "read_only" and not workspace_write and not network:
+            return _shell_outcome(PermissionAction.ALLOW, "read-only shell command", risk=risk)
+        return _shell_outcome(
+            PermissionAction.BLOCKED_BY_MODE,
+            "shell command requires review but dontAsk mode cannot prompt",
+            risk=risk,
+            agent_instruction="Use read-only shell commands or an explicit allow rule in dontAsk mode.",
+            safer_alternative="Use rg/git status/git diff/pytest or workspace read tools.",
+        )
     if network:
         if config.network_policy == "deny":
             return _shell_outcome(
@@ -332,6 +347,17 @@ def _outcome_for(
         )
     if risk == "read_only" and not workspace_write and not network:
         return _shell_outcome(PermissionAction.ALLOW, "read-only shell command", risk=risk)
+    if mode == PermissionMode.ACCEPT_EDITS:
+        if risk == "workspace_write" and _accept_edits_shell_allowed(normalized):
+            return _shell_outcome(PermissionAction.ALLOW, "acceptEdits mode allows common in-workspace filesystem shell changes", risk=risk)
+        return _shell_outcome(
+            PermissionAction.REVIEW_REQUIRED,
+            f"{risk} shell command requires review in acceptEdits mode",
+            risk=risk,
+            user_explanation=f"This shell command is classified as {risk}.",
+            agent_instruction="Explain why this shell command is needed and wait for review.",
+            safer_alternative="Use edit_file/write_file for normal workspace edits or a read-only command if possible.",
+        )
     if mode == PermissionMode.AUTO and config.auto_allow_sandboxed and sandbox_available:
         if risk in {"workspace_write", "format_or_fix"}:
             return _shell_outcome(PermissionAction.ALLOW, "auto mode allows sandbox-contained workspace shell changes", risk=risk)
@@ -352,3 +378,28 @@ def _outcome_for(
         agent_instruction="Explain the purpose and expected effect before waiting for review.",
         safer_alternative="Use a read-only or dry-run command if it would answer the question.",
     )
+
+
+def _accept_edits_shell_allowed(command: str) -> bool:
+    tokens = _tokens(command)
+    if not tokens:
+        return False
+    executable = Path(tokens[0]).name
+    if executable not in {"mkdir", "touch", "mv", "cp", "rm", "rmdir", "sed"}:
+        return False
+    if SHELL_META_RE.search(command):
+        return False
+    for token in tokens[1:]:
+        if token.startswith("-"):
+            continue
+        if token in {"", ".", "--"}:
+            continue
+        if "://" in token:
+            return False
+        path = Path(token)
+        parts = path.parts
+        if path.is_absolute() or ".." in parts:
+            return False
+        if any(part in {".git", ".agentlab", ".mcp.json"} or part.startswith(".env") or part.startswith(".claude") or part.endswith(".pem") or part.endswith(".key") for part in parts):
+            return False
+    return True

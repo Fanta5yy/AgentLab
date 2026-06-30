@@ -8,6 +8,7 @@ from typing import Any
 from pydantic import AliasChoices, BaseModel, Field
 
 from agentlab.mcp.manager import McpManager, McpToolInfo, render_mcp_result
+from agentlab.permissions import ToolCapability
 from agentlab.tools.base import Tool, ToolAnnotations, ToolExecutionContext, ToolResult, ToolStatus
 
 
@@ -27,7 +28,7 @@ class McpCallToolArgs(BaseModel):
 
 
 class McpTool(Tool):
-    annotations = ToolAnnotations(read_only=True, side_effects=False)
+    annotations = ToolAnnotations(read_only=True, side_effects=False, capabilities=(ToolCapability.READ_WORKSPACE,))
     mcp_tool = True
 
     def __init__(self, manager: McpManager | None = None) -> None:
@@ -151,8 +152,23 @@ def mcp_direct_schema(tool: McpToolInfo) -> dict[str, Any]:
 
 
 def mcp_tool_annotations(tool: McpToolInfo | None) -> ToolAnnotations:
-    read_only = bool(tool and tool.plan_safe and not tool.destructive)
-    return ToolAnnotations(read_only=read_only, side_effects=not read_only)
+    safe = bool(tool and tool.plan_safe and not tool.destructive)
+    destructive = bool(tool and tool.destructive)
+    capabilities: tuple[ToolCapability, ...]
+    if destructive:
+        capabilities = (ToolCapability.EXTERNAL_SIDE_EFFECT,)
+    elif safe:
+        capabilities = (ToolCapability.READ_WORKSPACE,)
+    else:
+        capabilities = (ToolCapability.EXTERNAL_SIDE_EFFECT,)
+    return ToolAnnotations(
+        read_only=safe,
+        side_effects=not safe,
+        capabilities=capabilities,
+        permission_subject=tool.direct_name if tool is not None else "",
+        plan_safe=safe,
+        destructive=destructive,
+    )
 
 
 def _metadata(tool: McpToolInfo, *, error_type: str | None = None) -> dict[str, Any]:

@@ -2,23 +2,24 @@
 
 from __future__ import annotations
 
+from fnmatch import fnmatch
 from pathlib import Path
 
 from pydantic import ValidationError
 
-from agentlab.permissions import PermissionMode
+from agentlab.permissions import PermissionMode, PermissionRuleAction, ToolCapability, describe_tool
 from agentlab.tools.base import Tool, ToolExecutionContext, ToolResult, ToolStatus
 from agentlab.tools.filesystem import (
+    AgentTool,
     BatchReplaceTool,
     EditFileTool,
-    SpawnParallelSubagentsTool,
-    SpawnSubagentTool,
     GlobFilesTool,
     ListDirTool,
     ReadFileTool,
     ReadToolResultTool,
     RunShellTool,
     SearchTextTool,
+    SendMessageTool,
     WriteFileTool,
 )
 from agentlab.tools.mcp import (
@@ -43,16 +44,19 @@ class ToolRegistry:
             return _McpDirectTool(name, self.mcp_manager)
         return self._tools.get(name)
 
-    def schemas(self, mode: PermissionMode) -> list[dict]:
+    def schemas(self, mode: PermissionMode, *, run_config: object | None = None) -> list[dict]:
+        mode = PermissionMode.normalize(mode)
         tools = self._tools.values()
-        if mode == PermissionMode.PLAN:
-            tools = [tool for tool in tools if tool.tool_annotations.read_only or tool.name == "run_shell"]
+        if mode in {PermissionMode.PLAN, PermissionMode.DONT_ASK}:
+            tools = [tool for tool in tools if _schema_visible_in_read_path(tool, mode=mode)]
         else:
             tools = [tool for tool in tools if not getattr(tool, "plan_only", False)]
-        schemas = [tool.schema() for tool in tools]
+        schemas = [tool.schema() for tool in tools if not _schema_denied(tool.name, run_config)]
         if self.mcp_manager is not None:
             for tool in self.mcp_manager.cached_tools():
-                if mode != PermissionMode.PLAN or (tool.plan_safe and not tool.destructive):
+                if _schema_denied(tool.direct_name, run_config):
+                    continue
+                if mode not in {PermissionMode.PLAN, PermissionMode.DONT_ASK} or (tool.plan_safe and not tool.destructive):
                     schemas.append(mcp_direct_schema(tool))
         return schemas
 
@@ -86,8 +90,8 @@ def create_default_registry(cwd: Path, *, mcp_manager=None) -> ToolRegistry:
             BatchReplaceTool(cwd),
             WriteFileTool(cwd),
             RunShellTool(cwd),
-            SpawnSubagentTool(cwd),
-            SpawnParallelSubagentsTool(cwd),
+            AgentTool(cwd),
+            SendMessageTool(cwd),
             McpListServersTool(mcp_manager),
             McpListToolsTool(mcp_manager),
             McpCallToolTool(mcp_manager),
@@ -130,3 +134,50 @@ class _McpDirectTool(Tool):
     def tool_annotations(self):
         tool = self.manager.cached_tool_by_direct_name(self.name) if self.manager is not None else None
         return mcp_tool_annotations(tool)
+
+
+def _schema_visible_in_read_path(tool: Tool, *, mode: PermissionMode) -> bool:
+    annotations = tool.tool_annotations
+    descriptor = describe_tool(tool_name=tool.name, tool_annotations=annotations, arguments={})
+    if ToolCapability.RUN_SHELL in descriptor.capabilities:
+        return True
+    if getattr(annotations, "plan_only", False) or getattr(tool, "plan_only", False):
+        return mode == PermissionMode.PLAN
+    return descriptor.is_read_only
+
+
+def _schema_denied(name: str, run_config: object | None) -> bool:
+    rules = getattr(run_config, "permission_rules", None)
+    if rules is None and isinstance(run_config, dict):
+        rules = run_config.get("permission_rules")
+    deny = getattr(rules, "deny", None)
+    if deny is None and isinstance(rules, dict):
+        deny = rules.get("deny")
+    for rule in deny or []:
+        raw = getattr(rule, "raw", str(rule))
+        tool = getattr(rule, "tool", raw)
+        specifier = getattr(rule, "specifier", "")
+        action = getattr(rule, "action", PermissionRuleAction.DENY)
+        if str(action) not in {PermissionRuleAction.DENY, PermissionRuleAction.DENY.value, "deny"}:
+            continue
+        if specifier:
+            continue
+        if _bare_rule_hides_name(str(tool), name):
+            return True
+    return False
+
+
+def _bare_rule_hides_name(tool: str, name: str) -> bool:
+    if fnmatch(name, tool):
+        return True
+    if tool == "Read":
+        return name in {"read_file", "read_tool_result", "list_dir", "search_text", "glob_files"}
+    if tool == "Edit":
+        return name in {"write_file", "edit_file", "batch_replace"}
+    if tool == "Bash":
+        return name == "run_shell"
+    if tool == "Agent":
+        return name == "Agent"
+    if tool.startswith("mcp__"):
+        return name == tool or name.startswith(f"{tool}__")
+    return False

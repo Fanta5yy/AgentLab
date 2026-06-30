@@ -22,12 +22,16 @@ from agentlab.permissions import shell_policy_report
 
 def test_permission_mode_cycles_through_interactive_modes() -> None:
     mode = PermissionMode.ASK
+    assert PermissionMode.normalize(mode) == PermissionMode.DEFAULT
+    mode = mode.next_interactive()
+    assert mode == PermissionMode.ACCEPT_EDITS
     mode = mode.next_interactive()
     assert mode == PermissionMode.PLAN
     mode = mode.next_interactive()
     assert mode == PermissionMode.AUTO
     mode = mode.next_interactive()
-    assert mode == PermissionMode.ASK
+    assert mode == PermissionMode.DEFAULT
+    assert PermissionMode.DONT_ASK.next_interactive() == PermissionMode.DEFAULT
 
 
 def test_path_guard_blocks_workspace_escape(tmp_path: Path) -> None:
@@ -38,7 +42,7 @@ def test_path_guard_blocks_workspace_escape(tmp_path: Path) -> None:
 def test_default_write_asks_but_read_allows(tmp_path: Path) -> None:
     assert (
         decide_tool_permission(
-            mode=PermissionMode.ASK,
+            mode=PermissionMode.DEFAULT,
             tool_name="read_file",
             arguments={"path": "README.md"},
             cwd=tmp_path,
@@ -47,7 +51,7 @@ def test_default_write_asks_but_read_allows(tmp_path: Path) -> None:
     )
     assert (
         decide_tool_permission(
-            mode=PermissionMode.ASK,
+            mode=PermissionMode.DEFAULT,
             tool_name="read_tool_result",
             arguments={"path": "tool-results/read.txt"},
             cwd=tmp_path,
@@ -56,7 +60,7 @@ def test_default_write_asks_but_read_allows(tmp_path: Path) -> None:
     )
     assert (
         decide_tool_permission(
-            mode=PermissionMode.ASK,
+            mode=PermissionMode.DEFAULT,
             tool_name="write_file",
             arguments={"path": "hello.py"},
             cwd=tmp_path,
@@ -98,23 +102,42 @@ def test_plan_mode_denies_writes_and_allows_safe_shell(tmp_path: Path) -> None:
     )
 
 
-def test_plan_mode_allows_read_only_annotations(tmp_path: Path) -> None:
+def test_session_mutation_tools_are_not_read_only_in_plan(tmp_path: Path) -> None:
     assert (
         decide_tool_permission(
             mode=PermissionMode.PLAN,
-            tool_name="spawn_subagent",
+            tool_name="Agent",
             tool_annotations=ToolAnnotations(read_only=True, side_effects=False),
             arguments={"task": "inspect"},
             cwd=tmp_path,
         )
-        == PermissionDecision.ALLOW
+        == PermissionDecision.DENY
     )
+    assert (
+        decide_tool_permission(
+            mode=PermissionMode.PLAN,
+            tool_name="SendMessage",
+            tool_annotations=ToolAnnotations(read_only=True, side_effects=False),
+            arguments={"agent_id": "agent-1"},
+            cwd=tmp_path,
+        )
+        == PermissionDecision.DENY
+    )
+    outcome = decide_tool_permission_outcome(
+        mode=PermissionMode.PLAN,
+        tool_name="task_create",
+        tool_annotations=ToolAnnotations(read_only=True, side_effects=False),
+        arguments={"subject": "inspect"},
+        cwd=tmp_path,
+    )
+    assert outcome.action == PermissionAction.BLOCKED_BY_MODE
+    assert "session_mutation" in outcome.metadata["tool_capabilities"]
 
 
 def test_plan_only_tools_denied_outside_plan(tmp_path: Path) -> None:
     assert (
         decide_tool_permission(
-            mode=PermissionMode.ASK,
+            mode=PermissionMode.DEFAULT,
             tool_name="propose_plan",
             tool_annotations=ToolAnnotations(read_only=True, side_effects=False),
             arguments={"title": "Plan"},
@@ -127,7 +150,7 @@ def test_plan_only_tools_denied_outside_plan(tmp_path: Path) -> None:
 def test_mcp_tools_are_available_in_all_modes_and_follow_annotations(tmp_path: Path) -> None:
     assert (
         decide_tool_permission(
-            mode=PermissionMode.ASK,
+            mode=PermissionMode.DEFAULT,
             tool_name="mcp_list_tools",
             tool_annotations=ToolAnnotations(read_only=True, side_effects=False),
             arguments={},
@@ -137,7 +160,7 @@ def test_mcp_tools_are_available_in_all_modes_and_follow_annotations(tmp_path: P
     )
     assert (
         decide_tool_permission(
-            mode=PermissionMode.ASK,
+            mode=PermissionMode.DEFAULT,
             tool_name="mcp__playwright__browser_snapshot",
             tool_annotations=ToolAnnotations(read_only=True, side_effects=False),
             arguments={},
@@ -167,7 +190,7 @@ def test_mcp_tools_are_available_in_all_modes_and_follow_annotations(tmp_path: P
     )
     assert (
         decide_tool_permission(
-            mode=PermissionMode.ASK,
+            mode=PermissionMode.DEFAULT,
             tool_name="mcp__github__create_issue",
             tool_annotations=ToolAnnotations(read_only=False, side_effects=True),
             arguments={},
@@ -194,7 +217,7 @@ def test_shell_policy_mode_semantics(tmp_path: Path) -> None:
     assert shell_policy_report(command="npm install", mode=PermissionMode.PLAN, cwd=tmp_path).permission_decision == PermissionDecision.DENY
     assert shell_policy_report(command="git reset --hard", mode=PermissionMode.PLAN, cwd=tmp_path).permission_decision == PermissionDecision.DENY
 
-    default_report = shell_policy_report(command="python -c 'open(\"x\", \"w\").write(\"x\")'", mode=PermissionMode.ASK, cwd=tmp_path)
+    default_report = shell_policy_report(command="python -c 'open(\"x\", \"w\").write(\"x\")'", mode=PermissionMode.DEFAULT, cwd=tmp_path)
     assert default_report.permission_decision == PermissionDecision.ASK
     assert default_report.needs_worktree
 
@@ -206,8 +229,13 @@ def test_shell_policy_mode_semantics(tmp_path: Path) -> None:
 
     network_config = AgentRunConfig(shell_network_policy="ask")
     assert shell_policy_report(command="curl https://example.com", mode=PermissionMode.AUTO, cwd=tmp_path, run_config=network_config).permission_decision == PermissionDecision.ASK
-    dont_ask_report = shell_policy_report(command="curl https://example.com", mode=PermissionMode.AUTO, cwd=tmp_path, run_config=network_config)
-    assert dont_ask_report.permission_decision == PermissionDecision.ASK
+    dont_ask_report = shell_policy_report(command="curl https://example.com", mode=PermissionMode.DONT_ASK, cwd=tmp_path, run_config=network_config)
+    assert dont_ask_report.permission_decision == PermissionDecision.DENY
+
+    accept_edit_report = shell_policy_report(command="mkdir tmpdir", mode=PermissionMode.ACCEPT_EDITS, cwd=tmp_path)
+    assert accept_edit_report.permission_decision == PermissionDecision.ALLOW
+    accept_install_report = shell_policy_report(command="npm install", mode=PermissionMode.ACCEPT_EDITS, cwd=tmp_path)
+    assert accept_install_report.permission_decision == PermissionDecision.ASK
 
 
 def test_shell_policy_structured_outcomes(tmp_path: Path) -> None:
@@ -215,21 +243,21 @@ def test_shell_policy_structured_outcomes(tmp_path: Path) -> None:
     assert plan_install.outcome.action == PermissionAction.BLOCKED_BY_MODE
     assert "read-only" in plan_install.outcome.agent_instruction
 
-    dangerous = shell_policy_report(command="rm -rf /", mode=PermissionMode.ASK, cwd=tmp_path)
+    dangerous = shell_policy_report(command="rm -rf /", mode=PermissionMode.DEFAULT, cwd=tmp_path)
     assert dangerous.outcome.action == PermissionAction.HARD_DENY
     assert dangerous.outcome.safer_alternative
 
-    network_denied = shell_policy_report(command="curl https://example.com", mode=PermissionMode.ASK, cwd=tmp_path, run_config=AgentRunConfig(shell_network_policy="deny"))
+    network_denied = shell_policy_report(command="curl https://example.com", mode=PermissionMode.DEFAULT, cwd=tmp_path, run_config=AgentRunConfig(shell_network_policy="deny"))
     assert network_denied.outcome.action == PermissionAction.BLOCKED_BY_SANDBOX
 
-    ask_install = shell_policy_report(command="npm install", mode=PermissionMode.ASK, cwd=tmp_path)
+    ask_install = shell_policy_report(command="npm install", mode=PermissionMode.DEFAULT, cwd=tmp_path)
     assert ask_install.outcome.action == PermissionAction.REVIEW_REQUIRED
 
     auto_pytest = shell_policy_report(command="pytest", mode=PermissionMode.AUTO, cwd=tmp_path)
     assert auto_pytest.outcome.action == PermissionAction.ALLOW
 
 
-def test_write_outcome_distinguishes_sensitive_paths(tmp_path: Path) -> None:
+def test_write_outcome_requires_review_for_protected_paths(tmp_path: Path) -> None:
     outcome = decide_tool_permission_outcome(
         mode=PermissionMode.AUTO,
         tool_name="write_file",
@@ -237,8 +265,8 @@ def test_write_outcome_distinguishes_sensitive_paths(tmp_path: Path) -> None:
         cwd=tmp_path,
     )
     assert outcome.action == PermissionAction.REVIEW_REQUIRED
-    assert "sensitive" in outcome.reason
-    assert outcome.metadata["sensitive_path"] is True
+    assert "protected" in outcome.reason
+    assert outcome.metadata["protected_path"] is True
 
     normal = decide_tool_permission_outcome(
         mode=PermissionMode.AUTO,
@@ -253,9 +281,69 @@ def test_shell_rules_override_builtin_classifier(tmp_path: Path) -> None:
     config = AgentRunConfig(
         shell_rules=ShellRuleConfig(allow=["npm run lint"], ask=["rg secret"], deny=["pytest"]),
     )
-    assert shell_policy_report(command="pytest", mode=PermissionMode.ASK, cwd=tmp_path, run_config=config).permission_decision == PermissionDecision.DENY
-    assert shell_policy_report(command="rg secret .", mode=PermissionMode.ASK, cwd=tmp_path, run_config=config).permission_decision == PermissionDecision.ASK
-    assert shell_policy_report(command="npm run lint", mode=PermissionMode.ASK, cwd=tmp_path, run_config=config).permission_decision == PermissionDecision.ALLOW
+    assert shell_policy_report(command="pytest", mode=PermissionMode.DEFAULT, cwd=tmp_path, run_config=config).permission_decision == PermissionDecision.DENY
+    assert shell_policy_report(command="rg secret .", mode=PermissionMode.DEFAULT, cwd=tmp_path, run_config=config).permission_decision == PermissionDecision.ASK
+    assert shell_policy_report(command="npm run lint", mode=PermissionMode.DEFAULT, cwd=tmp_path, run_config=config).permission_decision == PermissionDecision.ALLOW
+
+
+def test_permission_rules_priority_and_subjects(tmp_path: Path) -> None:
+    config = AgentRunConfig(
+        permission_rules={
+            "allow": ["Edit(src/**)", "Bash(pytest)", "mcp__playwright__*"],
+            "ask": ["Edit(src/secret.py)"],
+            "deny": ["Edit(src/secret.py)", "Bash(pytest --danger)"],
+        }
+    )
+    denied = decide_tool_permission_outcome(
+        mode=PermissionMode.AUTO,
+        tool_name="write_file",
+        arguments={"path": "src/secret.py", "content": "x"},
+        cwd=tmp_path,
+        run_config=config,
+    )
+    assert denied.action == PermissionAction.HARD_DENY
+    assert denied.metadata["matched_rule"] == "Edit(src/secret.py)"
+
+    allowed = decide_tool_permission_outcome(
+        mode=PermissionMode.DEFAULT,
+        tool_name="write_file",
+        arguments={"path": "src/app.py", "content": "x"},
+        cwd=tmp_path,
+        run_config=config,
+    )
+    assert allowed.action == PermissionAction.ALLOW
+    assert allowed.metadata["matched_rule"] == "Edit(src/**)"
+
+    shell = decide_tool_permission_outcome(
+        mode=PermissionMode.DEFAULT,
+        tool_name="run_shell",
+        arguments={"command": "pytest tests/test_permissions.py"},
+        cwd=tmp_path,
+        run_config=config,
+    )
+    assert shell.action == PermissionAction.ALLOW
+
+    mcp = decide_tool_permission_outcome(
+        mode=PermissionMode.DONT_ASK,
+        tool_name="mcp__playwright__browser_snapshot",
+        tool_annotations=ToolAnnotations(read_only=False, side_effects=True),
+        arguments={},
+        cwd=tmp_path,
+        run_config=config,
+    )
+    assert mcp.action == PermissionAction.ALLOW
+
+
+def test_permission_rules_ask_blocks_in_dont_ask(tmp_path: Path) -> None:
+    config = AgentRunConfig(permission_rules={"ask": ["Edit(src/**)"]})
+    outcome = decide_tool_permission_outcome(
+        mode=PermissionMode.DONT_ASK,
+        tool_name="write_file",
+        arguments={"path": "src/app.py", "content": "x"},
+        cwd=tmp_path,
+        run_config=config,
+    )
+    assert outcome.action == PermissionAction.BLOCKED_BY_MODE
 
 
 def test_load_shell_config_precedence(tmp_path: Path) -> None:

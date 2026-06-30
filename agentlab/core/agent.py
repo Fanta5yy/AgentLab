@@ -29,7 +29,7 @@ from agentlab.core.models import (
 )
 from agentlab.core.auto_reviewer import AutoReviewAction
 from agentlab.core.sandbox import GitWorktreeSandbox, SandboxDiff, SandboxError
-from agentlab.core.subagent import SubagentSupervisor
+from agentlab.core.subagent import AgentWorkerSupervisor
 from agentlab.core.tool_executor import PlannedToolCall, ToolExecutor
 from agentlab.permissions import PermissionDecision, PermissionMode, PermissionOutcome
 from agentlab.providers.base import LLMProvider, ProviderEvent, ToolCall
@@ -49,7 +49,7 @@ If task_next returns in_progress or failed work, resolve that task before starti
 Only mark a task completed with curated evidence or successful verify_commands; evidence should say what was done, what proves it, and which acceptance criteria it covers.
 Subagent evidence is intermediate material for the parent agent to judge; do not mark tasks completed only because a subagent returned unless you have summarized and accepted that evidence.
 If the plan is wrong or blocked, use blocked/failed status or task_replan.
-For background or parallel subagent work, prefer spawn_subagent(background=true) and track results through handoff refs. spawn_parallel_subagents is deprecated compatibility; do not use it for new plans.
+For isolated or parallel read-only subagent work, use the Agent tool. For background subagents, use Agent(background=true) and join or read results with SendMessage(wait=true). Do not use spawn_subagent or spawn_parallel_subagents.
 You may use MCP tools for external context in any permission mode. Safe/read-only MCP tools can run automatically; MCP tools that may affect external services require approval and are denied in plan mode.
 For simple web, ranking, news, GitHub Trending, or current-information queries, prefer Tavily/read-only MCP/browser snapshot tools first. If you already have a page snapshot or text file, extract with read_file/search_text instead of writing Python, grep, or sed shell scripts. Only use shell for web-data extraction after read-only tools are insufficient and shell is available/approved. If shell is denied or unavailable, stop retrying shell and summarize from existing evidence or explain the gap.
 Keep final answers concise and include verification steps when relevant."""
@@ -109,6 +109,7 @@ class CodingAgent:
         self.provider = provider
         self.registry = registry
         self.session = session
+        permission_mode = PermissionMode.normalize(permission_mode)
         self.permission_mode = permission_mode
         self.approve = approve
         self.emit = emit
@@ -135,7 +136,8 @@ class CodingAgent:
             mcp_snapshot=self._mcp_snapshot_text,
             permission_mode=permission_mode.value,
         )
-        self.subagent_supervisor = SubagentSupervisor(session)
+        self.agent_supervisor = AgentWorkerSupervisor(session)
+        self.subagent_supervisor = self.agent_supervisor
         self.executor = ToolExecutor(
             cwd=self.cwd,
             registry=registry,
@@ -149,6 +151,7 @@ class CodingAgent:
             review_plan=self._review_plan,
             provider=provider,
             model=model,
+            agent_supervisor=self.agent_supervisor,
             subagent_supervisor=self.subagent_supervisor,
         )
         self.run_verifier = RunVerifier(
@@ -168,9 +171,10 @@ class CodingAgent:
         self._cancel_requested = True
 
     def set_permission_mode(self, mode: PermissionMode) -> None:
-        self.permission_mode = mode
-        self.executor.set_permission_mode(mode)
-        self.context.permission_mode = mode.value
+        normalized = PermissionMode.normalize(mode)
+        self.permission_mode = normalized
+        self.executor.set_permission_mode(normalized)
+        self.context.permission_mode = normalized.value
 
     def set_model(self, model: str) -> None:
         self.model = model
@@ -1107,7 +1111,7 @@ class CodingAgent:
             )
 
     async def _consume_provider_stream(self, run_id: str, messages: list[dict], *, tools_enabled: bool = True) -> ProviderEvent:
-        tools = self.registry.schemas(self.permission_mode) if tools_enabled else []
+        tools = self.registry.schemas(self.permission_mode, run_config=self.run_config) if tools_enabled else []
         content_parts: list[str] = []
         tool_calls: list[ToolCall] = []
         usage = UsageInfo()
@@ -1332,20 +1336,19 @@ class CodingAgent:
         }
         self.session.append_plan_event(reviewed)
         await self._emit_event("plan_reviewed", None, {**reviewed, "next_permission_mode": result.next_permission_mode})
-        if result.decision in {PlanDecision.APPROVE_ASK, PlanDecision.APPROVE_AUTO}:
+        if result.decision in {PlanDecision.APPROVE_DEFAULT, PlanDecision.APPROVE_ACCEPT_EDITS, PlanDecision.APPROVE_ASK, PlanDecision.APPROVE_AUTO}:
             mode = self._mode_for_plan_decision(result.decision, result.next_permission_mode)
             self.set_permission_mode(mode)
         return result.to_dict()
 
     def _mode_for_plan_decision(self, decision: PlanDecision, fallback: str = "") -> PermissionMode:
         if fallback:
-            try:
-                return PermissionMode(fallback)
-            except ValueError:
-                pass
+            return PermissionMode.normalize(fallback)
         if decision == PlanDecision.APPROVE_AUTO:
             return PermissionMode.AUTO
-        return PermissionMode.ASK
+        if decision == PlanDecision.APPROVE_ACCEPT_EDITS:
+            return PermissionMode.ACCEPT_EDITS
+        return PermissionMode.DEFAULT
 
     def _is_context_overflow(self, exc: Exception) -> bool:
         text = str(exc).lower()
@@ -1377,12 +1380,16 @@ class CodingAgent:
     async def _emit_tool_progress(self, step, payload: dict) -> None:
         event = str(payload.get("event") or "")
         transient_events = {
+            "agent_model_started",
+            "agent_assistant_message",
+            "agent_tool_started",
+            "agent_tool_finished",
             "subagent_model_started",
             "subagent_assistant_message",
             "subagent_tool_started",
             "subagent_tool_finished",
         }
-        if event == "subagent_tool_requested" and str(payload.get("decision") or "") != PermissionDecision.ASK.value:
+        if event in {"agent_tool_requested", "subagent_tool_requested"} and str(payload.get("decision") or "") != PermissionDecision.ASK.value:
             await self._emit_transient_event(
                 event,
                 RunState(run_id=step.run_id, user_text=""),
@@ -1397,6 +1404,11 @@ class CodingAgent:
             )
             return
         direct_events = {
+            "agent_started",
+            "agent_finished",
+            "agent_failed",
+            "agent_tool_requested",
+            "agent_task_updated",
             "subagent_started",
             "subagent_finished",
             "subagent_failed",

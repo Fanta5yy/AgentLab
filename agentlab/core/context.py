@@ -59,7 +59,7 @@ class ContextManager:
     auto_compact_threshold: float = AUTO_COMPACT_THRESHOLD
     run_config: AgentRunConfig = field(default_factory=AgentRunConfig)
     mcp_snapshot: Callable[[], str] | None = None
-    permission_mode: str = "ask"
+    permission_mode: str = "default"
 
     def build_messages(self, *, include_project_files: bool = True) -> list[dict[str, Any]]:
         self.session.sync_plan_files()
@@ -202,16 +202,16 @@ class ContextManager:
             project_context = self._load_project_context()
             if project_context:
                 messages.append({"role": "system", "content": project_context})
-        subagent_snapshot = self._format_subagent_registry_snapshot()
-        if subagent_snapshot:
-            messages.append({"role": "system", "content": subagent_snapshot})
+        agent_snapshot = self._format_agent_registry_snapshot()
+        if agent_snapshot:
+            messages.append({"role": "system", "content": agent_snapshot})
         messages.append({"role": "system", "content": self._format_permission_policy_snapshot()})
         task_snapshot = self._format_task_snapshot()
         if task_snapshot:
             messages.append({"role": "system", "content": task_snapshot})
-        background_subagents = self._format_background_subagent_snapshot()
-        if background_subagents:
-            messages.append({"role": "system", "content": background_subagents})
+        background_agents = self._format_background_agent_snapshot()
+        if background_agents:
+            messages.append({"role": "system", "content": background_agents})
         plan_snapshot = self._format_plan_snapshot()
         if plan_snapshot:
             messages.append({"role": "system", "content": plan_snapshot})
@@ -225,17 +225,20 @@ class ContextManager:
         lines = [
             "Permission Policy Snapshot:",
             f"- Current mode: {mode}",
-            "- Allowed directly: read_file, list_dir, search_text, glob_files, task state tools, safe/read-only MCP tools, and read-only shell exploration.",
-            "- Requires review: workspace writes in ask mode, dependency installs, migrations, network shell, unknown shell commands, and external side-effect MCP tools.",
-            "- Blocked in plan mode: file writes, dependency installs, migrations, network shell, destructive git, deletes/moves/copies, and external side effects.",
-            "- Never attempt: rm -rf, sudo, chmod 777, mkfs, dd, curl/wget piped to shell, destructive git reset/clean/checkout/restore, reading or writing .env, .git, .agentlab, private keys, or paths outside the workspace.",
+            "- User permission rules use Claude-style Tool(specifier): Read(path), Edit(path), Bash(command-prefix), mcp__server, mcp__server__*, mcp__server__tool, and Agent(name). Internal capabilities are implementation details.",
+            "- default: read-only tools run directly; workspace edits, session mutation, write/unknown shell, network shell, and external-side-effect MCP tools require review.",
+            "- acceptEdits: normal workspace file edits and simple in-workspace filesystem shell edits can run; protected paths, installs, migrations, network, and external side effects still require review.",
+            "- plan: only read-only workspace exploration, read-only shell, plan tools, and plan-safe MCP tools are allowed; edits, session mutation, and external side effects are blocked.",
+            "- auto: read-only and normal workspace edits run; shell write/format commands use the local reviewer plus sandbox; installs, migrations, network, and external side effects still require review.",
+            "- dontAsk: read-only and explicit allow rules can run; anything that would prompt is blocked instead of opening approval UI.",
+            "- Protected paths are never auto-approved: .env*, .git, .agentlab, .mcp.json, .claude*, private keys, pem/key files, or paths outside the workspace.",
             "- If blocked: do not retry the same command. Explain the reason, choose a safer read-only or dry-run alternative, or ask the user for guidance.",
             "- For run_shell, always include command, purpose, and expected_effect. Keep purpose concise and explain what the command is meant to verify or change.",
             "- Brief progress text is welcome before a new phase, a long shell command, switching from exploration to edits, or reacting to failed tests. Do not narrate every read/search tool call.",
         ]
         return "\n".join(lines)
 
-    def _format_subagent_registry_snapshot(self) -> str:
+    def _format_agent_registry_snapshot(self) -> str:
         from agentlab.core.subagent import load_subagent_registry
 
         registry = load_subagent_registry(self.cwd)
@@ -243,23 +246,27 @@ class ContextManager:
             return ""
         lines = [
             "Available subagents:",
-            "Use spawn_subagent with agent=<name> when a subtask should run in an isolated context.",
-            "Use spawn_subagent(background=true) when the user asks for background or parallel subagent work; results arrive later as compact handoff refs.",
-            "Do not poll subagents/ files, list the subagents directory, sleep, or run shell find/ls loops to check background completion; wait for the Background subagents snapshot to show completed/blocked/failed with handoff=...",
-            "spawn_parallel_subagents is deprecated compatibility; prefer multiple background spawn_subagent calls.",
+            "Use the Agent tool with agent=<name> when a subtask should run in an isolated subagent context.",
+            "Use Agent(background=true) when the user asks for background or parallel subagent work; join it with SendMessage(wait=true).",
+            "Do not poll agents/ files, list the agents directory, sleep, or run shell find/ls loops to check background completion; use SendMessage or wait for the Background subagents snapshot.",
+            "spawn_subagent and spawn_parallel_subagents are not available.",
         ]
         for profile in registry.list_profiles():
             source = "builtin" if profile.source == "builtin" else "project"
             description = " ".join((profile.description or "custom subagent").split())
             tools = ", ".join(sorted(profile.tools))
-            lines.append(f"- {profile.name} [{source}, {profile.permission_mode.value}]: {description} tools={tools}")
+            reserved = " reserved" if profile.permission_mode.value != "plan" or profile.isolation.value != "readonly" else ""
+            lines.append(f"- {profile.name} [{source}, {profile.permission_mode.value}, {profile.isolation.value}{reserved}]: {description} tools={tools}")
         if registry.errors:
             lines.append("Subagent config warnings:")
             lines.extend(f"- {self._relative_subagent_error(error)}" for error in registry.errors[:5])
         return "\n".join(lines)
 
-    def _format_background_subagent_snapshot(self) -> str:
-        records = self.session.latest_subagents()
+    def _format_subagent_registry_snapshot(self) -> str:
+        return self._format_agent_registry_snapshot()
+
+    def _format_background_agent_snapshot(self) -> str:
+        records = self.session.latest_agents()
         if not records:
             return ""
         visible = [
@@ -273,24 +280,27 @@ class ContextManager:
         recent_done = [record for record in visible if record.status.value in {"completed", "blocked", "failed", "paused"}][-5:]
         lines = [
             "Background subagents:",
-            "Status source of truth for background workers. Only read a handoff file after this snapshot shows status completed/blocked/failed and includes handoff=...; otherwise continue useful work or report that you are waiting.",
+            "Status source of truth for background subagents. Use SendMessage(agent_id=..., wait=true) to join a running worker or read a terminal result; do not poll result files.",
         ]
         if active:
             lines.append("Active:")
             for record in active[:8]:
-                lines.append(self._format_subagent_snapshot_item(record))
+                lines.append(self._format_agent_snapshot_item(record))
         if recent_done:
             lines.append("Recent:")
             for record in recent_done:
-                lines.append(self._format_subagent_snapshot_item(record))
+                lines.append(self._format_agent_snapshot_item(record))
         return "\n".join(lines)
 
-    def _format_subagent_snapshot_item(self, record: Any) -> str:
+    def _format_background_subagent_snapshot(self) -> str:
+        return self._format_background_agent_snapshot()
+
+    def _format_agent_snapshot_item(self, record: Any) -> str:
         task = " ".join(str(record.task or "").split())[:160]
         refs = []
-        if record.handoff_ref:
-            handoff_state = "ready" if record.status.value in {"completed", "blocked", "failed"} else "pending"
-            refs.append(f"handoff={record.handoff_ref}({handoff_state})")
+        if record.result_ref:
+            result_state = "ready" if record.status.value in {"completed", "blocked", "failed"} else "pending"
+            refs.append(f"result={record.result_ref}({result_state})")
         if record.transcript_ref:
             refs.append(f"transcript={record.transcript_ref}")
         if record.waiting_for:
@@ -298,7 +308,10 @@ class ContextManager:
         if record.last_event:
             refs.append(f"last={str(record.last_event)[:160]}")
         suffix = " " + " ".join(refs) if refs else ""
-        return f"- [{record.status.value}] {record.sub_run_id} {record.agent}: {task}{suffix}"
+        return f"- [{record.status.value}] {record.agent_id} {record.agent_name}: {task}{suffix}"
+
+    def _format_subagent_snapshot_item(self, record: Any) -> str:
+        return self._format_agent_snapshot_item(record)
 
     def _relative_subagent_error(self, error: str) -> str:
         text = " ".join(error.split())

@@ -31,7 +31,7 @@ def main(
     ),
     model: str = typer.Option(DEFAULT_MODEL, "--model", "-m", help="DeepSeek model name."),
     permission_mode: PermissionMode = typer.Option(
-        PermissionMode.ASK,
+        PermissionMode.DEFAULT,
         "--permission-mode",
         help="Initial permission mode.",
         case_sensitive=False,

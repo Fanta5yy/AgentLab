@@ -56,7 +56,7 @@ class TaskStatus(StrEnum):
     FAILED = "failed"
 
 
-class SubagentRunStatus(StrEnum):
+class AgentWorkerStatus(StrEnum):
     QUEUED = "queued"
     RUNNING = "running"
     WAITING_PERMISSION = "waiting_permission"
@@ -68,9 +68,16 @@ class SubagentRunStatus(StrEnum):
     DISMISSED = "dismissed"
 
 
-class SubagentRunMode(StrEnum):
+class AgentWorkerMode(StrEnum):
     FOREGROUND = "foreground"
     BACKGROUND = "background"
+
+
+class AgentIsolation(StrEnum):
+    READONLY = "readonly"
+    SHARED = "shared"
+    SANDBOX = "sandbox"
+    WORKTREE = "worktree"
 
 
 class TaskExecutionHint(StrEnum):
@@ -90,6 +97,8 @@ class PlanStatus(StrEnum):
 
 
 class PlanDecision(StrEnum):
+    APPROVE_DEFAULT = "approve_default"
+    APPROVE_ACCEPT_EDITS = "approve_accept_edits"
     APPROVE_ASK = "approve_ask"
     APPROVE_AUTO = "approve_auto"
     CONTINUE_PLANNING = "continue_planning"
@@ -170,6 +179,7 @@ class AgentRunConfig:
     shell_network_policy: Literal["deny", "ask", "allow"] = "ask"
     shell_auto_allow_sandboxed: bool = True
     shell_rules: ShellRuleConfig = field(default_factory=ShellRuleConfig)
+    permission_rules: Any | None = None
 
 
 @dataclass(slots=True)
@@ -266,74 +276,104 @@ class TaskEvidence:
 
 
 @dataclass(slots=True)
-class SubagentRunRecord:
-    sub_run_id: str
-    agent: str
+class AgentRunRecord:
+    agent_id: str
+    agent_name: str
     task: str
-    focus: str = ""
+    description: str = ""
     task_id: str = ""
     parent_run_id: str = ""
-    status: SubagentRunStatus = SubagentRunStatus.QUEUED
-    mode: SubagentRunMode = SubagentRunMode.FOREGROUND
+    parent_agent_id: str = ""
+    depth: int = 0
+    status: AgentWorkerStatus = AgentWorkerStatus.QUEUED
+    mode: AgentWorkerMode = AgentWorkerMode.FOREGROUND
+    permission_mode: str = ""
+    isolation: AgentIsolation = AgentIsolation.READONLY
     transcript_ref: str = ""
-    handoff_ref: str = ""
+    result_ref: str = ""
     last_event: str = ""
     waiting_for: str = ""
-    previous_sub_run_id: str = ""
     started_at: str = ""
     updated_at: str = ""
     completed_at: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
-            "sub_run_id": self.sub_run_id,
-            "agent": self.agent,
+            "agent_id": self.agent_id,
+            "agent_name": self.agent_name,
             "task": self.task,
-            "focus": self.focus,
+            "description": self.description,
             "task_id": self.task_id,
             "parent_run_id": self.parent_run_id,
+            "parent_agent_id": self.parent_agent_id,
+            "depth": self.depth,
             "status": self.status.value,
             "mode": self.mode.value,
+            "permission_mode": self.permission_mode,
+            "isolation": self.isolation.value,
             "transcript_ref": self.transcript_ref,
-            "handoff_ref": self.handoff_ref,
+            "result_ref": self.result_ref,
             "last_event": self.last_event,
             "waiting_for": self.waiting_for,
-            "previous_sub_run_id": self.previous_sub_run_id,
             "started_at": self.started_at,
             "updated_at": self.updated_at,
             "completed_at": self.completed_at,
         }
 
     @classmethod
-    def from_payload(cls, payload: dict[str, Any]) -> "SubagentRunRecord":
-        status_value = str(payload.get("status") or SubagentRunStatus.QUEUED.value)
+    def from_payload(cls, payload: dict[str, Any]) -> "AgentRunRecord":
+        status_value = str(payload.get("status") or AgentWorkerStatus.QUEUED.value)
         try:
-            status = SubagentRunStatus(status_value)
+            status = AgentWorkerStatus(status_value)
         except ValueError:
-            status = SubagentRunStatus.QUEUED
-        mode_value = str(payload.get("mode") or SubagentRunMode.FOREGROUND.value)
+            status = AgentWorkerStatus.QUEUED
+        mode_value = str(payload.get("mode") or AgentWorkerMode.FOREGROUND.value)
         try:
-            mode = SubagentRunMode(mode_value)
+            mode = AgentWorkerMode(mode_value)
         except ValueError:
-            mode = SubagentRunMode.FOREGROUND
+            mode = AgentWorkerMode.FOREGROUND
+        isolation_value = str(payload.get("isolation") or AgentIsolation.READONLY.value)
+        try:
+            isolation = AgentIsolation(isolation_value)
+        except ValueError:
+            isolation = AgentIsolation.READONLY
         return cls(
-            sub_run_id=str(payload.get("sub_run_id") or payload.get("subRunId") or ""),
-            agent=str(payload.get("agent") or "subagent"),
+            agent_id=str(payload.get("agent_id") or payload.get("agentId") or payload.get("sub_run_id") or payload.get("subRunId") or ""),
+            agent_name=str(payload.get("agent_name") or payload.get("agentName") or payload.get("agent") or "agent"),
             task=str(payload.get("task") or ""),
-            focus=str(payload.get("focus") or ""),
+            description=str(payload.get("description") or payload.get("focus") or ""),
             task_id=str(payload.get("task_id") or payload.get("taskId") or ""),
             parent_run_id=str(payload.get("parent_run_id") or payload.get("parentRunId") or ""),
+            parent_agent_id=str(payload.get("parent_agent_id") or payload.get("parentAgentId") or ""),
+            depth=int(payload.get("depth") or 0),
             status=status,
             mode=mode,
+            permission_mode=str(payload.get("permission_mode") or payload.get("permissionMode") or ""),
+            isolation=isolation,
             transcript_ref=str(payload.get("transcript_ref") or payload.get("transcriptRef") or ""),
-            handoff_ref=str(payload.get("handoff_ref") or payload.get("handoffRef") or ""),
+            result_ref=str(payload.get("result_ref") or payload.get("resultRef") or payload.get("handoff_ref") or payload.get("handoffRef") or ""),
             last_event=str(payload.get("last_event") or payload.get("lastEvent") or ""),
             waiting_for=str(payload.get("waiting_for") or payload.get("waitingFor") or ""),
-            previous_sub_run_id=str(payload.get("previous_sub_run_id") or payload.get("previousSubRunId") or ""),
             started_at=str(payload.get("started_at") or payload.get("startedAt") or ""),
             updated_at=str(payload.get("updated_at") or payload.get("updatedAt") or ""),
             completed_at=str(payload.get("completed_at") or payload.get("completedAt") or ""),
         )
+
+    @property
+    def sub_run_id(self) -> str:
+        return self.agent_id
+
+    @property
+    def agent(self) -> str:
+        return self.agent_name
+
+    @property
+    def focus(self) -> str:
+        return self.description
+
+    @property
+    def handoff_ref(self) -> str:
+        return self.result_ref
 
 
 @dataclass(slots=True)

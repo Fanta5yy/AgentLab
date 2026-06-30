@@ -125,7 +125,11 @@ async def test_auto_copy_ignores_non_transcript_selection(tmp_path: Path, monkey
 @pytest.mark.asyncio
 async def test_shift_tab_cycles_permission_mode(tmp_path: Path) -> None:
     async with AgentLabApp(cwd=tmp_path, provider=FakeProvider([])).run_test() as pilot:
-        assert pilot.app.permission_mode == PermissionMode.ASK
+        assert pilot.app.permission_mode == PermissionMode.DEFAULT
+        assert pilot.app.screen.has_class("mode-default")
+        await pilot.press("shift+tab")
+        assert pilot.app.permission_mode == PermissionMode.ACCEPT_EDITS
+        assert pilot.app.screen.has_class("mode-accept-edits")
         await pilot.press("shift+tab")
         assert pilot.app.permission_mode == PermissionMode.PLAN
         assert pilot.app.screen.has_class("mode-plan")
@@ -1129,7 +1133,7 @@ async def test_runtime_events_restore_session(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_task_events_render_in_run_block(tmp_path: Path) -> None:
+async def test_plan_mode_task_create_renders_denied_tool_result(tmp_path: Path) -> None:
     provider = FakeProvider(
         [
             FakeTurn(tool_calls=[ToolCall("task-call", "task_create", {"subject": "Inspect auth"})]),
@@ -1144,8 +1148,8 @@ async def test_task_events_render_in_run_block(tmp_path: Path) -> None:
 
         transcript = pilot.app.query_one("#transcript")
         run = next(iter(transcript.runs.values()))
-        assert run.todo_items
-        assert run.todo_items[0].subject == "Inspect auth"
+        assert not run.todo_items
+        assert any("Permission blocked task_create" in step.result for step in run.tool_steps.values())
 
 
 @pytest.mark.asyncio
@@ -1175,9 +1179,9 @@ async def test_parallel_research_command_starts_explicit_parallel_prompt(tmp_pat
         await pilot.app._cmd_parallel('research task-a task-b --max 2 --focus "auth files"')
 
         assert prompts
-        assert "explicitly requested parallel research subagents" in prompts[0]
-        assert "Use multiple spawn_subagent calls with agent=explore and background=true." in prompts[0]
-        assert "deprecated spawn_parallel_subagents" in prompts[0]
+        assert "explicitly requested parallel subagent research" in prompts[0]
+        assert "Start multiple Agent calls with agent=explore and background=true" in prompts[0]
+        assert "SendMessage(wait=true)" in prompts[0]
         assert "max_agents=2" in prompts[0]
         assert "task_ids=task-a, task-b" in prompts[0]
         assert "focus=auth files" in prompts[0]
@@ -1365,15 +1369,15 @@ async def test_task_dock_restores_and_updates_task_snapshot(tmp_path: Path) -> N
 @pytest.mark.asyncio
 async def test_subagent_dock_restores_updates_and_toggles(tmp_path: Path) -> None:
     async with AgentLabApp(cwd=tmp_path, provider=FakeProvider([])).run_test() as pilot:
-        pilot.app.store.upsert_subagent_record(
+        pilot.app.store.upsert_agent_record(
             {
                 "sub_run_id": "subrun-1",
                 "agent": "explore",
                 "task": "Inspect auth",
                 "status": "running",
                 "mode": "background",
-                "transcript_ref": "subagents/subrun-1/transcript.jsonl",
-                "handoff_ref": "subagents/subrun-1/handoff.json",
+                "transcript_ref": "agents/subrun-1/transcript.jsonl",
+                "result_ref": "agents/subrun-1/result.json",
                 "last_event": "reading files",
             }
         )
@@ -1396,7 +1400,7 @@ async def test_subagent_dock_restores_updates_and_toggles(tmp_path: Path) -> Non
                 "agent": "explore",
                 "status": "ok",
                 "summary": "Subagent explore ok: done",
-                "handoff_ref": "subagents/subrun-1/handoff.json",
+                "result_ref": "agents/subrun-1/result.json",
             },
         )
         await pilot.pause()
@@ -1537,7 +1541,7 @@ async def test_subagent_lifecycle_collapses_into_group(tmp_path: Path) -> None:
                 "task": "Research OpenAI news today",
                 "status": "ok",
                 "summary": "OpenAI done",
-                "handoff_ref": "subagents/subrun-2/handoff.json",
+                "result_ref": "agents/subrun-2/result.json",
             },
         )
         await pilot.pause()
@@ -1558,7 +1562,7 @@ async def test_subagent_artifact_polling_errors_are_aggregated(tmp_path: Path) -
                 "run_id": "run-1",
                 "tool_call_id": "poll-1",
                 "name": "read_file",
-                "arguments": {"path": "subagents/subrun-1/handoff.json"},
+                "arguments": {"path": "agents/subrun-1/result.json"},
                 "decision": "allow",
             },
         )
@@ -1568,7 +1572,7 @@ async def test_subagent_artifact_polling_errors_are_aggregated(tmp_path: Path) -
                 "run_id": "run-1",
                 "tool_call_id": "poll-1",
                 "name": "read_file",
-                "arguments": {"path": "subagents/subrun-1/handoff.json"},
+                "arguments": {"path": "agents/subrun-1/result.json"},
                 "status": "error",
                 "result": "missing",
             },
@@ -1624,7 +1628,7 @@ async def test_subagent_dock_row_shows_phase_elapsed_and_handoff(tmp_path: Path)
                 "task": "Research Gemini news today",
                 "status": "ok",
                 "summary": "done",
-                "handoff_ref": "subagents/subrun-1/handoff.json",
+                "result_ref": "agents/subrun-1/result.json",
                 "completed_at": "2026-06-30T00:00:21+00:00",
             },
         )
@@ -1632,7 +1636,7 @@ async def test_subagent_dock_row_shows_phase_elapsed_and_handoff(tmp_path: Path)
 
         row_text = str(row.content.plain if hasattr(row.content, "plain") else row.content)
         assert "completed" in row_text
-        assert "handoff" in row_text
+        assert "result" in row_text
 
 
 @pytest.mark.asyncio
@@ -1841,22 +1845,22 @@ async def test_failed_read_tool_stays_visible(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_subagent_panel_lazy_loads_legacy_transcript(tmp_path: Path) -> None:
+async def test_subagent_panel_lazy_loads_agent_transcript(tmp_path: Path) -> None:
     async with AgentLabApp(cwd=tmp_path, provider=FakeProvider([])).run_test() as pilot:
-        sub_dir = pilot.app.store.subagents_dir / "subrun-legacy"
+        sub_dir = pilot.app.store.agents_dir / "agent-restored"
         sub_dir.mkdir(parents=True)
         events = [
-            {"type": "message", "payload": {"role": "assistant", "content": "legacy summary"}, "created_at": "now"},
-            {"type": "message", "payload": {"role": "tool", "name": "read_file", "tool_call_id": "read-1", "content": "legacy tool result"}, "created_at": "now"},
+            {"type": "message", "payload": {"role": "assistant", "content": "restored summary"}, "created_at": "now"},
+            {"type": "message", "payload": {"role": "tool", "name": "read_file", "tool_call_id": "read-1", "content": "restored tool result"}, "created_at": "now"},
         ]
         (sub_dir / "transcript.jsonl").write_text("\n".join(json.dumps(item) for item in events), encoding="utf-8")
         await pilot.app._handle_agent_event("run_started", {"run_id": "run-1", "user_text": "restore"})
         await pilot.app._handle_agent_event(
             "subagent_started",
-            {"run_id": "run-1", "agent": "explore", "sub_run_id": "subrun-legacy", "task": "legacy"},
+            {"run_id": "run-1", "agent": "explore", "sub_run_id": "agent-restored", "task": "restore"},
         )
         run = pilot.app.query_one("#transcript", TranscriptView).runs["run-1"]
-        subagent = run.subagent_runs["subrun-legacy"]
+        subagent = run.subagent_runs["agent-restored"]
         subagent.messages.clear()
         subagent.tool_steps.clear()
         subagent.tool_order.clear()
@@ -1864,8 +1868,8 @@ async def test_subagent_panel_lazy_loads_legacy_transcript(tmp_path: Path) -> No
         await pilot.app._load_subagent_transcript(subagent)
 
         assert subagent.transcript_loaded
-        assert subagent.messages[-1].content == "legacy summary"
-        assert subagent.tool_steps["read-1"].result_excerpt == "legacy tool result"
+        assert subagent.messages[-1].content == "restored summary"
+        assert subagent.tool_steps["read-1"].result_excerpt == "restored tool result"
 
 
 @pytest.mark.asyncio

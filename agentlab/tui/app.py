@@ -28,7 +28,7 @@ from textual.widgets import Button, Footer, Input, Label, Static
 
 from agentlab.config import DEFAULT_MODEL
 from agentlab.core.agent import CodingAgent
-from agentlab.core.models import AgentRunConfig, ApprovalAction, ApprovalDecision, PlanDecision, PlanReviewResult, PlanStatus, SandboxReviewDecision, SubagentRunMode
+from agentlab.core.models import AgentRunConfig, AgentWorkerMode, ApprovalAction, ApprovalDecision, PlanDecision, PlanReviewResult, PlanStatus, SandboxReviewDecision
 from agentlab.core.sandbox import GitWorktreeSandbox
 from agentlab.core.tool_executor import PlannedToolCall
 from agentlab.core.subagent import SubagentRunner, effective_subagent_permission, load_subagent_registry
@@ -76,12 +76,19 @@ class ModeTheme:
 
 
 MODE_THEMES = {
-    PermissionMode.ASK: ModeTheme(
-        label="ask",
+    PermissionMode.DEFAULT: ModeTheme(
+        label="default",
         accent="#7dd3fc",
         badge_style="bold white on #0e7490",
         text_style="bold #67e8f9",
         hint="asks before writes",
+    ),
+    PermissionMode.ACCEPT_EDITS: ModeTheme(
+        label="acceptEdits",
+        accent="#34d399",
+        badge_style="bold black on #34d399",
+        text_style="bold #6ee7b7",
+        hint="edits allowed",
     ),
     PermissionMode.PLAN: ModeTheme(
         label="plan",
@@ -97,20 +104,30 @@ MODE_THEMES = {
         text_style="bold #fde047",
         hint="guarded autonomy",
     ),
+    PermissionMode.DONT_ASK: ModeTheme(
+        label="dontAsk",
+        accent="#f87171",
+        badge_style="bold white on #b91c1c",
+        text_style="bold #fca5a5",
+        hint="no prompts",
+    ),
 }
 
 
 def mode_theme(mode: PermissionMode | str) -> ModeTheme:
-    try:
-        parsed = mode if isinstance(mode, PermissionMode) else PermissionMode(str(mode))
-    except ValueError:
-        parsed = PermissionMode.ASK
+    parsed = PermissionMode.normalize(mode)
     return MODE_THEMES[parsed]
 
 
 def mode_class_name(mode: PermissionMode | str) -> str:
-    value = mode.value if isinstance(mode, PermissionMode) else str(mode)
-    return "mode-" + re.sub(r"[^a-z0-9]+", "-", value.lower()).strip("-")
+    parsed = PermissionMode.normalize(mode)
+    return {
+        PermissionMode.DEFAULT: "mode-default",
+        PermissionMode.ACCEPT_EDITS: "mode-accept-edits",
+        PermissionMode.PLAN: "mode-plan",
+        PermissionMode.AUTO: "mode-auto",
+        PermissionMode.DONT_ASK: "mode-dont-ask",
+    }[parsed]
 
 
 class UserMessage(Static):
@@ -236,7 +253,8 @@ class PlanReviewPrompt(Static):
             self.feedback = feedback
 
     ACTIONS = [
-        ("Approve with approval", PlanDecision.APPROVE_ASK),
+        ("Approve default", PlanDecision.APPROVE_DEFAULT),
+        ("Approve edits", PlanDecision.APPROVE_ACCEPT_EDITS),
         ("Approve auto", PlanDecision.APPROVE_AUTO),
         ("Keep planning", PlanDecision.CONTINUE_PLANNING),
         ("Cancel", PlanDecision.CANCEL),
@@ -477,7 +495,7 @@ class ToolSummaryWidget(Static):
 
 
 class SubagentGroupWidget(Static):
-    """Compact run-level view of delegated subagent work."""
+    """Compact run-level view of subagent work."""
 
     def __init__(self, run: RunViewModel, **kwargs: Any) -> None:
         self.run = run
@@ -602,7 +620,7 @@ class SubagentRunWidget(Vertical):
         marker = "▸" if self.collapsed else "▾"
         text = Text()
         text.append(f"{marker} ", style="dim")
-        text.append(f"子代理 {self.subagent.agent}", style="bold magenta")
+        text.append(f"Agent {self.subagent.agent}", style="bold magenta")
         if self.subagent.task_id:
             text.append(f" {self.subagent.task_id}", style="dim")
         if self.subagent.dispatch_id:
@@ -779,9 +797,9 @@ class ActivityPanel(Vertical):
             if running:
                 text.append(f"Running {running} agent{'s' if running != 1 else ''}...", style="bold magenta")
             elif summary and int(summary.get("blocked") or 0):
-                text.append("Waiting for subagent handoff...", style="bold yellow")
+                text.append("Waiting for agent result...", style="bold yellow")
             elif self.run.tool_stats.subagent_artifact_polls:
-                text.append("Collecting handoffs...", style="bold yellow")
+                text.append("Collecting agent results...", style="bold yellow")
             elif self.run.tool_steps:
                 text.append("Running tools...", style="bold blue")
             else:
@@ -916,7 +934,7 @@ class RunBlock(Vertical):
         if self.model.subagents:
             prefix = " | " if text.plain else ""
             active = sum(1 for item in self.model.subagent_runs.values() if item.status == "running")
-            text.append(f"{prefix}subagents {active}/{len(self.model.subagent_runs) or len(self.model.subagents)} running", style="magenta")
+            text.append(f"{prefix}agents {active}/{len(self.model.subagent_runs) or len(self.model.subagents)} running", style="magenta")
         return text
 
     def _task_text(self) -> Text:
@@ -936,7 +954,7 @@ class RunBlock(Vertical):
             text.append(f" | now {active}", style="blue")
         if self.model.subagents:
             prefix = " | " if text.plain else ""
-            text.append(f"{prefix}subagents {', '.join(self.model.subagents)}", style="magenta")
+            text.append(f"{prefix}agents {', '.join(self.model.subagents)}", style="magenta")
         if self.model.parallel_batches:
             prefix = " | " if text.plain else ""
             text.append(f"{prefix}{self.model.parallel_batches[-1]}", style="cyan")
@@ -1426,7 +1444,7 @@ class SubagentDock(Vertical):
         waiting = sum(1 for item in self.subagents if item.status == "waiting_permission")
         done = sum(1 for item in self.subagents if item.status in {"completed", "ok"})
         marker = "▸" if self.collapsed else "▾"
-        text = Text(f"{marker} Subagents ", style="bold magenta")
+        text = Text(f"{marker} Agents ", style="bold magenta")
         text.append(f"{running} running", style="dim")
         if waiting:
             text.append(f" {waiting} waiting", style="yellow")
@@ -2010,16 +2028,28 @@ class AgentLabApp(App):
         color: $text;
     }
 
-    Screen.mode-ask #session-line {
+    Screen.mode-default #session-line {
         color: #67e8f9;
     }
 
-    Screen.mode-ask #prompt {
+    Screen.mode-default #prompt {
         border: tall #0e7490;
     }
 
-    Screen.mode-ask #status {
+    Screen.mode-default #status {
         background: #06202a;
+    }
+
+    Screen.mode-accept-edits #session-line {
+        color: #6ee7b7;
+    }
+
+    Screen.mode-accept-edits #prompt {
+        border: tall #059669;
+    }
+
+    Screen.mode-accept-edits #status {
+        background: #052e20;
     }
 
     Screen.mode-plan #session-line {
@@ -2046,6 +2076,18 @@ class AgentLabApp(App):
         background: #332300;
     }
 
+    Screen.mode-dont-ask #session-line {
+        color: #fca5a5;
+    }
+
+    Screen.mode-dont-ask #prompt {
+        border: tall #b91c1c;
+    }
+
+    Screen.mode-dont-ask #status {
+        background: #3f0a0a;
+    }
+
     Footer {
         display: none;
     }
@@ -2069,7 +2111,7 @@ class AgentLabApp(App):
         *,
         cwd: Path,
         model: str = DEFAULT_MODEL,
-        permission_mode: PermissionMode = PermissionMode.ASK,
+        permission_mode: PermissionMode = PermissionMode.DEFAULT,
         resume_session: str | None = None,
         debug: bool = False,
         provider: LLMProvider | None = None,
@@ -2082,7 +2124,7 @@ class AgentLabApp(App):
         self.cwd = cwd.resolve()
         load_agentlab_env(self.cwd)
         self.model = model
-        self.permission_mode = permission_mode
+        self.permission_mode = PermissionMode.normalize(permission_mode)
         shell_config = apply_shell_config_overrides(
             load_shell_config(self.cwd),
             sandbox_backend=shell_sandbox_backend,
@@ -2235,7 +2277,7 @@ class AgentLabApp(App):
         await self._handle_agent_event(event.event, {"run_id": event.run_id, **event.payload})
 
     def _restore_subagent_snapshot(self) -> None:
-        for record in self.store.latest_subagents():
+        for record in self.store.latest_agents():
             view = SubagentRunViewModel.from_payload(record.to_dict())
             if view.sub_run_id:
                 self._upsert_global_subagent(view)
@@ -2683,13 +2725,13 @@ class AgentLabApp(App):
                 ActivityItemKind.SYSTEM,
                 "Sandbox diff ready",
                 detail=f"{len(changed)} changed files",
-                status="awaiting_approval" if self.permission_mode == PermissionMode.ASK else "ok",
+                status="awaiting_approval" if self.permission_mode == PermissionMode.DEFAULT else "ok",
                 item_id=f"sandbox-diff-{run.sandbox_review.sandbox_id}",
                 collapsed=False,
             )
             if diff:
                 activity.lines = [diff]
-            if self.permission_mode == PermissionMode.ASK:
+            if self.permission_mode == PermissionMode.DEFAULT:
                 self._ensure_sandbox_apply_prompt(run)
         elif canonical_type == "sandbox_apply_requested":
             run.status = RunStatus.AWAITING_APPROVAL
@@ -2755,15 +2797,26 @@ class AgentLabApp(App):
             item = run.add_activity(ActivityItemKind.SYSTEM, title, detail=summary, status="ok", item_id=f"compaction-{payload.get('compaction_id', run_id)}", collapsed=True)
             if summary:
                 item.lines = summary.splitlines()
-        elif canonical_type in {"task_created", "task_updated", "subagent_task_updated"}:
+        elif canonical_type in {"task_created", "task_updated", "subagent_task_updated", "agent_task_updated"}:
             task_payload = dict(payload.get("task") or {})
             task = TaskItemViewModel.from_payload(task_payload)
             if task.id:
                 self._upsert_global_task(task)
                 self._upsert_run_task(run, task)
-        elif canonical_type in {"subagent_started", "subagent_finished", "subagent_failed"}:
+        elif canonical_type in {"subagent_started", "subagent_finished", "subagent_failed", "agent_started", "agent_finished", "agent_failed"}:
             self._handle_subagent_lifecycle(run, canonical_type, payload)
-        elif canonical_type in {"subagent_model_started", "subagent_assistant_message", "subagent_tool_requested", "subagent_tool_started", "subagent_tool_finished"}:
+        elif canonical_type in {
+            "subagent_model_started",
+            "subagent_assistant_message",
+            "subagent_tool_requested",
+            "subagent_tool_started",
+            "subagent_tool_finished",
+            "agent_model_started",
+            "agent_assistant_message",
+            "agent_tool_requested",
+            "agent_tool_started",
+            "agent_tool_finished",
+        }:
             self._handle_subagent_stream(run, canonical_type, payload)
             transcript.refresh_run_activity(run_id)
             refresh_run = False
@@ -2868,13 +2921,13 @@ class AgentLabApp(App):
         run.todo_items.append(task)
 
     def _subagent_from_payload(self, run: RunViewModel, payload: dict[str, Any]) -> SubagentRunViewModel:
-        sub_run_id = str(payload.get("sub_run_id") or payload.get("subRunId") or "")
+        sub_run_id = str(payload.get("agent_id") or payload.get("agentId") or payload.get("sub_run_id") or payload.get("subRunId") or "")
         if not sub_run_id:
-            sub_run_id = f"subagent-{len(run.subagent_order) + 1}"
+            sub_run_id = f"agent-{len(run.subagent_order) + 1}"
         existing = run.subagent_runs.get(sub_run_id)
         if existing is not None:
-            if payload.get("agent"):
-                existing.agent = str(payload.get("agent"))
+            if payload.get("agent_name") or payload.get("agent"):
+                existing.agent = str(payload.get("agent_name") or payload.get("agent"))
             if payload.get("task_id"):
                 existing.task_id = str(payload.get("task_id"))
             if payload.get("task"):
@@ -2883,8 +2936,8 @@ class AgentLabApp(App):
                 existing.focus = str(payload.get("focus"))
             if payload.get("dispatch_id"):
                 existing.dispatch_id = str(payload.get("dispatch_id"))
-            if payload.get("handoff_ref"):
-                existing.handoff_ref = str(payload.get("handoff_ref"))
+            if payload.get("result_ref") or payload.get("handoff_ref"):
+                existing.handoff_ref = str(payload.get("result_ref") or payload.get("handoff_ref"))
             if payload.get("transcript_ref"):
                 existing.transcript_ref = str(payload.get("transcript_ref"))
             if payload.get("last_event"):
@@ -2909,7 +2962,7 @@ class AgentLabApp(App):
         subagent = SubagentRunViewModel(
             run_id=run.run_id,
             sub_run_id=sub_run_id,
-            agent=str(payload.get("agent") or "subagent"),
+            agent=str(payload.get("agent_name") or payload.get("agent") or "agent"),
             task_id=str(payload.get("task_id") or ""),
             task=str(payload.get("task") or ""),
             focus=str(payload.get("focus") or ""),
@@ -2917,7 +2970,7 @@ class AgentLabApp(App):
             tools=[str(item) for item in payload.get("tools", []) or []],
             mode=str(payload.get("mode") or ("background" if payload.get("background") else "foreground")),
             transcript_ref=str(payload.get("transcript_ref") or ""),
-            handoff_ref=str(payload.get("handoff_ref") or ""),
+            handoff_ref=str(payload.get("result_ref") or payload.get("handoff_ref") or ""),
             last_event=str(payload.get("last_event") or ""),
             waiting_for=str(payload.get("waiting_for") or ""),
             parent_run_id=str(payload.get("parent_run_id") or payload.get("run_id") or ""),
@@ -2932,7 +2985,7 @@ class AgentLabApp(App):
 
     def _handle_subagent_lifecycle(self, run: RunViewModel, event_type: str, payload: dict[str, Any]) -> None:
         subagent = self._subagent_from_payload(run, payload)
-        if event_type == "subagent_started":
+        if event_type in {"subagent_started", "agent_started"}:
             subagent.status = "running"
             subagent.phase = "initializing"
             subagent.artifact_state = "pending"
@@ -2943,15 +2996,15 @@ class AgentLabApp(App):
             self._upsert_global_subagent(subagent)
             return
         payload_status = str(payload.get("status") or "ok")
-        subagent.status = "failed" if event_type == "subagent_failed" else ("completed" if payload_status == "ok" else payload_status)
+        subagent.status = "failed" if event_type in {"subagent_failed", "agent_failed"} else ("completed" if payload_status == "ok" else payload_status)
         subagent.phase = subagent.status
         subagent.summary = str(payload.get("summary") or subagent.summary)
-        subagent.handoff_ref = str(payload.get("handoff_ref") or subagent.handoff_ref)
+        subagent.handoff_ref = str(payload.get("result_ref") or payload.get("handoff_ref") or subagent.handoff_ref)
         subagent.transcript_ref = str(payload.get("transcript_ref") or subagent.transcript_ref)
         subagent.artifact_state = "ready" if subagent.handoff_ref else "missing"
         subagent.last_event = str(payload.get("headline") or payload.get("last_event") or subagent.summary or subagent.last_event)
         subagent.waiting_for = ""
-        if event_type == "subagent_failed" and not subagent.user_toggled:
+        if event_type in {"subagent_failed", "agent_failed"} and not subagent.user_toggled:
             subagent.collapsed = False
         if subagent.summary:
             subagent.add_line("summary " + excerpt(subagent.summary, 500).replace("\n", " "))
@@ -2961,22 +3014,24 @@ class AgentLabApp(App):
     def _upsert_subagent_activity(self, run: RunViewModel, subagent: SubagentRunViewModel, status: str) -> None:
         if self._restoring_runtime_events:
             return
-        detail_parts = [subagent.agent or "subagent"]
+        detail_parts = [subagent.agent or "agent"]
         label = subagent.task or subagent.summary or subagent.sub_run_id
         if label:
             detail_parts.append(excerpt(label, 120).replace("\n", " "))
         if subagent.handoff_ref:
-            detail_parts.append(f"handoff {subagent.handoff_ref}")
+            detail_parts.append(f"result {subagent.handoff_ref}")
         run.add_activity(
             ActivityItemKind.SUBAGENT,
-            "Subagent",
+            "Agent",
             detail=" | ".join(detail_parts),
             status=status,
             item_id=f"subagent-{subagent.sub_run_id}",
             collapsed=status not in {"failed", "error", "blocked"},
             metadata={
                 "sub_run_id": subagent.sub_run_id,
+                "agent_id": subagent.sub_run_id,
                 "agent": subagent.agent,
+                "result_ref": subagent.handoff_ref,
                 "handoff_ref": subagent.handoff_ref,
                 "transcript_ref": subagent.transcript_ref,
             },
@@ -2984,7 +3039,7 @@ class AgentLabApp(App):
 
     def _handle_subagent_stream(self, run: RunViewModel, event_type: str, payload: dict[str, Any]) -> None:
         subagent = self._subagent_from_payload(run, payload)
-        if event_type == "subagent_model_started":
+        if event_type in {"subagent_model_started", "agent_model_started"}:
             subagent.status = "running"
             subagent.phase = "thinking"
             subagent.current_tool = ""
@@ -2994,7 +3049,7 @@ class AgentLabApp(App):
             subagent.last_event = subagent.activity_lines[-1]
             self._upsert_global_subagent(subagent)
             return
-        if event_type == "subagent_assistant_message":
+        if event_type in {"subagent_assistant_message", "agent_assistant_message"}:
             subagent.status = str(payload.get("status") or subagent.status or "running")
             if subagent.status == "running":
                 subagent.phase = "waiting_result"
@@ -3002,7 +3057,7 @@ class AgentLabApp(App):
             subagent.last_event = excerpt(str(payload.get("content") or ""), 120)
             self._upsert_global_subagent(subagent)
             return
-        if event_type == "subagent_tool_requested":
+        if event_type in {"subagent_tool_requested", "agent_tool_requested"}:
             step = self._subagent_step_from_payload(run.run_id, payload)
             subagent.upsert_tool(step)
             subagent.tool_count = max(subagent.tool_count, len(subagent.tool_steps))
@@ -3015,7 +3070,7 @@ class AgentLabApp(App):
             subagent.last_event = subagent.activity_lines[-1]
             self._upsert_global_subagent(subagent)
             return
-        if event_type == "subagent_tool_started":
+        if event_type in {"subagent_tool_started", "agent_tool_started"}:
             tool_call_id = str(payload.get("tool_call_id") or "")
             step = subagent.tool_steps.get(tool_call_id) or subagent.upsert_tool(self._subagent_step_from_payload(run.run_id, payload))
             step.mark_running()
@@ -3027,7 +3082,7 @@ class AgentLabApp(App):
             subagent.last_event = f"tool running {tool_label(step.name)}"
             self._upsert_global_subagent(subagent)
             return
-        if event_type == "subagent_tool_finished":
+        if event_type in {"subagent_tool_finished", "agent_tool_finished"}:
             tool_call_id = str(payload.get("tool_call_id") or "")
             step = subagent.tool_steps.get(tool_call_id) or subagent.upsert_tool(self._subagent_step_from_payload(run.run_id, payload))
             status = str(payload.get("status") or "ok")
@@ -3064,7 +3119,7 @@ class AgentLabApp(App):
             subagent.transcript_missing = True
             subagent.transcript_loaded = True
             return
-        transcript_path = self.store.subagents_dir / safe_id / "transcript.jsonl"
+        transcript_path = self.store.agents_dir / safe_id / "transcript.jsonl"
         try:
             lines = transcript_path.read_text(encoding="utf-8").splitlines()
         except OSError:
@@ -3396,7 +3451,9 @@ class AgentLabApp(App):
         else:
             plan.status = PlanCardStatus.APPROVED
             next_mode = {
-                PlanDecision.APPROVE_ASK: PermissionMode.ASK,
+                PlanDecision.APPROVE_DEFAULT: PermissionMode.DEFAULT,
+                PlanDecision.APPROVE_ASK: PermissionMode.DEFAULT,
+                PlanDecision.APPROVE_ACCEPT_EDITS: PermissionMode.ACCEPT_EDITS,
                 PlanDecision.APPROVE_AUTO: PermissionMode.AUTO,
             }[decision]
             self.permission_mode = next_mode
@@ -3608,8 +3665,8 @@ class AgentLabApp(App):
         self.commands.register("init", "Ask agent to create project instructions", self._cmd_init)
         self.commands.register("status", "Show runtime status", self._cmd_status)
         self.commands.register("tasks", "Show backend task list", self._cmd_tasks)
-        self.commands.register("dock", "Toggle bottom Subagents/Tasks dock", self._cmd_dock, argument_hint="tasks|subagents|all|none|toggle")
-        self.commands.register("parallel", "Run explicit parallel research subagents", self._cmd_parallel, argument_hint="research [task_id ...] [--max N] [--focus TEXT]")
+        self.commands.register("dock", "Toggle bottom Agents/Tasks dock", self._cmd_dock, argument_hint="tasks|agents|all|none|toggle")
+        self.commands.register("parallel", "Run explicit parallel research agents", self._cmd_parallel, argument_hint="research [task_id ...] [--max N] [--focus TEXT]")
         self.commands.register("compact", "Compact transcript/context", self._cmd_compact, argument_hint="[focus]")
         self.commands.register("undo", "Undo applied sandbox transaction", self._cmd_undo, argument_hint="[latest|transaction_id]")
         self.commands.register("rewind", "Legacy rewind to checkpoint", self._cmd_rewind, argument_hint="[latest|checkpoint_id] [code|conversation|both]")
@@ -3641,16 +3698,16 @@ class AgentLabApp(App):
             self.action_cycle_mode()
             await self._add_system(f"mode {self.permission_mode.value}")
             return
-        aliases = {mode.value.lower(): mode for mode in PermissionMode}
+        aliases = {mode.value.lower(): PermissionMode.normalize(mode) for mode in PermissionMode}
         mode = aliases.get(rest.lower())
         if mode is None:
             await self._add_system(f"unknown interactive mode: {rest}")
             return
-        self.permission_mode = mode
+        self.permission_mode = PermissionMode.normalize(mode)
         if self.agent:
-            self.agent.set_permission_mode(mode)
+            self.agent.set_permission_mode(self.permission_mode)
         self._refresh_status()
-        await self._add_system(f"mode {mode.value}")
+        await self._add_system(f"mode {self.permission_mode.value}")
 
     async def _cmd_plan(self, rest: str) -> None:
         prompt = rest.strip()
@@ -3791,7 +3848,7 @@ class AgentLabApp(App):
             f"cwd {self.cwd}\nmodel {self.model}\nmode {self.permission_mode.value}\nsession {self.store.session_id}\n"
             f"context {self._context_summary}\ncompaction {compaction_text}\nusage {self._last_usage}\nverification mode {self._ensure_agent().run_config.verification_mode}\nmodel calls {self._last_model_calls}\nverifications {self._last_verifications}\ntool steps {self._last_tool_steps}\nundo {self._active_transaction_id or 'none'}\nhooks pending\nmcp {self._mcp_status_text()}"
             f"\ntasks {self._task_status_text()}"
-            f"\nsubagents {self._subagent_status_text()}"
+            f"\nagents {self._subagent_status_text()}"
         )
 
     async def _cmd_tasks(self, _: str) -> None:
@@ -3840,12 +3897,12 @@ class AgentLabApp(App):
         elif target == "toggle":
             self._workspace_dock_hidden = not self._workspace_dock_hidden
         else:
-            await self._add_system("usage: /dock tasks|subagents|all|none|toggle")
+            await self._add_system("usage: /dock tasks|agents|all|none|toggle")
             return
         self._refresh_workspace_dock()
         await self._add_system(
             "dock "
-            + ("hidden" if self._workspace_dock_hidden else f"subagents={'collapsed' if self._subagent_dock_collapsed else 'open'} tasks={'collapsed' if self._task_dock_collapsed else 'open'}")
+            + ("hidden" if self._workspace_dock_hidden else f"agents={'collapsed' if self._subagent_dock_collapsed else 'open'} tasks={'collapsed' if self._task_dock_collapsed else 'open'}")
         )
 
     async def _cmd_parallel(self, rest: str) -> None:
@@ -3887,8 +3944,8 @@ class AgentLabApp(App):
             await self._add_system("invalid --max value: must be >= 1")
             return
         prompt_lines = [
-            "The user explicitly requested parallel research subagents.",
-            "Use multiple spawn_subagent calls with agent=explore and background=true. Do not use deprecated spawn_parallel_subagents.",
+            "The user explicitly requested parallel subagent research.",
+            "Start multiple Agent calls with agent=explore and background=true, then use SendMessage(wait=true) to join each result.",
             f"max_agents={max_agents}",
         ]
         if task_ids:
@@ -3897,7 +3954,7 @@ class AgentLabApp(App):
             prompt_lines.append("task_ids=auto-ready")
         if focus:
             prompt_lines.append(f"focus={focus}")
-        prompt_lines.append("After background handoffs complete, summarize findings and update or replan backend tasks; do not mark tasks completed without evidence.")
+        prompt_lines.append("After background subagent results complete, summarize findings and update or replan backend tasks; do not mark tasks completed without evidence.")
         await self._start_agent_run("\n".join(prompt_lines))
 
     async def _cmd_compact(self, rest: str) -> None:
@@ -3997,55 +4054,55 @@ class AgentLabApp(App):
             if registry.errors:
                 lines.append("Errors:")
                 lines.extend(f"- {error}" for error in registry.errors)
-            workers = self.store.latest_subagents()
+            workers = self.store.latest_agents()
             if workers:
-                lines.append("Workers:")
+                lines.append("Subagent workers:")
                 for worker in workers[-12:]:
-                    lines.append(f"- [{worker.status.value}] {worker.sub_run_id} {worker.agent}: {worker.task[:120]}")
+                    lines.append(f"- [{worker.status.value}] {worker.agent_id} {worker.agent_name}: {worker.task[:120]}")
             await self._add_system("\n".join(lines))
             return
         if text.startswith("stop "):
             target = text.split(maxsplit=1)[1].strip()
             agent = self._ensure_agent()
             if target == "all":
-                await agent.subagent_supervisor.stop_all()
+                await agent.agent_supervisor.stop_all()
                 await self._add_system("stopped all background subagents")
                 self._restore_subagent_snapshot()
                 return
-            stopped = await agent.subagent_supervisor.stop(target)
+            stopped = await agent.agent_supervisor.stop(target)
             await self._add_system(("stopped " if stopped else "subagent not running: ") + target)
             self._restore_subagent_snapshot()
             return
         if text.startswith("show "):
             target = text.split(maxsplit=1)[1].strip()
-            record = self.store.get_subagent(target)
+            record = self.store.get_agent(target)
             if record is None:
                 await self._add_system(f"subagent not found: {target}")
                 return
             await self._add_system(
                 "\n".join(
                     [
-                        f"Subagent {record.sub_run_id}",
+                        f"Subagent {record.agent_id}",
                         f"status: {record.status.value}",
-                        f"agent: {record.agent}",
+                        f"agent: {record.agent_name}",
                         f"task: {record.task}",
-                        f"handoff: {record.handoff_ref or 'pending'}",
+                        f"result: {record.result_ref or 'pending'}",
                         f"transcript: {record.transcript_ref or 'pending'}",
                         f"last: {record.last_event or 'none'}",
                     ]
                 )
             )
             return
-        previous_sub_run_id = ""
+        resume_agent_id = ""
         if text.startswith("resume "):
-            previous_sub_run_id = text.split(maxsplit=1)[1].strip()
-            previous = self.store.get_subagent(previous_sub_run_id)
+            resume_agent_id = text.split(maxsplit=1)[1].strip()
+            previous = self.store.get_agent(resume_agent_id)
             if previous is None:
-                await self._add_system(f"subagent not found: {previous_sub_run_id}")
+                await self._add_system(f"subagent not found: {resume_agent_id}")
                 return
-            agent_name = previous.agent
-            task = "Continue this paused subagent task using the previous transcript/handoff as reference. " + previous.task
-            focus = f"previous_sub_run_id={previous.sub_run_id} transcript={previous.transcript_ref} handoff={previous.handoff_ref}"
+            agent_name = previous.agent_name
+            task = previous.task
+            focus = previous.description or "resume same subagent transcript"
         elif text.startswith("run "):
             parts = text.split(maxsplit=2)
             if len(parts) < 3:
@@ -4062,6 +4119,9 @@ class AgentLabApp(App):
         if profile is None:
             await self._add_system(f"unknown subagent: {agent_name}")
             return
+        if profile.permission_mode != PermissionMode.PLAN or profile.isolation.value != "readonly":
+            await self._add_system(f"subagent {profile.name} is reserved for a later write-capable phase")
+            return
         agent = self._ensure_agent()
         runner = SubagentRunner(
             self.cwd,
@@ -4076,25 +4136,26 @@ class AgentLabApp(App):
             request_user_input=agent.request_user_input,
             review_plan=agent.review_plan,
             parent_run_id="local",
-            run_mode=SubagentRunMode.BACKGROUND,
-            previous_sub_run_id=previous_sub_run_id,
+            run_mode=AgentWorkerMode.BACKGROUND,
+            sub_run_id=resume_agent_id or None,
         )
-        record = agent.subagent_supervisor.start(runner, task=task, focus=focus, parent_run_id="local", previous_sub_run_id=previous_sub_run_id)
+        record = agent.agent_supervisor.start(runner, task=task, focus=focus, parent_run_id="local")
         await self._handle_agent_event(
-            "subagent_started",
+            "agent_started",
             {
                 "run_id": "local",
-                "agent": profile.name,
-                "sub_run_id": record.sub_run_id,
+                "agent_name": profile.name,
+                "agent_id": record.agent_id,
                 "task": task,
                 "focus": focus,
                 "background": True,
                 "status": record.status.value,
                 "transcript_ref": record.transcript_ref,
-                "handoff_ref": record.handoff_ref,
+                "result_ref": record.result_ref,
             },
         )
-        await self._add_system(f"started background subagent {record.sub_run_id} ({profile.name})")
+        verb = "resumed" if resume_agent_id else "started background"
+        await self._add_system(f"{verb} subagent {record.agent_id} ({profile.name})")
 
     async def _cmd_mcp(self, rest: str) -> None:
         args = rest.split()
@@ -4311,7 +4372,7 @@ class AgentLabApp(App):
         return f"{completed}/{len(tasks)} completed, ready {ready}, blocked {blocked}, failed {failed}{suffix}"
 
     def _subagent_status_text(self) -> str:
-        subagents = list(self._subagents.values()) or [SubagentRunViewModel.from_payload(record.to_dict()) for record in self.store.latest_subagents()]
+        subagents = list(self._subagents.values()) or [SubagentRunViewModel.from_payload(record.to_dict()) for record in self.store.latest_agents()]
         if not subagents:
             return "none"
         running = sum(1 for item in subagents if item.status in {"queued", "running"})
@@ -4454,9 +4515,9 @@ def compact_subagent_facts(subagent: SubagentRunViewModel, *, include_status: bo
     elif subagent.usage_unknown:
         facts.append("tokens unknown")
     if subagent.handoff_ref and subagent.terminal:
-        facts.append("handoff")
+        facts.append("result")
     elif subagent.waiting_for_handoff:
-        facts.append("handoff pending")
+        facts.append("result pending")
     if subagent.waiting_for:
         facts.append(f"needs {excerpt(subagent.waiting_for, 24)}")
     return facts
@@ -4536,7 +4597,7 @@ def activity_title(title: str) -> str:
         "Sandbox apply failed": "应用沙箱改动失败",
         "Sandbox verification": "检查沙箱结果",
         "Undo applied": "已回滚改动",
-        "Parallel subagents": "并行子代理处理中",
+        "Parallel subagents": "并行 Agent 处理中",
     }
     if title.startswith("Context compacted"):
         return "压缩上下文"

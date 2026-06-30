@@ -26,16 +26,11 @@ READ_ONLY_SCHEMA_NAMES = {
     "search_text",
     "glob_files",
     "run_shell",
-    "spawn_subagent",
-    "spawn_parallel_subagents",
     "mcp_list_servers",
     "mcp_list_tools",
     "mcp_call_tool",
     "ask_user_question",
     "propose_plan",
-    "task_create",
-    "task_update",
-    "task_replan",
     "task_list",
     "task_next",
     "task_get",
@@ -983,7 +978,7 @@ async def test_auto_sensitive_write_escalates_to_user_review(tmp_path: Path) -> 
     tool_messages = [event.payload for event in agent.session.load() if event.type == "message" and event.payload.get("role") == "tool"]
     denied = next(message for message in tool_messages if message["tool_call_id"] == "call-1")
     assert denied["metadata"]["error_type"] == "user_denied"
-    assert denied["metadata"]["sensitive_path"] is True
+    assert denied["metadata"]["protected_path"] is True
 
 
 @pytest.mark.asyncio
@@ -1414,7 +1409,7 @@ async def test_context_overflow_compacts_and_retries_once(tmp_path: Path) -> Non
 
 
 @pytest.mark.asyncio
-async def test_agent_task_tools_emit_events_and_snapshot_context(tmp_path: Path) -> None:
+async def test_agent_task_tools_require_execution_mode_and_snapshot_context(tmp_path: Path) -> None:
     events: list[tuple[str, dict]] = []
 
     async def capture(event_type: str, payload: dict) -> None:
@@ -1439,17 +1434,16 @@ async def test_agent_task_tools_emit_events_and_snapshot_context(tmp_path: Path)
 
     await agent.run("make a task")
 
-    assert any(event_type == "task_created" for event_type, _ in events)
-    tasks = agent.session.latest_tasks()
-    assert tasks and tasks[0].subject == "Inspect auth"
+    assert not any(event_type == "task_created" for event_type, _ in events)
+    assert not agent.session.latest_tasks()
     second_request_messages = provider.requests[1]["messages"]
-    assert any("Current backend task list" in message["content"] for message in second_request_messages)
+    assert any("Permission blocked task_create" in str(message.get("content", "")) for message in second_request_messages)
     assert any("Available subagents:" in message["content"] for message in provider.requests[0]["messages"])
-    assert any("Use spawn_subagent with agent=<name>" in message["content"] for message in provider.requests[0]["messages"])
+    assert any("Use the Agent tool with agent=<name>" in message["content"] for message in provider.requests[0]["messages"])
 
 
 @pytest.mark.asyncio
-async def test_spawn_subagent_uses_read_only_subagent_tools(tmp_path: Path) -> None:
+async def test_agent_tool_uses_read_only_agent_tools(tmp_path: Path) -> None:
     (tmp_path / "README.md").write_text("hello", encoding="utf-8")
     provider = FakeProvider(
         [
@@ -1459,32 +1453,31 @@ async def test_spawn_subagent_uses_read_only_subagent_tools(tmp_path: Path) -> N
     )
     registry = create_default_registry(tmp_path)
     session = SessionStore(tmp_path)
-    from agentlab.tools.base import ToolExecutionContext
 
     result = await registry.run_validated(
-        "spawn_subagent",
-        {"task": "inspect readme", "max_turns": 3, "max_tool_steps": 4},
+        "Agent",
+        {"task": "inspect readme", "maxTurns": 3, "maxToolSteps": 4},
         ToolExecutionContext(session=session, provider=provider, model="fake-model", run_config=AgentRunConfig()),
     )
 
     assert result.status.value == "ok"
     assert "Subagent explore ok: README says hello." in result.content
-    assert "Handoff:" in result.content
-    assert result.metadata["handoff_ref"].endswith("/handoff.json")
+    assert "Result:" in result.content
+    assert result.metadata["result_ref"].endswith("/result.json")
     exposed = {schema["function"]["name"] for schema in provider.requests[0]["tools"]}
-    assert exposed == {"read_file", "read_tool_result", "list_dir", "search_text", "glob_files", "task_update", "task_replan", "task_list", "task_next"}
-    subagent_paths = list((session.subagents_dir).glob("*/transcript.jsonl"))
-    assert len(subagent_paths) == 1
-    assert "README says hello." in subagent_paths[0].read_text(encoding="utf-8")
-    handoff_path = subagent_paths[0].parent / "handoff.json"
-    assert handoff_path.exists()
-    handoff = json.loads(handoff_path.read_text(encoding="utf-8"))
-    assert handoff["headline"] == "README says hello."
-    assert handoff["handoff_ref"].endswith("/handoff.json")
+    assert exposed == {"read_file", "read_tool_result", "list_dir", "search_text", "glob_files", "task_list", "task_get"}
+    agent_paths = list((session.agents_dir).glob("agent-*/transcript.jsonl"))
+    assert len(agent_paths) == 1
+    assert "README says hello." in agent_paths[0].read_text(encoding="utf-8")
+    result_path = agent_paths[0].parent / "result.json"
+    assert result_path.exists()
+    payload = json.loads(result_path.read_text(encoding="utf-8"))
+    assert payload["headline"] == "README says hello."
+    assert payload["result_ref"].endswith("/result.json")
 
 
 @pytest.mark.asyncio
-async def test_spawn_subagent_emits_internal_progress_events(tmp_path: Path) -> None:
+async def test_agent_tool_emits_internal_progress_events(tmp_path: Path) -> None:
     (tmp_path / "README.md").write_text("hello", encoding="utf-8")
     provider = FakeProvider(
         [
@@ -1499,26 +1492,24 @@ async def test_spawn_subagent_emits_internal_progress_events(tmp_path: Path) -> 
     async def capture(payload: dict) -> None:
         progress.append(payload)
 
-    from agentlab.tools.base import ToolExecutionContext
-
     result = await registry.run_validated(
-        "spawn_subagent",
-        {"task": "inspect readme", "max_turns": 3, "max_tool_steps": 4},
+        "Agent",
+        {"task": "inspect readme", "maxTurns": 3, "maxToolSteps": 4},
         ToolExecutionContext(session=session, provider=provider, model="fake-model", run_config=AgentRunConfig(), emit_progress=capture),
     )
 
     event_names = [item.get("event") for item in progress]
     assert result.status.value == "ok"
-    assert event_names[:2] == ["subagent_started", "subagent_model_started"]
-    assert "subagent_tool_requested" in event_names
-    assert "subagent_tool_started" in event_names
-    assert "subagent_tool_finished" in event_names
-    assert "subagent_assistant_message" in event_names
-    assert event_names[-1] == "subagent_finished"
+    assert event_names[:2] == ["agent_started", "agent_model_started"]
+    assert "agent_tool_requested" in event_names
+    assert "agent_tool_started" in event_names
+    assert "agent_tool_finished" in event_names
+    assert "agent_assistant_message" in event_names
+    assert event_names[-1] == "agent_finished"
 
 
 @pytest.mark.asyncio
-async def test_spawn_subagent_reads_spilled_result_from_subagent_session(tmp_path: Path) -> None:
+async def test_agent_reads_spilled_result_from_agent_session(tmp_path: Path) -> None:
     (tmp_path / "large.txt").write_text("payload-" + "x" * 40_000, encoding="utf-8")
     provider = FakeProvider(
         [
@@ -1529,29 +1520,28 @@ async def test_spawn_subagent_reads_spilled_result_from_subagent_session(tmp_pat
     )
     registry = create_default_registry(tmp_path)
     session = SessionStore(tmp_path)
-    from agentlab.tools.base import ToolExecutionContext
 
     result = await registry.run_validated(
-        "spawn_subagent",
-        {"task": "inspect large file", "max_turns": 4, "max_tool_steps": 4},
+        "Agent",
+        {"task": "inspect large file", "maxTurns": 4, "maxToolSteps": 4},
         ToolExecutionContext(session=session, provider=provider, model="fake-model", run_config=AgentRunConfig()),
     )
 
-    subagent_dirs = list(session.subagents_dir.glob("subrun-*"))
+    agent_dirs = list(session.agents_dir.glob("agent-*"))
     assert result.status.value == "ok"
-    assert len(subagent_dirs) == 1
+    assert len(agent_dirs) == 1
     assert not (session.tool_results_dir / "spill-read.txt").exists()
-    assert (subagent_dirs[0] / "tool-results" / "spill-read.txt").exists()
-    assert "\npayload-" in (subagent_dirs[0] / "tool-results" / "read-spill.txt").read_text(encoding="utf-8")
-    events = [json.loads(line) for line in (subagent_dirs[0] / "transcript.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert (agent_dirs[0] / "tool-results" / "spill-read.txt").exists()
+    assert "\npayload-" in (agent_dirs[0] / "tool-results" / "read-spill.txt").read_text(encoding="utf-8")
+    events = [json.loads(line) for line in (agent_dirs[0] / "transcript.jsonl").read_text(encoding="utf-8").splitlines()]
     tool_messages = [event["payload"] for event in events if event["type"] == "message" and event["payload"].get("role") == "tool"]
     assert any(message.get("name") == "read_tool_result" and "tool-results/read-spill.txt" in message["content"] for message in tool_messages)
     assert not any("Tool result not found" in message["content"] for message in tool_messages)
 
 
 @pytest.mark.asyncio
-async def test_spawn_subagent_parses_json_handoff_and_returns_compact_ref(tmp_path: Path) -> None:
-    handoff_json = json.dumps(
+async def test_agent_parses_json_result_and_returns_compact_ref(tmp_path: Path) -> None:
+    result_json = json.dumps(
         {
             "status": "ok",
             "headline": "Auth flow inspected.",
@@ -1562,31 +1552,31 @@ async def test_spawn_subagent_parses_json_handoff_and_returns_compact_ref(tmp_pa
             "recommended_next_action": "Add a focused config test.",
         }
     )
-    provider = FakeProvider([FakeTurn(content=handoff_json)])
+    provider = FakeProvider([FakeTurn(content=result_json)])
     registry = create_default_registry(tmp_path)
     session = SessionStore(tmp_path)
 
     result = await registry.run_validated(
-        "spawn_subagent",
+        "Agent",
         {"task": "inspect auth", "agent": "explore"},
         ToolExecutionContext(session=session, provider=provider, model="fake-model", run_config=AgentRunConfig()),
     )
 
-    subagent_dir = next(session.subagents_dir.glob("subrun-*"))
-    handoff = json.loads((subagent_dir / "handoff.json").read_text(encoding="utf-8"))
+    agent_dir = next(session.agents_dir.glob("agent-*"))
+    payload = json.loads((agent_dir / "result.json").read_text(encoding="utf-8"))
     assert result.status.value == "ok"
     assert "Auth flow inspected." in result.content
     assert "agentlab/config.py" in result.content
-    assert result.metadata["handoff"]["headline"] == "Auth flow inspected."
-    assert result.metadata["handoff_ref"].endswith("/handoff.json")
-    assert handoff["findings"] == ["Config loads auth settings.", "Provider receives the configured key."]
-    assert handoff["recommended_next_action"] == "Add a focused config test."
+    assert result.metadata["result"]["headline"] == "Auth flow inspected."
+    assert result.metadata["result_ref"].endswith("/result.json")
+    assert payload["findings"] == ["Config loads auth settings.", "Provider receives the configured key."]
+    assert payload["recommended_next_action"] == "Add a focused config test."
 
 
 @pytest.mark.asyncio
-async def test_spawn_subagent_compact_handoff_preserves_priority_fields(tmp_path: Path) -> None:
+async def test_agent_compact_result_preserves_priority_fields(tmp_path: Path) -> None:
     long_finding = "finding-" + "x" * 800
-    handoff_json = json.dumps(
+    result_json = json.dumps(
         {
             "status": "ok",
             "headline": "Long analysis complete.",
@@ -1596,12 +1586,12 @@ async def test_spawn_subagent_compact_handoff_preserves_priority_fields(tmp_path
             "open_questions": ["question one", "question two", "question three", "question four"],
         }
     )
-    provider = FakeProvider([FakeTurn(content=handoff_json)])
+    provider = FakeProvider([FakeTurn(content=result_json)])
     registry = create_default_registry(tmp_path)
     session = SessionStore(tmp_path)
 
     result = await registry.run_validated(
-        "spawn_subagent",
+        "Agent",
         {"task": "inspect long", "agent": "explore"},
         ToolExecutionContext(session=session, provider=provider, model="fake-model", run_config=AgentRunConfig()),
     )
@@ -1614,11 +1604,11 @@ async def test_spawn_subagent_compact_handoff_preserves_priority_fields(tmp_path
     assert "question three" in result.content
     assert "question four" not in result.content
     assert "finding-" in result.content
-    assert len(result.metadata["handoff"]["findings"]) == 5
+    assert len(result.metadata["result"]["findings"]) == 5
 
 
 @pytest.mark.asyncio
-async def test_spawn_subagent_auto_compacts_own_context(tmp_path: Path) -> None:
+async def test_agent_auto_compacts_own_context(tmp_path: Path) -> None:
     provider = FakeProvider(
         [
             FakeTurn(content="x" * 300, tool_calls=[ToolCall("read-1", "read_file", {"path": "README.md"})]),
@@ -1631,89 +1621,41 @@ async def test_spawn_subagent_auto_compacts_own_context(tmp_path: Path) -> None:
     config = AgentRunConfig(context_window_chars=120, compact_trigger_ratio=0.1, recent_turns_to_keep=1)
 
     result = await registry.run_validated(
-        "spawn_subagent",
-        {"task": "inspect readme", "agent": "explore", "max_turns": 3, "max_tool_steps": 3},
+        "Agent",
+        {"task": "inspect readme", "agent": "explore", "maxTurns": 3, "maxToolSteps": 3},
         ToolExecutionContext(session=session, provider=provider, model="fake-model", run_config=config),
     )
 
-    subagent_dir = next(session.subagents_dir.glob("subrun-*"))
-    events = [json.loads(line) for line in (subagent_dir / "transcript.jsonl").read_text(encoding="utf-8").splitlines()]
+    agent_dir = next(session.agents_dir.glob("agent-*"))
+    events = [json.loads(line) for line in (agent_dir / "transcript.jsonl").read_text(encoding="utf-8").splitlines()]
     assert result.status.value == "ok"
-    assert any(event["type"] == "compaction" and event["payload"].get("phase") == "subagent" for event in events)
+    assert any(event["type"] == "compaction" and event["payload"].get("phase") == "agent" for event in events)
     assert any("Previous conversation was compacted" in str(message.get("content", "")) for message in provider.requests[1]["messages"])
 
 
 @pytest.mark.asyncio
-async def test_spawn_subagent_general_purpose_uses_permission_and_transaction(tmp_path: Path) -> None:
-    (tmp_path / "app.py").write_text("old", encoding="utf-8")
-    init_git_repo(tmp_path)
-    provider = FakeProvider(
-        [
-            FakeTurn(tool_calls=[ToolCall("edit-1", "edit_file", {"path": "app.py", "old": "old", "new": "new"})]),
-            FakeTurn(content="changed app.py"),
-        ]
-    )
+async def test_agent_general_purpose_is_reserved_for_future_write_phase(tmp_path: Path) -> None:
     registry = create_default_registry(tmp_path)
-    session = SessionStore(tmp_path)
-    from agentlab.tools.base import ToolExecutionContext
-
     result = await registry.run_validated(
-        "spawn_subagent",
+        "Agent",
         {"task": "modify app.py", "agent": "general-purpose"},
-        ToolExecutionContext(
-            session=session,
-            provider=provider,
-            model="fake-model",
-            run_config=AgentRunConfig(),
-            permission_mode=PermissionMode.AUTO,
-            approve=approve_all,
-        ),
+        ToolExecutionContext(provider=FakeProvider([]), model="fake-model", run_config=AgentRunConfig(), permission_mode=PermissionMode.AUTO),
     )
 
-    assert result.status.value == "ok"
-    assert result.metadata["agent"] == "general-purpose"
-    assert result.metadata["files_modified"]
-    assert (tmp_path / "app.py").read_text(encoding="utf-8") == "new"
-    assert session.latest_apply_transaction() is not None
+    assert result.status.value == "error"
+    assert result.metadata["error_type"] == "agent_reserved"
+    assert result.metadata["isolation"] == "worktree"
 
 
 @pytest.mark.asyncio
-async def test_spawn_subagent_plan_mode_caps_general_purpose_tools(tmp_path: Path) -> None:
-    provider = FakeProvider([FakeTurn(content="planned")])
-    registry = create_default_registry(tmp_path)
-    session = SessionStore(tmp_path)
-    from agentlab.tools.base import ToolExecutionContext
-
-    result = await registry.run_validated(
-        "spawn_subagent",
-        {"task": "modify app.py", "agent": "general-purpose"},
-        ToolExecutionContext(
-            session=session,
-            provider=provider,
-            model="fake-model",
-            run_config=AgentRunConfig(),
-            permission_mode=PermissionMode.PLAN,
-            approve=approve_all,
-        ),
-    )
-
-    assert result.status.value == "ok"
-    exposed = {schema["function"]["name"] for schema in provider.requests[0]["tools"]}
-    assert "edit_file" not in exposed
-    assert "write_file" not in exposed
-    assert "run_shell" in exposed
-
-
-@pytest.mark.asyncio
-async def test_spawn_subagent_updates_parent_task_owner(tmp_path: Path) -> None:
+async def test_agent_updates_parent_task_owner_and_evidence(tmp_path: Path) -> None:
     provider = FakeProvider([FakeTurn(content="done")])
     registry = create_default_registry(tmp_path)
     session = SessionStore(tmp_path)
     session.append_task_event({"schema_version": 2, "id": "task-1", "subject": "Inspect", "status": "ready", "owner": "main"})
-    from agentlab.tools.base import ToolExecutionContext
 
     result = await registry.run_validated(
-        "spawn_subagent",
+        "Agent",
         {"task": "inspect", "agent": "explore", "task_id": "task-1"},
         ToolExecutionContext(session=session, provider=provider, model="fake-model", run_config=AgentRunConfig()),
     )
@@ -1722,14 +1664,14 @@ async def test_spawn_subagent_updates_parent_task_owner(tmp_path: Path) -> None:
     assert result.status.value == "ok"
     assert task is not None
     assert task.status.value == "in_progress"
-    assert task.evidence and task.evidence[-1].type == "subagent"
-    assert task.evidence[-1].path.endswith("/handoff.json")
-    assert "Handoff:" in task.evidence[-1].summary
-    assert task.owner.startswith("subagent:explore:")
+    assert task.evidence and task.evidence[-1].type == "agent"
+    assert task.evidence[-1].path.endswith("/result.json")
+    assert "Result:" in task.evidence[-1].summary
+    assert task.owner.startswith("agent:explore:")
 
 
 @pytest.mark.asyncio
-async def test_spawn_subagent_task_updates_emit_runtime_event(tmp_path: Path) -> None:
+async def test_agent_task_updates_emit_runtime_event(tmp_path: Path) -> None:
     provider = FakeProvider([FakeTurn(content="done")])
     session = SessionStore(tmp_path)
     session.append_task_event({"schema_version": 2, "id": "task-1", "subject": "Inspect", "status": "ready", "owner": "main"})
@@ -1740,25 +1682,25 @@ async def test_spawn_subagent_task_updates_emit_runtime_event(tmp_path: Path) ->
 
     agent = make_agent(tmp_path, provider, session=session, emit=capture, run_config=AgentRunConfig(max_model_calls=2))
     provider.turns = [
-        FakeTurn(tool_calls=[ToolCall("dispatch-1", "spawn_subagent", {"task": "inspect", "agent": "explore", "task_id": "task-1"})]),
+        FakeTurn(tool_calls=[ToolCall("dispatch-1", "Agent", {"task": "inspect", "agent": "explore", "task_id": "task-1"})]),
         FakeTurn(content="done"),
     ]
 
     await agent.run("delegate task")
 
-    task_events = [payload for event_type, payload in events if event_type == "subagent_task_updated"]
+    task_events = [payload for event_type, payload in events if event_type == "agent_task_updated"]
     assert len(task_events) >= 2
     assert task_events[0]["task"]["status"] == "in_progress"
-    assert task_events[-1]["task"]["owner"].startswith("subagent:explore:")
+    assert task_events[-1]["task"]["owner"].startswith("agent:explore:")
     assert task_events[-1]["parent_tool_call_id"] == "dispatch-1"
 
 
 @pytest.mark.asyncio
-async def test_agent_forwards_subagent_internal_events(tmp_path: Path) -> None:
+async def test_agent_forwards_agent_internal_events(tmp_path: Path) -> None:
     (tmp_path / "README.md").write_text("hello", encoding="utf-8")
     provider = FakeProvider(
         [
-            FakeTurn(tool_calls=[ToolCall("dispatch-1", "spawn_subagent", {"task": "inspect readme", "agent": "explore"})]),
+            FakeTurn(tool_calls=[ToolCall("dispatch-1", "Agent", {"task": "inspect readme", "agent": "explore"})]),
             FakeTurn(tool_calls=[ToolCall("read-1", "read_file", {"path": "README.md"})]),
             FakeTurn(content="README says hello."),
         ]
@@ -1773,29 +1715,28 @@ async def test_agent_forwards_subagent_internal_events(tmp_path: Path) -> None:
     await agent.run("delegate readme")
 
     event_names = [event_type for event_type, _ in events]
-    assert "subagent_model_started" in event_names
-    assert "subagent_tool_requested" in event_names
-    assert "subagent_tool_finished" in event_names
-    assert "subagent_assistant_message" in event_names
-    forwarded = [payload for event_type, payload in events if event_type == "subagent_tool_finished"]
+    assert "agent_model_started" in event_names
+    assert "agent_tool_requested" in event_names
+    assert "agent_tool_finished" in event_names
+    assert "agent_assistant_message" in event_names
+    forwarded = [payload for event_type, payload in events if event_type == "agent_tool_finished"]
     assert forwarded and forwarded[0]["parent_tool_call_id"] == "dispatch-1"
     persisted = [event.event for event in agent.session.load_runtime_events()]
-    assert "subagent_started" in persisted
-    assert "subagent_finished" in persisted
-    assert "subagent_model_started" not in persisted
-    assert "subagent_tool_requested" not in persisted
-    assert "subagent_tool_finished" not in persisted
-    assert "subagent_assistant_message" not in persisted
+    assert "agent_started" in persisted
+    assert "agent_finished" in persisted
+    assert "agent_model_started" not in persisted
+    assert "agent_tool_requested" not in persisted
+    assert "agent_tool_finished" not in persisted
+    assert "agent_assistant_message" not in persisted
 
 
 @pytest.mark.asyncio
-async def test_agent_turns_subagent_permission_request_into_blocked_handoff(tmp_path: Path) -> None:
-    init_git_repo(tmp_path)
+async def test_agent_turns_disallowed_write_tool_into_blocked_result(tmp_path: Path) -> None:
     provider = FakeProvider(
         [
-            FakeTurn(tool_calls=[ToolCall("dispatch-1", "spawn_subagent", {"task": "write app", "agent": "general-purpose"})]),
+            FakeTurn(tool_calls=[ToolCall("dispatch-1", "Agent", {"task": "write app", "agent": "explore"})]),
             FakeTurn(tool_calls=[ToolCall("write-1", "write_file", {"path": "app.py", "content": "print('hi')\n"})]),
-            FakeTurn(content="parent saw blocked handoff"),
+            FakeTurn(content="parent saw blocked result"),
         ]
     )
     approvals: list[str] = []
@@ -1804,93 +1745,32 @@ async def test_agent_turns_subagent_permission_request_into_blocked_handoff(tmp_
         approvals.append(tool_call.name)
         return ApprovalDecision.approve()
 
-    agent = make_agent(tmp_path, provider, mode=PermissionMode.ASK, approve=approve_should_not_be_called, run_config=AgentRunConfig(max_model_calls=2))
+    agent = make_agent(tmp_path, provider, mode=PermissionMode.DEFAULT, approve=approve_should_not_be_called, run_config=AgentRunConfig(max_model_calls=2))
 
     await agent.run("delegate write")
 
-    persisted = [event for event in agent.session.load_runtime_events() if event.event == "subagent_tool_requested"]
+    persisted = [event for event in agent.session.load_runtime_events() if event.event == "agent_finished"]
     assert persisted
-    assert persisted[0].payload["decision"] == "ask"
-    assert persisted[0].payload["name"] == "write_file"
-    assert approvals == []
-    handoff = json.loads(next(agent.session.subagents_dir.glob("subrun-*/handoff.json")).read_text(encoding="utf-8"))
-    assert handoff["status"] == "blocked"
-    assert "needs parent permission for write_file" in handoff["headline"]
-    assert "write_file writes a workspace file" in handoff["risks"][0]
+    assert approvals == ["Agent"]
+    result_payload = json.loads(next(agent.session.agents_dir.glob("agent-*/result.json")).read_text(encoding="utf-8"))
+    assert result_payload["status"] == "blocked"
+    assert "cannot use tool: write_file" in result_payload["headline"]
+    assert any("read-only in v1" in risk for risk in result_payload["risks"])
 
 
 @pytest.mark.asyncio
-async def test_agent_can_explicitly_spawn_parallel_subagents_and_gate_continues(tmp_path: Path) -> None:
-    (tmp_path / "README.md").write_text("hello", encoding="utf-8")
+async def test_removed_parallel_spawn_tool_is_unknown_in_agent_loop(tmp_path: Path) -> None:
     provider = FakeProvider(
         [
-            FakeTurn(
-                tool_calls=[
-                    ToolCall(
-                        "parallel-1",
-                        "spawn_parallel_subagents",
-                        {"taskIds": ["task-a"], "maxAgents": 1, "focus": "readme"},
-                    )
-                ]
-            ),
-            FakeTurn(tool_calls=[ToolCall("read-1", "read_file", {"path": "README.md"})]),
-            FakeTurn(content="parallel finding"),
+            FakeTurn(tool_calls=[ToolCall("parallel-1", "spawn_parallel_subagents", {"taskIds": ["task-a"], "maxAgents": 1})]),
             FakeTurn(content="done"),
         ]
     )
-    session = SessionStore(tmp_path)
-    session.append_task_event({"schema_version": 2, "id": "task-a", "subject": "Inspect README", "status": "ready", "owner": "main"})
-    config = AgentRunConfig(max_model_calls=2)
-    agent = make_agent(tmp_path, provider, session=session, run_config=config)
+    agent = make_agent(tmp_path, provider, run_config=AgentRunConfig(max_model_calls=2))
 
-    result = await agent.run("并行调研 ready task")
+    result = await agent.run("try removed tool")
 
-    task = session.get_task("task-a")
     assert result.stop_reason == StopReason.PAUSED_MODEL_BUDGET
-    assert task is not None
-    assert task.status.value == "in_progress"
-    assert task.owner.startswith("parallel:explore:")
-    assert task.evidence[-1].type == "subagent"
-    assert task.evidence[-1].path.endswith("/handoff.json")
-    assert any(event.type == "runtime_event" and event.payload.get("event") == "parallel_subagents_finished" for event in session.load())
-
-
-@pytest.mark.asyncio
-async def test_parallel_subagents_emit_stable_progress_order(tmp_path: Path) -> None:
-    (tmp_path / "README.md").write_text("hello", encoding="utf-8")
-    provider = FakeProvider(
-        [
-            FakeTurn(content="finding a"),
-            FakeTurn(content="finding b"),
-        ]
-    )
-    registry = create_default_registry(tmp_path)
-    session = SessionStore(tmp_path)
-    session.append_task_event({"schema_version": 2, "id": "task-a", "subject": "Inspect A", "status": "ready", "owner": "main"})
-    session.append_task_event({"schema_version": 2, "id": "task-b", "subject": "Inspect B", "status": "ready", "owner": "main"})
-    progress: list[dict] = []
-
-    async def capture(payload: dict) -> None:
-        progress.append(payload)
-
-    from agentlab.tools.base import ToolExecutionContext
-
-    result = await registry.run_validated(
-        "spawn_parallel_subagents",
-        {"task_ids": ["task-a", "task-b"], "max_agents": 2, "focus": "readme"},
-        ToolExecutionContext(session=session, provider=provider, model="fake-model", run_config=AgentRunConfig(max_parallel_subagents=2), emit_progress=capture),
-    )
-
-    event_names = [item.get("event") for item in progress]
-    assert result.status.value == "ok"
-    assert event_names[0] == "parallel_subagents_started"
-    assert event_names[-1] == "parallel_subagents_finished"
-    assert all(item.get("handoff_ref") for item in result.metadata["results"])
-    assert event_names.count("subagent_started") == 2
-    assert event_names.count("subagent_task_updated") >= 4
-    for sub_run_id in {item.get("sub_run_id") for item in progress if item.get("event") == "subagent_started"}:
-        started_at = next(index for index, item in enumerate(progress) if item.get("event") == "subagent_started" and item.get("sub_run_id") == sub_run_id)
-        finished_at = next(index for index, item in enumerate(progress) if item.get("event") == "subagent_finished" and item.get("sub_run_id") == sub_run_id)
-        assert started_at < finished_at
-    dispatch_ids = {item.get("dispatch_id") for item in progress if item.get("event") in {"subagent_started", "subagent_finished", "subagent_task_updated"}}
-    assert len(dispatch_ids) == 1
+    tool_messages = [message for message in agent.session.messages() if message.get("role") == "tool"]
+    assert tool_messages
+    assert "Unknown tool: spawn_parallel_subagents" in tool_messages[-1]["content"]

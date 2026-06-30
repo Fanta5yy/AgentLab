@@ -8,13 +8,12 @@ import os
 import signal
 from contextlib import suppress
 from pathlib import Path
-from typing import Literal
 from fnmatch import fnmatch
 from uuid import uuid4
 
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator
 
-from agentlab.permissions import PermissionDecision, PermissionMode, resolve_workspace_path, shell_policy_report
+from agentlab.permissions import PermissionDecision, PermissionMode, ToolCapability, resolve_workspace_path, shell_policy_report
 from agentlab.shell_errors import shell_unavailable_message, shell_unavailable_metadata
 from agentlab.shell_runner import ShellRunRequest, ShellRunner
 from agentlab.tools.base import Tool, ToolAnnotations, ToolExecutionContext, ToolResult, ToolStatus
@@ -53,7 +52,7 @@ class ReadFileTool(WorkspaceTool):
     description = "Read a UTF-8 text file within the current workspace."
     args_model = ReadFileArgs
     read_only = True
-    annotations = ToolAnnotations(read_only=True, side_effects=False)
+    annotations = ToolAnnotations(read_only=True, side_effects=False, capabilities=(ToolCapability.READ_WORKSPACE,), path_arg="path")
 
     async def run(self, args: ReadFileArgs, ctx: ToolExecutionContext) -> ToolResult:
         cwd = self.effective_cwd(ctx)
@@ -77,7 +76,7 @@ class ReadToolResultTool(WorkspaceTool):
     description = "Read a spilled tool result from the current AgentLab session tool-results directory."
     args_model = ReadToolResultArgs
     read_only = True
-    annotations = ToolAnnotations(read_only=True, side_effects=False)
+    annotations = ToolAnnotations(read_only=True, side_effects=False, capabilities=(ToolCapability.READ_WORKSPACE,), path_arg="path")
 
     async def run(self, args: ReadToolResultArgs, ctx: ToolExecutionContext) -> ToolResult:
         session = ctx.artifact_session or ctx.session
@@ -118,7 +117,7 @@ class ListDirTool(WorkspaceTool):
     description = "List files and directories under a workspace path."
     args_model = ListDirArgs
     read_only = True
-    annotations = ToolAnnotations(read_only=True, side_effects=False)
+    annotations = ToolAnnotations(read_only=True, side_effects=False, capabilities=(ToolCapability.READ_WORKSPACE,), path_arg="path")
 
     async def run(self, args: ListDirArgs, ctx: ToolExecutionContext) -> ToolResult:
         cwd = self.effective_cwd(ctx)
@@ -144,7 +143,7 @@ class SearchTextTool(WorkspaceTool):
     description = "Search workspace text files with ripgrep."
     args_model = SearchTextArgs
     read_only = True
-    annotations = ToolAnnotations(read_only=True, side_effects=False)
+    annotations = ToolAnnotations(read_only=True, side_effects=False, capabilities=(ToolCapability.READ_WORKSPACE,), path_arg="path")
 
     async def run(self, args: SearchTextArgs, ctx: ToolExecutionContext) -> ToolResult:
         cwd = self.effective_cwd(ctx)
@@ -181,7 +180,7 @@ class WriteFileTool(WorkspaceTool):
     name = "write_file"
     description = "Create or overwrite a UTF-8 text file in the workspace."
     args_model = WriteFileArgs
-    annotations = ToolAnnotations(read_only=False, side_effects=True, needs_checkpoint=True)
+    annotations = ToolAnnotations(read_only=False, side_effects=True, needs_checkpoint=True, capabilities=(ToolCapability.WRITE_WORKSPACE,), path_arg="path")
 
     def checkpoint_targets(self, args: WriteFileArgs) -> list[str]:
         return [args.path]
@@ -212,7 +211,7 @@ class EditFileTool(WorkspaceTool):
     name = "edit_file"
     description = "Replace exact text in a UTF-8 workspace file."
     args_model = EditFileArgs
-    annotations = ToolAnnotations(read_only=False, side_effects=True, needs_checkpoint=True)
+    annotations = ToolAnnotations(read_only=False, side_effects=True, needs_checkpoint=True, capabilities=(ToolCapability.WRITE_WORKSPACE,), path_arg="path")
 
     def checkpoint_targets(self, args: EditFileArgs) -> list[str]:
         return [args.path]
@@ -244,15 +243,15 @@ class RunShellTool(WorkspaceTool):
     name = "run_shell"
     description = "Run a shell command inside the workspace and return stdout/stderr."
     args_model = RunShellArgs
-    annotations = ToolAnnotations(read_only=False, side_effects=True, needs_checkpoint=False)
+    annotations = ToolAnnotations(read_only=False, side_effects=True, needs_checkpoint=False, capabilities=(ToolCapability.RUN_SHELL,))
 
     async def run(self, args: RunShellArgs, ctx: ToolExecutionContext) -> ToolResult:
         cwd = self.effective_cwd(ctx)
-        mode = ctx.permission_mode or PermissionMode.ASK
+        mode = PermissionMode.normalize(ctx.permission_mode)
         policy = shell_policy_report(command=args.command, mode=mode, cwd=self.cwd, run_config=ctx.run_config)
         if policy.permission_decision == PermissionDecision.DENY:
             return ToolResult(ToolStatus.DENIED, f"Permission denied for command: {args.command}", {"error_type": "permission_denied", **policy.metadata()})
-        if not policy.sandbox_available:
+        if not policy.sandbox_available and (policy.workspace_write or policy.network):
             return ToolResult(
                 ToolStatus.ERROR,
                 shell_unavailable_message("Shell sandbox backend is unavailable."),
@@ -282,7 +281,7 @@ class GlobFilesTool(WorkspaceTool):
     description = "Find workspace files by glob pattern."
     args_model = GlobFilesArgs
     read_only = True
-    annotations = ToolAnnotations(read_only=True, side_effects=False)
+    annotations = ToolAnnotations(read_only=True, side_effects=False, capabilities=(ToolCapability.READ_WORKSPACE,), path_arg="path")
 
     async def run(self, args: GlobFilesArgs, ctx: ToolExecutionContext) -> ToolResult:
         cwd = self.effective_cwd(ctx)
@@ -310,7 +309,7 @@ class BatchReplaceTool(WorkspaceTool):
     name = "batch_replace"
     description = "Apply multiple exact text replacements to a workspace file."
     args_model = BatchReplaceArgs
-    annotations = ToolAnnotations(read_only=False, side_effects=True, needs_checkpoint=True)
+    annotations = ToolAnnotations(read_only=False, side_effects=True, needs_checkpoint=True, capabilities=(ToolCapability.WRITE_WORKSPACE,), path_arg="path")
 
     def checkpoint_targets(self, args: BatchReplaceArgs) -> list[str]:
         return [args.path]
@@ -342,43 +341,46 @@ class BatchReplaceTool(WorkspaceTool):
         return ToolResult(ToolStatus.OK, f"Edited {path.relative_to(cwd)}; replacements={applied}", {"files_modified": [str(path.relative_to(cwd))]})
 
 
-class SpawnSubagentArgs(BaseModel):
+class AgentToolArgs(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
     task: str = Field(min_length=1)
     agent: str = ""
     task_id: str = Field(default="", validation_alias="taskId")
+    description: str = ""
     focus: str = ""
-    allowed_tools: list[str] = Field(default_factory=list)
-    max_turns: int = Field(default=0, ge=0, le=12)
-    max_tool_steps: int = Field(default=0, ge=0, le=40)
+    allowed_tools: list[str] = Field(default_factory=list, validation_alias=AliasChoices("allowed_tools", "allowedTools"))
+    max_turns: int = Field(default=0, ge=0, le=12, validation_alias=AliasChoices("max_turns", "maxTurns"))
+    max_tool_steps: int = Field(default=0, ge=0, le=40, validation_alias=AliasChoices("max_tool_steps", "maxToolSteps"))
     background: bool = False
 
 
-class SpawnParallelSubagentsArgs(BaseModel):
+class SendMessageArgs(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
-    task_ids: list[str] = Field(default_factory=list, validation_alias=AliasChoices("task_ids", "taskIds"))
-    mode: Literal["research"] = "research"
-    agent: str = "explore"
-    max_agents: int = Field(default=3, ge=1, le=12, validation_alias=AliasChoices("max_agents", "maxAgents"))
-    focus: str = ""
-    max_turns: int = Field(default=0, ge=0, le=12, validation_alias=AliasChoices("max_turns", "maxTurns"))
-    max_tool_steps: int = Field(default=0, ge=0, le=40, validation_alias=AliasChoices("max_tool_steps", "maxToolSteps"))
+    agent_id: str = Field(min_length=1, validation_alias=AliasChoices("agent_id", "agentId"))
+    message: str = ""
+    wait: bool = True
+    timeout_seconds: int = Field(default=0, ge=0, le=600, validation_alias=AliasChoices("timeout_seconds", "timeoutSeconds"))
 
 
-class SpawnSubagentTool(WorkspaceTool):
-    name = "spawn_subagent"
-    description = "Spawn an isolated AgentLab subagent. Use agent=explore for Tavily/latest/news/research/调研/搜索 tasks; use general-purpose only for coding or workspace-changing tasks."
-    args_model = SpawnSubagentArgs
-    annotations = ToolAnnotations(read_only=True, side_effects=False)
+class AgentTool(WorkspaceTool):
+    name = "Agent"
+    description = "Start a Claude Code-style subagent. Use read-only subagents such as explore or plan for isolated research. Use background=true for work that should be joined later with SendMessage."
+    args_model = AgentToolArgs
+    annotations = ToolAnnotations(
+        read_only=False,
+        side_effects=True,
+        capabilities=(ToolCapability.SUBAGENT, ToolCapability.SESSION_MUTATION),
+        session_mutation=True,
+    )
 
-    async def run(self, args: SpawnSubagentArgs, ctx: ToolExecutionContext) -> ToolResult:
-        from agentlab.core.models import SubagentRunMode
-        from agentlab.core.subagent import HANDOFF_FILE, SubagentRunner, SubagentSupervisor, choose_subagent_profile, effective_subagent_permission, load_subagent_registry
+    async def run(self, args: AgentToolArgs, ctx: ToolExecutionContext) -> ToolResult:
+        from agentlab.core.models import AgentIsolation, AgentWorkerMode
+        from agentlab.core.subagent import RESULT_FILE, AgentInvocation, AgentWorkerSupervisor, SubagentRunner, choose_subagent_profile, effective_subagent_permission, load_subagent_registry
         from agentlab.permissions import PermissionMode
 
-        parent_mode = ctx.permission_mode or PermissionMode.ASK
+        parent_mode = PermissionMode.normalize(ctx.permission_mode)
         registry = load_subagent_registry(self.cwd)
         if _is_read_only_research_task(args.task, args.focus) and (args.agent or "").strip() == "general-purpose":
             return ToolResult(
@@ -396,8 +398,34 @@ class SpawnSubagentTool(WorkspaceTool):
             )
         except ValueError as exc:
             return ToolResult(ToolStatus.ERROR, str(exc), {"error_type": "tool_error", "agent_errors": registry.errors})
+        readonly_tools = {"read_file", "read_tool_result", "list_dir", "search_text", "glob_files", "task_list", "task_get", "ask_user_question", "propose_plan"}
+        requested_tools = set(args.allowed_tools) if args.allowed_tools else set(profile.tools)
+        if (
+            profile.isolation != AgentIsolation.READONLY
+            or profile.permission_mode != PermissionMode.PLAN
+            or not requested_tools.issubset(readonly_tools | {"mcp_list_servers", "mcp_list_tools", "mcp_call_tool"})
+        ):
+            return ToolResult(
+                ToolStatus.ERROR,
+                f"Subagent {profile.name} is reserved for a later write-capable phase. v1 only runs readonly subagents.",
+                {"error_type": "agent_reserved", "agent": profile.name, "isolation": profile.isolation.value, "tools": sorted(requested_tools)},
+            )
         effective_mode = effective_subagent_permission(parent_mode, profile.permission_mode)
-        sub_run_id = f"subrun-{uuid4().hex[:10]}"
+        agent_id = f"agent-{uuid4().hex[:10]}"
+        description = args.description or args.focus
+        invocation = AgentInvocation(
+            task=args.task,
+            agent_name=profile.name,
+            agent_id=agent_id,
+            task_id=args.task_id,
+            description=description,
+            focus=args.focus,
+            allowed_tools=set(args.allowed_tools),
+            max_turns=args.max_turns,
+            max_tool_steps=args.max_tool_steps,
+            mode=AgentWorkerMode.BACKGROUND if args.background else AgentWorkerMode.FOREGROUND,
+            parent_run_id=ctx.run_id,
+        )
         runner = SubagentRunner(
             self.cwd,
             profile=profile,
@@ -414,12 +442,12 @@ class SpawnSubagentTool(WorkspaceTool):
             mcp_manager=ctx.mcp_manager,
             mcp_lock=ctx.mcp_lock,
             allow_plan_safe_mcp=not bool(args.allowed_tools) and effective_mode == PermissionMode.PLAN,
-            max_turns=args.max_turns or None,
-            max_tool_steps=args.max_tool_steps or None,
-            sub_run_id=sub_run_id,
-            task_id=args.task_id,
-            parent_run_id=ctx.run_id,
-            run_mode=SubagentRunMode.BACKGROUND if args.background else SubagentRunMode.FOREGROUND,
+            max_turns=invocation.max_turns or None,
+            max_tool_steps=invocation.max_tool_steps or None,
+            sub_run_id=invocation.agent_id,
+            task_id=invocation.task_id,
+            parent_run_id=invocation.parent_run_id,
+            run_mode=invocation.mode,
             record_lifecycle_events=False,
             parent_sandbox=ctx.sandbox,
             emit_progress=ctx.emit_progress,
@@ -427,60 +455,70 @@ class SpawnSubagentTool(WorkspaceTool):
         if args.background:
             if ctx.session is None:
                 return ToolResult(ToolStatus.ERROR, "background subagents require an active session.", {"error_type": "tool_error"})
-            supervisor = ctx.subagent_supervisor or SubagentSupervisor(ctx.session)
-            record = supervisor.start(runner, task=args.task, focus=args.focus, parent_run_id=ctx.run_id)
+            supervisor = ctx.agent_supervisor or ctx.subagent_supervisor or AgentWorkerSupervisor(ctx.session)
+            record = supervisor.start(runner, task=args.task, focus=description, parent_run_id=ctx.run_id)
             await ctx.emit_progress(
                 {
-                    "event": "subagent_started",
-                    "agent": profile.name,
-                    "sub_run_id": sub_run_id,
-                    "task_id": args.task_id,
-                    "task": args.task,
-                    "focus": args.focus,
-                    "tools": sorted(set(args.allowed_tools) if args.allowed_tools else profile.tools),
-                    "background": True,
-                    "status": record.status.value,
+                    "event": "agent_started",
+                "agent": profile.name,
+                "agent_name": profile.name,
+                "sub_run_id": invocation.agent_id,
+                "agent_id": invocation.agent_id,
+                "task_id": invocation.task_id,
+                "task": invocation.task,
+                "description": invocation.description,
+                "focus": invocation.description,
+                "tools": sorted(set(args.allowed_tools) if args.allowed_tools else profile.tools),
+                "background": True,
+                "status": record.status.value,
                 }
             )
             metadata = {
-                "source": "subagent",
+                "source": "agent",
                 "agent": profile.name,
-                "sub_run_id": sub_run_id,
+                "agent_name": profile.name,
+                "sub_run_id": invocation.agent_id,
+                "agent_id": invocation.agent_id,
                 "status": "running",
-                "subagent_status": record.status.value,
+                "agent_status": record.status.value,
                 "background": True,
-                "task_id": args.task_id,
-                "handoff_ref": record.handoff_ref,
+                "task_id": invocation.task_id,
+                "result_ref": record.result_ref,
+                "handoff_ref": record.result_ref,
                 "transcript_ref": record.transcript_ref,
                 "agent_errors": registry.errors,
             }
             content = "\n".join(
                 [
-                    f"Background subagent {profile.name} started: {args.task}",
-                    f"Sub run: {sub_run_id}",
-                    f"Handoff: {record.handoff_ref or f'subagents/{sub_run_id}/{HANDOFF_FILE}'}",
+                    f"Background subagent {profile.name} started: {invocation.task}",
+                    f"Subagent id: {invocation.agent_id}",
+                    f"Result: {record.result_ref or f'agents/{invocation.agent_id}/{RESULT_FILE}'}",
                     f"Transcript: {record.transcript_ref}",
+                    "Use SendMessage with wait=true to join this agent.",
                 ]
             )
             return ToolResult(ToolStatus.OK, content, metadata)
         await ctx.emit_progress(
             {
-                "event": "subagent_started",
-                "agent": profile.name,
-                "sub_run_id": sub_run_id,
-                "task_id": args.task_id,
-                "task": args.task,
-                "focus": args.focus,
-                "tools": sorted(set(args.allowed_tools) if args.allowed_tools else profile.tools),
-                "background": False,
-                "status": "running",
-            }
+                "event": "agent_started",
+            "agent": profile.name,
+            "agent_name": profile.name,
+            "sub_run_id": invocation.agent_id,
+            "agent_id": invocation.agent_id,
+            "task_id": invocation.task_id,
+            "task": invocation.task,
+            "description": invocation.description,
+            "focus": invocation.description,
+            "tools": sorted(set(args.allowed_tools) if args.allowed_tools else profile.tools),
+            "background": False,
+            "status": "running",
+        }
         )
-        result = await runner.run(task=args.task, focus=args.focus)
+        result = await runner.run(task=invocation.task, focus=invocation.description)
         metadata = result.to_metadata()
         metadata["agent_errors"] = registry.errors
         metadata["background"] = False
-        await ctx.emit_progress({"event": "subagent_failed" if result.status == "error" else "subagent_finished", **metadata})
+        await ctx.emit_progress({"event": "agent_failed" if result.status == "error" else "agent_finished", **metadata})
         return ToolResult(
             ToolStatus.OK,
             result.summary,
@@ -488,215 +526,65 @@ class SpawnSubagentTool(WorkspaceTool):
         )
 
 
-class SpawnParallelSubagentsTool(WorkspaceTool):
-    name = "spawn_parallel_subagents"
-    description = "Deprecated compatibility: explicit synchronous parallel research subagents. Prefer multiple spawn_subagent(background=true) calls."
-    args_model = SpawnParallelSubagentsArgs
-    annotations = ToolAnnotations(read_only=True, side_effects=False)
+class SendMessageTool(WorkspaceTool):
+    name = "SendMessage"
+    description = "Send a message to an existing background subagent, wait for it to finish, or read its terminal result."
+    args_model = SendMessageArgs
+    annotations = ToolAnnotations(
+        read_only=False,
+        side_effects=True,
+        capabilities=(ToolCapability.SUBAGENT, ToolCapability.SESSION_MUTATION),
+        session_mutation=True,
+    )
 
-    async def run(self, args: SpawnParallelSubagentsArgs, ctx: ToolExecutionContext) -> ToolResult:
-        from agentlab.core.models import AgentRunConfig, TaskStatus
-        from agentlab.core.subagent import SubagentRunner, effective_subagent_permission, load_subagent_registry
-        from agentlab.permissions import PermissionMode
-
+    async def run(self, args: SendMessageArgs, ctx: ToolExecutionContext) -> ToolResult:
         session = ctx.session
         if session is None:
-            return ToolResult(ToolStatus.ERROR, "spawn_parallel_subagents requires an active session.", {"error_type": "tool_error"})
-        run_config = ctx.run_config or AgentRunConfig()
-        parent_mode = ctx.permission_mode or PermissionMode.ASK
-        registry = load_subagent_registry(self.cwd)
-        profile = registry.get(args.agent or "explore")
-        if profile is None:
-            return ToolResult(ToolStatus.ERROR, f"Unknown subagent: {args.agent}", {"error_type": "tool_error", "agent_errors": registry.errors})
-        if profile.permission_mode != PermissionMode.PLAN:
+            return ToolResult(ToolStatus.ERROR, "SendMessage requires an active session.", {"error_type": "tool_error"})
+        record = session.get_agent(args.agent_id)
+        if record is None:
+            return ToolResult(ToolStatus.ERROR, f"Subagent not found: {args.agent_id}", {"error_type": "agent_not_found", "agent_id": args.agent_id})
+        if args.message.strip():
             return ToolResult(
                 ToolStatus.ERROR,
-                "spawn_parallel_subagents research mode requires agent=explore or another plan/read-only research agent.",
-                {"error_type": "validation_error", "agent": profile.name},
+                "Continuing a subagent with a new message is reserved for a later phase; v1 supports wait/join and terminal result reads.",
+                {"error_type": "agent_resume_not_implemented", "agent_id": args.agent_id},
             )
-        allowed_tools = {"read_file", "read_tool_result", "list_dir", "search_text", "glob_files", "task_list", "task_get", "mcp_list_servers", "mcp_list_tools", "mcp_call_tool"}
-        allowed_direct_mcp = self._parallel_research_mcp_tools(ctx.mcp_manager)
-        if not set(profile.tools).issubset({"read_file", "read_tool_result", "list_dir", "search_text", "glob_files", "task_list", "task_get", "task_update", "task_replan", "task_next"}):
-            return ToolResult(
-                ToolStatus.ERROR,
-                "spawn_parallel_subagents research mode requires agent=explore or another plan/read-only research agent.",
-                {"error_type": "validation_error", "agent": profile.name},
-            )
-        limit = max(1, min(args.max_agents, run_config.max_parallel_subagents))
-        selected, skipped = self._select_ready_tasks(args.task_ids, session.latest_tasks(), limit)
-        dispatch_id = f"pdispatch-{uuid4().hex[:8]}"
-        await ctx.emit_progress(
-            {
-                "event": "parallel_subagents_started",
-                "dispatch_id": dispatch_id,
-                "mode": args.mode,
-                "agent": profile.name,
-                "task_ids": [task.id for task in selected],
-                "skipped": skipped,
-            }
-        )
-        if not selected:
-            metadata = {
-                "event": "parallel_subagents_finished",
-                "dispatch_id": dispatch_id,
-                "mode": args.mode,
-                "agent": profile.name,
-                "results": [],
-                "skipped": skipped,
-                "no_ready_tasks": True,
-                "agent_errors": registry.errors,
-            }
-            await ctx.emit_progress(metadata)
-            return ToolResult(ToolStatus.OK, "No ready tasks available for parallel research subagents.", metadata)
-
-        semaphore = asyncio.Semaphore(limit)
-        mcp_lock = asyncio.Lock()
-        effective_mode = effective_subagent_permission(parent_mode, profile.permission_mode)
-
-        async def run_one(task) -> dict:
-            async with semaphore:
-                sub_run_id = f"subrun-{uuid4().hex[:10]}"
-
-                async def emit_subagent_progress(payload: dict) -> None:
-                    await ctx.emit_progress({"dispatch_id": dispatch_id, **payload})
-
-                await ctx.emit_progress(
-                    {
-                        "event": "subagent_started",
-                        "agent": profile.name,
-                        "sub_run_id": sub_run_id,
-                        "task_id": task.id,
-                        "dispatch_id": dispatch_id,
-                        "task": task.subject,
-                        "focus": args.focus,
-                        "tools": sorted(allowed_tools | allowed_direct_mcp),
-                    }
-                )
+        supervisor = ctx.agent_supervisor or ctx.subagent_supervisor
+        timeout = args.timeout_seconds or 0
+        if args.wait and supervisor is not None:
+            join = getattr(supervisor, "join", None)
+            if join is not None:
                 try:
-                    runner = SubagentRunner(
-                        self.cwd,
-                        profile=profile,
-                        provider=ctx.provider,
-                        model=ctx.model,
-                        parent_session=session,
-                        run_config=run_config,
-                        allowed_tools=allowed_tools | allowed_direct_mcp,
-                        permission_mode=effective_mode,
-                        apply_permission_mode=parent_mode,
-                        approve=ctx.approve,
-                        request_user_input=ctx.request_user_input,
-                        review_plan=ctx.review_plan,
-                        mcp_manager=ctx.mcp_manager,
-                        mcp_lock=mcp_lock,
-                        allow_plan_safe_mcp=True,
-                        max_turns=args.max_turns or None,
-                        max_tool_steps=args.max_tool_steps or None,
-                        sub_run_id=sub_run_id,
-                        task_id=task.id,
-                        task_owner=f"parallel:{profile.name}:{dispatch_id}:{sub_run_id}",
-                        record_lifecycle_events=False,
-                        parent_sandbox=ctx.sandbox,
-                        emit_progress=emit_subagent_progress,
-                    )
-                    result = await runner.run(task=self._task_text(task), focus=args.focus)
-                except Exception as exc:
-                    result = self._failed_subagent_result(profile.name, sub_run_id, str(exc) or exc.__class__.__name__)
-                metadata = result.to_metadata()
-                metadata.update({"task_id": task.id, "dispatch_id": dispatch_id})
-                await ctx.emit_progress({"event": "subagent_failed" if result.status == "error" else "subagent_finished", **metadata})
-                return {
-                    "task_id": task.id,
-                    "sub_run_id": result.sub_run_id,
-                    "status": result.status,
-                    "summary": result.summary,
-                    "handoff_ref": metadata.get("handoff_ref", ""),
-                    "transcript_ref": metadata.get("transcript_ref", ""),
-                    "handoff": metadata.get("handoff", {}),
-                    "files_read": result.files_read,
-                    "risks": result.risks,
-                    "open_questions": result.open_questions,
-                }
+                    await join(args.agent_id, timeout_seconds=timeout)
+                except TimeoutError:
+                    record = session.get_agent(args.agent_id) or record
+                    return ToolResult(ToolStatus.OK, _agent_status_content(record), {"source": "agent", "agent_id": args.agent_id, "status": record.status.value, "result_ref": record.result_ref, "transcript_ref": record.transcript_ref})
+        record = session.get_agent(args.agent_id) or record
+        if record.status.value in {"completed", "blocked", "failed"} and record.result_ref:
+            result_path = session.session_dir / record.result_ref
+            if result_path.exists():
+                text = result_path.read_text(encoding="utf-8", errors="replace")
+                metadata = {"source": "agent", "agent_id": args.agent_id, "status": record.status.value, "result_ref": record.result_ref, "transcript_ref": record.transcript_ref}
+                try:
+                    metadata["result"] = json.loads(text)
+                except json.JSONDecodeError:
+                    pass
+                return ToolResult(ToolStatus.OK, text, metadata)
+        return ToolResult(ToolStatus.OK, _agent_status_content(record), {"source": "agent", "agent_id": args.agent_id, "status": record.status.value, "result_ref": record.result_ref, "transcript_ref": record.transcript_ref})
 
-        results = await asyncio.gather(*(run_one(task) for task in selected))
-        metadata = {
-            "event": "parallel_subagents_finished",
-            "dispatch_id": dispatch_id,
-            "mode": args.mode,
-            "agent": profile.name,
-            "results": results,
-            "skipped": skipped,
-            "tasks": [task.to_dict() for task in session.latest_tasks() if task.id in {item["task_id"] for item in results}],
-            "no_ready_tasks": False,
-            "agent_errors": registry.errors,
-        }
-        await ctx.emit_progress(metadata)
-        content = json.dumps({"dispatch_id": dispatch_id, "results": results, "skipped": skipped}, ensure_ascii=False)
-        return ToolResult(ToolStatus.OK, content, metadata)
 
-    def _select_ready_tasks(self, task_ids: list[str], tasks: list, limit: int) -> tuple[list, list[dict[str, str]]]:
-        from agentlab.core.models import TaskStatus
-
-        by_id = {task.id: task for task in tasks}
-        selected = []
-        skipped: list[dict[str, str]] = []
-        if task_ids:
-            for task_id in task_ids:
-                task = by_id.get(task_id)
-                if task is None:
-                    skipped.append({"task_id": task_id, "reason": "not_found"})
-                    continue
-                can_take_over = task.status == TaskStatus.IN_PROGRESS and str(task.owner or "") == "main"
-                if task.status != TaskStatus.READY and not can_take_over:
-                    skipped.append({"task_id": task_id, "reason": f"status:{task.status.value}"})
-                    continue
-                if len(selected) >= limit:
-                    skipped.append({"task_id": task_id, "reason": "max_agents_limit"})
-                    continue
-                selected.append(task)
-            return selected, skipped
-        ready = []
-        for task in tasks:
-            if task.status == TaskStatus.READY:
-                ready.append(task)
-                continue
-            skipped.append({"task_id": task.id, "reason": f"status:{task.status.value}"})
-        selected = ready[:limit]
-        skipped.extend({"task_id": task.id, "reason": "max_agents_limit"} for task in ready[limit:])
-        return selected, skipped
-
-    def _task_text(self, task) -> str:
-        parts = [task.subject]
-        if task.description:
-            parts.append(task.description)
-        if task.acceptance_criteria:
-            parts.append("Acceptance criteria: " + "; ".join(task.acceptance_criteria))
-        return "\n".join(parts)
-
-    def _parallel_research_mcp_tools(self, manager) -> set[str]:
-        if manager is None:
-            return set()
-        return {
-            tool.direct_name
-            for tool in manager.cached_tools()
-            if tool.plan_safe
-            and not tool.destructive
-            and tool.server == "tavily"
-            and tool.name in {"tavily_search", "tavily_extract"}
-        }
-
-    def _failed_subagent_result(self, agent: str, sub_run_id: str, reason: str):
-        from agentlab.core.subagent import SubagentResult
-
-        message = reason or "unknown error"
-        return SubagentResult(
-            summary=f"Subagent {agent} failed before completion: {message}",
-            agent=agent,
-            sub_run_id=sub_run_id,
-            model_calls=0,
-            tool_steps=0,
-            risks=[message],
-            status="error",
-        )
+def _agent_status_content(record) -> str:
+    lines = [
+        f"Subagent {record.agent_id} [{record.status.value}] {record.agent_name}: {record.task}",
+        f"Result: {record.result_ref or 'pending'}",
+        f"Transcript: {record.transcript_ref or 'pending'}",
+    ]
+    if record.last_event:
+        lines.append(f"Last: {record.last_event}")
+    if record.waiting_for:
+        lines.append(f"Waiting for: {record.waiting_for}")
+    return "\n".join(lines)
 
 
 def _terminate_process(process: asyncio.subprocess.Process) -> None:

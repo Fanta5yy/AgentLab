@@ -9,7 +9,7 @@ from uuid import uuid4
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator
 
 from agentlab.core.models import ApprovalAction, ApprovalDecision, TaskEvidence, TaskExecutionHint, TaskItem, TaskStatus
-from agentlab.permissions import PermissionDecision, PermissionMode, decide_tool_permission_outcome
+from agentlab.permissions import PermissionDecision, PermissionMode, ToolCapability, decide_tool_permission_outcome
 from agentlab.providers.base import ToolCall
 from agentlab.session import SessionStore, now_iso
 from agentlab.tools.base import Tool, ToolAnnotations, ToolExecutionContext, ToolResult, ToolStatus
@@ -146,7 +146,7 @@ class TaskNextArgs(BaseModel):
 
 
 class TaskTool(Tool):
-    annotations = ToolAnnotations(read_only=True, side_effects=False)
+    annotations = ToolAnnotations(read_only=True, side_effects=False, capabilities=(ToolCapability.READ_WORKSPACE,))
 
     def __init__(self, cwd: Path) -> None:
         self.cwd = cwd.resolve()
@@ -235,6 +235,12 @@ class TaskCreateTool(TaskTool):
     name = "task_create"
     description = "Create one v2 backend task or a small dependency task list for complex work."
     args_model = TaskCreateArgs
+    annotations = ToolAnnotations(
+        read_only=False,
+        side_effects=True,
+        capabilities=(ToolCapability.SESSION_MUTATION,),
+        session_mutation=True,
+    )
 
     async def run(self, args: TaskCreateArgs, ctx: ToolExecutionContext) -> ToolResult:
         timestamp = now_iso()
@@ -290,6 +296,12 @@ class TaskUpdateTool(TaskTool):
     name = "task_update"
     description = "Update one v2 backend task. Completed tasks require evidence and run configured verification commands."
     args_model = TaskUpdateArgs
+    annotations = ToolAnnotations(
+        read_only=False,
+        side_effects=True,
+        capabilities=(ToolCapability.SESSION_MUTATION,),
+        session_mutation=True,
+    )
 
     async def run(self, args: TaskUpdateArgs, ctx: ToolExecutionContext) -> ToolResult:
         session = self._session(ctx)
@@ -382,7 +394,7 @@ class TaskUpdateTool(TaskTool):
             }
             tool_call = ToolCall(f"verify-{uuid4().hex[:8]}", "run_shell", tool_args)
             outcome = decide_tool_permission_outcome(
-                mode=ctx.permission_mode or PermissionMode.ASK,
+                mode=PermissionMode.normalize(ctx.permission_mode),
                 tool_name="run_shell",
                 tool_annotations=shell.tool_annotations,
                 arguments=tool_call.arguments,
@@ -407,7 +419,7 @@ class TaskUpdateTool(TaskTool):
                         result = ToolResult(ToolStatus.DENIED, f"User denied verification command: {command}", {"error_type": "user_denied", **outcome.metadata_dict()})
                     else:
                         if ctx.sandbox is not None:
-                            await ctx.sandbox.prepare_tool("run_shell", tool_args, permission_mode=ctx.permission_mode or PermissionMode.ASK, run_config=ctx.run_config)
+                            await ctx.sandbox.prepare_tool("run_shell", tool_args, permission_mode=PermissionMode.normalize(ctx.permission_mode), run_config=ctx.run_config)
                         result = await shell.run(RunShellArgs(**tool_args), ctx)
             elif decision == PermissionDecision.DENY:
                 content = "\n\n".join(
@@ -422,7 +434,7 @@ class TaskUpdateTool(TaskTool):
                 result = ToolResult(ToolStatus.DENIED, content, {"error_type": outcome.action.value, **outcome.metadata_dict()})
             else:
                 if ctx.sandbox is not None:
-                    await ctx.sandbox.prepare_tool("run_shell", tool_args, permission_mode=ctx.permission_mode or PermissionMode.ASK, run_config=ctx.run_config)
+                    await ctx.sandbox.prepare_tool("run_shell", tool_args, permission_mode=PermissionMode.normalize(ctx.permission_mode), run_config=ctx.run_config)
                 result = await shell.run(RunShellArgs(**tool_args), ctx)
             summary = _summarize_command_result(result)
             evidence.append(
@@ -482,6 +494,12 @@ class TaskReplanTool(TaskTool):
     name = "task_replan"
     description = "Supersede one unfinished v2 task with replacement tasks and a replan reason."
     args_model = TaskReplanArgs
+    annotations = ToolAnnotations(
+        read_only=False,
+        side_effects=True,
+        capabilities=(ToolCapability.SESSION_MUTATION,),
+        session_mutation=True,
+    )
 
     async def run(self, args: TaskReplanArgs, ctx: ToolExecutionContext) -> ToolResult:
         session = self._session(ctx)

@@ -2,28 +2,50 @@
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass, field
 from enum import StrEnum
+from fnmatch import fnmatch
 from pathlib import Path
 from typing import Any
 
 
 class PermissionMode(StrEnum):
-    ASK = "ask"
+    DEFAULT = "default"
+    ACCEPT_EDITS = "acceptEdits"
     PLAN = "plan"
     AUTO = "auto"
+    DONT_ASK = "dontAsk"
+    ASK = "ask"
+
+    @classmethod
+    def normalize(cls, value: "PermissionMode | str | None") -> "PermissionMode":
+        if isinstance(value, PermissionMode):
+            return PermissionMode.DEFAULT if value == PermissionMode.ASK else value
+        raw = str(value or PermissionMode.DEFAULT.value).strip()
+        if raw == PermissionMode.ASK.value:
+            return PermissionMode.DEFAULT
+        try:
+            mode = PermissionMode(raw)
+        except ValueError:
+            return PermissionMode.DEFAULT
+        return PermissionMode.DEFAULT if mode == PermissionMode.ASK else mode
+
+    @classmethod
+    def parse(cls, value: "PermissionMode | str | None") -> "PermissionMode":
+        return cls.normalize(value)
 
     def next_interactive(self) -> "PermissionMode":
         order = [
-            PermissionMode.ASK,
+            PermissionMode.DEFAULT,
+            PermissionMode.ACCEPT_EDITS,
             PermissionMode.PLAN,
             PermissionMode.AUTO,
         ]
+        current = PermissionMode.normalize(self)
         try:
-            index = order.index(self)
+            index = order.index(current)
         except ValueError:
-            return PermissionMode.ASK
+            return PermissionMode.DEFAULT
         return order[(index + 1) % len(order)]
 
 
@@ -50,6 +72,17 @@ class PermissionRisk(StrEnum):
     EXTERNAL_SIDE_EFFECT = "external_side_effect"
     DANGEROUS = "dangerous"
     UNKNOWN = "unknown"
+
+
+class ToolCapability(StrEnum):
+    READ_WORKSPACE = "read_workspace"
+    WRITE_WORKSPACE = "write_workspace"
+    RUN_SHELL = "run_shell"
+    NETWORK = "network"
+    EXTERNAL_SIDE_EFFECT = "external_side_effect"
+    SESSION_MUTATION = "session_mutation"
+    SUBAGENT = "subagent"
+    DANGEROUS = "dangerous"
 
 
 @dataclass(frozen=True, slots=True)
@@ -82,6 +115,111 @@ class PermissionOutcome:
         }
 
 
+@dataclass(frozen=True, slots=True)
+class ToolDescriptor:
+    name: str
+    capabilities: frozenset[ToolCapability]
+    permission_subject: str
+    path_arg: str = ""
+    plan_only: bool = False
+    read_only: bool = False
+    side_effects: bool = True
+    plan_safe: bool = False
+    destructive: bool = False
+
+    @property
+    def is_read_only(self) -> bool:
+        effect_caps = {
+            ToolCapability.WRITE_WORKSPACE,
+            ToolCapability.RUN_SHELL,
+            ToolCapability.NETWORK,
+            ToolCapability.EXTERNAL_SIDE_EFFECT,
+            ToolCapability.SESSION_MUTATION,
+            ToolCapability.SUBAGENT,
+            ToolCapability.DANGEROUS,
+        }
+        return self.read_only and not bool(self.capabilities & effect_caps)
+
+
+class PermissionRuleAction(StrEnum):
+    ALLOW = "allow"
+    ASK = "ask"
+    DENY = "deny"
+
+
+@dataclass(frozen=True, slots=True)
+class PermissionRule:
+    action: PermissionRuleAction
+    tool: str
+    specifier: str = ""
+    raw: str = ""
+
+    @classmethod
+    def parse(cls, action: PermissionRuleAction | str, value: str) -> "PermissionRule":
+        rule_action = action if isinstance(action, PermissionRuleAction) else PermissionRuleAction(str(action))
+        raw = str(value).strip()
+        if raw.endswith(")") and "(" in raw:
+            tool, specifier = raw[:-1].split("(", 1)
+            return cls(rule_action, tool.strip(), specifier.strip(), raw)
+        return cls(rule_action, raw, "", raw)
+
+
+@dataclass(frozen=True, slots=True)
+class PermissionRuleMatch:
+    action: PermissionRuleAction
+    rule: PermissionRule
+
+
+@dataclass(frozen=True, slots=True)
+class PermissionRules:
+    allow: tuple[PermissionRule, ...] = ()
+    ask: tuple[PermissionRule, ...] = ()
+    deny: tuple[PermissionRule, ...] = ()
+
+    @classmethod
+    def from_config(cls, config: object | None) -> "PermissionRules":
+        if config is None:
+            return cls()
+        if isinstance(config, PermissionRules):
+            return config
+        return cls(
+            allow=tuple(PermissionRule.parse(PermissionRuleAction.ALLOW, item) for item in _rule_values(config, "allow")),
+            ask=tuple(PermissionRule.parse(PermissionRuleAction.ASK, item) for item in _rule_values(config, "ask")),
+            deny=tuple(PermissionRule.parse(PermissionRuleAction.DENY, item) for item in _rule_values(config, "deny")),
+        )
+
+    def match(self, *, descriptor: ToolDescriptor, arguments: dict, cwd: Path) -> PermissionRuleMatch | None:
+        for rules in (self.deny, self.ask, self.allow):
+            for rule in rules:
+                if _rule_matches(rule, descriptor=descriptor, arguments=arguments, cwd=cwd):
+                    return PermissionRuleMatch(rule.action, rule)
+        return None
+
+
+LEGACY_READ_TOOL_FALLBACKS = {
+    "read_file",
+    "read_tool_result",
+    "list_dir",
+    "search_text",
+    "glob_files",
+    "task_list",
+    "task_next",
+    "task_get",
+}
+LEGACY_PLAN_ONLY_TOOL_FALLBACKS = {"ask_user_question", "propose_plan"}
+LEGACY_WRITE_TOOL_FALLBACKS = {"edit_file", "write_file", "batch_replace"}
+SHELL_TOOLS = {"run_shell"}
+
+SENSITIVE_NAMES = {
+    ".git",
+    ".agentlab",
+    ".mcp.json",
+    ".ssh",
+    "id_rsa",
+    "id_ed25519",
+}
+
+
 def _outcome(
     action: PermissionAction,
     reason: str,
@@ -101,46 +239,6 @@ def _outcome(
         safer_alternative=safer_alternative,
         metadata=metadata or {},
     )
-
-
-READ_TOOLS = {
-    "read_file",
-    "read_tool_result",
-    "list_dir",
-    "search_text",
-    "glob_files",
-    "spawn_subagent",
-    "spawn_parallel_subagents",
-    "task_create",
-    "task_update",
-    "task_replan",
-    "task_list",
-    "task_next",
-    "task_get",
-}
-PLAN_ONLY_TOOLS = {"ask_user_question", "propose_plan"}
-WRITE_TOOLS = {"edit_file", "write_file", "batch_replace"}
-SHELL_TOOLS = {"run_shell"}
-
-SAFE_SHELL_RE = re.compile(r"^(ls|pwd|cat|sed|head|tail|rg|grep|find|git status|git diff|python -m pytest|pytest)(\s|$)")
-PLAN_SAFE_SHELL_RE = re.compile(r"^(pwd|ls|rg|grep|find|git status|git diff|git log|git show|python -m pytest|pytest)(\s|$)")
-PLAN_BLOCKED_SHELL_RE = re.compile(
-    r"(^|\s)(npm|pnpm|yarn|uv|pip|poetry|ruff\s+format|black|isort|prettier|eslint\s+--fix|mypy\s+--install-types|alembic|django-admin|python\s+.*manage\.py\s+migrate|cargo\s+fmt|go\s+fmt|git\s+commit|git\s+push|git\s+reset|git\s+checkout|git\s+clean|git\s+restore|rm|mv|cp|mkdir|touch|chmod|chown)(\s|$)|[>|;&`$()]",
-    re.IGNORECASE,
-)
-DANGEROUS_SHELL_RE = re.compile(
-    r"(^|\s)(rm\s+-rf|sudo|chmod\s+777|chown|mkfs|dd\s+|shutdown|reboot|curl\s+.*\|\s*sh|wget\s+.*\|\s*sh|>\s*/dev/)",
-    re.IGNORECASE,
-)
-
-
-SENSITIVE_NAMES = {
-    ".git",
-    ".agentlab",
-    ".ssh",
-    "id_rsa",
-    "id_ed25519",
-}
 
 
 def resolve_workspace_path(cwd: Path, value: str | Path) -> Path:
@@ -168,7 +266,7 @@ def is_sensitive_path(path: Path, cwd: Path) -> bool:
     for part in relative_parts:
         if part in SENSITIVE_NAMES:
             return True
-        if part.startswith(".env"):
+        if part.startswith(".env") or part.startswith(".claude"):
             return True
         if part.endswith(".pem") or part.endswith(".key"):
             return True
@@ -190,6 +288,35 @@ def classify_plan_shell_command(command: str) -> PermissionDecision:
     from agentlab.shell_policy import is_plan_safe_shell
 
     return PermissionDecision.ALLOW if is_plan_safe_shell(command) else PermissionDecision.DENY
+
+
+def describe_tool(*, tool_name: str, tool_annotations: object | None = None, arguments: dict | None = None) -> ToolDescriptor:
+    arguments = arguments or {}
+    read_only = bool(getattr(tool_annotations, "read_only", tool_name in LEGACY_READ_TOOL_FALLBACKS))
+    side_effects = bool(getattr(tool_annotations, "side_effects", tool_name not in LEGACY_READ_TOOL_FALLBACKS))
+    plan_only = bool(getattr(tool_annotations, "plan_only", False) or tool_name in LEGACY_PLAN_ONLY_TOOL_FALLBACKS)
+    path_arg = str(getattr(tool_annotations, "path_arg", "") or "")
+    permission_subject = str(getattr(tool_annotations, "permission_subject", "") or "")
+    plan_safe = bool(getattr(tool_annotations, "plan_safe", False))
+    destructive = bool(getattr(tool_annotations, "destructive", False))
+    capabilities = _annotation_capabilities(tool_annotations)
+    if not capabilities:
+        capabilities = _default_capabilities(tool_name, read_only=read_only, side_effects=side_effects, plan_safe=plan_safe, destructive=destructive)
+    if not path_arg and tool_name in LEGACY_WRITE_TOOL_FALLBACKS | {"read_file", "list_dir", "search_text", "glob_files"}:
+        path_arg = "path"
+    if not permission_subject:
+        permission_subject = _default_subject(tool_name, arguments=arguments)
+    return ToolDescriptor(
+        name=tool_name,
+        capabilities=frozenset(capabilities),
+        permission_subject=permission_subject,
+        path_arg=path_arg,
+        plan_only=plan_only,
+        read_only=read_only,
+        side_effects=side_effects,
+        plan_safe=plan_safe,
+        destructive=destructive,
+    )
 
 
 def decide_tool_permission(
@@ -224,80 +351,110 @@ def decide_tool_permission_outcome(
 ) -> PermissionOutcome:
     """Return a structured permission outcome for tool execution."""
 
-    read_only = bool(getattr(tool_annotations, "read_only", tool_name in READ_TOOLS))
-    side_effects = bool(getattr(tool_annotations, "side_effects", tool_name not in READ_TOOLS))
+    mode = PermissionMode.normalize(mode)
+    descriptor = describe_tool(tool_name=tool_name, tool_annotations=tool_annotations, arguments=arguments)
+    metadata = {
+        "matched_mode": mode.value,
+        "tool_capabilities": sorted(capability.value for capability in descriptor.capabilities),
+        "permission_subject": descriptor.permission_subject,
+    }
 
-    if tool_name in PLAN_ONLY_TOOLS and mode != PermissionMode.PLAN:
+    if descriptor.plan_only and mode != PermissionMode.PLAN:
         return _outcome(
             PermissionAction.BLOCKED_BY_MODE,
             f"{tool_name} is only available in plan mode",
             risk=PermissionRisk.READ_ONLY,
             agent_instruction="Use this planning tool only after switching to plan mode.",
             safer_alternative="Reply normally or switch to plan mode before asking planning questions.",
+            metadata=metadata,
         )
-    if mode == PermissionMode.PLAN and tool_name in SHELL_TOOLS:
+
+    rule_match = _permission_rules_from_run_config(run_config).match(descriptor=descriptor, arguments=arguments, cwd=cwd)
+    if rule_match is not None:
+        return _outcome_for_rule(tool_name, descriptor, arguments, cwd, mode=mode, rule_match=rule_match, metadata=metadata)
+
+    if ToolCapability.DANGEROUS in descriptor.capabilities:
+        return _outcome(
+            PermissionAction.HARD_DENY,
+            f"{tool_name} is classified as dangerous",
+            risk=PermissionRisk.DANGEROUS,
+            agent_instruction="Do not retry dangerous tool calls. Choose a safer alternative.",
+            metadata=metadata,
+        )
+
+    if ToolCapability.RUN_SHELL in descriptor.capabilities or tool_name in SHELL_TOOLS:
         return shell_policy_report(
             command=str(arguments.get("command", "")),
             mode=mode,
             cwd=cwd,
             run_config=run_config,
         ).outcome
-    if mode == PermissionMode.PLAN and side_effects:
+
+    path_error = _workspace_path_error(descriptor, arguments, cwd, metadata=metadata)
+    if path_error is not None:
+        return path_error
+
+    if descriptor.is_read_only:
+        return _outcome(PermissionAction.ALLOW, f"{tool_name} is read-only", risk=PermissionRisk.READ_ONLY, metadata=metadata)
+
+    if mode == PermissionMode.DONT_ASK:
+        return _outcome(
+            PermissionAction.BLOCKED_BY_MODE,
+            f"{tool_name} requires review but dontAsk mode cannot prompt",
+            risk=_risk_for_descriptor(descriptor),
+            agent_instruction="Use read-only tools or add an explicit allow rule before retrying.",
+            metadata=metadata,
+        )
+
+    if mode == PermissionMode.PLAN:
         return _outcome(
             PermissionAction.BLOCKED_BY_MODE,
             f"{tool_name} has side effects and cannot run in plan mode",
-            risk=PermissionRisk.WORKSPACE_WRITE,
+            risk=_risk_for_descriptor(descriptor),
             agent_instruction="Stay in read-only exploration. Propose a plan instead of modifying files or external state.",
             safer_alternative="Use read_file, search_text, glob_files, list_dir, or propose_plan.",
+            metadata=metadata,
         )
-    if read_only:
-        return _outcome(PermissionAction.ALLOW, f"{tool_name} is read-only", risk=PermissionRisk.READ_ONLY)
-    if tool_name in WRITE_TOOLS:
-        path_value = arguments.get("path")
-        if not path_value:
+
+    if _requires_protected_path_review(descriptor, arguments, cwd):
+        return _protected_path_outcome(tool_name, descriptor, arguments, metadata=metadata)
+
+    if ToolCapability.WRITE_WORKSPACE in descriptor.capabilities:
+        if mode in {PermissionMode.ACCEPT_EDITS, PermissionMode.AUTO}:
             return _outcome(
-                PermissionAction.HARD_DENY,
-                f"{tool_name} requires a workspace path",
-                risk=PermissionRisk.UNKNOWN,
-                agent_instruction="Call the tool again with an explicit workspace-relative path.",
-            )
-        try:
-            resolved = resolve_workspace_path(cwd, path_value)
-        except ValueError:
-            return _outcome(
-                PermissionAction.HARD_DENY,
-                f"path escapes workspace: {path_value}",
-                risk=PermissionRisk.DANGEROUS,
-                agent_instruction="Do not write outside the workspace. Choose a path under the project root.",
-                safer_alternative="Write to a workspace-relative path.",
-            )
-        if is_sensitive_path(resolved, cwd):
-            return _outcome(
-                PermissionAction.REVIEW_REQUIRED,
-                f"{path_value} is sensitive and requires explicit review",
+                PermissionAction.ALLOW,
+                f"{tool_name} writes a normal workspace file in {mode.value} mode",
                 risk=PermissionRisk.WORKSPACE_WRITE,
-                user_explanation=f"{tool_name} wants to modify a sensitive path: {path_value}",
-                agent_instruction="Explain why this sensitive path must change and wait for user approval.",
-                safer_alternative="Prefer editing a non-sensitive project file or asking the user to make the sensitive change manually.",
-                metadata={"sensitive_path": True, "path": str(path_value)},
+                metadata=metadata,
             )
-        if mode == PermissionMode.AUTO:
-            return _outcome(PermissionAction.ALLOW, f"{tool_name} writes a normal workspace file in auto mode", risk=PermissionRisk.WORKSPACE_WRITE)
         return _outcome(
             PermissionAction.REVIEW_REQUIRED,
             f"{tool_name} writes a workspace file",
             risk=PermissionRisk.WORKSPACE_WRITE,
-            user_explanation=f"{tool_name} wants to modify {path_value}",
+            user_explanation=f"{tool_name} wants to modify {arguments.get(descriptor.path_arg or 'path', '')}",
             agent_instruction="Wait for user approval before changing workspace files.",
+            metadata=metadata,
         )
 
-    if tool_name in SHELL_TOOLS:
-        return shell_policy_report(
-            command=str(arguments.get("command", "")),
-            mode=mode,
-            cwd=cwd,
-            run_config=run_config,
-        ).outcome
+    if ToolCapability.EXTERNAL_SIDE_EFFECT in descriptor.capabilities or ToolCapability.NETWORK in descriptor.capabilities:
+        return _outcome(
+            PermissionAction.REVIEW_REQUIRED,
+            f"{tool_name} may affect external state",
+            risk=_risk_for_descriptor(descriptor),
+            user_explanation=f"{tool_name} may have external side effects and requires review.",
+            agent_instruction="Wait for review before using external side-effect tools.",
+            metadata=metadata,
+        )
+
+    if ToolCapability.SESSION_MUTATION in descriptor.capabilities or ToolCapability.SUBAGENT in descriptor.capabilities:
+        return _outcome(
+            PermissionAction.REVIEW_REQUIRED,
+            f"{tool_name} mutates session/runtime state",
+            risk=PermissionRisk.UNKNOWN,
+            user_explanation=f"{tool_name} changes AgentLab session state and requires review.",
+            agent_instruction="Wait for review before mutating session state.",
+            metadata=metadata,
+        )
 
     return _outcome(
         PermissionAction.REVIEW_REQUIRED,
@@ -305,6 +462,7 @@ def decide_tool_permission_outcome(
         risk=PermissionRisk.UNKNOWN,
         user_explanation=f"{tool_name} may have side effects and requires review.",
         agent_instruction="Wait for review before using unclassified tools.",
+        metadata=metadata,
     )
 
 
@@ -312,4 +470,259 @@ def shell_policy_report(*, command: str, mode: PermissionMode, cwd: Path, run_co
     from agentlab.shell_config import shell_config_from_run_config
     from agentlab.shell_policy import shell_policy_for_command
 
-    return shell_policy_for_command(command, mode=mode, cwd=cwd, config=shell_config_from_run_config(run_config))
+    return shell_policy_for_command(command, mode=PermissionMode.normalize(mode), cwd=cwd, config=shell_config_from_run_config(run_config))
+
+
+def _annotation_capabilities(tool_annotations: object | None) -> set[ToolCapability]:
+    raw = getattr(tool_annotations, "capabilities", None)
+    if raw is None:
+        return set()
+    capabilities: set[ToolCapability] = set()
+    for item in raw:
+        try:
+            capabilities.add(item if isinstance(item, ToolCapability) else ToolCapability(str(item)))
+        except ValueError:
+            continue
+    return capabilities
+
+
+def _default_capabilities(tool_name: str, *, read_only: bool, side_effects: bool, plan_safe: bool, destructive: bool) -> set[ToolCapability]:
+    if tool_name in LEGACY_WRITE_TOOL_FALLBACKS:
+        return {ToolCapability.WRITE_WORKSPACE}
+    if tool_name in SHELL_TOOLS:
+        return {ToolCapability.RUN_SHELL}
+    if tool_name == "Agent":
+        return {ToolCapability.SUBAGENT, ToolCapability.SESSION_MUTATION}
+    if tool_name == "SendMessage":
+        return {ToolCapability.SUBAGENT, ToolCapability.SESSION_MUTATION}
+    if tool_name in {"task_create", "task_update", "task_replan"}:
+        return {ToolCapability.SESSION_MUTATION}
+    if tool_name == "mcp_call_tool" or tool_name.startswith("mcp__"):
+        if destructive:
+            return {ToolCapability.EXTERNAL_SIDE_EFFECT}
+        if read_only or plan_safe:
+            return {ToolCapability.READ_WORKSPACE}
+        return {ToolCapability.EXTERNAL_SIDE_EFFECT}
+    if read_only and not side_effects:
+        return {ToolCapability.READ_WORKSPACE}
+    if side_effects:
+        return {ToolCapability.EXTERNAL_SIDE_EFFECT}
+    return set()
+
+
+def _default_subject(tool_name: str, *, arguments: dict) -> str:
+    if tool_name in {"read_file", "read_tool_result", "list_dir", "search_text", "glob_files"}:
+        return f"Read({arguments.get('path') or '.'})"
+    if tool_name in LEGACY_WRITE_TOOL_FALLBACKS:
+        return f"Edit({arguments.get('path') or '*'})"
+    if tool_name == "run_shell":
+        return f"Bash({arguments.get('command', '')})"
+    if tool_name == "Agent":
+        return f"Agent({arguments.get('agent') or arguments.get('agent_name') or 'explore'})"
+    if tool_name == "mcp_call_tool":
+        server = str(arguments.get("server") or "*")
+        tool = str(arguments.get("tool") or arguments.get("name") or "*")
+        return f"mcp__{server}__{tool}"
+    return tool_name
+
+
+def _permission_rules_from_run_config(run_config: object | None) -> PermissionRules:
+    rules = getattr(run_config, "permission_rules", None)
+    if rules is None and isinstance(run_config, dict):
+        rules = run_config.get("permission_rules")
+    permission_rules = PermissionRules.from_config(rules)
+    shell_rules = getattr(run_config, "shell_rules", None)
+    if shell_rules is None and isinstance(run_config, dict):
+        shell_rules = run_config.get("shell_rules")
+    if shell_rules is None:
+        return permission_rules
+    shell_permission_rules = PermissionRules(
+        allow=tuple(PermissionRule.parse(PermissionRuleAction.ALLOW, f"Bash({item})") for item in _rule_values(shell_rules, "allow")),
+        ask=tuple(PermissionRule.parse(PermissionRuleAction.ASK, f"Bash({item})") for item in _rule_values(shell_rules, "ask")),
+        deny=tuple(PermissionRule.parse(PermissionRuleAction.DENY, f"Bash({item})") for item in _rule_values(shell_rules, "deny")),
+    )
+    return PermissionRules(
+        allow=(*permission_rules.allow, *shell_permission_rules.allow),
+        ask=(*permission_rules.ask, *shell_permission_rules.ask),
+        deny=(*permission_rules.deny, *shell_permission_rules.deny),
+    )
+
+
+def _rule_values(config: object, name: str) -> tuple[str, ...]:
+    value = getattr(config, name, None)
+    if value is None and isinstance(config, dict):
+        value = config.get(name)
+    if value is None:
+        return ()
+    return tuple(str(item) for item in value)
+
+
+def _rule_matches(rule: PermissionRule, *, descriptor: ToolDescriptor, arguments: dict, cwd: Path) -> bool:
+    tool = rule.tool
+    if tool in {"Read", "Edit", "Bash", "Agent"}:
+        subject_tool, subject_value = _split_subject(descriptor.permission_subject)
+        if subject_tool != tool:
+            return False
+        if not rule.specifier:
+            return True
+        if tool in {"Read", "Edit"}:
+            return _file_rule_matches(rule.specifier, subject_value, cwd)
+        return _command_or_name_matches(rule.specifier, subject_value)
+    if tool.startswith("mcp__") or descriptor.name.startswith("mcp__") or descriptor.name == "mcp_call_tool":
+        subject = descriptor.permission_subject if descriptor.permission_subject.startswith("mcp__") else descriptor.name
+        return _mcp_rule_matches(tool, subject)
+    if not fnmatch(descriptor.name, tool):
+        return False
+    if not rule.specifier:
+        return True
+    subject_tool, subject_value = _split_subject(descriptor.permission_subject)
+    if subject_tool in {"Read", "Edit"}:
+        return _file_rule_matches(rule.specifier, subject_value, cwd)
+    return _command_or_name_matches(rule.specifier, subject_value or descriptor.permission_subject)
+
+
+def _split_subject(subject: str) -> tuple[str, str]:
+    raw = str(subject or "")
+    if raw.endswith(")") and "(" in raw:
+        tool, value = raw[:-1].split("(", 1)
+        return tool, value
+    return raw, ""
+
+
+def _file_rule_matches(pattern: str, value: str, cwd: Path) -> bool:
+    try:
+        resolved = resolve_workspace_path(cwd, value or ".")
+        relative = str(resolved.relative_to(cwd.resolve()))
+    except ValueError:
+        return False
+    normalized = pattern.strip()
+    if normalized.startswith("./"):
+        normalized = normalized[2:]
+    elif normalized.startswith("/"):
+        normalized = normalized[1:]
+    if normalized in {"", "."}:
+        normalized = "*"
+    return fnmatch(relative, normalized) or fnmatch(f"/{relative}", pattern) or fnmatch(f"./{relative}", pattern)
+
+
+def _command_or_name_matches(pattern: str, value: str) -> bool:
+    return value.startswith(pattern) or fnmatch(value, pattern)
+
+
+def _mcp_rule_matches(pattern: str, subject: str) -> bool:
+    if pattern.count("__") == 1:
+        return subject == pattern or subject.startswith(f"{pattern}__")
+    return fnmatch(subject, pattern)
+
+
+def _outcome_for_rule(
+    tool_name: str,
+    descriptor: ToolDescriptor,
+    arguments: dict,
+    cwd: Path,
+    *,
+    mode: PermissionMode,
+    rule_match: PermissionRuleMatch,
+    metadata: dict[str, Any],
+) -> PermissionOutcome:
+    rule_metadata = {**metadata, "matched_rule": rule_match.rule.raw, "matched_rule_action": rule_match.action.value}
+    if rule_match.action == PermissionRuleAction.DENY:
+        return _outcome(
+            PermissionAction.HARD_DENY,
+            f"{tool_name} is denied by permission rule {rule_match.rule.raw}",
+            risk=_risk_for_descriptor(descriptor),
+            agent_instruction="Do not retry this tool call. Choose a safer tool or ask the user to change permission rules.",
+            metadata=rule_metadata,
+        )
+    if rule_match.action == PermissionRuleAction.ASK:
+        if mode == PermissionMode.DONT_ASK:
+            return _outcome(
+                PermissionAction.BLOCKED_BY_MODE,
+                f"{tool_name} requires review but dontAsk mode cannot prompt",
+                risk=_risk_for_descriptor(descriptor),
+                agent_instruction="Do not open approval UI in dontAsk mode. Use read-only tools or an explicit allow rule.",
+                metadata=rule_metadata,
+            )
+        return _outcome(
+            PermissionAction.REVIEW_REQUIRED,
+            f"{tool_name} requires review by permission rule {rule_match.rule.raw}",
+            risk=_risk_for_descriptor(descriptor),
+            agent_instruction="Wait for user approval before continuing.",
+            metadata=rule_metadata,
+        )
+    if _workspace_path_error(descriptor, arguments, cwd, metadata=rule_metadata) is not None:
+        return _workspace_path_error(descriptor, arguments, cwd, metadata=rule_metadata)  # type: ignore[return-value]
+    if _requires_protected_path_review(descriptor, arguments, cwd):
+        return _protected_path_outcome(tool_name, descriptor, arguments, metadata=rule_metadata)
+    return _outcome(
+        PermissionAction.ALLOW,
+        f"{tool_name} is allowed by permission rule {rule_match.rule.raw}",
+        risk=_risk_for_descriptor(descriptor),
+        metadata=rule_metadata,
+    )
+
+
+def _requires_protected_path_review(descriptor: ToolDescriptor, arguments: dict, cwd: Path) -> bool:
+    if ToolCapability.WRITE_WORKSPACE not in descriptor.capabilities:
+        return False
+    path_value = arguments.get(descriptor.path_arg or "path")
+    if not path_value:
+        return False
+    try:
+        resolved = resolve_workspace_path(cwd, path_value)
+    except ValueError:
+        return False
+    return is_sensitive_path(resolved, cwd)
+
+
+def _protected_path_outcome(tool_name: str, descriptor: ToolDescriptor, arguments: dict, *, metadata: dict[str, Any]) -> PermissionOutcome:
+    path_value = arguments.get(descriptor.path_arg or "path", "")
+    return _outcome(
+        PermissionAction.REVIEW_REQUIRED,
+        f"{path_value} is protected and requires explicit review",
+        risk=PermissionRisk.WORKSPACE_WRITE,
+        user_explanation=f"{tool_name} wants to modify a protected path: {path_value}",
+        agent_instruction="Explain why this protected path must change and wait for user approval.",
+        safer_alternative="Prefer editing a non-protected project file or asking the user to make the protected change manually.",
+        metadata={**metadata, "protected_path": True, "path": str(path_value)},
+    )
+
+
+def _workspace_path_error(descriptor: ToolDescriptor, arguments: dict, cwd: Path, *, metadata: dict[str, Any]) -> PermissionOutcome | None:
+    if ToolCapability.WRITE_WORKSPACE not in descriptor.capabilities:
+        return None
+    path_value = arguments.get(descriptor.path_arg or "path")
+    if not path_value:
+        return _outcome(
+            PermissionAction.HARD_DENY,
+            f"{descriptor.name} requires a workspace path",
+            risk=PermissionRisk.UNKNOWN,
+            agent_instruction="Call the tool again with an explicit workspace-relative path.",
+            metadata=metadata,
+        )
+    try:
+        resolve_workspace_path(cwd, path_value)
+    except ValueError:
+        return _outcome(
+            PermissionAction.HARD_DENY,
+            f"path escapes workspace: {path_value}",
+            risk=PermissionRisk.DANGEROUS,
+            agent_instruction="Do not write outside the workspace. Choose a path under the project root.",
+            safer_alternative="Write to a workspace-relative path.",
+            metadata=metadata,
+        )
+    return None
+
+
+def _risk_for_descriptor(descriptor: ToolDescriptor) -> PermissionRisk:
+    if ToolCapability.DANGEROUS in descriptor.capabilities:
+        return PermissionRisk.DANGEROUS
+    if ToolCapability.NETWORK in descriptor.capabilities:
+        return PermissionRisk.NETWORK
+    if ToolCapability.WRITE_WORKSPACE in descriptor.capabilities:
+        return PermissionRisk.WORKSPACE_WRITE
+    if ToolCapability.EXTERNAL_SIDE_EFFECT in descriptor.capabilities:
+        return PermissionRisk.EXTERNAL_SIDE_EFFECT
+    if descriptor.is_read_only:
+        return PermissionRisk.READ_ONLY
+    return PermissionRisk.UNKNOWN

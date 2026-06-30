@@ -12,12 +12,12 @@ from uuid import uuid4
 
 from agentlab.config import DEFAULT_SESSION_DIR, TOOL_RESULT_TOKEN_LIMIT
 from agentlab.core.models import (
+    AgentRunRecord,
+    AgentWorkerStatus,
     AgentEvent,
     PlanArtifact,
     PlanDecision,
     PlanStatus,
-    SubagentRunRecord,
-    SubagentRunStatus,
     TaskEvidence,
     TaskExecutionHint,
     TaskItem,
@@ -30,12 +30,12 @@ PLANS_DIR = "plans"
 PLANS_FILE = "plans.json"
 CHECKPOINT_DIR = "checkpoints"
 APPLY_TRANSACTION_DIR = "apply-transactions"
-SUBAGENTS_DIR = "subagents"
-SUBAGENTS_FILE = "subagents.json"
+AGENTS_DIR = "agents"
+AGENTS_FILE = "agents.json"
 TOOL_RESULTS_DIR = "tool-results"
 TASK_SNAPSHOT_SCHEMA_VERSION = 1
 PLAN_SNAPSHOT_SCHEMA_VERSION = 1
-SUBAGENT_SNAPSHOT_SCHEMA_VERSION = 1
+AGENT_SNAPSHOT_SCHEMA_VERSION = 1
 TOOL_RESULT_SPILL_CHAR_LIMIT = TOOL_RESULT_TOKEN_LIMIT * 4
 ACTIVE_PLAN_STATUSES = {PlanStatus.PROPOSED, PlanStatus.APPROVED, PlanStatus.FEEDBACK}
 
@@ -140,13 +140,13 @@ class SessionStore:
         self.transcript_path = self.session_dir / TRANSCRIPT_FILE
         self.path = self.transcript_path
         self.tasks_path = self.session_dir / TASKS_FILE
-        self.subagents_path = self.session_dir / SUBAGENTS_FILE
+        self.agents_path = self.session_dir / AGENTS_FILE
         self.plans_dir = self.session_dir / PLANS_DIR
         self.plans_path = self.plans_dir / PLANS_FILE
-        self.subagents_dir = self.session_dir / SUBAGENTS_DIR
+        self.agents_dir = self.session_dir / AGENTS_DIR
         self.tool_results_dir = self.session_dir / TOOL_RESULTS_DIR
         self.plans_dir.mkdir(parents=True, exist_ok=True)
-        self.subagents_dir.mkdir(parents=True, exist_ok=True)
+        self.agents_dir.mkdir(parents=True, exist_ok=True)
         self.tool_results_dir.mkdir(parents=True, exist_ok=True)
         self.checkpoint_root = self.session_dir / CHECKPOINT_DIR
         self.checkpoint_root.mkdir(parents=True, exist_ok=True)
@@ -417,62 +417,64 @@ class SessionStore:
                 return task
         return None
 
-    def latest_subagents(self) -> list[SubagentRunRecord]:
-        snapshot = self._load_subagent_snapshot()
+    def latest_agents(self) -> list[AgentRunRecord]:
+        snapshot = self._load_agent_snapshot()
         return snapshot or []
 
-    def get_subagent(self, sub_run_id: str) -> SubagentRunRecord | None:
-        for record in self.latest_subagents():
-            if record.sub_run_id == sub_run_id:
+    def get_agent(self, agent_id: str) -> AgentRunRecord | None:
+        for record in self.latest_agents():
+            if record.agent_id == agent_id:
                 return record
         return None
 
-    def upsert_subagent_record(self, record: SubagentRunRecord | dict[str, Any]) -> SubagentRunRecord:
-        prepared = record if isinstance(record, SubagentRunRecord) else SubagentRunRecord.from_payload(record)
-        if not prepared.sub_run_id:
-            raise ValueError("sub_run_id is required")
-        existing = self.get_subagent(prepared.sub_run_id)
+    def upsert_agent_record(self, record: AgentRunRecord | dict[str, Any]) -> AgentRunRecord:
+        prepared = record if isinstance(record, AgentRunRecord) else AgentRunRecord.from_payload(record)
+        if not prepared.agent_id:
+            raise ValueError("agent_id is required")
+        existing = self.get_agent(prepared.agent_id)
         now = now_iso()
         if existing is not None:
             data = existing.to_dict()
-            data.update({key: value for key, value in prepared.to_dict().items() if _has_subagent_value(value)})
+            data.update({key: value for key, value in prepared.to_dict().items() if _has_agent_value(value)})
             data["updated_at"] = prepared.updated_at or now
-            prepared = SubagentRunRecord.from_payload(data)
+            if str(data.get("status") or "") in {AgentWorkerStatus.QUEUED.value, AgentWorkerStatus.RUNNING.value, AgentWorkerStatus.WAITING_PERMISSION.value}:
+                data["completed_at"] = ""
+            prepared = AgentRunRecord.from_payload(data)
         else:
             if not prepared.started_at:
                 prepared.started_at = now
             if not prepared.updated_at:
                 prepared.updated_at = prepared.started_at
-        if prepared.status in {SubagentRunStatus.COMPLETED, SubagentRunStatus.BLOCKED, SubagentRunStatus.FAILED, SubagentRunStatus.CANCELLED, SubagentRunStatus.PAUSED} and not prepared.completed_at:
+        if prepared.status in {AgentWorkerStatus.COMPLETED, AgentWorkerStatus.BLOCKED, AgentWorkerStatus.FAILED, AgentWorkerStatus.CANCELLED, AgentWorkerStatus.PAUSED} and not prepared.completed_at:
             prepared.completed_at = now
-        self._upsert_subagent_snapshot(prepared)
+        self._upsert_agent_snapshot(prepared)
         self.append(
-            "subagent_event",
+            "agent_event",
             {
-                "subagent_event_id": f"subagent-evt-{uuid4().hex[:12]}",
+                "agent_event_id": f"agent-evt-{uuid4().hex[:12]}",
                 "created_at": now,
                 **prepared.to_dict(),
             },
         )
         return prepared
 
-    def update_subagent_record(self, sub_run_id: str, **updates: Any) -> SubagentRunRecord | None:
-        existing = self.get_subagent(sub_run_id)
+    def update_agent_record(self, agent_id: str, **updates: Any) -> AgentRunRecord | None:
+        existing = self.get_agent(agent_id)
         if existing is None:
             return None
         data = existing.to_dict()
         data.update(updates)
         data["updated_at"] = str(updates.get("updated_at") or now_iso())
-        return self.upsert_subagent_record(SubagentRunRecord.from_payload(data))
+        return self.upsert_agent_record(AgentRunRecord.from_payload(data))
 
-    def mark_active_subagents_paused(self) -> list[SubagentRunRecord]:
-        paused: list[SubagentRunRecord] = []
-        for record in self.latest_subagents():
-            if record.status not in {SubagentRunStatus.QUEUED, SubagentRunStatus.RUNNING, SubagentRunStatus.WAITING_PERMISSION}:
+    def mark_active_agents_paused(self) -> list[AgentRunRecord]:
+        paused: list[AgentRunRecord] = []
+        for record in self.latest_agents():
+            if record.status not in {AgentWorkerStatus.QUEUED, AgentWorkerStatus.RUNNING, AgentWorkerStatus.WAITING_PERMISSION}:
                 continue
-            updated = self.update_subagent_record(
-                record.sub_run_id,
-                status=SubagentRunStatus.PAUSED.value,
+            updated = self.update_agent_record(
+                record.agent_id,
+                status=AgentWorkerStatus.PAUSED.value,
                 last_event="paused because AgentLab exited before this background subagent finished",
                 waiting_for="",
             )
@@ -715,9 +717,12 @@ class SessionStore:
                 created_at=data["created_at"],
         )
 
+    def agent_store(self, agent_id: str) -> "SessionStore":
+        safe_id = _safe_artifact_name(agent_id or f"agent-{uuid4().hex[:10]}")
+        return SessionStore(self.cwd, safe_id, session_dir=self.agents_dir / safe_id)
+
     def subagent_store(self, sub_run_id: str) -> "SessionStore":
-        safe_id = _safe_artifact_name(sub_run_id or f"subrun-{uuid4().hex[:10]}")
-        return SessionStore(self.cwd, safe_id, session_dir=self.subagents_dir / safe_id)
+        return self.agent_store(sub_run_id)
 
     def _rewrite_events(self, events: list[SessionEvent]) -> None:
         with self.path.open("w", encoding="utf-8") as file:
@@ -790,48 +795,48 @@ class SessionStore:
         tmp_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
         tmp_path.replace(self.tasks_path)
 
-    def _load_subagent_snapshot(self) -> list[SubagentRunRecord] | None:
-        if not self.subagents_path.exists():
+    def _load_agent_snapshot(self) -> list[AgentRunRecord] | None:
+        if not self.agents_path.exists():
             return None
         try:
-            data = json.loads(self.subagents_path.read_text(encoding="utf-8"))
+            data = json.loads(self.agents_path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             return None
-        if int(data.get("schema_version") or 0) != SUBAGENT_SNAPSHOT_SCHEMA_VERSION:
+        if int(data.get("schema_version") or 0) != AGENT_SNAPSHOT_SCHEMA_VERSION:
             return None
-        raw = dict(data.get("subagents") or {})
+        raw = dict(data.get("agents") or {})
         order = [str(item) for item in data.get("order", [])]
-        records: dict[str, SubagentRunRecord] = {}
-        for sub_run_id, payload in raw.items():
+        records: dict[str, AgentRunRecord] = {}
+        for agent_id, payload in raw.items():
             if not isinstance(payload, dict):
                 continue
-            record = SubagentRunRecord.from_payload(payload)
-            if record.sub_run_id:
-                records[record.sub_run_id or str(sub_run_id)] = record
-        return [records[sub_run_id] for sub_run_id in order if sub_run_id in records]
+            record = AgentRunRecord.from_payload(payload)
+            if record.agent_id:
+                records[record.agent_id or str(agent_id)] = record
+        return [records[agent_id] for agent_id in order if agent_id in records]
 
-    def _upsert_subagent_snapshot(self, record: SubagentRunRecord) -> None:
-        existing = self._load_subagent_snapshot()
-        records = {item.sub_run_id: item for item in existing or [] if item.sub_run_id}
-        order = [item.sub_run_id for item in existing or [] if item.sub_run_id]
-        if record.sub_run_id not in records:
-            order.append(record.sub_run_id)
-        records[record.sub_run_id] = record
-        self._write_subagent_snapshot([records[sub_run_id] for sub_run_id in order if sub_run_id in records])
+    def _upsert_agent_snapshot(self, record: AgentRunRecord) -> None:
+        existing = self._load_agent_snapshot()
+        records = {item.agent_id: item for item in existing or [] if item.agent_id}
+        order = [item.agent_id for item in existing or [] if item.agent_id]
+        if record.agent_id not in records:
+            order.append(record.agent_id)
+        records[record.agent_id] = record
+        self._write_agent_snapshot([records[agent_id] for agent_id in order if agent_id in records])
 
-    def _write_subagent_snapshot(self, records: list[SubagentRunRecord]) -> None:
-        record_map = {record.sub_run_id: record for record in records if record.sub_run_id}
-        order = [record.sub_run_id for record in records if record.sub_run_id in record_map]
+    def _write_agent_snapshot(self, records: list[AgentRunRecord]) -> None:
+        record_map = {record.agent_id: record for record in records if record.agent_id}
+        order = [record.agent_id for record in records if record.agent_id in record_map]
         payload = {
-            "schema_version": SUBAGENT_SNAPSHOT_SCHEMA_VERSION,
+            "schema_version": AGENT_SNAPSHOT_SCHEMA_VERSION,
             "session_id": self.session_id,
             "updated_at": now_iso(),
             "order": order,
-            "subagents": {sub_run_id: record_map[sub_run_id].to_dict() for sub_run_id in order},
+            "agents": {agent_id: record_map[agent_id].to_dict() for agent_id in order},
         }
-        tmp_path = self.subagents_path.with_suffix(".json.tmp")
+        tmp_path = self.agents_path.with_suffix(".json.tmp")
         tmp_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-        tmp_path.replace(self.subagents_path)
+        tmp_path.replace(self.agents_path)
 
     def sync_plan_files(self) -> list[PlanArtifact]:
         snapshot = self._load_plan_snapshot()
@@ -1144,8 +1149,12 @@ def _hash_text(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def _has_subagent_value(value: Any) -> bool:
+def _has_agent_value(value: Any) -> bool:
     return value is not None and value != ""
+
+
+def _has_subagent_value(value: Any) -> bool:
+    return _has_agent_value(value)
 
 
 def _safe_artifact_name(value: str) -> str:
