@@ -247,6 +247,7 @@ class ContextManager:
         lines = [
             "Available subagents:",
             "Use the Agent tool with agent=<name> when a subtask should run in an isolated subagent context.",
+            "Use agent=research for external web/news/docs/competitor research that needs multiple sources; keep simple one-source lookup in the main agent with web_search/web_fetch.",
             "Use Agent(background=true) when the user asks for background or parallel subagent work; join it with SendMessage(wait=true).",
             "Do not poll agents/ files, list the agents directory, sleep, or run shell find/ls loops to check background completion; use SendMessage or wait for the Background subagents snapshot.",
             "spawn_subagent and spawn_parallel_subagents are not available.",

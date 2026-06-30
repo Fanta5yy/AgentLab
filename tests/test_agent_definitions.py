@@ -9,6 +9,7 @@ def test_agent_definitions_load_builtin_readonly_and_reserved_profiles(tmp_path)
     registry = load_subagent_registry(tmp_path)
 
     explore = registry.profiles["explore"]
+    research = registry.profiles["research"]
     plan = registry.profiles["plan"]
     general = registry.profiles["general-purpose"]
 
@@ -18,6 +19,11 @@ def test_agent_definitions_load_builtin_readonly_and_reserved_profiles(tmp_path)
     assert "write_file" not in explore.tools
     assert "Agent" not in explore.tools
     assert "SendMessage" not in explore.tools
+    assert research.permission_mode == PermissionMode.PLAN
+    assert research.isolation == AgentIsolation.READONLY
+    assert {"web_search", "web_fetch", "read_tool_result"} <= research.tools
+    assert "write_file" not in research.tools
+    assert "Agent" not in research.tools
     assert plan.permission_mode == PermissionMode.PLAN
     assert plan.isolation == AgentIsolation.READONLY
     assert general.permission_mode == PermissionMode.AUTO

@@ -387,6 +387,20 @@ class ToolStepWidget(Vertical):
                     classes="tool-detail-line",
                 )
             )
+        if self.step.metadata.get("web"):
+            sources = self.step.metadata.get("sources") or []
+            budget = (
+                f"web budget search={self.step.metadata.get('web_searches', 0)}/{self.step.metadata.get('web_search_limit', 0)} "
+                f"fetch={self.step.metadata.get('web_fetches', 0)}/{self.step.metadata.get('web_fetch_limit', 0)}"
+            )
+            detail.mount(Static(Text(budget, style="dim"), classes="tool-detail-line"))
+            if sources:
+                detail.mount(Static(Text(f"sources {len(sources)}", style="dim"), classes="tool-detail-line"))
+                for item in list(sources)[:3]:
+                    if isinstance(item, dict):
+                        title = str(item.get("title") or item.get("url") or "source")
+                        url = str(item.get("url") or "")
+                        detail.mount(Static(Text(f"- {title} {url}", style="dim"), classes="tool-detail-line"))
         if self.step.diff_preview:
             diff = str(self.step.diff_preview.get("diff") or "")
             error = self.step.diff_preview.get("error")
@@ -4425,6 +4439,10 @@ def compact_arguments(tool_name: str, arguments: dict[str, Any]) -> str:
         pattern = arguments.get("pattern", "")
         path = arguments.get("path", ".")
         return f"{pattern!r} in {path}"
+    if tool_name == "web_search":
+        return str(arguments.get("query", ""))
+    if tool_name == "web_fetch":
+        return str(arguments.get("url", ""))
     if tool_name == "run_shell":
         command = str(arguments.get("command", ""))
         return command if len(command) <= 80 else command[:77] + "..."
@@ -4572,6 +4590,8 @@ def tool_summary(name: str, arguments: dict[str, Any]) -> str:
         "read_file": "读取文件",
         "list_dir": "查看目录",
         "search_text": "搜索文本",
+        "web_search": "网页搜索",
+        "web_fetch": "读取网页",
         "write_file": "写入文件",
         "edit_file": "修改文件",
         "batch_replace": "批量修改",
@@ -4611,6 +4631,8 @@ def tool_label(name: str) -> str:
         "read_file": "Read",
         "list_dir": "List",
         "search_text": "Search",
+        "web_search": "WebSearch",
+        "web_fetch": "WebFetch",
         "write_file": "Write",
         "edit_file": "Edit",
         "batch_replace": "BatchEdit",

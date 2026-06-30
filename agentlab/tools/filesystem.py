@@ -382,6 +382,9 @@ class AgentTool(WorkspaceTool):
 
         parent_mode = PermissionMode.normalize(ctx.permission_mode)
         registry = load_subagent_registry(self.cwd)
+        requested_agent = (args.agent or "").strip()
+        if _is_external_research_task(args.task, args.focus) and not requested_agent:
+            args.agent = "research"
         if _is_read_only_research_task(args.task, args.focus) and (args.agent or "").strip() == "general-purpose":
             return ToolResult(
                 ToolStatus.ERROR,
@@ -398,7 +401,7 @@ class AgentTool(WorkspaceTool):
             )
         except ValueError as exc:
             return ToolResult(ToolStatus.ERROR, str(exc), {"error_type": "tool_error", "agent_errors": registry.errors})
-        readonly_tools = {"read_file", "read_tool_result", "list_dir", "search_text", "glob_files", "task_list", "task_get", "ask_user_question", "propose_plan"}
+        readonly_tools = {"read_file", "read_tool_result", "list_dir", "search_text", "glob_files", "web_search", "web_fetch", "task_list", "task_get", "ask_user_question", "propose_plan"}
         requested_tools = set(args.allowed_tools) if args.allowed_tools else set(profile.tools)
         if (
             profile.isolation != AgentIsolation.READONLY
@@ -598,6 +601,13 @@ def _terminate_process(process: asyncio.subprocess.Process) -> None:
 
 def _is_read_only_research_task(task: str, focus: str = "") -> bool:
     text = f"{task} {focus}".lower()
-    research_markers = ("tavily", "latest", "news", "research", "调研", "搜索", "最新", "动向", "新闻")
+    research_markers = ("tavily", "latest", "news", "research", "web", "docs", "competitor", "调研", "搜索", "最新", "动向", "新闻", "竞品", "资料", "文档")
     write_markers = ("修改", "实现", "修复", "写入", "编辑", "改文件", "fix", "write", "edit", "implement", "modify", "refactor", "test")
     return any(marker in text for marker in research_markers) and not any(marker in text for marker in write_markers)
+
+
+def _is_external_research_task(task: str, focus: str = "") -> bool:
+    text = f"{task} {focus}".lower()
+    external_markers = ("tavily", "latest", "news", "web", "docs", "competitor", "research", "最新", "动向", "新闻", "竞品", "资料", "文档", "调研")
+    local_markers = ("codebase", "workspace", "repo", "file", "readme", "本地", "代码", "文件", "仓库")
+    return any(marker in text for marker in external_markers) and not any(marker in text for marker in local_markers)

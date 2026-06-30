@@ -22,6 +22,8 @@ READ_ONLY_SCHEMA_NAMES = {
     "list_dir",
     "search_text",
     "glob_files",
+    "web_search",
+    "web_fetch",
     "run_shell",
     "mcp_list_servers",
     "mcp_list_tools",

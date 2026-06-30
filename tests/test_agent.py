@@ -25,6 +25,8 @@ READ_ONLY_SCHEMA_NAMES = {
     "list_dir",
     "search_text",
     "glob_files",
+    "web_search",
+    "web_fetch",
     "run_shell",
     "mcp_list_servers",
     "mcp_list_tools",
@@ -893,9 +895,10 @@ async def test_user_denied_shell_loop_breaker_blocks_third_similar_command(tmp_p
 
 
 def test_system_prompt_prefers_read_only_web_tools_over_shell_scripts() -> None:
-    assert "GitHub Trending" in SYSTEM_PROMPT
-    assert "Tavily/read-only MCP/browser snapshot" in SYSTEM_PROMPT
-    assert "instead of writing Python, grep, or sed shell scripts" in SYSTEM_PROMPT
+    assert "web_search/web_fetch" in SYSTEM_PROMPT
+    assert 'Agent(agent="research")' in SYSTEM_PROMPT
+    assert "Use Tavily/read-only MCP/browser snapshot tools only when web_search/web_fetch or the research subagent are insufficient" in SYSTEM_PROMPT
+    assert "instead of writing Python, grep, sed, or shell web-scraping scripts" in SYSTEM_PROMPT
     assert "If shell is denied or unavailable, stop retrying shell" in SYSTEM_PROMPT
 
 
@@ -1465,7 +1468,7 @@ async def test_agent_tool_uses_read_only_agent_tools(tmp_path: Path) -> None:
     assert "Result:" in result.content
     assert result.metadata["result_ref"].endswith("/result.json")
     exposed = {schema["function"]["name"] for schema in provider.requests[0]["tools"]}
-    assert exposed == {"read_file", "read_tool_result", "list_dir", "search_text", "glob_files", "task_list", "task_get"}
+    assert exposed == {"read_file", "read_tool_result", "list_dir", "search_text", "glob_files", "web_search", "web_fetch", "task_list", "task_get"}
     agent_paths = list((session.agents_dir).glob("agent-*/transcript.jsonl"))
     assert len(agent_paths) == 1
     assert "README says hello." in agent_paths[0].read_text(encoding="utf-8")
@@ -1474,6 +1477,71 @@ async def test_agent_tool_uses_read_only_agent_tools(tmp_path: Path) -> None:
     payload = json.loads(result_path.read_text(encoding="utf-8"))
     assert payload["headline"] == "README says hello."
     assert payload["result_ref"].endswith("/result.json")
+
+
+@pytest.mark.asyncio
+async def test_research_agent_uses_web_tools_and_returns_sources(tmp_path: Path) -> None:
+    from agentlab.mcp import McpToolInfo
+    from tests.conftest import FakeMcpManager
+
+    tavily = McpToolInfo(
+        server="tavily",
+        name="tavily_search",
+        direct_name="mcp__tavily__tavily_search",
+        description="Search",
+        input_schema={"type": "object", "properties": {}},
+        read_only=True,
+        plan_safe=True,
+    )
+    manager = FakeMcpManager(
+        [tavily],
+        call_result={
+            "content": [
+                {
+                    "type": "text",
+                    "text": json.dumps({"results": [{"title": "Claude Code", "url": "https://example.com/claude", "content": "delegates research"}]}),
+                }
+            ],
+            "isError": False,
+        },
+    )
+    provider = FakeProvider(
+        [
+            FakeTurn(tool_calls=[ToolCall("web-1", "web_search", {"query": "Claude Code research subagents"})]),
+            FakeTurn(content=json.dumps({"status": "ok", "headline": "Claude Code delegates research.", "evidence_refs": ["https://example.com/claude"]})),
+        ]
+    )
+    registry = create_default_registry(tmp_path, mcp_manager=manager)
+    session = SessionStore(tmp_path)
+
+    result = await registry.run_validated(
+        "Agent",
+        {"task": "Research Claude Code subagent behavior", "agent": "research", "maxTurns": 3, "maxToolSteps": 4},
+        ToolExecutionContext(session=session, provider=provider, model="fake-model", run_config=AgentRunConfig(), mcp_manager=manager),
+    )
+
+    exposed = {schema["function"]["name"] for schema in provider.requests[0]["tools"]}
+    assert result.status == ToolStatus.OK
+    assert {"web_search", "web_fetch", "read_tool_result"} <= exposed
+    assert "write_file" not in exposed
+    assert "https://example.com/claude" in result.content
+    assert manager.call_tool_calls == [("tavily", "tavily_search", {"query": "Claude Code research subagents", "max_results": 5})]
+
+
+@pytest.mark.asyncio
+async def test_agent_defaults_external_research_to_research_profile(tmp_path: Path) -> None:
+    provider = FakeProvider([FakeTurn(content=json.dumps({"status": "ok", "headline": "Research done."}))])
+    registry = create_default_registry(tmp_path)
+    session = SessionStore(tmp_path)
+
+    result = await registry.run_validated(
+        "Agent",
+        {"task": "Research latest Claude Code news"},
+        ToolExecutionContext(session=session, provider=provider, model="fake-model", run_config=AgentRunConfig()),
+    )
+
+    assert result.status == ToolStatus.OK
+    assert result.metadata["agent_name"] == "research"
 
 
 @pytest.mark.asyncio

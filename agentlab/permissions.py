@@ -202,6 +202,8 @@ LEGACY_READ_TOOL_FALLBACKS = {
     "list_dir",
     "search_text",
     "glob_files",
+    "web_search",
+    "web_fetch",
     "task_list",
     "task_next",
     "task_get",
@@ -513,6 +515,8 @@ def _default_capabilities(tool_name: str, *, read_only: bool, side_effects: bool
 def _default_subject(tool_name: str, *, arguments: dict) -> str:
     if tool_name in {"read_file", "read_tool_result", "list_dir", "search_text", "glob_files"}:
         return f"Read({arguments.get('path') or '.'})"
+    if tool_name in {"web_search", "web_fetch"}:
+        return tool_name
     if tool_name in LEGACY_WRITE_TOOL_FALLBACKS:
         return f"Edit({arguments.get('path') or '*'})"
     if tool_name == "run_shell":

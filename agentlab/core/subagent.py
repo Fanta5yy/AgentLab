@@ -31,6 +31,7 @@ from agentlab.permissions import PermissionDecision, PermissionMode
 from agentlab.providers.base import LLMProvider, ToolCall
 from agentlab.session import SessionStore, now_iso
 from agentlab.tools import ToolResult, ToolStatus, create_default_registry
+from agentlab.tools.web import WebResearchBudget
 
 AgentProgressCallback = Callable[[dict[str, Any]], Awaitable[None]]
 SubagentProgressCallback = AgentProgressCallback
@@ -39,7 +40,7 @@ SubagentProgressCallback = AgentProgressCallback
 async def _noop_subagent_progress(_: dict[str, Any]) -> None:
     return None
 
-READ_ONLY_TOOLS = {"read_file", "read_tool_result", "list_dir", "search_text", "glob_files", "task_list", "task_get"}
+READ_ONLY_TOOLS = {"read_file", "read_tool_result", "list_dir", "search_text", "glob_files", "web_search", "web_fetch", "task_list", "task_get"}
 READ_ONLY_MCP_TOOLS = {"mcp_list_servers", "mcp_list_tools", "mcp_call_tool"}
 RESULT_FILE = "result.json"
 HANDOFF_FILE = RESULT_FILE
@@ -99,9 +100,17 @@ Do not paste full logs, full files, or long raw tool output. Refer to files, com
 
 EXPLORE_PROMPT = f"""You are AgentLab Explore, a read-only codebase research subagent.
 Investigate the delegated task in your own context window. Use only read-only tools.
-For web/latest/news research, keep the search narrow: start with one targeted search, use at most one follow-up search or extract only if the first result is insufficient, and prefer a concise answer over exhaustive coverage.
+Prefer local workspace tools for codebase research. For external web/latest/news research, use web_search/web_fetch only when needed and keep the search narrow.
 Do not crawl or run deep research unless the task explicitly asks for comprehensive/deep research.
 Return concise key findings, relevant files or source titles/URLs, and open risks. Do not modify files or run shell commands.
+
+{HANDOFF_INSTRUCTIONS}"""
+
+RESEARCH_PROMPT = f"""You are AgentLab Research, a read-only external research subagent.
+Investigate web, documentation, news, competitor, or current-information tasks in your own context window.
+Use web_search for targeted lookup and web_fetch only for sources worth reading. Keep searches narrow unless the delegated task explicitly asks for deep or comprehensive research.
+Separate confirmed facts from uncertain claims. Return source URLs in evidence_refs and keep raw page text out of the final handoff.
+Do not modify files, run shell commands, call nested agents, or use external side-effect tools.
 
 {HANDOFF_INSTRUCTIONS}"""
 
@@ -545,6 +554,7 @@ class SubagentRunner:
         previous_sub_run_id: str = "",
         parent_sandbox: GitWorktreeSandbox | None = None,
         emit_progress: SubagentProgressCallback | None = None,
+        web_budget: WebResearchBudget | None = None,
     ) -> None:
         self.cwd = cwd.resolve()
         self.profile = profile
@@ -569,6 +579,10 @@ class SubagentRunner:
         self.previous_sub_run_id = previous_sub_run_id
         self.mcp_manager = mcp_manager
         self.mcp_lock = mcp_lock
+        self.web_budget = web_budget or WebResearchBudget(
+            max_searches=self.run_config.research_web_max_searches if profile.name == "research" else self.run_config.web_max_searches,
+            max_fetches=self.run_config.research_web_max_fetches if profile.name == "research" else self.run_config.web_max_fetches,
+        )
         self.allow_plan_safe_mcp = allow_plan_safe_mcp
         self.registry = create_default_registry(self.cwd, mcp_manager=mcp_manager)
         self.allowed_tools = self._effective_allowed_tools(set(allowed_tools or profile.tools))
@@ -774,6 +788,7 @@ class SubagentRunner:
             sandbox=self.sandbox,
             artifact_session=self.session,
             mcp_lock=self.mcp_lock,
+            web_budget=self.web_budget,
         )
         step, decision, outcome = executor.plan(self.sub_run_id, tool_call)
         base_payload = {
@@ -1285,6 +1300,15 @@ def _builtin_profiles() -> dict[str, SubagentProfile]:
             permission_mode=PermissionMode.PLAN,
             max_turns=4,
             max_tool_steps=8,
+        ),
+        "research": SubagentProfile(
+            name="research",
+            description="Read-only external web research with sources.",
+            system_prompt=RESEARCH_PROMPT,
+            tools={"web_search", "web_fetch", "read_tool_result", "mcp_list_servers", "mcp_list_tools", "mcp_call_tool"},
+            permission_mode=PermissionMode.PLAN,
+            max_turns=4,
+            max_tool_steps=10,
         ),
         "plan": SubagentProfile(
             name="plan",

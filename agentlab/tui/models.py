@@ -213,7 +213,7 @@ class ToolStepViewModel:
             return "visible_tool"
         if self.name == "Agent":
             return "subagent_dispatch"
-        if self.name in {"read_file", "read_tool_result", "list_dir", "search_text", "glob_files"}:
+        if self.name in {"read_file", "read_tool_result", "list_dir", "search_text", "glob_files", "web_search", "web_fetch"}:
             return "minor_read"
         return "visible_tool"
 
@@ -406,6 +406,8 @@ class ToolStatsViewModel:
     read_results: int = 0
     listed_dirs: int = 0
     searched: int = 0
+    web_searched: int = 0
+    web_fetched: int = 0
     globbed: int = 0
     subagents_started: int = 0
     subagent_artifact_polls: int = 0
@@ -422,6 +424,10 @@ class ToolStatsViewModel:
             self.listed_dirs += 1
         elif step.name == "search_text":
             self.searched += 1
+        elif step.name == "web_search":
+            self.web_searched += 1
+        elif step.name == "web_fetch":
+            self.web_fetched += 1
         elif step.name == "glob_files":
             self.globbed += 1
         elif step.name == "Agent":
@@ -436,6 +442,8 @@ class ToolStatsViewModel:
             + self.read_results
             + self.listed_dirs
             + self.searched
+            + self.web_searched
+            + self.web_fetched
             + self.globbed
             + self.subagents_started
             + self.subagent_artifact_polls
@@ -452,6 +460,10 @@ class ToolStatsViewModel:
             parts.append(f"listed {self.listed_dirs} dirs")
         if self.searched:
             parts.append(f"searched {self.searched} times")
+        if self.web_searched:
+            parts.append(f"web searched {self.web_searched} times")
+        if self.web_fetched:
+            parts.append(f"fetched {self.web_fetched} pages")
         if self.globbed:
             parts.append(f"globbed {self.globbed} patterns")
         if self.subagents_started:

@@ -71,6 +71,7 @@ class ToolExecutionContext:
     mcp_lock: Any | None = None
     agent_supervisor: Any | None = None
     subagent_supervisor: Any | None = None
+    web_budget: Any | None = None
 
 
 @dataclass(slots=True)

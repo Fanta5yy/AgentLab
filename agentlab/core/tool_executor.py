@@ -15,6 +15,7 @@ from agentlab.shell_errors import is_shell_unavailable_error, is_worktree_head_m
 from agentlab.session import SessionStore
 from agentlab.tools import ToolRegistry, ToolResult, ToolStatus
 from agentlab.tools.base import ToolExecutionContext
+from agentlab.tools.web import WebResearchBudget
 
 
 @dataclass(slots=True)
@@ -78,6 +79,7 @@ class ToolExecutor:
         mcp_lock=None,
         agent_supervisor=None,
         subagent_supervisor=None,
+        web_budget: WebResearchBudget | None = None,
     ) -> None:
         self.cwd = cwd
         self.registry = registry
@@ -92,6 +94,10 @@ class ToolExecutor:
         self.mcp_lock = mcp_lock
         self.agent_supervisor = agent_supervisor or subagent_supervisor
         self.subagent_supervisor = self.agent_supervisor
+        self.web_budget = web_budget or WebResearchBudget(
+            max_searches=run_config.web_max_searches,
+            max_fetches=run_config.web_max_fetches,
+        )
         self.emit_progress = emit_progress
         self.is_cancelled = is_cancelled
         self.request_user_input = request_user_input
@@ -101,6 +107,12 @@ class ToolExecutor:
 
     def set_permission_mode(self, mode: PermissionMode) -> None:
         self.permission_mode = PermissionMode.normalize(mode)
+
+    def reset_web_budget(self, *, max_searches: int | None = None, max_fetches: int | None = None) -> None:
+        self.web_budget = WebResearchBudget(
+            max_searches=max_searches if max_searches is not None else self.run_config.web_max_searches,
+            max_fetches=max_fetches if max_fetches is not None else self.run_config.web_max_fetches,
+        )
 
     def plan(self, run_id: str, tool_call) -> tuple[ToolStepState, PermissionDecision, PermissionOutcome]:
         step = ToolStepState(run_id=run_id, tool_call_id=tool_call.id, name=tool_call.name, arguments=tool_call.arguments)
@@ -296,6 +308,7 @@ class ToolExecutor:
             mcp_lock=self.mcp_lock,
             agent_supervisor=self.agent_supervisor,
             subagent_supervisor=self.subagent_supervisor,
+            web_budget=self.web_budget,
         )
         try:
             if self.sandbox is not None and self.permission_mode != PermissionMode.PLAN:

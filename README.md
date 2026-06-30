@@ -16,7 +16,7 @@ AgentLab 是一个用 Python 实现的 Claude Code 风格终端编码代理。�
 - Plan Mode V2：`plan` 模式下先只读探索，必要时用选项向用户提问，完成后用结构化计划卡片等待批准、继续规划或取消；计划同时写入 session 的 `plans.json` 当前快照和可编辑 Markdown artifact。
 - Diff 预览：`write_file` 和 `edit_file` 在审批前生成只读 unified diff。
 - 选择性目标驱动 Agent loop：简单问答和一次性工具任务自然收尾；只有 task list、已批准 plan 或显式 `always` 模式才进入 verification，预算用尽会暂停而不是直接失败。
-- 内置工具：`read_file`、`read_tool_result`、`list_dir`、`search_text`、`glob_files`、`edit_file`、`batch_replace`、`write_file`、`run_shell`、`Agent`、`SendMessage`、`ask_user_question`、`propose_plan`、`task_create`、`task_update`、`task_replan`、`task_list`、`task_next`、`task_get`。
+- 内置工具：`read_file`、`read_tool_result`、`list_dir`、`search_text`、`glob_files`、`web_search`、`web_fetch`、`edit_file`、`batch_replace`、`write_file`、`run_shell`、`Agent`、`SendMessage`、`ask_user_question`、`propose_plan`、`task_create`、`task_update`、`task_replan`、`task_list`、`task_next`、`task_get`。
 - Task List V2：复杂任务可维护轻量 DAG 依赖、`ready/in_progress/blocked/failed/completed` 状态、执行提示、验收条件、验证命令和 curated evidence，写入 session 并在底部 TaskDock 中持续显示和恢复；它约束主 agent 推进任务，但不是后台 workflow engine。
 - 会话持久化：每个 session 是 `.agentlab/sessions/<session_id>/` 目录，`transcript.jsonl` 保存 append-only 事件流，`tasks.json` 保存当前 Task List 快照，`agents.json` 保存当前 subagent worker 快照，`plans/` 保存 plan 快照和 Markdown artifact，子 agent transcript 和结构化结果落到 `agents/<agent_id>/transcript.jsonl`、`agents/<agent_id>/result.json`，大工具输出落到各自 session 的 `tool-results/`；模型可用 `read_tool_result` 读取被 spill 的完整工具结果。
 - 快捷输入：`!cmd` 直接走同一套 shell 工具审批、OS sandbox 和 worktree apply 链路；`@path` 将文件内容注入 prompt。
@@ -27,7 +27,8 @@ AgentLab 是一个用 Python 实现的 Claude Code 风格终端编码代理。�
 - Git worktree sandbox：写工具和可变 shell 先在 `.agentlab/worktrees/<session>/<run>/` 中修改，最终 diff 通过后才 apply 回主 workspace。
 - `/undo` 支持撤销最近一次 apply transaction；legacy `/rewind` 只服务旧 checkpoint session。
 - 状态栏 `ctx` 显示当前 active context token 估算，例如 `30k/200k (15%)`。
-- Claude Code 风格 subagent：内置只读 `explore`、`plan`，并预留 `general-purpose` 写入型 profile；支持 `.agentlab/agents/*.md` 项目级自定义 agent。模型通过 `Agent(...)` 启动前台或后台 worker，通过 `SendMessage(agent_id=..., wait=true)` join 或读取 terminal result。子 agent 使用 fresh context，不继承父聊天历史；完整 transcript 和 `result.json` 留在 `agents/<agent_id>/`，主上下文只注入 `Available subagents` 和 `Background subagents` compact snapshot。详见 `notes/25-✅Claude-Code风格Subagent底座设计.md`。
+- Claude Code 风格 subagent：内置只读 `explore`、`research`、`plan`，并预留 `general-purpose` 写入型 profile；支持 `.agentlab/agents/*.md` 项目级自定义 agent。模型通过 `Agent(...)` 启动前台或后台 worker，通过 `SendMessage(agent_id=..., wait=true)` join 或读取 terminal result。子 agent 使用 fresh context，不继承父聊天历史；完整 transcript 和 `result.json` 留在 `agents/<agent_id>/`，主上下文只注入 `Available subagents` 和 `Background subagents` compact snapshot。详见 `notes/24-Claude-Code风格Subagent底座设计.md` 和 `notes/25-Web调研委派设计.md`。
+- Web 调研委派：`web_search` / `web_fetch` 是只读、plan-safe 的原生入口，底层优先复用 Tavily MCP；简单事实由主 agent 快速查询，多来源、最新动态、竞品或框架文档调研优先派 `Agent(agent="research")`，深度调研用多个 background `research` worker 汇总，避免主上下文吞下大段网页。
 - MCP 集成：读取 `~/.agentlab/mcp.json`、workspace `.mcp.json` 和 legacy `.agentlab/mcp.json`，支持 stdio 和 Streamable HTTP server；模型每轮都能看到当前 MCP server 摘要，可按需 discovery 并调用 `mcp__server__tool`，read-only/safe 工具自动执行，外部副作用工具走审批。
 
 以下入口仍然是占位或后续增强：hooks 配置、状态栏脚本、theme editor、provider 精确 tokenizer/rate limit、跨进程后台 supervisor 和 Dynamic Workflow。
@@ -232,7 +233,7 @@ agentlab/
 - TUI 只处理交互展示：输入、模式切换、slash command、审批、计划卡片、diff 展示和 transcript 更新。
 - `SessionStore` 负责 append-only event log、任务快照、plan 快照和 Markdown artifact、compaction boundary、apply transaction、`/undo` 和 legacy checkpoint/rewind。
 - `ContextManager` 把完整 transcript、任务快照、plan snapshot、活跃 prompt window 和项目指令文件分开；项目指令、任务状态和计划状态每轮重新注入，不进入压缩摘要。
-- 提示词工程采用分层装配：主 agent 保持短系统提示词，项目规则、subagent snapshot、Task List、Plan Snapshot、compaction summary 和 recent tail 每轮动态注入；subagent、verifier 和 compaction summary 各自使用专门 prompt，避免把所有控制逻辑堆进一段巨型 system prompt。详见 `notes/20-✅提示词工程设计.md` 和 `notes/25-✅Claude-Code风格Subagent底座设计.md`。
+- 提示词工程采用分层装配：主 agent 保持短系统提示词，项目规则、subagent snapshot、Task List、Plan Snapshot、compaction summary 和 recent tail 每轮动态注入；subagent、verifier 和 compaction summary 各自使用专门 prompt，避免把所有控制逻辑堆进一段巨型 system prompt。详见 `notes/20-✅提示词工程设计.md` 和 `notes/24-Claude-Code风格Subagent底座设计.md`。
 
 ## 结构化事件
 
@@ -296,13 +297,15 @@ Task List V2 支持 `pending`、`ready`、`in_progress`、`completed`、`blocked
 
 Task 可以带 `execution_hint`、`workspace_scope` 和 `parallel_group`。这些字段只帮助主 agent 判断“主线串行、只读 subagent、未来隔离写入或并行分组”，不会自动启动后台 worker，也不会把每个 task 默认派给子 agent。当前状态始终以 session 目录中的 `tasks.json` 为准；聊天历史被 compaction 后，主 agent 仍会在每轮上下文里看到精简 task snapshot。
 
-`Agent(...)` 会启动一个独立 subagent。v1 只执行只读 `explore`、`plan`；`general-purpose` 作为写入型 profile 预留在 schema 中，但会被标记为 reserved。每个子 agent 都有独立 context window、工具白名单、权限模式和预算，完整 transcript 写到父 session 的 `agents/<agent_id>/transcript.jsonl`，结构化结果写到 `agents/<agent_id>/result.json`。中间工具结果留在子上下文里，子 agent 自己产生的 spill 结果也从自己的 `tool-results/` 读取；主上下文默认只接收 compact result 和 result/transcript 引用。
+`Agent(...)` 会启动一个独立 subagent。v1 只执行只读 `explore`、`research`、`plan`；`general-purpose` 作为写入型 profile 预留在 schema 中，但会被标记为 reserved。每个子 agent 都有独立 context window、工具白名单、权限模式和预算，完整 transcript 写到父 session 的 `agents/<agent_id>/transcript.jsonl`，结构化结果写到 `agents/<agent_id>/result.json`。中间工具结果留在子上下文里，子 agent 自己产生的 spill 结果也从自己的 `tool-results/` 读取；主上下文默认只接收 compact result 和 result/transcript 引用。
+
+`web_search` 和 `web_fetch` 是 AgentLab 原生的只读 Web 工具，底层优先调用 Tavily MCP。主 agent 默认只适合做 quick lookup：一次搜索、少量 fetch、回答时带来源 URL。只要任务变成“多来源核对、最新动态、竞品/框架文档调研、深度研究”，系统提示会要求主 agent 优先派 `Agent(agent="research")`，让子上下文承接搜索结果和网页正文，最后只把 `summary / findings / evidence_refs / risks / open_questions / recommended_next_action` 回传给父 agent。
 
 `Agent(background=true)` 会把子 agent 作为当前 TUI 进程内的后台 worker 启动，工具调用立即返回 `agent_id`、`transcript_ref` 和 `result_ref`；worker 后续状态写入 `agents.json`，完成后写 `result.json`、task evidence 和 runtime event。后台 worker 退出 AgentLab 后不会继续跑，正在运行的记录会标为 `paused`；`/agents resume <agent_id>` 复用同一个 agent id 和 transcript，不创建 linked continuation。
 
 SubagentDock 和 TaskDock 在底部并排展示：左边是 worker 状态，右边是目标状态。两栏都可以用 `/dock tasks|subagents|all|none|toggle` 或快捷键折叠/隐藏；Dock 默认一行一个 worker，只显示 agent、任务、阶段、工具数、耗时、token usage 和 result 标记，展开 detail 后才看内部模型消息和工具流。主 transcript 只保留一个 worker group 和启动、完成、失败、blocked、result 引用这类短生命周期摘要；worker 的 `model_started`、`tool_started`、`tool_finished` 等内部事件只更新 group/Dock，不再伪装成主 run 的普通工具流。子 agent 遇到写工具、危险 shell、非 safe MCP 或需要 ask 审批时，不在子循环里挂起等待 DecisionBar，而是直接产出 `blocked` result 交回父 agent。
 
-并行 subagents 现在收敛到多个后台 `Agent(agent="explore", background=true)`。`/parallel research [task_id ...] [--max N] [--focus TEXT]` 会提示模型批量启动后台 `explore` worker，然后用 `SendMessage(wait=true)` join；旧的 `spawn_parallel_subagents` 不再暴露为模型工具。
+并行 subagents 现在收敛到多个后台 `Agent(..., background=true)`。本地代码库并行探索使用 `Agent(agent="explore", background=true)`；外部资料深度调研使用 `Agent(agent="research", background=true)`。`/parallel research [task_id ...] [--max N] [--focus TEXT]` 会提示模型批量启动后台 worker，然后用 `SendMessage(wait=true)` join；旧的 `spawn_parallel_subagents` 不再暴露为模型工具。
 
 每轮模型调用前，主 agent 会看到一段轻量 `Available subagents` 列表，只包含 agent 名称、description、权限模式、隔离策略、来源类型和工具摘要，不注入自定义 agent 的完整 prompt；同时还会看到一段 `Background subagents` 快照，列出 running/waiting worker 和最近完成的 result refs。这个快照是后台 worker 状态的 source of truth：主 agent 不应该通过 `read_file agents/.../result.json`、扫描 `agents/` 目录或 shell `sleep/find/ls` 循环来轮询完成情况；正式等待/读取机制是 `SendMessage(agent_id=..., wait=true)`。
 

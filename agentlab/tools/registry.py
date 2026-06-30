@@ -32,6 +32,7 @@ from agentlab.tools.mcp import (
 )
 from agentlab.tools.planning import AskUserQuestionTool, ProposePlanTool
 from agentlab.tools.tasks import TaskCreateTool, TaskGetTool, TaskListTool, TaskNextTool, TaskReplanTool, TaskUpdateTool
+from agentlab.tools.web import WebFetchTool, WebSearchTool
 
 
 class ToolRegistry:
@@ -90,6 +91,8 @@ def create_default_registry(cwd: Path, *, mcp_manager=None) -> ToolRegistry:
             BatchReplaceTool(cwd),
             WriteFileTool(cwd),
             RunShellTool(cwd),
+            WebSearchTool(mcp_manager),
+            WebFetchTool(mcp_manager),
             AgentTool(cwd),
             SendMessageTool(cwd),
             McpListServersTool(mcp_manager),

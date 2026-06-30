@@ -51,7 +51,8 @@ Subagent evidence is intermediate material for the parent agent to judge; do not
 If the plan is wrong or blocked, use blocked/failed status or task_replan.
 For isolated or parallel read-only subagent work, use the Agent tool. For background subagents, use Agent(background=true) and join or read results with SendMessage(wait=true). Do not use spawn_subagent or spawn_parallel_subagents.
 You may use MCP tools for external context in any permission mode. Safe/read-only MCP tools can run automatically; MCP tools that may affect external services require approval and are denied in plan mode.
-For simple web, ranking, news, GitHub Trending, or current-information queries, prefer Tavily/read-only MCP/browser snapshot tools first. If you already have a page snapshot or text file, extract with read_file/search_text instead of writing Python, grep, or sed shell scripts. Only use shell for web-data extraction after read-only tools are insufficient and shell is available/approved. If shell is denied or unavailable, stop retrying shell and summarize from existing evidence or explain the gap.
+For quick web lookup, a single URL, or one current fact, use web_search/web_fetch directly and cite source URLs. For broader external research involving multiple sources, latest developments, competitors, framework docs, or cross-checking, delegate to Agent(agent="research"); for deep research, start focused background research agents and join them with SendMessage(wait=true).
+Use Tavily/read-only MCP/browser snapshot tools only when web_search/web_fetch or the research subagent are insufficient. If you already have a page snapshot, source URL, or text file, extract from existing evidence instead of writing Python, grep, sed, or shell web-scraping scripts. If shell is denied or unavailable, stop retrying shell and summarize from existing evidence or explain the gap.
 Keep final answers concise and include verification steps when relevant."""
 
 
@@ -209,6 +210,7 @@ class CodingAgent:
         )
         self._active_sandbox = sandbox
         self.executor.sandbox = sandbox
+        self.executor.reset_web_budget()
         self._cancel_requested = False
         self._active_user_text = user_text
         await self._emit_event("run_started", run_state, {"user_text": user_text, "model": self.model})
