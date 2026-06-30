@@ -92,7 +92,7 @@ class WebSearchTool(Tool[WebSearchArgs]):
             "max_results": args.max_results,
         }
         if args.recency_days is not None:
-            mcp_args["days"] = args.recency_days
+            mcp_args.update(_tavily_recency_args(tool, args.recency_days))
         if args.allowed_domains:
             mcp_args["include_domains"] = args.allowed_domains
         if args.blocked_domains:
@@ -171,6 +171,27 @@ def _budget(ctx: ToolExecutionContext, *, default_searches: int, default_fetches
     if isinstance(ctx.web_budget, WebResearchBudget):
         return ctx.web_budget
     return WebResearchBudget(default_searches, default_fetches)
+
+
+def _tavily_recency_args(tool: McpToolInfo, recency_days: int) -> dict[str, Any]:
+    properties = tool.input_schema.get("properties")
+    if not isinstance(properties, dict):
+        return {}
+    if "days" in properties:
+        return {"days": recency_days}
+    if "time_range" in properties:
+        return {"time_range": _recency_days_to_time_range(recency_days)}
+    return {}
+
+
+def _recency_days_to_time_range(days: int) -> str:
+    if days <= 1:
+        return "day"
+    if days <= 7:
+        return "week"
+    if days <= 31:
+        return "month"
+    return "year"
 
 
 def _budget_result(tool_name: str, budget: WebResearchBudget, guidance: str) -> ToolResult:

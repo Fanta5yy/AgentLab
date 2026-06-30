@@ -13,13 +13,13 @@ from agentlab.tools.web import WebResearchBudget
 from tests.conftest import FakeMcpManager
 
 
-def tavily_tool(name: str) -> McpToolInfo:
+def tavily_tool(name: str, input_schema: dict | None = None) -> McpToolInfo:
     return McpToolInfo(
         server="tavily",
         name=name,
         direct_name=f"mcp__tavily__{name}",
         description=name,
-        input_schema={"type": "object", "properties": {}},
+        input_schema=input_schema or {"type": "object", "properties": {}},
         read_only=True,
         plan_safe=True,
     )
@@ -54,6 +54,53 @@ async def test_web_search_compacts_tavily_results(tmp_path: Path) -> None:
     assert result.metadata["sources"][0]["url"] == "https://example.com/a"
     assert "AgentLab is a local project" in result.to_model_content()
     assert manager.call_tool_calls == [("tavily", "tavily_search", {"query": "AgentLab news", "max_results": 2})]
+
+
+@pytest.mark.asyncio
+async def test_web_search_omits_recency_when_tavily_schema_does_not_support_it(tmp_path: Path) -> None:
+    manager = FakeMcpManager([tavily_tool("tavily_search")])
+    registry = create_default_registry(tmp_path, mcp_manager=manager)
+
+    result = await registry.run_validated(
+        "web_search",
+        {"query": "latest AI news", "recency_days": 7},
+        ToolExecutionContext(mcp_manager=manager, web_budget=WebResearchBudget(max_searches=1, max_fetches=1)),
+    )
+
+    assert result.status == ToolStatus.OK
+    assert manager.call_tool_calls == [("tavily", "tavily_search", {"query": "latest AI news", "max_results": 5})]
+
+
+@pytest.mark.asyncio
+async def test_web_search_passes_days_when_tavily_schema_supports_it(tmp_path: Path) -> None:
+    schema = {"type": "object", "properties": {"query": {"type": "string"}, "max_results": {"type": "integer"}, "days": {"type": "integer"}}}
+    manager = FakeMcpManager([tavily_tool("tavily_search", schema)])
+    registry = create_default_registry(tmp_path, mcp_manager=manager)
+
+    result = await registry.run_validated(
+        "web_search",
+        {"query": "latest AI news", "recency_days": 3},
+        ToolExecutionContext(mcp_manager=manager, web_budget=WebResearchBudget(max_searches=1, max_fetches=1)),
+    )
+
+    assert result.status == ToolStatus.OK
+    assert manager.call_tool_calls == [("tavily", "tavily_search", {"query": "latest AI news", "max_results": 5, "days": 3})]
+
+
+@pytest.mark.asyncio
+async def test_web_search_maps_recency_to_time_range_when_supported(tmp_path: Path) -> None:
+    schema = {"type": "object", "properties": {"query": {"type": "string"}, "max_results": {"type": "integer"}, "time_range": {"type": "string"}}}
+    manager = FakeMcpManager([tavily_tool("tavily_search", schema)])
+    registry = create_default_registry(tmp_path, mcp_manager=manager)
+
+    result = await registry.run_validated(
+        "web_search",
+        {"query": "latest AI news", "recency_days": 7},
+        ToolExecutionContext(mcp_manager=manager, web_budget=WebResearchBudget(max_searches=1, max_fetches=1)),
+    )
+
+    assert result.status == ToolStatus.OK
+    assert manager.call_tool_calls == [("tavily", "tavily_search", {"query": "latest AI news", "max_results": 5, "time_range": "week"})]
 
 
 @pytest.mark.asyncio
