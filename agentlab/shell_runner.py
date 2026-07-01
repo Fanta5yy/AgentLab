@@ -12,12 +12,13 @@ from typing import TYPE_CHECKING
 
 from agentlab.permissions import PermissionMode
 from agentlab.shell_policy import ShellPolicyReport
+from agentlab.tools.artifacts import preview_with_artifact
 
 if TYPE_CHECKING:
     from agentlab.tools.base import ToolExecutionContext, ToolResult
 
 
-MAX_OUTPUT_BYTES = 80_000
+MAX_OUTPUT_BYTES = 1024 * 1024
 
 
 @dataclass(slots=True)
@@ -93,17 +94,26 @@ async def _run_process(
     )
     stdout_chunks: list[str] = []
     stderr_chunks: list[str] = []
+    captured_chars = 0
+    capture_truncated = False
 
     async def read_stream(stream: asyncio.StreamReader | None, channel: str, bucket: list[str]) -> None:
+        nonlocal captured_chars, capture_truncated
         if stream is None:
             return
         while True:
-            chunk = await stream.readline()
+            chunk = await stream.read(8192)
             if not chunk:
                 return
             text = chunk.decode("utf-8", errors="replace")
-            bucket.append(text)
-            await ctx.emit_progress({"channel": channel, "chunk": text})
+            remaining = MAX_OUTPUT_BYTES - captured_chars
+            if remaining > 0:
+                captured = text[:remaining]
+                bucket.append(captured)
+                captured_chars += len(captured)
+                await ctx.emit_progress({"channel": channel, "chunk": captured})
+            if len(text) > max(0, remaining):
+                capture_truncated = True
 
     try:
         stdout_task = asyncio.create_task(read_stream(process.stdout, "stdout", stdout_chunks))
@@ -113,42 +123,82 @@ async def _run_process(
     except asyncio.TimeoutError:
         _terminate_process(process)
         await process.wait()
+        out = "".join(stdout_chunks)
+        err = "".join(stderr_chunks)
+        content = f"$ {policy.normalized_command}\nstatus=timeout after {timeout_seconds}s\n\nSTDOUT:\n{out}\nSTDERR:\n{err}"
+        metadata = {
+            **policy.metadata(),
+            "timed_out": True,
+            "stdout": out,
+            "stderr": err,
+            "truncated": capture_truncated,
+            "capture_truncated": capture_truncated,
+            "error_type": "timeout",
+        }
+        preview, metadata = preview_with_artifact(ctx=ctx, tool_name="run_shell", full_content=content, metadata=metadata)
         return ToolResult(
             ToolStatus.ERROR,
-            f"Command timed out after {timeout_seconds}s",
-            {**policy.metadata(), "timed_out": True, "stdout": "".join(stdout_chunks), "stderr": "".join(stderr_chunks), "error_type": "timeout"},
+            preview,
+            metadata,
         )
     except asyncio.CancelledError:
         _terminate_process(process)
         await process.wait()
+        out = "".join(stdout_chunks)
+        err = "".join(stderr_chunks)
+        content = f"$ {policy.normalized_command}\nstatus=cancelled\n\nSTDOUT:\n{out}\nSTDERR:\n{err}"
+        metadata = {
+            **policy.metadata(),
+            "stdout": out,
+            "stderr": err,
+            "truncated": capture_truncated,
+            "capture_truncated": capture_truncated,
+            "error_type": "cancelled",
+        }
+        preview, metadata = preview_with_artifact(ctx=ctx, tool_name="run_shell", full_content=content, metadata=metadata)
         return ToolResult(
             ToolStatus.CANCELLED,
-            f"Command cancelled: {policy.normalized_command}",
-            {**policy.metadata(), "stdout": "".join(stdout_chunks), "stderr": "".join(stderr_chunks), "error_type": "cancelled"},
+            preview,
+            metadata,
         )
     if ctx.is_cancelled():
         _terminate_process(process)
         await process.wait()
+        out = "".join(stdout_chunks)
+        err = "".join(stderr_chunks)
+        content = f"$ {policy.normalized_command}\nstatus=cancelled\n\nSTDOUT:\n{out}\nSTDERR:\n{err}"
+        metadata = {
+            **policy.metadata(),
+            "stdout": out,
+            "stderr": err,
+            "truncated": capture_truncated,
+            "capture_truncated": capture_truncated,
+            "error_type": "cancelled",
+        }
+        preview, metadata = preview_with_artifact(ctx=ctx, tool_name="run_shell", full_content=content, metadata=metadata)
         return ToolResult(
             ToolStatus.CANCELLED,
-            f"Command cancelled: {policy.normalized_command}",
-            {**policy.metadata(), "stdout": "".join(stdout_chunks), "stderr": "".join(stderr_chunks), "error_type": "cancelled"},
+            preview,
+            metadata,
         )
     out = "".join(stdout_chunks)
     err = "".join(stderr_chunks)
     content = f"$ {policy.normalized_command}\nexit={process.returncode}\n\nSTDOUT:\n{out}\nSTDERR:\n{err}"
-    limit = min(MAX_OUTPUT_BYTES, ctx.output_limit)
+    limit = ctx.output_limit
+    metadata = {
+        **policy.metadata(),
+        "returncode": process.returncode,
+        "stdout": out,
+        "stderr": err,
+        "truncated": capture_truncated or len(content) > limit,
+        "capture_truncated": capture_truncated,
+        "error_type": None if process.returncode == 0 else "tool_error",
+    }
+    preview, metadata = preview_with_artifact(ctx=ctx, tool_name="run_shell", full_content=content, metadata=metadata, limit=limit)
     return ToolResult(
         ToolStatus.OK if process.returncode == 0 else ToolStatus.ERROR,
-        content[:limit],
-        {
-            **policy.metadata(),
-            "returncode": process.returncode,
-            "stdout": out[:limit],
-            "stderr": err[:limit],
-            "truncated": len(content) > limit,
-            "error_type": None if process.returncode == 0 else "tool_error",
-        },
+        preview,
+        metadata,
     )
 
 

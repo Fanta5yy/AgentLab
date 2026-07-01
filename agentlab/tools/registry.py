@@ -7,6 +7,7 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
+from agentlab.mcp.config import is_internal_mcp_server
 from agentlab.permissions import PermissionMode, PermissionRuleAction, ToolCapability, describe_tool
 from agentlab.tools.base import Tool, ToolExecutionContext, ToolResult, ToolStatus
 from agentlab.tools.filesystem import (
@@ -56,6 +57,8 @@ class ToolRegistry:
         schemas = [tool.schema() for tool in tools if not _schema_denied(tool.name, run_config)]
         if self.mcp_manager is not None:
             for tool in self.mcp_manager.cached_tools():
+                if is_internal_mcp_server(tool.server):
+                    continue
                 if _schema_denied(tool.direct_name, run_config):
                     continue
                 if mode not in {PermissionMode.PLAN, PermissionMode.DONT_ASK} or (tool.plan_safe and not tool.destructive):
@@ -66,6 +69,9 @@ class ToolRegistry:
         if self._is_mcp_direct_name(name):
             if self.mcp_manager is None:
                 return ToolResult(ToolStatus.ERROR, "MCP manager is not configured.", {"error_type": "tool_error", "mcp": True})
+            server = _direct_mcp_server(name)
+            if is_internal_mcp_server(server):
+                return _internal_mcp_provider_result(server)
             return await call_mcp_direct_tool(self.mcp_manager, name, arguments, ctx or ToolExecutionContext())
         tool = self.get(name)
         if tool is None:
@@ -184,3 +190,24 @@ def _bare_rule_hides_name(tool: str, name: str) -> bool:
     if tool.startswith("mcp__"):
         return name == tool or name.startswith(f"{tool}__")
     return False
+
+
+def _direct_mcp_server(name: str) -> str:
+    parts = str(name).split("__", 2)
+    return parts[1] if len(parts) >= 3 else ""
+
+
+def _internal_mcp_provider_result(server: str) -> ToolResult:
+    content = f"MCP server '{server}' is an internal web provider. Use web_search for search and web_fetch for URLs."
+    return ToolResult(
+        ToolStatus.ERROR,
+        content,
+        {
+            "error_type": "internal_mcp_provider",
+            "mcp": True,
+            "mcp_server": server,
+            "retryable": False,
+            "recommended_next_action": "Use web_search or web_fetch instead of raw provider MCP tools.",
+            "model_content": content,
+        },
+    )

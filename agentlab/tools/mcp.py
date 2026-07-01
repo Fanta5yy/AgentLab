@@ -7,6 +7,7 @@ from typing import Any
 
 from pydantic import AliasChoices, BaseModel, Field
 
+from agentlab.mcp.config import is_internal_mcp_server
 from agentlab.mcp.manager import McpManager, McpToolInfo, render_mcp_result
 from agentlab.permissions import ToolCapability
 from agentlab.tools.base import Tool, ToolAnnotations, ToolExecutionContext, ToolResult, ToolStatus
@@ -75,6 +76,7 @@ class McpListToolsTool(McpTool):
             tools = await (manager.refresh(args.server) if args.refresh else manager.list_tools(args.server))
         except Exception as exc:
             return ToolResult(ToolStatus.ERROR, f"MCP tool discovery failed: {_safe_error(exc)}", {"error_type": "tool_error", "mcp": True})
+        tools = [tool for tool in tools if not is_internal_mcp_server(tool.server)]
         content = _tools_text(tools)
         return ToolResult(
             ToolStatus.OK,
@@ -97,6 +99,8 @@ class McpCallToolTool(McpTool):
         manager = self._manager()
         if manager is None:
             return ToolResult(ToolStatus.ERROR, "MCP manager is not configured.", {"error_type": "tool_error", "mcp": True})
+        if is_internal_mcp_server(args.server):
+            return _internal_mcp_provider_result(args.server)
         tool_info = manager.cached_tool(args.server, args.tool)
         if tool_info is None:
             try:
@@ -110,11 +114,16 @@ class McpCallToolTool(McpTool):
 
 
 async def call_mcp_direct_tool(manager: McpManager, direct_name: str, arguments: dict[str, Any], ctx: ToolExecutionContext) -> ToolResult:
+    server = _direct_mcp_server(direct_name)
+    if is_internal_mcp_server(server):
+        return _internal_mcp_provider_result(server)
     tool_info = manager.cached_tool_by_direct_name(direct_name)
     if tool_info is None:
         tool_info = await manager.tool_by_direct_name(direct_name)
     if tool_info is None:
         return ToolResult(ToolStatus.ERROR, f"Unknown MCP tool: {direct_name}", {"error_type": "tool_error", "mcp": True})
+    if is_internal_mcp_server(tool_info.server):
+        return _internal_mcp_provider_result(tool_info.server)
     return await call_mcp_tool(manager, tool_info, arguments, ctx)
 
 
@@ -191,6 +200,7 @@ def _metadata(tool: McpToolInfo, *, error_type: str | None = None) -> dict[str, 
 
 
 def _tools_text(tools: list[McpToolInfo]) -> str:
+    tools = [tool for tool in tools if not is_internal_mcp_server(tool.server)]
     if not tools:
         return "MCP tools: none"
     lines = ["MCP tools:"]
@@ -210,6 +220,27 @@ def _tools_text(tools: list[McpToolInfo]) -> str:
 def _safe_error(exc: Exception) -> str:
     text = " ".join(str(exc).split())
     return text[:500] or exc.__class__.__name__
+
+
+def _direct_mcp_server(name: str) -> str:
+    parts = str(name).split("__", 2)
+    return parts[1] if len(parts) >= 3 else ""
+
+
+def _internal_mcp_provider_result(server: str) -> ToolResult:
+    content = f"MCP server '{server}' is an internal web provider. Use web_search for search and web_fetch for URLs."
+    return ToolResult(
+        ToolStatus.ERROR,
+        content,
+        {
+            "error_type": "internal_mcp_provider",
+            "mcp": True,
+            "mcp_server": server,
+            "retryable": False,
+            "recommended_next_action": "Use web_search or web_fetch instead of raw provider MCP tools.",
+            "model_content": content,
+        },
+    )
 
 
 def _mcp_payload_error(data: dict[str, Any]) -> dict[str, Any] | None:
@@ -250,7 +281,7 @@ def _mcp_payload_error(data: dict[str, Any]) -> dict[str, Any] | None:
         "quota_error": quota_error,
         "rate_limited": rate_limited,
         "retryable": False if quota_error else None,
-        "recommended_next_action": "Use existing evidence and explain the MCP/Tavily limit instead of retrying the same request." if quota_error else "",
+        "recommended_next_action": "Use existing evidence and explain the MCP/provider limit instead of retrying the same request." if quota_error else "",
     }
 
 

@@ -995,6 +995,7 @@ class SessionStore:
                 "full_char_count": len(content),
                 "full_sha256": digest,
                 "full_lines": line_count,
+                "truncated_for_model": True,
             }
         )
         status_line, _, _ = content.partition("\n")
@@ -1015,6 +1016,17 @@ class SessionStore:
             if part
         )
         return replacement, updated
+
+    def write_tool_result_artifact(self, *, tool_call_id: str, tool_name: str, content: str, metadata: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Persist full tool output while a tool returns a model-sized preview."""
+
+        message = {
+            "role": "tool",
+            "tool_call_id": tool_call_id or uuid4().hex,
+            "name": tool_name,
+        }
+        _, updated = self._spill_tool_result(message, content, dict(metadata or {}))
+        return updated
 
     def _normalize_message(self, payload: dict[str, Any], fallback_index: int | None = None) -> dict[str, Any]:
         message = dict(payload)

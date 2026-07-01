@@ -32,6 +32,6 @@ def shell_unavailable_message(reason: str) -> str:
     return (
         f"{detail}\n\n"
         "Current workspace cannot run shell commands because AgentLab cannot prepare the shell sandbox here. "
-        "Do not retry run_shell in this run. Use read_file, search_text, glob_files, or read-only MCP/browser/Tavily tools instead; "
+        "Do not retry run_shell in this run. Use read_file, search_text, glob_files, web_search/web_fetch, or read-only MCP/browser tools instead; "
         "or ask the user to initialize/enter a git repository or change the shell sandbox settings."
     )

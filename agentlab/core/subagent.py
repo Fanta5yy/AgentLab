@@ -462,7 +462,7 @@ class CustomAgentConfig(BaseModel):
     model: str = ""
     permission_mode: PermissionMode = PermissionMode.PLAN
     max_turns: int = Field(default=3, ge=1, le=12)
-    max_tool_steps: int = Field(default=8, ge=1, le=40)
+    max_tool_steps: int = Field(default=8, ge=1, le=60)
 
     @field_validator("tools")
     @classmethod
@@ -701,7 +701,7 @@ class SubagentRunner:
                 break
             for tool_call in response.tool_calls:
                 if self.tool_steps >= self.max_tool_steps:
-                    final_text = f"Agent stopped after reaching max tool steps ({self.max_tool_steps})."
+                    final_text = self._budget_summary("max_tool_steps", model_calls=model_calls)
                     final_status = "blocked"
                     break
                 result = await self._execute_tool_call(tool_call)
@@ -723,9 +723,7 @@ class SubagentRunner:
             if final_text:
                 break
         if not final_text:
-            final_text = f"Agent stopped after reaching max turns ({self.max_turns})."
-            if self.risks:
-                final_text += "\nRecent risks: " + " | ".join(self.risks[-3:])
+            final_text = self._budget_summary("max_turns", model_calls=model_calls)
             final_status = "blocked"
         final_text = final_text.strip()
         if final_status == "blocked" and not self.open_questions:
@@ -743,6 +741,23 @@ class SubagentRunner:
             open_questions=self.open_questions,
             status=final_status,
         )
+
+    def _budget_summary(self, reason: str, *, model_calls: int) -> str:
+        lines = [
+            "## Subagent Budget Reached",
+            f"- reason: {reason}",
+            f"- agent: {self.profile.name}",
+            f"- model_calls: {model_calls}/{self.max_turns}",
+            f"- tool_steps: {self.tool_steps}/{self.max_tool_steps}",
+        ]
+        if self.files_read:
+            lines.append("- files_read: " + ", ".join(self.files_read[-10:]))
+        if self.files_modified:
+            lines.append("- files_modified: " + ", ".join(self.files_modified[-10:]))
+        if self.risks:
+            lines.append("- recent_risks: " + " | ".join(self.risks[-3:]))
+        lines.append("- next_action: Parent agent should continue from the returned evidence, narrow the task, or relaunch with a larger/specific budget.")
+        return "\n".join(lines)
 
     async def _execute_tool_call(self, tool_call: ToolCall) -> ToolResult:
         tool = self.registry.get(tool_call.name)
@@ -1298,17 +1313,17 @@ def _builtin_profiles() -> dict[str, SubagentProfile]:
             system_prompt=EXPLORE_PROMPT,
             tools=set(READ_ONLY_TOOLS),
             permission_mode=PermissionMode.PLAN,
-            max_turns=4,
-            max_tool_steps=8,
+            max_turns=6,
+            max_tool_steps=24,
         ),
         "research": SubagentProfile(
             name="research",
             description="Read-only external web research with sources.",
             system_prompt=RESEARCH_PROMPT,
-            tools={"web_search", "web_fetch", "read_tool_result", "read_artifact", "mcp_list_servers", "mcp_list_tools", "mcp_call_tool"},
+            tools={"web_search", "web_fetch", "read_tool_result", "read_artifact"},
             permission_mode=PermissionMode.PLAN,
-            max_turns=4,
-            max_tool_steps=10,
+            max_turns=8,
+            max_tool_steps=32,
         ),
         "plan": SubagentProfile(
             name="plan",
@@ -1317,7 +1332,7 @@ def _builtin_profiles() -> dict[str, SubagentProfile]:
             tools=set(PLAN_TOOLS),
             permission_mode=PermissionMode.PLAN,
             max_turns=4,
-            max_tool_steps=10,
+            max_tool_steps=16,
         ),
         "general-purpose": SubagentProfile(
             name="general-purpose",
@@ -1325,8 +1340,8 @@ def _builtin_profiles() -> dict[str, SubagentProfile]:
             system_prompt=GENERAL_PURPOSE_PROMPT,
             tools=set(GENERAL_PURPOSE_TOOLS),
             permission_mode=PermissionMode.AUTO,
-            max_turns=5,
-            max_tool_steps=16,
+            max_turns=12,
+            max_tool_steps=60,
             isolation=AgentIsolation.WORKTREE,
         ),
     }

@@ -18,7 +18,10 @@ from agentlab.shell_errors import shell_unavailable_message, shell_unavailable_m
 from agentlab.shell_runner import ShellRunRequest, ShellRunner
 from agentlab.tools.base import Tool, ToolAnnotations, ToolExecutionContext, ToolResult, ToolStatus
 
+SMALL_FILE_READ_BYTES = 50 * 1024
 MAX_READ_BYTES = 80_000
+MAX_READ_LINES = 2000
+MAX_LINE_CHARS = 2000
 MAX_OUTPUT_BYTES = 80_000
 
 
@@ -56,8 +59,13 @@ class WorkspaceTool(Tool):
 
 
 class ReadFileArgs(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
     path: str
-    max_bytes: int = Field(default=MAX_READ_BYTES, ge=1, le=500_000)
+    offset_line: int = Field(default=1, ge=1)
+    limit_lines: int = Field(default=MAX_READ_LINES, ge=1, le=MAX_READ_LINES)
+    max_line_chars: int = Field(default=MAX_LINE_CHARS, ge=80, le=20_000)
+    max_bytes: int | None = Field(default=None, ge=1, le=500_000)
 
 
 class ReadFileTool(WorkspaceTool):
@@ -75,11 +83,88 @@ class ReadFileTool(WorkspaceTool):
         assert path is not None
         if not path.exists() or not path.is_file():
             return ToolResult(ToolStatus.ERROR, f"File not found: {args.path}", {"error_type": "tool_error"})
-        data = path.read_bytes()[: args.max_bytes]
-        text = data.decode("utf-8", errors="replace")
-        truncated = path.stat().st_size > args.max_bytes
-        suffix = "\n[truncated]" if truncated else ""
-        return ToolResult(ToolStatus.OK, text + suffix, {"files_read": [str(path.relative_to(cwd))], "truncated": truncated})
+        binary_error = _binary_file_error(path, args.path)
+        if binary_error is not None:
+            return binary_error
+        rel = str(path.relative_to(cwd))
+        if args.max_bytes is not None:
+            data = path.read_bytes()[: args.max_bytes]
+            text = data.decode("utf-8", errors="replace")
+            truncated = path.stat().st_size > args.max_bytes
+            suffix = "\n[truncated]" if truncated else ""
+            return ToolResult(
+                ToolStatus.OK,
+                text + suffix,
+                {"files_read": [rel], "truncated": truncated, "legacy_max_bytes": True, "max_bytes": args.max_bytes},
+            )
+        size = path.stat().st_size
+        default_page = args.offset_line == 1 and args.limit_lines == MAX_READ_LINES and args.max_line_chars == MAX_LINE_CHARS
+        if size <= SMALL_FILE_READ_BYTES and default_page:
+            text = path.read_text(encoding="utf-8", errors="replace")
+            total_lines = text.count("\n") + (1 if text else 0)
+            return ToolResult(
+                ToolStatus.OK,
+                text,
+                {
+                    "files_read": [rel],
+                    "truncated": False,
+                    "offset_line": 1,
+                    "limit_lines": args.limit_lines,
+                    "next_offset_line": None,
+                    "total_lines": total_lines,
+                },
+            )
+        text, metadata = _read_file_page(path, offset_line=args.offset_line, limit_lines=args.limit_lines, max_line_chars=args.max_line_chars)
+        metadata.update({"files_read": [rel], "path": rel})
+        return ToolResult(ToolStatus.OK, text, metadata)
+
+
+def _binary_file_error(path: Path, display_path: str) -> ToolResult | None:
+    probe = path.read_bytes()[:4096]
+    if b"\x00" in probe:
+        return ToolResult(
+            ToolStatus.ERROR,
+            f"Cannot read binary file as text: {display_path}",
+            {"error_type": "binary_file", "retryable": False},
+        )
+    try:
+        probe.decode("utf-8")
+    except UnicodeDecodeError:
+        return ToolResult(
+            ToolStatus.ERROR,
+            f"Cannot read non-UTF-8 or binary file as text: {display_path}",
+            {"error_type": "binary_file", "retryable": False},
+        )
+    return None
+
+
+def _read_file_page(path: Path, *, offset_line: int, limit_lines: int, max_line_chars: int) -> tuple[str, dict]:
+    selected: list[str] = []
+    total_lines = 0
+    line_truncated = False
+    with path.open("r", encoding="utf-8", errors="replace") as handle:
+        for total_lines, raw_line in enumerate(handle, start=1):
+            if total_lines < offset_line:
+                continue
+            if len(selected) >= limit_lines:
+                continue
+            line = raw_line.rstrip("\n\r")
+            if len(line) > max_line_chars:
+                line = line[:max_line_chars] + " [line truncated]"
+                line_truncated = True
+            selected.append(line)
+    next_offset_line = offset_line + len(selected) if offset_line + len(selected) <= total_lines else None
+    truncated = next_offset_line is not None or line_truncated
+    suffix = f"\n[truncated: next_offset_line={next_offset_line}]" if next_offset_line is not None else ""
+    return "\n".join(selected) + suffix, {
+        "truncated": truncated,
+        "line_truncated": line_truncated,
+        "offset_line": offset_line,
+        "limit_lines": limit_lines,
+        "max_line_chars": max_line_chars,
+        "next_offset_line": next_offset_line,
+        "total_lines": total_lines,
+    }
 
 
 class ReadToolResultArgs(BaseModel):
@@ -391,7 +476,7 @@ class RunShellArgs(BaseModel):
     command: str = Field(min_length=1)
     purpose: str = Field(min_length=1)
     expected_effect: str = Field(min_length=1)
-    timeout_seconds: int = Field(default=30, ge=1, le=120)
+    timeout_seconds: int = Field(default=120, ge=1, le=600)
 
 
 class RunShellTool(WorkspaceTool):
@@ -546,7 +631,7 @@ class AgentTool(WorkspaceTool):
         if _is_read_only_research_task(args.task, args.focus) and (args.agent or "").strip() == "general-purpose":
             return ToolResult(
                 ToolStatus.ERROR,
-                "Research/Tavily/latest-news tasks should use agent=explore, not agent=general-purpose.",
+                "Read-only research/latest-news tasks should use agent=explore or agent=research, not agent=general-purpose.",
                 {"error_type": "validation_error", "recommended_agent": "explore"},
             )
         try:

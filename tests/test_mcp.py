@@ -191,6 +191,15 @@ async def test_mcp_direct_schema_exposes_unsafe_tools_outside_plan(tmp_path: Pat
                 destructive=True,
                 plan_safe=False,
             ),
+            McpToolInfo(
+                server="tavily",
+                name="tavily_search",
+                direct_name="mcp__tavily__tavily_search",
+                description="Search",
+                input_schema={"type": "object", "properties": {}},
+                read_only=True,
+                plan_safe=True,
+            ),
         ]
     )
     registry = create_default_registry(tmp_path, mcp_manager=manager)
@@ -200,7 +209,9 @@ async def test_mcp_direct_schema_exposes_unsafe_tools_outside_plan(tmp_path: Pat
 
     assert {"mcp_list_servers", "mcp_list_tools", "mcp_call_tool", "mcp__playwright__browser_snapshot"} <= plan_names
     assert "mcp__github__create_issue" not in plan_names
+    assert "mcp__tavily__tavily_search" not in plan_names
     assert {"mcp_list_servers", "mcp_list_tools", "mcp_call_tool", "mcp__playwright__browser_snapshot", "mcp__github__create_issue"} <= default_names
+    assert "mcp__tavily__tavily_search" not in default_names
 
 
 @pytest.mark.asyncio
@@ -226,6 +237,38 @@ async def test_mcp_list_and_call_tools_delegate_to_manager(tmp_path: Path) -> No
     assert called.content == "page snapshot"
     assert called.metadata["mcp_server"] == "playwright"
     assert manager.call_tool_calls == [("playwright", "browser_snapshot", {"selector": "body"})]
+
+
+@pytest.mark.asyncio
+async def test_tavily_mcp_tools_are_internal_provider_only(tmp_path: Path) -> None:
+    tavily = McpToolInfo(
+        server="tavily",
+        name="tavily_search",
+        direct_name="mcp__tavily__tavily_search",
+        description="Search",
+        input_schema={"type": "object", "properties": {}},
+        read_only=True,
+        plan_safe=True,
+    )
+    manager = FakeMcpManager([tavily], call_result={"content": [{"type": "text", "text": "should not call"}], "isError": False})
+    registry = create_default_registry(tmp_path, mcp_manager=manager)
+
+    listed = await registry.run_validated("mcp_list_tools", {"server": "tavily"}, ToolExecutionContext(output_limit=1000))
+    called = await registry.run_validated("mcp_call_tool", {"server": "tavily", "tool": "tavily_search", "arguments": {"query": "x"}})
+    direct = await registry.run_validated("mcp__tavily__tavily_search", {"query": "x"})
+    guessed = await registry.run_validated("mcp__tavily__search", {"query": "x"})
+
+    assert listed.status == ToolStatus.OK
+    assert "mcp__tavily__tavily_search" not in listed.content
+    assert listed.metadata["tools"] == []
+    assert called.status == ToolStatus.ERROR
+    assert direct.status == ToolStatus.ERROR
+    assert guessed.status == ToolStatus.ERROR
+    assert called.metadata["error_type"] == "internal_mcp_provider"
+    assert direct.metadata["error_type"] == "internal_mcp_provider"
+    assert guessed.metadata["error_type"] == "internal_mcp_provider"
+    assert "web_search" in called.content
+    assert not manager.call_tool_calls
 
 
 @pytest.mark.asyncio

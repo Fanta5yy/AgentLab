@@ -209,7 +209,7 @@ async def test_research_loop_breaker_stops_web_after_quota_error(tmp_path: Path)
     tool_messages = [message for message in session.messages() if message.get("role") == "tool"]
     assert tool_messages[0]["metadata"]["error_type"] == "web_quota_exceeded"
     assert tool_messages[1]["metadata"]["error_type"] == "research_loop_breaker_denied"
-    assert manager.call_tool_calls == [("tavily", "tavily_search", {"query": "Anthropic latest", "max_results": 5})]
+    assert manager.call_tool_calls == [("tavily", "tavily_search", {"query": "Anthropic latest", "max_results": 8})]
 
 
 @pytest.mark.asyncio
@@ -996,7 +996,8 @@ async def test_user_denied_shell_loop_breaker_blocks_third_similar_command(tmp_p
 def test_system_prompt_prefers_read_only_web_tools_over_shell_scripts() -> None:
     assert "web_search/web_fetch" in SYSTEM_PROMPT
     assert 'Agent(agent="research")' in SYSTEM_PROMPT
-    assert "Use Tavily/read-only MCP/browser snapshot tools only when web_search/web_fetch or the research subagent are insufficient" in SYSTEM_PROMPT
+    assert "Web research must go through web_search/web_fetch or the research subagent" in SYSTEM_PROMPT
+    assert "Tavily is an internal search backend" in SYSTEM_PROMPT
     assert "instead of writing Python, grep, sed, or shell web-scraping scripts" in SYSTEM_PROMPT
     assert "If shell is denied or unavailable, stop retrying shell" in SYSTEM_PROMPT
 
@@ -1624,7 +1625,7 @@ async def test_research_agent_uses_web_tools_and_returns_sources(tmp_path: Path)
     assert {"web_search", "web_fetch", "read_tool_result", "read_artifact"} <= exposed
     assert "write_file" not in exposed
     assert "https://example.com/claude" in result.content
-    assert manager.call_tool_calls == [("tavily", "tavily_search", {"query": "Claude Code research subagents", "max_results": 5})]
+    assert manager.call_tool_calls == [("tavily", "tavily_search", {"query": "Claude Code research subagents", "max_results": 8})]
 
 
 @pytest.mark.asyncio

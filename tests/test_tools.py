@@ -69,6 +69,32 @@ async def test_read_and_write_file_tools(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_read_file_paginates_large_files_and_reports_next_offset(tmp_path: Path) -> None:
+    registry = create_default_registry(tmp_path)
+    (tmp_path / "large.txt").write_text("\n".join(f"line-{index}" for index in range(1, 2106)), encoding="utf-8")
+
+    result = await registry.run_validated("read_file", {"path": "large.txt", "offset_line": 11, "limit_lines": 10})
+
+    assert result.status == ToolStatus.OK
+    assert result.content.splitlines()[0] == "line-11"
+    assert "line-20" in result.content
+    assert result.metadata["next_offset_line"] == 21
+    assert result.metadata["total_lines"] == 2105
+    assert result.metadata["truncated"] is True
+
+
+@pytest.mark.asyncio
+async def test_read_file_rejects_binary_files(tmp_path: Path) -> None:
+    registry = create_default_registry(tmp_path)
+    (tmp_path / "image.bin").write_bytes(b"\x89PNG\x00\x00")
+
+    result = await registry.run_validated("read_file", {"path": "image.bin"})
+
+    assert result.status == ToolStatus.ERROR
+    assert result.metadata["error_type"] == "binary_file"
+
+
+@pytest.mark.asyncio
 async def test_read_tool_result_reads_session_spill_and_rejects_escape(tmp_path: Path) -> None:
     from agentlab.session import SessionStore
 
@@ -197,6 +223,69 @@ async def test_run_shell_requires_purpose_and_expected_effect(tmp_path: Path) ->
     assert "Invalid arguments for run_shell" in result.content
     assert "purpose" in result.content
     assert "expected_effect" in result.content
+
+
+def test_run_shell_schema_uses_long_task_timeout_bounds(tmp_path: Path) -> None:
+    registry = create_default_registry(tmp_path)
+    schema = registry.get("run_shell").schema()  # type: ignore[union-attr]
+    timeout_schema = schema["function"]["parameters"]["properties"]["timeout_seconds"]
+
+    assert timeout_schema["default"] == 120
+    assert timeout_schema["maximum"] == 600
+
+
+@pytest.mark.asyncio
+async def test_run_shell_spills_long_output_to_artifact(tmp_path: Path) -> None:
+    from agentlab.permissions import PermissionMode
+
+    registry = create_default_registry(tmp_path)
+    session = SessionStore(tmp_path)
+    result = await registry.run_validated(
+        "run_shell",
+        {
+            "command": "python -c \"print('x' * 90000)\"",
+            "purpose": "Generate long output",
+            "expected_effect": "Print a long line",
+        },
+        ToolExecutionContext(
+            session=session,
+            artifact_session=session,
+            tool_call_id="shell-long",
+            output_limit=1000,
+            permission_mode=PermissionMode.AUTO,
+            run_config=AgentRunConfig(shell_rules=ShellRuleConfig(allow=["python"])),
+        ),
+    )
+
+    assert result.status == ToolStatus.OK
+    assert result.metadata["truncated_for_model"] is True
+    assert result.metadata["artifact_ref"] == "tool-results/shell-long.txt"
+    assert (session.session_dir / result.metadata["artifact_ref"]).read_text(encoding="utf-8").startswith("$ python -c")
+
+
+@pytest.mark.asyncio
+async def test_run_shell_timeout_returns_partial_output_metadata(tmp_path: Path) -> None:
+    from agentlab.permissions import PermissionMode
+
+    registry = create_default_registry(tmp_path)
+    result = await registry.run_validated(
+        "run_shell",
+        {
+            "command": "sleep 2",
+            "purpose": "Exercise timeout",
+            "expected_effect": "Time out",
+            "timeout_seconds": 1,
+        },
+        ToolExecutionContext(
+            permission_mode=PermissionMode.AUTO,
+            run_config=AgentRunConfig(shell_rules=ShellRuleConfig(allow=["sleep"])),
+        ),
+    )
+
+    assert result.status == ToolStatus.ERROR
+    assert result.metadata["error_type"] == "timeout"
+    assert result.metadata["timed_out"] is True
+    assert "STDOUT:" in result.content
 
 
 @pytest.mark.asyncio

@@ -177,6 +177,7 @@ class AgentRunConfig:
     shell_auto_allow_sandboxed: bool = True
     shell_rules: ShellRuleConfig = field(default_factory=ShellRuleConfig)
     permission_rules: Any | None = None
+    # Legacy telemetry defaults. Web tools no longer hard-gate on per-run counts.
     web_max_searches: int = 1
     web_max_fetches: int = 2
     research_web_max_searches: int = 2

@@ -290,6 +290,7 @@ class ToolExecutor:
         tool = self.registry.get(tool_call.name)
         ctx = ToolExecutionContext(
             run_id=step.run_id,
+            tool_call_id=tool_call.id,
             session_id=self.session.session_id,
             session=self.session,
             artifact_session=self.artifact_session or self.session,

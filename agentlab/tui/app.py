@@ -458,11 +458,12 @@ class ToolStepWidget(Vertical):
             )
         if self.step.metadata.get("web"):
             sources = self.step.metadata.get("sources") or []
-            budget = (
-                f"web budget search={self.step.metadata.get('web_searches', 0)}/{self.step.metadata.get('web_search_limit', 0)} "
-                f"fetch={self.step.metadata.get('web_fetches', 0)}/{self.step.metadata.get('web_fetch_limit', 0)}"
+            usage = (
+                f"web usage search={self.step.metadata.get('web_searches', 0)} "
+                f"fetch={self.step.metadata.get('web_fetches', 0)} "
+                f"backend={self.step.metadata.get('backend', 'unknown')}"
             )
-            detail.mount(Static(Text(budget, style="dim"), classes="tool-detail-line"))
+            detail.mount(Static(Text(usage, style="dim"), classes="tool-detail-line"))
             if sources:
                 detail.mount(Static(Text(f"sources {len(sources)}", style="dim"), classes="tool-detail-line"))
                 for item in list(sources)[:3]:

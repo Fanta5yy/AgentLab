@@ -53,6 +53,7 @@ class ToolAnnotations:
 @dataclass(slots=True)
 class ToolExecutionContext:
     run_id: str = ""
+    tool_call_id: str = ""
     session_id: str = ""
     session: Any | None = None
     artifact_session: Any | None = None
@@ -95,6 +96,9 @@ class ToolResult:
         metadata.setdefault("sandbox_changed_files", [])
         metadata.setdefault("error_type", None)
         metadata.setdefault("artifact_ref", "")
+        metadata.setdefault("full_char_count", None)
+        metadata.setdefault("full_sha256", "")
+        metadata.setdefault("truncated_for_model", False)
         metadata.setdefault("sources", [])
         metadata.setdefault("retryable", None)
         metadata.setdefault("recommended_next_action", "")

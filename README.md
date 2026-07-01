@@ -25,13 +25,14 @@ AgentLab 是一个用 Python 实现的 Claude Code 风格终端编码代理。�
 - Token-native 上下文预算：默认有效窗口 `200k tokens`，DeepSeek v4 profile 记录 provider 最大 `1M tokens`，自动压缩在 70% 左右触发并尽量收敛到 `40k tokens`。
 - 长任务预算：默认 `40` 次 provider turn、`240` 个工具步骤；最后一轮禁用工具生成阶段性总结，工具步骤只作为防循环保险丝。
 - 智能压缩和可见 compaction：`/compact`、post-tool budget gate 和 context overflow retry 都会写入 compaction boundary；完整 transcript 留在 JSONL，TUI 会在处理过程区显示可展开阅读的压缩摘要。
-- macOS Shell OS sandbox：`run_shell` 默认通过 `sandbox-exec` 运行，清理敏感环境变量、网络默认审批、拒绝读常见凭据，并限制写入范围。
+- macOS Shell OS sandbox：`run_shell` 默认通过 `sandbox-exec` 运行，清理敏感环境变量、网络默认审批、拒绝读常见凭据，并限制写入范围；命令默认超时 120s、最大 600s，长输出只给模型 preview，完整内容落到 `tool-results/`。
+- 文件读取边界：`read_file` 小文件直接返回，大文件按 `offset_line/limit_lines` 分页，默认每页最多 2000 行，二进制文件直接拒绝。
 - Git worktree sandbox：写工具和可变 shell 先在 `.agentlab/worktrees/<session>/<run>/` 中修改，最终 diff 通过后才 apply 回主 workspace。
 - `/undo` 支持撤销最近一次 apply transaction；legacy `/rewind` 只服务旧 checkpoint session。
 - 状态栏 `ctx` 显示当前 active context token 估算，例如 `30k/200k (15%)`。
 - Claude Code 风格 subagent：内置只读 `explore`、`research`、`plan`，并预留 `general-purpose` 写入型 profile；支持 `.agentlab/agents/*.md` 项目级自定义 agent。模型通过 `Agent(...)` 启动前台或后台 worker，通过 `SendMessage(agent_id=..., wait=true)` join 或读取 terminal result。内置只读 subagent 默认自动允许，不再弹审批；子 agent 使用 fresh context，不继承父聊天历史；完整 transcript 和 `result.json` 留在 `agents/<agent_id>/`，父级只显示 compact row 和 `ctrl+x` 入口，`/agents show <id>` 或 `ctrl+x` 会打开 child-session detail。详见 `notes/24-Claude-Code风格Subagent底座设计.md` 和 `notes/25-Web调研委派设计.md`。
-- Web 调研闭环：`web_search` / `web_fetch` 是只读、plan-safe 的原生入口，底层优先复用 Tavily MCP；简单事实由主 agent 快速查询，多来源、最新动态、竞品或框架文档调研优先派 `Agent(agent="research")`。Tavily quota/plan limit 会被标成真实错误，预算或 artifact 猜路径连续失败会触发 research loop breaker，要求模型基于已有来源回答并说明限制。
-- MCP 集成：读取 `~/.agentlab/mcp.json`、workspace `.mcp.json` 和 legacy `.agentlab/mcp.json`，支持 stdio 和 Streamable HTTP server；模型每轮都能看到当前 MCP server 摘要，可按需 discovery 并调用 `mcp__server__tool`，read-only/safe 工具自动执行，外部副作用工具走审批。
+- Web 调研闭环：`web_search` / `web_fetch` 是只读、plan-safe 的原生入口。`web_search` 底层可用 Tavily MCP，但 Tavily 是内部 provider，不作为裸 MCP 工具暴露给模型；`web_fetch` 直接 HTTP 获取网页并支持 markdown/text/html。简单事实由主 agent 快速查询，多来源、最新动态、竞品或框架文档调研优先派 `Agent(agent="research")`。Tavily quota/plan limit 会被标成真实错误，backend quota 或 artifact 猜路径连续失败会触发 research loop breaker，要求模型基于已有来源回答并说明限制。
+- MCP 集成：读取 `~/.agentlab/mcp.json`、workspace `.mcp.json` 和 legacy `.agentlab/mcp.json`，支持 stdio 和 Streamable HTTP server；模型每轮都能看到当前 MCP server 摘要，可按需 discovery 并调用非内部的 `mcp__server__tool`，read-only/safe 工具自动执行，外部副作用工具走审批。
 
 以下入口仍然是占位或后续增强：hooks 配置、状态栏脚本、theme editor、provider 精确 tokenizer/rate limit、跨进程后台 supervisor 和 Dynamic Workflow。
 
@@ -172,7 +173,7 @@ AgentLab 不提供 `bypassPermissions`，也不支持把 shell sandbox 关成普
 
 ## MCP 配置
 
-MCP server 可以放在全局 `~/.agentlab/mcp.json`，也可以放在 workspace 根目录的 `.mcp.json`。全局配置适合 Playwright、Tavily、GitHub 这类常用工具，这样从任意目录启动 `agentlab` 都能用；workspace `.mcp.json` 兼容 Claude Code 的项目共享格式，适合项目专属 server，且同名 server 会整条覆盖全局配置。旧的 `.agentlab/mcp.json` 仍会读取，但只作为 legacy/local 兼容路径，并会提示迁移到 `.mcp.json`。AgentLab 不读取 Claude Code 的 `~/.claude.json`，避免误碰 Claude 的 OAuth、缓存和私人状态。
+MCP server 可以放在全局 `~/.agentlab/mcp.json`，也可以放在 workspace 根目录的 `.mcp.json`。全局配置适合 Playwright、Tavily、GitHub 这类常用服务，这样从任意目录启动 `agentlab` 都能用；workspace `.mcp.json` 兼容 Claude Code 的项目共享格式，适合项目专属 server，且同名 server 会整条覆盖全局配置。旧的 `.agentlab/mcp.json` 仍会读取，但只作为 legacy/local 兼容路径，并会提示迁移到 `.mcp.json`。AgentLab 不读取 Claude Code 的 `~/.claude.json`，避免误碰 Claude 的 OAuth、缓存和私人状态。注意：Tavily 现在被当作 `web_search` 的内部搜索后端，`mcp__tavily__*` 和 `mcp_call_tool(server="tavily")` 不会作为 agent 可调用工具暴露；需要搜索或读取网页时用 `web_search` / `web_fetch`。
 
 ```json
 {
@@ -234,7 +235,7 @@ agentlab/
 - `CodingAgent` 负责模型循环、权限判断、审批、结构化事件发送和工具结果回填。
 - `VerificationGate` 负责判断一次候选收尾是否需要验收；`RunVerifier` 只在持久目标场景做无工具验证，决定完成、继续、需要用户输入或暂停阻塞。
 - `ToolExecutor` 负责批量工具调度、worktree sandbox 启动、审批记忆和读工具并发/写工具串行。
-- `ToolRegistry` 负责工具 schema、参数校验和执行分发；MCP discovery 后会把外部工具映射成 `mcp__server__tool` schema，plan 模式只暴露 safe/read-only，执行模式下非 safe 工具走审批。
+- `ToolRegistry` 负责工具 schema、参数校验和执行分发；MCP discovery 后会把非内部外部工具映射成 `mcp__server__tool` schema，plan 模式只暴露 safe/read-only，执行模式下非 safe 工具走审批。Tavily 这类 internal provider 不进入模型 schema，只供 `web_search` 内部调用。
 - TUI 只处理交互展示：输入、模式切换、slash command、审批、计划卡片、diff 展示和 transcript 更新；运行事件先进入 TUI 状态投影，再由 presentation helper 决定默认显示成状态行、inline tool row、block detail 还是 dock row。
 - `SessionStore` 负责 append-only event log、任务快照、plan 快照和 Markdown artifact、compaction boundary、apply transaction、`/undo` 和 legacy checkpoint/rewind。
 - `ContextManager` 把完整 transcript、任务快照、plan snapshot、活跃 prompt window 和项目指令文件分开；项目指令、任务状态和计划状态每轮重新注入，不进入压缩摘要。
@@ -304,7 +305,7 @@ Task 可以带 `execution_hint`、`workspace_scope` 和 `parallel_group`。这�
 
 `Agent(...)` 会启动一个独立 subagent。v1 只执行只读 `explore`、`research`、`plan`；`general-purpose` 作为写入型 profile 预留在 schema 中，但会被标记为 reserved。内置只读 subagent 在默认权限下自动执行，未知、写入型或外部副作用 MCP 仍走审批或被拒。每个子 agent 都有独立 context window、工具白名单、权限模式和预算，完整 transcript 写到父 session 的 `agents/<agent_id>/transcript.jsonl`，结构化结果写到 `agents/<agent_id>/result.json`。中间工具结果留在子上下文里，子 agent 自己产生的 spill 结果也从自己的 `tool-results/` 读取；主上下文直接接收 compact handoff，同时保留 `result_ref/transcript_ref/artifact_ref` 给 `read_artifact` 精确读取。
 
-`web_search` 和 `web_fetch` 是 AgentLab 原生的只读 Web 工具，底层优先调用 Tavily MCP。主 agent 默认只适合做 quick lookup：一次搜索、少量 fetch、回答时带来源 URL。只要任务变成“多来源核对、最新动态、竞品/框架文档调研、深度研究”，系统提示会要求主 agent 优先派 `Agent(agent="research")`，让子上下文承接搜索结果和网页正文，最后把 compact handoff、来源 URL、`result_ref` 和限制说明回传给父 agent。Tavily 返回 429/432/plan limit 等 payload 时会进入 `web_quota_exceeded`，不会再伪装成成功结果。
+`web_search` 和 `web_fetch` 是 AgentLab 原生的只读 Web 工具。`web_search` 目前用 Tavily MCP 做内部搜索 provider，但模型只看到 AgentLab 自己的参数：`max_results` 默认 8、最大 20，`search_type=auto|fast|deep`，`livecrawl=fallback|preferred`，`max_context_chars` 最大 50k；单次 backend 响应限制在 256 KiB。`web_fetch` 不再走 Tavily extract，而是直接 HTTP GET，只允许 http/https，默认 30s、最大 120s，响应体最大 5 MiB，拒绝图片和非文本 MIME，HTML 默认转 Markdown。主 agent 默认只适合做 quick lookup；多来源核对、最新动态、竞品/框架文档调研、深度研究优先派 `Agent(agent="research")`。Tavily 返回 429/432/plan limit 等 payload 时会进入 `web_quota_exceeded`，不会再伪装成成功结果。
 
 `Agent(background=true)` 会把子 agent 作为当前 TUI 进程内的后台 worker 启动，工具调用立即返回 `agent_id`、`transcript_ref` 和 `result_ref`；worker 后续状态写入 `agents.json`，完成后写 `result.json`、task evidence 和 runtime event。后台 worker 退出 AgentLab 后不会继续跑，正在运行的记录会标为 `paused`；`/agents resume <agent_id>` 复用同一个 agent id 和 transcript，不创建 linked continuation。
 

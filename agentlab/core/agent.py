@@ -50,9 +50,9 @@ Do not create or update tasks for simple questions, quick chats, or unrelated in
 Subagent evidence is intermediate material for the parent agent to judge; do not mark tasks completed only because a subagent returned unless you have summarized and accepted that evidence.
 If the plan is wrong or blocked, update the affected task back to pending with next_action/blocker_reason, cancel obsolete tasks, or create replacement tasks.
 For isolated or parallel read-only subagent work, use the Agent tool. Built-in read-only explore/research/plan agents are safe to run without user confirmation. For background subagents, use Agent(background=true) and join or read results with SendMessage(wait=true). Do not use spawn_subagent or spawn_parallel_subagents.
-You may use MCP tools for external context in any permission mode. Safe/read-only MCP tools can run automatically; MCP tools that may affect external services require approval and are denied in plan mode.
-For quick web lookup, a single URL, or one current fact, use web_search/web_fetch directly and cite source URLs. For broader external research involving multiple sources, latest developments, competitors, framework docs, or cross-checking, delegate to Agent(agent="research"); do not duplicate the delegated work while waiting. The research agent returns one compact handoff message plus result_ref/transcript_ref; use that handoff directly, and use read_artifact only with exact artifact_ref/result_ref/transcript_ref values returned by tools. Never use read_file for tool-results or agents/<id>/result.json. If web budget, Tavily quota, or artifact-path errors block research, stop retrying the same tool/path and summarize existing evidence with clear limitations.
-Use Tavily/read-only MCP/browser snapshot tools only when web_search/web_fetch or the research subagent are insufficient. If you already have a page snapshot, source URL, or text file, extract from existing evidence instead of writing Python, grep, sed, or shell web-scraping scripts. If shell is denied or unavailable, stop retrying shell and summarize from existing evidence or explain the gap.
+You may use MCP tools for non-web external context in any permission mode. Safe/read-only MCP tools can run automatically; MCP tools that may affect external services require approval and are denied in plan mode.
+For quick web lookup, a single URL, or one current fact, use web_search/web_fetch directly and cite source URLs. For broader external research involving multiple sources, latest developments, competitors, framework docs, or cross-checking, delegate to Agent(agent="research"); do not duplicate the delegated work while waiting. The research agent returns one compact handoff message plus result_ref/transcript_ref; use that handoff directly, and use read_artifact only with exact artifact_ref/result_ref/transcript_ref values returned by tools. Never use read_file for tool-results or agents/<id>/result.json. If web backend quota or artifact-path errors block research, stop retrying the same tool/path and summarize existing evidence with clear limitations.
+Web research must go through web_search/web_fetch or the research subagent; Tavily is an internal search backend, not a direct agent tool. If you already have a page snapshot, source URL, or text file, extract from existing evidence instead of writing Python, grep, sed, or shell web-scraping scripts. If shell is denied or unavailable, stop retrying shell and summarize from existing evidence or explain the gap.
 Keep final answers concise and include verification steps when relevant."""
 
 
@@ -982,7 +982,7 @@ class CodingAgent:
         scope = "all run_shell calls" if global_block else "similar run_shell calls"
         content = (
             f"Loop breaker denied {scope}: {blocked_reason}.\n\n"
-            "Do not retry run_shell for this path. Use read_file, search_text, glob_files, or read-only MCP/browser/Tavily tools instead; "
+            "Do not retry run_shell for this path. Use read_file, search_text, glob_files, web_search/web_fetch, or read-only MCP/browser tools instead; "
             "if the existing evidence is enough, summarize it for the user."
         )
         return ToolResult(
@@ -1009,7 +1009,7 @@ class CodingAgent:
         name = tool_call.name
         if name in {"web_search", "web_fetch"} and research_error_counts.get("web_terminal", 0) >= 1:
             return self._research_loop_breaker_tool_result(
-                "web research is already blocked by budget, quota, or backend availability in this run",
+                "web research is already blocked by quota or backend availability in this run",
                 blocked_tool=name,
             )
         if name in {"read_artifact", "read_tool_result", "read_file", "list_dir", "search_text", "glob_files"} and research_error_counts.get("artifact_path", 0) >= 2:
@@ -1021,7 +1021,7 @@ class CodingAgent:
 
     def _record_research_tool_error(self, tool_name: str, result: ToolResult, research_error_counts: dict[str, int]) -> None:
         error_type = str(result.metadata.get("error_type") or "")
-        if error_type in {"web_budget_exceeded", "web_quota_exceeded", "web_backend_unavailable", "mcp_quota_exceeded"} or bool(result.metadata.get("quota_error")):
+        if error_type in {"web_quota_exceeded", "web_backend_unavailable", "mcp_quota_exceeded"} or bool(result.metadata.get("quota_error")):
             research_error_counts["web_terminal"] = research_error_counts.get("web_terminal", 0) + 1
         if error_type in {"path_escape", "artifact_not_found", "artifact_path_invalid"} or "Tool result not found" in result.content:
             research_error_counts["artifact_path"] = research_error_counts.get("artifact_path", 0) + 1
