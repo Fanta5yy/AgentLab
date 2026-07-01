@@ -329,18 +329,15 @@ class ContextManager:
         tasks = self.session.latest_tasks()
         if not tasks:
             return ""
-        lines = ["Current backend task list:"]
+        lines = ["Session task list:"]
         current = [task for task in tasks if task.status.value == "in_progress"]
-        ready = [task for task in tasks if task.status.value == "ready"]
-        failed = [task for task in tasks if task.status.value == "failed"]
-        blocked = [task for task in tasks if task.status.value in {"pending", "blocked"}]
+        pending = [task for task in tasks if task.status.value == "pending"]
         completed = sum(1 for task in tasks if task.status.value == "completed")
-        lines.append(f"Progress: {completed}/{len(tasks)} completed; ready={len(ready)} blocked={len(blocked)} failed={len(failed)}")
+        lines.append(f"Progress: {completed}/{len(tasks)} completed; in_progress={len(current)} pending={len(pending)}")
+        lines.append("Use this as progress context; it should not override the user's current request.")
         for title, group, limit in [
             ("In progress", current, 2),
-            ("Ready next", ready, 3),
-            ("Failed", failed, 2),
-            ("Blocked/pending", blocked, 3),
+            ("Pending", pending, 3),
         ]:
             if not group:
                 continue

@@ -48,12 +48,9 @@ class RunStatus(StrEnum):
 
 class TaskStatus(StrEnum):
     PENDING = "pending"
-    READY = "ready"
     IN_PROGRESS = "in_progress"
     COMPLETED = "completed"
-    BLOCKED = "blocked"
     CANCELLED = "cancelled"
-    FAILED = "failed"
 
 
 class AgentWorkerStatus(StrEnum):
@@ -386,7 +383,7 @@ class TaskItem:
     subject: str
     schema_version: int = 2
     description: str = ""
-    status: TaskStatus = TaskStatus.READY
+    status: TaskStatus = TaskStatus.PENDING
     active_form: str = ""
     owner: str = "main"
     parent_id: str = ""

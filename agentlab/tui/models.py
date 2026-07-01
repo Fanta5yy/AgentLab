@@ -20,12 +20,9 @@ class ToolStepStatus(StrEnum):
 
 class TaskItemStatus(StrEnum):
     PENDING = "pending"
-    READY = "ready"
     IN_PROGRESS = "in_progress"
     COMPLETED = "completed"
-    BLOCKED = "blocked"
     CANCELLED = "cancelled"
-    FAILED = "failed"
 
 
 class ActivityItemKind(StrEnum):

@@ -255,19 +255,13 @@ def present_task(task: TaskItemViewModel) -> PresentedTask:
     icons = {
         TaskItemStatus.COMPLETED: "x",
         TaskItemStatus.IN_PROGRESS: ">",
-        TaskItemStatus.READY: "*",
         TaskItemStatus.PENDING: ".",
-        TaskItemStatus.BLOCKED: "!",
-        TaskItemStatus.FAILED: "x!",
         TaskItemStatus.CANCELLED: "-",
     }
     styles = {
         TaskItemStatus.COMPLETED: STYLE_SUCCESS,
         TaskItemStatus.IN_PROGRESS: STYLE_INFO,
-        TaskItemStatus.READY: STYLE_TEXT,
         TaskItemStatus.PENDING: STYLE_MUTED,
-        TaskItemStatus.BLOCKED: STYLE_WARNING,
-        TaskItemStatus.FAILED: STYLE_ERROR,
         TaskItemStatus.CANCELLED: STYLE_WARNING,
     }
     title = task.active_form if task.status == TaskItemStatus.IN_PROGRESS and task.active_form else task.subject
@@ -280,13 +274,13 @@ def present_task_block(tasks: list[TaskItemViewModel]) -> PresentedTaskBlock:
     for task in tasks:
         lines.append(present_task_line(task))
     completed = sum(1 for task in tasks if task.status == TaskItemStatus.COMPLETED)
-    blocked = sum(1 for task in tasks if task.status == TaskItemStatus.BLOCKED)
-    failed = sum(1 for task in tasks if task.status == TaskItemStatus.FAILED)
+    in_progress = sum(1 for task in tasks if task.status == TaskItemStatus.IN_PROGRESS)
+    pending = sum(1 for task in tasks if task.status == TaskItemStatus.PENDING)
     summary = f"{completed}/{len(tasks)} completed"
-    if blocked:
-        summary += f" · {blocked} blocked"
-    if failed:
-        summary += f" · {failed} failed"
+    if in_progress:
+        summary += f" · {in_progress} in progress"
+    if pending:
+        summary += f" · {pending} pending"
     return PresentedTaskBlock(title="# Todos", lines=tuple(lines), summary=summary)
 
 
@@ -294,19 +288,13 @@ def present_task_line(task: TaskItemViewModel) -> PresentedTaskLine:
     markers = {
         TaskItemStatus.COMPLETED: "[✓]",
         TaskItemStatus.IN_PROGRESS: "[•]",
-        TaskItemStatus.READY: "[ ]",
         TaskItemStatus.PENDING: "[ ]",
-        TaskItemStatus.BLOCKED: "[ ]",
-        TaskItemStatus.FAILED: "[!]",
         TaskItemStatus.CANCELLED: "[-]",
     }
     styles = {
         TaskItemStatus.COMPLETED: STYLE_MUTED,
         TaskItemStatus.IN_PROGRESS: style_for_status("approval", bold=True),
-        TaskItemStatus.READY: STYLE_MUTED,
         TaskItemStatus.PENDING: STYLE_MUTED,
-        TaskItemStatus.BLOCKED: STYLE_WARNING,
-        TaskItemStatus.FAILED: style_for_status("error", bold=True),
         TaskItemStatus.CANCELLED: STYLE_MUTED,
     }
     title = task.active_form if task.status == TaskItemStatus.IN_PROGRESS and task.active_form else task.subject
@@ -439,7 +427,7 @@ def present_child_session_footer(subagent: SubagentRunViewModel, index: int, tot
 
 
 def present_workspace_summary(tasks: list[TaskItemViewModel], subagents: list[SubagentRunViewModel]) -> PresentedWorkspaceSummary:
-    active_tasks = [task for task in tasks if task.status in {TaskItemStatus.IN_PROGRESS, TaskItemStatus.READY, TaskItemStatus.BLOCKED, TaskItemStatus.FAILED}]
+    active_tasks = [task for task in tasks if task.status in {TaskItemStatus.IN_PROGRESS, TaskItemStatus.PENDING}]
     active_subagents = [item for item in subagents if item.status in {"queued", "running", "waiting_permission", "blocked", "failed", "error", "paused"}]
     if active_subagents:
         waiting = sum(1 for item in active_subagents if item.status == "waiting_permission")
@@ -452,9 +440,8 @@ def present_workspace_summary(tasks: list[TaskItemViewModel], subagents: list[Su
             detail += f" · {failed} needs attention"
         return PresentedWorkspaceSummary("Agents", detail, style)
     if active_tasks:
-        failed = sum(1 for task in active_tasks if task.status == TaskItemStatus.FAILED)
-        blocked = sum(1 for task in active_tasks if task.status == TaskItemStatus.BLOCKED)
-        style = STYLE_ERROR if failed else (STYLE_WARNING if blocked else STYLE_MUTED)
+        in_progress = sum(1 for task in active_tasks if task.status == TaskItemStatus.IN_PROGRESS)
+        style = STYLE_INFO if in_progress else STYLE_MUTED
         return PresentedWorkspaceSummary("Tasks", f"{len(active_tasks)} open", style)
     return PresentedWorkspaceSummary("", "")
 

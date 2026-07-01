@@ -206,7 +206,6 @@ LEGACY_READ_TOOL_FALLBACKS = {
     "web_search",
     "web_fetch",
     "task_list",
-    "task_next",
     "task_get",
 }
 LEGACY_PLAN_ONLY_TOOL_FALLBACKS = {"ask_user_question", "propose_plan"}
@@ -512,7 +511,7 @@ def _default_capabilities(tool_name: str, *, read_only: bool, side_effects: bool
         return {ToolCapability.SUBAGENT, ToolCapability.SESSION_MUTATION}
     if tool_name == "SendMessage":
         return {ToolCapability.SUBAGENT, ToolCapability.SESSION_MUTATION}
-    if tool_name in {"task_create", "task_update", "task_replan"}:
+    if tool_name in {"task_create", "task_update"}:
         return {ToolCapability.SESSION_MUTATION}
     if tool_name == "mcp_call_tool" or tool_name.startswith("mcp__"):
         if destructive:

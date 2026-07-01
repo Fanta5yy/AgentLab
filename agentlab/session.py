@@ -1113,11 +1113,9 @@ class SessionStore:
     def _refresh_task_list_statuses(self, tasks: dict[str, TaskItem]) -> None:
         completed = {task_id for task_id, task in tasks.items() if task.status == TaskStatus.COMPLETED}
         for task in tasks.values():
-            if task.status not in {TaskStatus.PENDING, TaskStatus.READY}:
+            if task.status != TaskStatus.PENDING:
                 continue
-            missing = [dep for dep in task.depends_on if dep not in completed]
-            task.status = TaskStatus.READY if not missing else TaskStatus.PENDING
-            task.blocked_by = missing
+            task.blocked_by = [dep for dep in task.depends_on if dep not in completed]
 
     def _plan_from_payload(self, payload: dict[str, Any], *, created_at: str = "") -> PlanArtifact:
         data = dict(payload)

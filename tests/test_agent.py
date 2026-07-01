@@ -35,7 +35,6 @@ READ_ONLY_SCHEMA_NAMES = {
     "ask_user_question",
     "propose_plan",
     "task_list",
-    "task_next",
     "task_get",
 }
 
@@ -262,9 +261,9 @@ async def test_unfinished_tasks_block_premature_completion(tmp_path: Path) -> No
 
 
 @pytest.mark.asyncio
-async def test_completed_run_tasks_trigger_verification(tmp_path: Path) -> None:
+async def test_completed_run_tasks_do_not_trigger_verification(tmp_path: Path) -> None:
     session = SessionStore(tmp_path)
-    session.append_task_event({"schema_version": 2, "id": "task-known", "subject": "Inspect auth", "status": "ready"})
+    session.append_task_event({"schema_version": 2, "id": "task-known", "subject": "Inspect auth", "status": "pending"})
     provider = FakeProvider(
         [
             FakeTurn(tool_calls=[ToolCall("task-1", "task_update", {"task_id": "task-known", "status": "completed", "evidence": [{"summary": "auth inspected"}]})]),
@@ -279,14 +278,14 @@ async def test_completed_run_tasks_trigger_verification(tmp_path: Path) -> None:
 
     assert result.stop_reason == StopReason.SUCCESS
     assert result.final_text == "auth inspected"
-    assert result.verifications == 1
-    assert provider.verification_requests
+    assert result.verifications == 0
+    assert not provider.verification_requests
 
 
 @pytest.mark.asyncio
 async def test_verification_mode_off_skips_verifier_after_completed_tasks(tmp_path: Path) -> None:
     session = SessionStore(tmp_path)
-    session.append_task_event({"schema_version": 2, "id": "task-known", "subject": "Inspect auth", "status": "ready"})
+    session.append_task_event({"schema_version": 2, "id": "task-known", "subject": "Inspect auth", "status": "pending"})
     provider = FakeProvider(
         [
             FakeTurn(tool_calls=[ToolCall("task-1", "task_update", {"task_id": "task-known", "status": "completed", "evidence": [{"summary": "auth inspected"}]})]),
@@ -306,7 +305,7 @@ async def test_verification_mode_off_skips_verifier_after_completed_tasks(tmp_pa
 
 
 @pytest.mark.asyncio
-async def test_blocked_task_without_ready_work_pauses_for_input(tmp_path: Path) -> None:
+async def test_legacy_blocked_task_does_not_force_verification(tmp_path: Path) -> None:
     session = SessionStore(tmp_path)
     session.append_task_event(
         {
@@ -329,35 +328,35 @@ async def test_blocked_task_without_ready_work_pauses_for_input(tmp_path: Path) 
 
     result = await make_agent(tmp_path, provider, session=session).run("update branch-specific config")
 
-    assert result.stop_reason == StopReason.NEEDS_INPUT
-    assert "Which branch" in result.final_text
-    assert result.verifications == 1
+    assert result.stop_reason == StopReason.SUCCESS
+    assert result.final_text == "candidate"
+    assert result.verifications == 0
+    assert not provider.verification_requests
 
 
-def test_verification_gate_distinguishes_task_states(tmp_path: Path) -> None:
+def test_verification_gate_ignores_task_states(tmp_path: Path) -> None:
     from agentlab.core.verification import VerificationGate
 
     session = SessionStore(tmp_path)
     gate = VerificationGate(session=session)
     session.append_task_event({"schema_version": 2, "id": "task-active", "subject": "Active", "status": "in_progress"})
 
-    decision = gate.decide(mode="auto", run_id="run-1", has_run_task_activity=False, has_verifier_continuation=False)
+    decision = gate.decide(mode="auto", run_id="run-1", has_verifier_continuation=False)
 
-    assert decision.action == "continue"
-    assert decision.reason == "task_guard_in_progress"
-    assert "complete it with curated evidence" in decision.next_action
+    assert decision.action == "finish"
+    assert decision.reason == "no_durable_objective"
 
     session.append_task_event({"schema_version": 2, "id": "task-active", "subject": "Active", "status": "completed", "evidence": [{"summary": "done"}]})
     session.append_task_event({"schema_version": 2, "id": "task-failed", "subject": "Failed", "status": "failed"})
-    decision = gate.decide(mode="auto", run_id="run-1", has_run_task_activity=False, has_verifier_continuation=False)
+    decision = gate.decide(mode="auto", run_id="run-1", has_verifier_continuation=False)
 
-    assert decision.reason == "task_guard_failed"
+    assert decision.reason == "no_durable_objective"
 
     session.append_task_event({"schema_version": 2, "id": "task-failed", "subject": "Failed", "status": "cancelled"})
     session.append_task_event({"schema_version": 2, "id": "task-ready", "subject": "Ready", "status": "ready"})
-    decision = gate.decide(mode="auto", run_id="run-1", has_run_task_activity=False, has_verifier_continuation=False)
+    decision = gate.decide(mode="auto", run_id="run-1", has_verifier_continuation=False)
 
-    assert decision.reason == "task_guard_ready"
+    assert decision.reason == "no_durable_objective"
 
 
 @pytest.mark.asyncio
@@ -1821,7 +1820,7 @@ async def test_agent_updates_parent_task_owner_and_evidence(tmp_path: Path) -> N
     provider = FakeProvider([FakeTurn(content="done")])
     registry = create_default_registry(tmp_path)
     session = SessionStore(tmp_path)
-    session.append_task_event({"schema_version": 2, "id": "task-1", "subject": "Inspect", "status": "ready", "owner": "main"})
+    session.append_task_event({"schema_version": 2, "id": "task-1", "subject": "Inspect", "status": "pending", "owner": "main"})
 
     result = await registry.run_validated(
         "Agent",
@@ -1843,7 +1842,7 @@ async def test_agent_updates_parent_task_owner_and_evidence(tmp_path: Path) -> N
 async def test_agent_task_updates_emit_runtime_event(tmp_path: Path) -> None:
     provider = FakeProvider([FakeTurn(content="done")])
     session = SessionStore(tmp_path)
-    session.append_task_event({"schema_version": 2, "id": "task-1", "subject": "Inspect", "status": "ready", "owner": "main"})
+    session.append_task_event({"schema_version": 2, "id": "task-1", "subject": "Inspect", "status": "pending", "owner": "main"})
     events: list[tuple[str, dict]] = []
 
     async def capture(event_type: str, payload: dict) -> None:

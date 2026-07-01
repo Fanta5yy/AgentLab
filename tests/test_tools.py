@@ -32,7 +32,6 @@ READ_ONLY_SCHEMA_NAMES = {
     "ask_user_question",
     "propose_plan",
     "task_list",
-    "task_next",
     "task_get",
 }
 
@@ -493,7 +492,7 @@ async def test_task_create_inherits_active_approved_plan_id(tmp_path: Path) -> N
 
 
 @pytest.mark.asyncio
-async def test_task_list_dependencies_and_next(tmp_path: Path) -> None:
+async def test_task_create_defaults_to_pending_and_keeps_dependency_metadata(tmp_path: Path) -> None:
     from agentlab.session import SessionStore
 
     registry = create_default_registry(tmp_path)
@@ -513,37 +512,18 @@ async def test_task_list_dependencies_and_next(tmp_path: Path) -> None:
     first, second = created.metadata["tasks"]
 
     tasks = session.latest_tasks()
-    assert tasks[0].status.value == "ready"
+    assert tasks[0].status.value == "pending"
     assert tasks[1].status.value == "pending"
-    next_task = await registry.run_validated("task_next", {}, ctx)
-    assert next_task.metadata["task"]["id"] == first["id"]
-    assert next_task.metadata["selection_reason"] == "ready"
+    assert first["id"] == "inspect-auth"
+    assert second["depends_on"] == ["inspect-auth"]
 
 
 @pytest.mark.asyncio
-async def test_task_next_prioritizes_in_progress_then_failed_then_ready(tmp_path: Path) -> None:
-    from agentlab.session import SessionStore
-
+async def test_task_next_and_replan_are_not_public_tools(tmp_path: Path) -> None:
     registry = create_default_registry(tmp_path)
-    session = SessionStore(tmp_path)
-    ctx = ToolExecutionContext(run_id="run-1", session_id=session.session_id, session=session)
-    for task_id, status in [
-        ("task-ready", "ready"),
-        ("task-failed", "failed"),
-        ("task-active", "in_progress"),
-    ]:
-        session.append_task_event({"schema_version": 2, "id": task_id, "subject": task_id, "status": status, "owner": "main"})
 
-    selected = await registry.run_validated("task_next", {}, ctx)
-
-    assert selected.metadata["task"]["id"] == "task-active"
-    assert selected.metadata["selection_reason"] == "in_progress"
-
-    session.append_task_event({"schema_version": 2, "id": "task-active", "subject": "task-active", "status": "completed", "owner": "main", "evidence": [{"summary": "done"}]})
-    selected = await registry.run_validated("task_next", {}, ctx)
-
-    assert selected.metadata["task"]["id"] == "task-failed"
-    assert selected.metadata["selection_reason"] == "failed"
+    assert registry.get("task_next") is None
+    assert registry.get("task_replan") is None
 
 
 @pytest.mark.asyncio
@@ -560,7 +540,7 @@ async def test_task_update_blocks_multiple_main_in_progress_tasks(tmp_path: Path
     assert first.status == ToolStatus.OK
     assert second.status == ToolStatus.ERROR
     assert second.metadata["active_task_id"] == "task-a"
-    assert session.get_task("task-b").status.value == "ready"
+    assert session.get_task("task-b").status.value == "pending"
 
 
 @pytest.mark.asyncio
@@ -571,7 +551,7 @@ async def test_task_update_allows_main_work_while_parallel_task_is_in_progress(t
     session = SessionStore(tmp_path)
     ctx = ToolExecutionContext(run_id="run-1", session_id=session.session_id, session=session)
     session.append_task_event({"schema_version": 2, "id": "task-a", "subject": "A", "status": "in_progress", "owner": "parallel:explore:run"})
-    session.append_task_event({"schema_version": 2, "id": "task-b", "subject": "B", "status": "ready", "owner": "main"})
+    session.append_task_event({"schema_version": 2, "id": "task-b", "subject": "B", "status": "pending", "owner": "main"})
 
     result = await registry.run_validated("task_update", {"taskId": "task-b", "status": "in_progress"}, ctx)
 
@@ -616,7 +596,7 @@ async def test_unknown_dependency_remains_pending_and_blocked_by(tmp_path: Path)
 
 
 @pytest.mark.asyncio
-async def test_task_completion_requires_evidence(tmp_path: Path) -> None:
+async def test_task_completion_allows_missing_evidence(tmp_path: Path) -> None:
     from agentlab.session import SessionStore
 
     registry = create_default_registry(tmp_path)
@@ -627,12 +607,13 @@ async def test_task_completion_requires_evidence(tmp_path: Path) -> None:
 
     completed = await registry.run_validated("task_update", {"taskId": task_id, "status": "completed"}, ctx)
 
-    assert completed.status == ToolStatus.ERROR
-    assert "requires evidence" in completed.content
+    assert completed.status == ToolStatus.OK
+    assert session.get_task(task_id).status.value == "completed"
+    assert session.get_task(task_id).evidence == []
 
 
 @pytest.mark.asyncio
-async def test_task_verify_command_success_and_failure(tmp_path: Path) -> None:
+async def test_task_verify_commands_are_metadata_only(tmp_path: Path) -> None:
     from agentlab.permissions import PermissionMode
     from agentlab.session import SessionStore
 
@@ -647,32 +628,11 @@ async def test_task_verify_command_success_and_failure(tmp_path: Path) -> None:
     ok_done = await registry.run_validated("task_update", {"taskId": ok_id, "status": "completed"}, ctx)
     assert ok_done.status == ToolStatus.OK
     assert session.get_task(ok_id).status.value == "completed"
-    assert session.get_task(ok_id).evidence[-1].type == "command"
+    assert session.get_task(ok_id).evidence == []
 
     bad = await registry.run_validated("task_create", {"subject": "Verify bad", "verifyCommands": ["python -c 'raise SystemExit(2)'"]}, ctx)
     bad_id = bad.metadata["task"]["id"]
     bad_done = await registry.run_validated("task_update", {"taskId": bad_id, "status": "completed"}, ctx)
     assert bad_done.status == ToolStatus.OK
-    assert session.get_task(bad_id).status.value == "failed"
-    assert session.get_task(bad_id).next_action
-
-
-@pytest.mark.asyncio
-async def test_task_replan_supersedes_task(tmp_path: Path) -> None:
-    from agentlab.session import SessionStore
-
-    registry = create_default_registry(tmp_path)
-    session = SessionStore(tmp_path)
-    ctx = ToolExecutionContext(run_id="run-1", session_id=session.session_id, session=session)
-    created = await registry.run_validated("task_create", {"subject": "Bad plan"}, ctx)
-    task_id = created.metadata["task"]["id"]
-
-    replanned = await registry.run_validated(
-        "task_replan",
-        {"taskId": task_id, "reason": "Need smaller steps", "replacements": [{"subject": "Smaller step"}]},
-        ctx,
-    )
-
-    assert replanned.status == ToolStatus.OK
-    assert session.get_task(task_id).status.value == "cancelled"
-    assert replanned.metadata["tasks"][0]["supersedes"] == [task_id]
+    assert session.get_task(bad_id).status.value == "completed"
+    assert session.get_task(bad_id).evidence == []

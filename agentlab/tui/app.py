@@ -639,8 +639,7 @@ class TaskBlockWidget(Vertical):
         text.append(f"{line.marker} ", style=line.style)
         text.append(line.title, style=line.style)
         if line.detail:
-            detail_style = STYLE_WARNING if task.status in {TaskItemStatus.BLOCKED, TaskItemStatus.FAILED} else STYLE_MUTED
-            text.append(f"  {excerpt(line.detail, 100).replace(chr(10), ' ')}", style=detail_style)
+            text.append(f"  {excerpt(line.detail, 100).replace(chr(10), ' ')}", style=STYLE_MUTED)
         return text
 
 
@@ -1149,10 +1148,9 @@ class RunBlock(Vertical):
         current = next((item for item in self.model.todo_items if item.status == TaskItemStatus.IN_PROGRESS), None)
         text = Text()
         if self.model.todo_items:
-            ready = sum(1 for item in self.model.todo_items if item.status == TaskItemStatus.READY)
-            blocked = sum(1 for item in self.model.todo_items if item.status == TaskItemStatus.BLOCKED)
-            failed = sum(1 for item in self.model.todo_items if item.status == TaskItemStatus.FAILED)
-            text.append(f"tasks {completed}/{total} done r{ready} b{blocked} f{failed}", style=f"bold {STYLE_TEXT}")
+            pending = sum(1 for item in self.model.todo_items if item.status == TaskItemStatus.PENDING)
+            in_progress = sum(1 for item in self.model.todo_items if item.status == TaskItemStatus.IN_PROGRESS)
+            text.append(f"tasks {completed}/{total} done p{pending} i{in_progress}", style=f"bold {STYLE_TEXT}")
         if current:
             active = current.active_form or current.subject
             text.append(f" | now {active}", style=STYLE_INFO)
@@ -1165,21 +1163,15 @@ class RunBlock(Vertical):
         for item in self.model.todo_items:
             marker = {
                 "pending": "[.]",
-                "ready": "[ ]",
                 "in_progress": "[>]",
                 "completed": "[x]",
-                "blocked": "[!]",
                 "cancelled": "[-]",
-                "failed": "[x!]",
             }[item.status.value]
             style = {
                 TaskItemStatus.PENDING: STYLE_MUTED,
-                TaskItemStatus.READY: STYLE_TEXT,
                 TaskItemStatus.IN_PROGRESS: STYLE_INFO,
                 TaskItemStatus.COMPLETED: STYLE_SUCCESS,
-                TaskItemStatus.BLOCKED: STYLE_WARNING,
                 TaskItemStatus.CANCELLED: STYLE_WARNING,
-                TaskItemStatus.FAILED: STYLE_ERROR,
             }[item.status]
             label = item.active_form if item.status == TaskItemStatus.IN_PROGRESS and item.active_form else item.subject
             text.append(f"\n{marker} {label}", style=style)
@@ -1504,7 +1496,7 @@ class TaskDockRow(Static):
         text.append(f"{task.icon} ", style=task.style)
         text.append(task.title, style=task.style)
         if task.detail:
-            text.append(f"  {excerpt(task.detail, 80)}", style=STYLE_MUTED if self.task_item.status != TaskItemStatus.BLOCKED else STYLE_WARNING)
+            text.append(f"  {excerpt(task.detail, 80)}", style=STYLE_MUTED)
         self.update(text)
 
 
@@ -1514,20 +1506,14 @@ class TaskDock(Vertical):
     MARKERS = {
         TaskItemStatus.COMPLETED: "✓",
         TaskItemStatus.IN_PROGRESS: "→",
-        TaskItemStatus.READY: "•",
         TaskItemStatus.PENDING: "…",
-        TaskItemStatus.BLOCKED: "!",
-        TaskItemStatus.FAILED: "×",
         TaskItemStatus.CANCELLED: "-",
     }
 
     STYLES = {
         TaskItemStatus.COMPLETED: STYLE_SUCCESS,
         TaskItemStatus.IN_PROGRESS: STYLE_INFO,
-        TaskItemStatus.READY: STYLE_TEXT,
         TaskItemStatus.PENDING: STYLE_MUTED,
-        TaskItemStatus.BLOCKED: STYLE_WARNING,
-        TaskItemStatus.FAILED: STYLE_ERROR,
         TaskItemStatus.CANCELLED: STYLE_WARNING,
     }
 
@@ -1615,9 +1601,7 @@ class TaskDock(Vertical):
             if task.status
             in {
                 TaskItemStatus.IN_PROGRESS,
-                TaskItemStatus.READY,
-                TaskItemStatus.BLOCKED,
-                TaskItemStatus.FAILED,
+                TaskItemStatus.PENDING,
             }
         ]
 
@@ -5043,12 +5027,11 @@ class AgentLabApp(App):
         if not tasks:
             return "none"
         completed = sum(1 for task in tasks if task.status == TaskItemStatus.COMPLETED)
-        ready = sum(1 for task in tasks if task.status == TaskItemStatus.READY)
-        blocked = sum(1 for task in tasks if task.status == TaskItemStatus.BLOCKED)
-        failed = sum(1 for task in tasks if task.status == TaskItemStatus.FAILED)
+        pending = sum(1 for task in tasks if task.status == TaskItemStatus.PENDING)
+        in_progress = sum(1 for task in tasks if task.status == TaskItemStatus.IN_PROGRESS)
         current = next((task for task in tasks if task.status == TaskItemStatus.IN_PROGRESS), None)
         suffix = f", current {current.active_form or current.subject}" if current else ""
-        return f"{completed}/{len(tasks)} completed, ready {ready}, blocked {blocked}, failed {failed}{suffix}"
+        return f"{completed}/{len(tasks)} completed, pending {pending}, in_progress {in_progress}{suffix}"
 
     def _subagent_status_text(self) -> str:
         subagents = list(self._subagents.values()) or [SubagentRunViewModel.from_payload(record.to_dict()) for record in self.store.latest_agents()]
@@ -5120,19 +5103,13 @@ def task_line_text(task: TaskItemViewModel) -> Text:
     markers = {
         TaskItemStatus.COMPLETED: "✓",
         TaskItemStatus.IN_PROGRESS: "→",
-        TaskItemStatus.READY: "•",
         TaskItemStatus.PENDING: "…",
-        TaskItemStatus.BLOCKED: "!",
-        TaskItemStatus.FAILED: "×",
         TaskItemStatus.CANCELLED: "-",
     }
     styles = {
         TaskItemStatus.COMPLETED: STYLE_SUCCESS,
         TaskItemStatus.IN_PROGRESS: STYLE_INFO,
-        TaskItemStatus.READY: STYLE_TEXT,
         TaskItemStatus.PENDING: STYLE_MUTED,
-        TaskItemStatus.BLOCKED: STYLE_WARNING,
-        TaskItemStatus.FAILED: STYLE_ERROR,
         TaskItemStatus.CANCELLED: STYLE_WARNING,
     }
     marker = markers.get(task.status, "?")

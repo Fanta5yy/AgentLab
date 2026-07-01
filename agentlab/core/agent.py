@@ -44,11 +44,11 @@ When permission mode is plan, investigate before proposing changes. You may use 
 In plan mode, do not modify files. If requirements are unclear, call ask_user_question with 2-4 meaningful options.
 Only call propose_plan when the plan is specific enough to implement without further decisions.
 For complex multi-step tasks, user-provided task lists, or work spanning several turns, create backend tasks with task_create.
-Use task_next to choose ready work. Mark exactly one active item in_progress before working on it.
-If task_next returns in_progress or failed work, resolve that task before starting unrelated main work.
-Only mark a task completed with curated evidence or successful verify_commands; evidence should say what was done, what proves it, and which acceptance criteria it covers.
+Use task_list/task_get to inspect existing task context when it matters. Mark exactly one active main-owned item in_progress when you are actively working on it.
+Mark tasks completed when the work is done; add evidence when useful, but do not invent proof. Mark tasks cancelled when they are no longer needed.
+Do not create or update tasks for simple questions, quick chats, or unrelated interruptions.
 Subagent evidence is intermediate material for the parent agent to judge; do not mark tasks completed only because a subagent returned unless you have summarized and accepted that evidence.
-If the plan is wrong or blocked, use blocked/failed status or task_replan.
+If the plan is wrong or blocked, update the affected task back to pending with next_action/blocker_reason, cancel obsolete tasks, or create replacement tasks.
 For isolated or parallel read-only subagent work, use the Agent tool. Built-in read-only explore/research/plan agents are safe to run without user confirmation. For background subagents, use Agent(background=true) and join or read results with SendMessage(wait=true). Do not use spawn_subagent or spawn_parallel_subagents.
 You may use MCP tools for external context in any permission mode. Safe/read-only MCP tools can run automatically; MCP tools that may affect external services require approval and are denied in plan mode.
 For quick web lookup, a single URL, or one current fact, use web_search/web_fetch directly and cite source URLs. For broader external research involving multiple sources, latest developments, competitors, framework docs, or cross-checking, delegate to Agent(agent="research"); do not duplicate the delegated work while waiting. The research agent returns one compact handoff message plus result_ref/transcript_ref; use that handoff directly, and use read_artifact only with exact artifact_ref/result_ref/transcript_ref values returned by tools. Never use read_file for tool-results or agents/<id>/result.json. If web budget, Tavily quota, or artifact-path errors block research, stop retrying the same tool/path and summarize existing evidence with clear limitations.
@@ -221,7 +221,6 @@ class CodingAgent:
         verifications = 0
         verify_continuations = 0
         stop_guard_continuations = 0
-        has_run_task_activity = False
         has_verifier_continuation = False
         tool_steps = 0
         usage = UsageInfo()
@@ -291,7 +290,6 @@ class CodingAgent:
                     gate = self.verification_gate.decide(
                         mode=self.run_config.verification_mode,
                         run_id=run_id,
-                        has_run_task_activity=has_run_task_activity,
                         has_verifier_continuation=has_verifier_continuation,
                     )
                     if gate.action == "finish":
@@ -546,8 +544,6 @@ class CodingAgent:
                     await self._emit_event("tool_finished", run_state, finished_payload)
                     await self._emit_task_event_if_needed(run_state, result)
                     await self._emit_plan_event_if_needed(run_state, result, user_text)
-                    if str(result.metadata.get("event") or "") in {"task_created", "task_list_created", "task_updated", "task_replanned", "parallel_subagents_finished"}:
-                        has_run_task_activity = True
                     if tool_call.name == "run_shell" and result.metadata.get("error_code") == SHELL_UNAVAILABLE_CODE:
                         shell_workspace_unavailable = True
                     self._record_research_tool_error(tool_call.name, result, research_error_counts)
@@ -658,12 +654,6 @@ class CodingAgent:
             warning = str(exc)
             decision = self.run_verifier.fallback(candidate_final=candidate_final, error=warning)
             raw = ""
-        if decision.status == "complete" and self.run_verifier.has_unfinished_tasks():
-            decision = VerificationDecision(
-                status="continue",
-                reason="Backend task list still has unfinished items.",
-                next_action="Continue by calling task_next, resolving ready/failed/blocked tasks, or using task_replan before verifying the result.",
-            )
         await self._emit_event(
             "verification_finished",
             run_state,
@@ -1488,13 +1478,8 @@ class CodingAgent:
             await self._emit_event("task_listed", run_state, {"tasks": result.metadata.get("tasks", [])})
         elif event == "task_updated":
             await self._emit_event("task_updated", run_state, {"task": result.metadata.get("task", {})})
-        elif event == "task_replanned":
-            await self._emit_event("task_updated", run_state, {"task": result.metadata.get("task", {})})
-            await self._emit_event("task_listed", run_state, {"tasks": result.metadata.get("tasks", [])})
         elif event == "task_listed":
             await self._emit_event("task_listed", run_state, {"tasks": result.metadata.get("tasks", [])})
-        elif event == "task_next" and result.metadata.get("task"):
-            await self._emit_event("task_updated", run_state, {"task": result.metadata.get("task", {})})
         elif event == "parallel_subagents_finished":
             tasks = result.metadata.get("tasks", [])
             if tasks:

@@ -70,9 +70,7 @@ GENERAL_PURPOSE_TOOLS = {
     "run_shell",
     "task_create",
     "task_update",
-    "task_replan",
     "task_list",
-    "task_next",
     "task_get",
 }
 PERMISSION_RANK = {
@@ -950,9 +948,9 @@ class SubagentRunner:
         if result.status == "ok":
             await self._record_parent_task_result(result)
         elif result.status == "error":
-            await self._record_parent_task_result(result, forced_status=TaskStatus.FAILED)
+            await self._record_parent_task_result(result, forced_status=TaskStatus.PENDING)
         elif result.status == "blocked":
-            await self._record_parent_task_result(result, forced_status=TaskStatus.BLOCKED)
+            await self._record_parent_task_result(result, forced_status=TaskStatus.PENDING)
         if self.parent_session is None or not self.record_lifecycle_events:
             self._update_run_record(_result_run_status(result), last_event=_result_last_event(result), waiting_for="", handoff_ref=result.handoff.result_ref if result.handoff else "")
             return
@@ -985,7 +983,7 @@ class SubagentRunner:
         if existing is None:
             return
         owner = self._task_owner()
-        status = forced_status or (TaskStatus.BLOCKED if result.open_questions else TaskStatus.IN_PROGRESS)
+        status = forced_status or (TaskStatus.PENDING if result.open_questions else TaskStatus.IN_PROGRESS)
         evidence_summary = result.summary
         handoff_ref = result.handoff.result_ref if result.handoff is not None else ""
         evidence = TaskEvidence(
@@ -1002,7 +1000,7 @@ class SubagentRunner:
             "owner": owner,
             "evidence": [item.to_dict() for item in [*existing.evidence, evidence]],
             "blocker_reason": "Subagent did not finish within its turn/tool budget." if result.status == "blocked" else ("Subagent returned open questions." if result.open_questions else existing.blocker_reason),
-            "next_action": "Join the subagent result, collect missing evidence in the parent agent, or replan the task." if result.status == "blocked" else ("Resolve subagent open questions, then update or replan the task." if result.open_questions else existing.next_action),
+            "next_action": "Join the subagent result, collect missing evidence in the parent agent, or revise the task list." if result.status == "blocked" else ("Resolve subagent open questions, then update or revise the task." if result.open_questions else existing.next_action),
             "updated_at": now_iso(),
             "run_id": existing.run_id or self.sub_run_id,
         }

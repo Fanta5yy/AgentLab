@@ -1538,7 +1538,7 @@ async def test_task_dock_restores_and_updates_task_snapshot(tmp_path: Path) -> N
         dock = pilot.app.query_one(TaskDock)
         assert dock.display
         assert [task.id for task in dock.tasks] == ["task-1"]
-        assert dock.tasks[0].status == TaskItemStatus.READY
+        assert dock.tasks[0].status == TaskItemStatus.PENDING
 
         await pilot.app._handle_agent_event(
             "subagent_task_updated",
@@ -1589,7 +1589,7 @@ async def test_task_events_render_todos_block_in_transcript(tmp_path: Path) -> N
 
 
 @pytest.mark.asyncio
-async def test_task_block_highlights_failed_and_blocked_tasks(tmp_path: Path) -> None:
+async def test_task_block_downgrades_legacy_failed_and_blocked_tasks(tmp_path: Path) -> None:
     async with AgentLabApp(cwd=tmp_path, provider=FakeProvider([])).run_test() as pilot:
         await pilot.app._handle_agent_event("run_started", {"run_id": "run-1", "user_text": "plan work"})
         for task_id, subject, status, reason in [
@@ -1614,7 +1614,7 @@ async def test_task_block_highlights_failed_and_blocked_tasks(tmp_path: Path) ->
         block_text = task_block_text(pilot.app.query_one(TaskBlockWidget))
         assert "[ ] 等待确认" in block_text
         assert "need approval" in block_text
-        assert "[!] 跑测试" in block_text
+        assert "[ ] 跑测试" in block_text
         assert "pytest failed" in block_text
 
 
