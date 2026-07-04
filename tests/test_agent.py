@@ -19,7 +19,9 @@ from agentlab.tools.base import ToolExecutionContext
 from tests.conftest import FakeProvider, FakeTurn, init_git_repo
 
 
-READ_ONLY_SCHEMA_NAMES = {
+PLAN_SCHEMA_NAMES = {
+    "batch_replace",
+    "edit_file",
     "read_file",
     "read_tool_result",
     "read_artifact",
@@ -36,6 +38,7 @@ READ_ONLY_SCHEMA_NAMES = {
     "propose_plan",
     "task_list",
     "task_get",
+    "write_file",
 }
 
 
@@ -358,6 +361,21 @@ def test_verification_gate_ignores_task_states(tmp_path: Path) -> None:
 
     assert decision.reason == "no_durable_objective"
 
+    session.append_plan_event(
+        {
+            "plan_id": "plan-old-run",
+            "run_id": "older-run",
+            "prompt": "plan",
+            "title": "Approved",
+            "markdown": "## Goal\nDo it\n## Done When\nDone",
+            "status": "approved",
+        }
+    )
+    decision = gate.decide(mode="auto", run_id="run-1", has_verifier_continuation=False)
+
+    assert decision.action == "verify"
+    assert decision.reason == "active_approved_plan"
+
 
 @pytest.mark.asyncio
 async def test_model_budget_pauses_with_resume_state(tmp_path: Path) -> None:
@@ -587,15 +605,18 @@ async def test_default_write_requires_approval(tmp_path: Path) -> None:
 
 @pytest.mark.asyncio
 async def test_plan_mode_exposes_only_read_tools_and_blocks_write(tmp_path: Path) -> None:
+    async def review(_: dict) -> PlanReviewResult:
+        return PlanReviewResult(decision=PlanDecision.APPROVE_DEFAULT)
+
     provider = FakeProvider(
         [
             FakeTurn(tool_calls=[ToolCall("call-1", "write_file", {"path": "hello.py", "content": "print('hi')"})]),
-            FakeTurn(content="plan only"),
+            FakeTurn(tool_calls=[ToolCall("plan-1", "propose_plan", {"title": "Plan", "markdown": "## Goal\nPlan only\n## Validation\nNone\n## Done When\nApproved"})]),
         ]
     )
-    await make_agent(tmp_path, provider, mode=PermissionMode.PLAN).run("make file")
+    await make_agent(tmp_path, provider, mode=PermissionMode.PLAN, review_plan=review).run("make file")
     exposed = {schema["function"]["name"] for schema in provider.requests[0]["tools"]}
-    assert exposed == READ_ONLY_SCHEMA_NAMES
+    assert exposed == PLAN_SCHEMA_NAMES
     assert not (tmp_path / "hello.py").exists()
 
 
@@ -604,14 +625,17 @@ async def test_plan_mode_question_result_is_returned_to_model(tmp_path: Path) ->
     async def answer(payload: dict) -> dict:
         return {"answer": payload["options"][1], "selected": payload["options"][1]}
 
+    async def review(_: dict) -> PlanReviewResult:
+        return PlanReviewResult(decision=PlanDecision.APPROVE_DEFAULT)
+
     provider = FakeProvider(
         [
             FakeTurn(tool_calls=[ToolCall("ask-1", "ask_user_question", {"question": "Which path?", "options": ["A", "B"]})]),
-            FakeTurn(content="using B"),
+            FakeTurn(tool_calls=[ToolCall("plan-1", "propose_plan", {"title": "Plan", "markdown": "## Goal\nUse B\n## Validation\nNone\n## Done When\nApproved"})]),
         ]
     )
-    result = await make_agent(tmp_path, provider, mode=PermissionMode.PLAN, request_user_input=answer).run("plan")
-    assert result.final_text == "using B"
+    result = await make_agent(tmp_path, provider, mode=PermissionMode.PLAN, request_user_input=answer, review_plan=review).run("plan")
+    assert result.stop_reason == StopReason.SUCCESS
     tool_messages = [message for message in provider.requests[1]["messages"] if message.get("role") == "tool"]
     assert any("B" in message["content"] for message in tool_messages)
 
@@ -660,6 +684,121 @@ async def test_plan_approval_switches_mode_and_allows_same_run_write(tmp_path: P
     assert agent.session.latest_plan().status.value == "completed"
     assert result.verifications == 1
     assert provider.verification_requests
+
+
+@pytest.mark.asyncio
+async def test_approved_plan_full_markdown_is_injected_after_approval(tmp_path: Path) -> None:
+    marker = "VALIDATION_MARKER_AT_END"
+    markdown = "\n".join(
+        [
+            "## Goal",
+            "Write file",
+            "x" * 2500,
+            "## Validation",
+            marker,
+            "## Done When",
+            "The marker is visible to the agent.",
+        ]
+    )
+
+    async def review(_: dict) -> PlanReviewResult:
+        return PlanReviewResult(decision=PlanDecision.APPROVE_DEFAULT)
+
+    provider = FakeProvider(
+        [
+            FakeTurn(tool_calls=[ToolCall("plan-1", "propose_plan", {"title": "Long Plan", "markdown": markdown})]),
+            FakeTurn(content="done"),
+        ],
+        verification_turns=[FakeTurn(content='{"status":"complete","reason":"plan satisfied","final_text":"done","next_action":""}')],
+    )
+    await make_agent(tmp_path, provider, mode=PermissionMode.PLAN, review_plan=review).run("plan")
+
+    second_messages = provider.requests[1]["messages"]
+    assert marker in "\n".join(str(message.get("content", "")) for message in second_messages)
+
+
+@pytest.mark.asyncio
+async def test_active_approved_plan_from_previous_run_triggers_verifier(tmp_path: Path) -> None:
+    session = SessionStore(tmp_path)
+    session.append_plan_event(
+        {
+            "plan_id": "plan-previous",
+            "run_id": "older-run",
+            "prompt": "plan",
+            "title": "Previous Plan",
+            "markdown": "## Goal\nDo it\n## Validation\npytest\n## Done When\nTests pass",
+            "status": "approved",
+        }
+    )
+    provider = FakeProvider(
+        [FakeTurn(content="done")],
+        verification_turns=[FakeTurn(content='{"status":"complete","reason":"approved plan satisfied","final_text":"done","next_action":""}')],
+    )
+
+    result = await make_agent(tmp_path, provider, session=session).run("continue")
+
+    assert result.verifications == 1
+    assert provider.verification_requests
+    assert session.latest_plan() is not None
+    assert session.latest_plan().status.value == "completed"
+
+
+@pytest.mark.asyncio
+async def test_plan_mode_plain_final_is_continued_until_plan_is_submitted(tmp_path: Path) -> None:
+    async def review(_: dict) -> PlanReviewResult:
+        return PlanReviewResult(decision=PlanDecision.APPROVE_DEFAULT)
+
+    provider = FakeProvider(
+        [
+            FakeTurn(content="Here is a plan but I forgot the tool."),
+            FakeTurn(tool_calls=[ToolCall("plan-1", "propose_plan", {"title": "Plan", "markdown": "## Goal\nDo it\n## Validation\nNone\n## Done When\nApproved"})]),
+            FakeTurn(content="done"),
+        ],
+        verification_turns=[FakeTurn(content='{"status":"complete","reason":"approved plan satisfied","final_text":"done","next_action":""}')],
+    )
+
+    result = await make_agent(tmp_path, provider, mode=PermissionMode.PLAN, review_plan=review).run("plan")
+
+    assert result.final_text == "done"
+    assert any(
+        "plan_mode_requires_question_or_plan" in str(message.get("content", ""))
+        for request in provider.requests
+        for message in request["messages"]
+    )
+
+
+@pytest.mark.asyncio
+async def test_execution_mode_can_ask_user_question_during_active_plan(tmp_path: Path) -> None:
+    session = SessionStore(tmp_path)
+    session.append_plan_event(
+        {
+            "plan_id": "plan-ask",
+            "run_id": "run-plan",
+            "prompt": "plan",
+            "title": "Needs Input",
+            "markdown": "## Goal\nChoose path\n## Validation\nUse the selected path\n## Done When\nThe selected path is reported",
+            "status": "approved",
+        }
+    )
+
+    async def answer(payload: dict) -> dict:
+        return {"answer": payload["options"][1], "selected": payload["options"][1]}
+
+    provider = FakeProvider(
+        [
+            FakeTurn(tool_calls=[ToolCall("ask-1", "ask_user_question", {"question": "Which path?", "options": ["A", "B"]})]),
+            FakeTurn(content="Using B."),
+        ],
+        verification_turns=[FakeTurn(content='{"status":"complete","reason":"approved plan satisfied","final_text":"Using B.","next_action":""}')],
+    )
+
+    result = await make_agent(tmp_path, provider, session=session, request_user_input=answer).run("continue")
+
+    exposed = {schema["function"]["name"] for schema in provider.requests[0]["tools"]}
+    assert "ask_user_question" in exposed
+    assert "propose_plan" not in exposed
+    assert result.final_text == "Using B."
+    assert any("B" in str(message.get("content", "")) for message in provider.requests[1]["messages"])
 
 
 @pytest.mark.asyncio

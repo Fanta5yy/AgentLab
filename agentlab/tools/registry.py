@@ -148,6 +148,8 @@ class _McpDirectTool(Tool):
 def _schema_visible_in_read_path(tool: Tool, *, mode: PermissionMode) -> bool:
     annotations = tool.tool_annotations
     descriptor = describe_tool(tool_name=tool.name, tool_annotations=annotations, arguments={})
+    if mode == PermissionMode.PLAN and tool.name in {"write_file", "edit_file", "batch_replace"}:
+        return True
     if ToolCapability.RUN_SHELL in descriptor.capabilities:
         return True
     if getattr(annotations, "plan_only", False) or getattr(tool, "plan_only", False):

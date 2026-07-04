@@ -208,7 +208,7 @@ LEGACY_READ_TOOL_FALLBACKS = {
     "task_list",
     "task_get",
 }
-LEGACY_PLAN_ONLY_TOOL_FALLBACKS = {"ask_user_question", "propose_plan"}
+LEGACY_PLAN_ONLY_TOOL_FALLBACKS = {"propose_plan"}
 LEGACY_WRITE_TOOL_FALLBACKS = {"edit_file", "write_file", "batch_replace"}
 SHELL_TOOLS = {"run_shell"}
 
@@ -329,6 +329,7 @@ def decide_tool_permission(
     arguments: dict,
     cwd: Path,
     run_config: object | None = None,
+    session_id: str = "",
 ) -> PermissionDecision:
     """Classify whether a tool can run immediately, needs approval, or is denied."""
 
@@ -339,6 +340,7 @@ def decide_tool_permission(
         arguments=arguments,
         cwd=cwd,
         run_config=run_config,
+        session_id=session_id,
     ).decision
 
 
@@ -350,6 +352,7 @@ def decide_tool_permission_outcome(
     arguments: dict,
     cwd: Path,
     run_config: object | None = None,
+    session_id: str = "",
 ) -> PermissionOutcome:
     """Return a structured permission outcome for tool execution."""
 
@@ -409,6 +412,13 @@ def decide_tool_permission_outcome(
         )
 
     if mode == PermissionMode.PLAN:
+        if _is_plan_artifact_write(descriptor, arguments, cwd, session_id=session_id):
+            return _outcome(
+                PermissionAction.ALLOW,
+                "Plan mode may edit session plan artifacts only",
+                risk=PermissionRisk.READ_ONLY,
+                metadata={**metadata, "plan_artifact_write": True},
+            )
         if tool_name == "Agent" and _is_builtin_readonly_agent(arguments):
             return _outcome(
                 PermissionAction.ALLOW,
@@ -723,6 +733,24 @@ def _requires_protected_path_review(descriptor: ToolDescriptor, arguments: dict,
     except ValueError:
         return False
     return is_sensitive_path(resolved, cwd)
+
+
+def _is_plan_artifact_write(descriptor: ToolDescriptor, arguments: dict, cwd: Path, *, session_id: str = "") -> bool:
+    if ToolCapability.WRITE_WORKSPACE not in descriptor.capabilities:
+        return False
+    path_value = arguments.get(descriptor.path_arg or "path")
+    if not path_value:
+        return False
+    try:
+        resolved = resolve_workspace_path(cwd, path_value)
+        parts = resolved.relative_to(cwd.resolve()).parts
+    except ValueError:
+        return False
+    if len(parts) != 5:
+        return False
+    if parts[0] != ".agentlab" or parts[1] != "sessions" or parts[3] != "plans" or not parts[4].endswith(".md"):
+        return False
+    return not session_id or parts[2] == session_id
 
 
 def _protected_path_outcome(tool_name: str, descriptor: ToolDescriptor, arguments: dict, *, metadata: dict[str, Any]) -> PermissionOutcome:

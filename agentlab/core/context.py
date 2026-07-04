@@ -229,7 +229,7 @@ class ContextManager:
             "- Session artifacts are not workspace files. Use read_artifact with exact artifact_ref/result_ref/transcript_ref values returned by tools; do not use read_file for tool-results or agents/<id>/result.json.",
             "- default: read-only tools run directly; workspace edits, session mutation, write/unknown shell, network shell, and external-side-effect MCP tools require review.",
             "- acceptEdits: normal workspace file edits and simple in-workspace filesystem shell edits can run; protected paths, installs, migrations, network, and external side effects still require review.",
-            "- plan: only read-only workspace exploration, read-only shell, plan tools, and plan-safe MCP tools are allowed; edits, session mutation, and external side effects are blocked.",
+            f"- plan: read-only workspace exploration, read-only shell, plan tools, plan-safe MCP tools, and edits only to the current session's plans/*.md artifacts are allowed; ordinary workspace edits, session mutation, and external side effects are blocked. To edit a plan artifact, use workspace_file paths under .agentlab/sessions/{self.session.session_id}/plans/.",
             "- auto: read-only and normal workspace edits run; shell write/format commands use the local reviewer plus sandbox; installs, migrations, network, and external side effects still require review.",
             "- dontAsk: read-only and explicit allow rules can run; anything that would prompt is blocked instead of opening approval UI.",
             "- Protected paths are never auto-approved: .env*, .git, .agentlab, .mcp.json, .claude*, private keys, pem/key files, or paths outside the workspace.",
@@ -374,31 +374,36 @@ class ContextManager:
         approved = self.session.latest_approved_plan()
         if latest is None and approved is None:
             return ""
-        lines = ["Current plan mode snapshot:"]
+        lines = ["Current approved plan:"]
         if approved is not None:
+            lines.append("This approved plan is the durable execution contract. Follow its Validation and Done When sections before giving a final answer.")
+            lines.append("If the user's latest message is an interruption or side question, answer it without discarding this plan; resume or ask how to proceed when appropriate.")
+            lines.append("If implementation invalidates the plan, explain the mismatch and ask/replan instead of silently drifting.")
             lines.append(f"Approved plan {approved.plan_id}: {approved.title}")
             if approved.file_path:
                 lines.append(f"  file: {approved.file_path}")
+                lines.append(f"  workspace_file: {self._plan_workspace_file(approved.file_path)}")
             if approved.file_hash:
                 lines.append(f"  hash: {approved.file_hash[:16]}")
             if approved.source:
                 lines.append(f"  source: {approved.source}")
-            lines.append(approved.markdown[:2000])
+            lines.append(approved.markdown)
         if latest is not None and (approved is None or latest.plan_id != approved.plan_id):
             lines.append(f"Latest plan {latest.plan_id} [{latest.status.value}]: {latest.title}")
             if latest.file_path:
                 lines.append(f"  file: {latest.file_path}")
+                lines.append(f"  workspace_file: {self._plan_workspace_file(latest.file_path)}")
             if latest.file_hash:
                 lines.append(f"  hash: {latest.file_hash[:16]}")
             if latest.source:
                 lines.append(f"  source: {latest.source}")
             if latest.feedback:
                 lines.append(f"Latest feedback: {latest.feedback[:500]}")
-            lines.append(latest.markdown[:1200])
+            lines.append(latest.markdown)
         return "\n".join(lines)
 
     def _summarize(self, messages: list[dict[str, Any]], focus: str = "", previous_summary: str = "") -> str:
-        if not messages and not previous_summary:
+        if not messages and not previous_summary and self.session.latest_approved_plan() is None:
             return ""
         lines = ["Context compaction summary:"]
         if focus:
@@ -414,6 +419,8 @@ class ContextManager:
             [
                 "## Goal",
                 *self._message_lines(messages, {"user"}, 4),
+                "## Active Approved Plan",
+                *self._plan_summary_lines(),
                 "## Constraints & Preferences",
                 *self._constraint_lines(messages, 4),
                 "## Progress",
@@ -431,6 +438,46 @@ class ContextManager:
             ]
         )
         return "\n".join(lines)
+
+    def _plan_summary_lines(self) -> list[str]:
+        plan = self.session.latest_approved_plan()
+        if plan is None:
+            return ["- none"]
+        lines = [f"- {plan.plan_id}: {plan.title}"]
+        if plan.file_path:
+            lines.append(f"- file: {plan.file_path}")
+        sections = self._extract_plan_sections(plan.markdown, {"Goal", "Validation", "Done When", "Risks / Questions"})
+        for title, body in sections:
+            lines.append(f"- {title}: {self._single_line(body)[:360]}")
+        if len(lines) == 1 and plan.markdown:
+            lines.append(f"- summary: {self._single_line(plan.markdown)[:360]}")
+        return lines
+
+    def _extract_plan_sections(self, markdown: str, wanted: set[str]) -> list[tuple[str, str]]:
+        sections: list[tuple[str, list[str]]] = []
+        current_title = ""
+        current_lines: list[str] = []
+        for raw in markdown.splitlines():
+            stripped = raw.strip()
+            if stripped.startswith("#"):
+                title = stripped.lstrip("#").strip()
+                if current_title:
+                    sections.append((current_title, current_lines))
+                current_title = title
+                current_lines = []
+                continue
+            if current_title:
+                current_lines.append(raw)
+        if current_title:
+            sections.append((current_title, current_lines))
+        result: list[tuple[str, str]] = []
+        normalized_wanted = {self._normalize_section_title(item) for item in wanted}
+        for title, body_lines in sections:
+            if self._normalize_section_title(title) in normalized_wanted:
+                body = "\n".join(line.strip() for line in body_lines if line.strip()).strip()
+                if body:
+                    result.append((title, body))
+        return result
 
     def _fit_summary_to_budget(self, summary: str) -> str:
         budget_tokens = self.compact_target_tokens()
@@ -457,6 +504,17 @@ class ContextManager:
             parts.append(body)
         parts.append("- summary truncated to fit target context budget")
         return "\n".join(parts)
+
+    def _plan_workspace_file(self, file_path: str) -> str:
+        path = Path(file_path)
+        if path.is_absolute():
+            try:
+                return path.resolve().relative_to(self.cwd.resolve()).as_posix()
+            except ValueError:
+                return path.as_posix()
+        if path.parts[:2] == (".agentlab", "sessions"):
+            return path.as_posix()
+        return (Path(".agentlab") / "sessions" / self.session.session_id / path).as_posix()
 
     def _retained_messages(self, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if not messages:
@@ -646,6 +704,23 @@ class ContextManager:
 
     def _single_line(self, value: str) -> str:
         return " ".join(value.strip().split())
+
+    def _normalize_section_title(self, value: str) -> str:
+        normalized = " ".join(value.strip().lower().replace("_", " ").replace("-", " ").replace("/", " ").split())
+        aliases = {
+            "acceptance criteria": "done when",
+            "done criteria": "done when",
+            "done when": "done when",
+            "goal": "goal",
+            "open questions": "risks / questions",
+            "purpose": "goal",
+            "risks and questions": "risks / questions",
+            "risks questions": "risks / questions",
+            "test plan": "validation",
+            "validation": "validation",
+            "verification": "validation",
+        }
+        return aliases.get(normalized, normalized)
 
     def _first_line(self, value: str) -> str:
         return value.strip().splitlines()[0][:160] if value.strip() else ""

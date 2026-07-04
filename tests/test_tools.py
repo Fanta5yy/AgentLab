@@ -16,7 +16,9 @@ from agentlab.tools.base import ToolExecutionContext
 from tests.conftest import FakeMcpManager, FakeProvider, FakeTurn, init_git_repo
 
 
-READ_ONLY_SCHEMA_NAMES = {
+PLAN_SCHEMA_NAMES = {
+    "batch_replace",
+    "edit_file",
     "read_file",
     "read_tool_result",
     "read_artifact",
@@ -33,6 +35,7 @@ READ_ONLY_SCHEMA_NAMES = {
     "propose_plan",
     "task_list",
     "task_get",
+    "write_file",
 }
 
 
@@ -289,12 +292,12 @@ async def test_run_shell_timeout_returns_partial_output_metadata(tmp_path: Path)
 
 
 @pytest.mark.asyncio
-async def test_plan_mode_schemas_are_read_only(tmp_path: Path) -> None:
+async def test_plan_mode_schemas_include_plan_artifact_writers(tmp_path: Path) -> None:
     from agentlab.permissions import PermissionMode
 
     registry = create_default_registry(tmp_path)
     names = {schema["function"]["name"] for schema in registry.schemas(PermissionMode.PLAN)}
-    assert names == READ_ONLY_SCHEMA_NAMES
+    assert names == PLAN_SCHEMA_NAMES
 
 
 @pytest.mark.asyncio

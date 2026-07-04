@@ -33,17 +33,21 @@ class ProposePlanArgs(BaseModel):
     markdown: str = Field(min_length=1)
 
 
-class PlanOnlyTool(Tool):
-    annotations = ToolAnnotations(read_only=True, side_effects=False, capabilities=(ToolCapability.READ_WORKSPACE,), plan_only=True)
-    plan_only = True
+class PlanningInteractionTool(Tool):
+    annotations = ToolAnnotations(read_only=True, side_effects=False, capabilities=(ToolCapability.READ_WORKSPACE,))
 
     def __init__(self, cwd: Path) -> None:
         self.cwd = cwd.resolve()
 
 
-class AskUserQuestionTool(PlanOnlyTool):
+class PlanOnlyTool(PlanningInteractionTool):
+    annotations = ToolAnnotations(read_only=True, side_effects=False, capabilities=(ToolCapability.READ_WORKSPACE,), plan_only=True)
+    plan_only = True
+
+
+class AskUserQuestionTool(PlanningInteractionTool):
     name = "ask_user_question"
-    description = "Ask the user a clarifying plan-mode question with 2-4 concrete options."
+    description = "Ask the user a clarifying question with 2-4 concrete options when planning or an approved plan needs input."
     args_model = AskUserQuestionArgs
 
     async def run(self, args: AskUserQuestionArgs, ctx: ToolExecutionContext) -> ToolResult:
@@ -63,7 +67,10 @@ class AskUserQuestionTool(PlanOnlyTool):
 
 class ProposePlanTool(PlanOnlyTool):
     name = "propose_plan"
-    description = "Submit a complete structured implementation plan for user review before editing."
+    description = (
+        "Exit plan mode by submitting a complete approved-plan candidate for user review before editing. "
+        "The markdown should include Goal, Constraints, Implementation Plan, Files, Validation, Done When, and Risks / Questions."
+    )
     args_model = ProposePlanArgs
 
     async def run(self, args: ProposePlanArgs, ctx: ToolExecutionContext) -> ToolResult:
@@ -105,5 +112,6 @@ class ProposePlanTool(PlanOnlyTool):
         )
         payload = updated.to_dict()
         payload["event"] = "plan_reviewed"
+        payload["plan_exit"] = True
         payload["next_permission_mode"] = str(response.get("next_permission_mode") or "")
         return ToolResult(ToolStatus.OK, json.dumps(payload, ensure_ascii=False), payload)

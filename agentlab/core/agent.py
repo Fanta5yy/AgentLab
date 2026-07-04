@@ -10,7 +10,7 @@ from typing import Awaitable, Callable
 from uuid import uuid4
 
 from agentlab.config import MAX_MODEL_CALLS, MAX_TOOL_STEPS
-from agentlab.core.verification import RunVerifier, VerificationDecision, VerificationGate
+from agentlab.core.verification import RunVerifier, VerificationDecision, VerificationGate, VerificationGateDecision
 from agentlab.core.context import CompactedContext, ContextManager
 from agentlab.core.diff_preview import build_diff_preview
 from agentlab.core.models import (
@@ -42,7 +42,11 @@ SYSTEM_PROMPT = """You are AgentLab, a terminal coding assistant inspired by pub
 Work inside the current workspace. Prefer reading context before editing. Use tools when they help.
 When permission mode is plan, investigate before proposing changes. You may use read-only tools and safe exploration shell commands.
 In plan mode, do not modify files. If requirements are unclear, call ask_user_question with 2-4 meaningful options.
-Only call propose_plan when the plan is specific enough to implement without further decisions.
+Only call propose_plan when the plan is specific enough to implement without further decisions. A good plan uses these Markdown sections: Goal, Constraints, Implementation Plan, Files, Validation, Done When, Risks / Questions.
+In plan mode, end the planning turn only by asking a user question or calling propose_plan. Do not give a normal final answer as a substitute for plan approval.
+When an approved plan is present, treat it as the durable execution contract. Continue until its Validation and Done When sections are satisfied, or pause with a clear blocker/user question.
+If the approved plan becomes wrong, explain the mismatch and ask/replan instead of silently drifting.
+During execution, call ask_user_question when a high-impact ambiguity or blocker requires user input before the approved plan can continue.
 For complex multi-step tasks, user-provided task lists, or work spanning several turns, create backend tasks with task_create.
 Use task_list/task_get to inspect existing task context when it matters. Mark exactly one active main-owned item in_progress when you are actively working on it.
 Mark tasks completed when the work is done; add evidence when useful, but do not invent proof. Mark tasks cancelled when they are no longer needed.
@@ -292,6 +296,12 @@ class CodingAgent:
                         run_id=run_id,
                         has_verifier_continuation=has_verifier_continuation,
                     )
+                    if self.permission_mode == PermissionMode.PLAN and gate.action == "finish":
+                        gate = VerificationGateDecision(
+                            action="continue",
+                            reason="plan_mode_requires_question_or_plan",
+                            next_action="Continue read-only planning. Ask a clarifying question if needed, or call propose_plan with a complete plan for user approval.",
+                        )
                     if gate.action == "finish":
                         await self._emit_verification_skipped(
                             run_state,
@@ -556,6 +566,8 @@ class CodingAgent:
                             "metadata": result.metadata,
                         }
                     )
+                    if self._is_approved_plan_result(result):
+                        self._append_approved_plan_execution_message(result)
 
                     if not self._cancel_requested and self.context.window_status(include_project_files=False).needs_compaction and self.context.has_compactable_messages():
                         compacted = await self._compact_context(
@@ -718,8 +730,6 @@ class CodingAgent:
     def _complete_approved_plan_if_done(self, run_state: RunState) -> None:
         plan = self.session.latest_approved_plan()
         if plan is None:
-            return
-        if plan.run_id and plan.run_id != run_state.run_id:
             return
         unfinished = [
             task
@@ -1306,8 +1316,8 @@ class CodingAgent:
         parts = [
             "Create or update an anchored Markdown summary for a coding agent session.",
             "Keep this exact section order:",
-            "## Goal\n## Constraints & Preferences\n## Progress\n## Key Decisions\n## Relevant Files\n## Tests & Verification\n## Blockers\n## Next Steps",
-            "Rules: preserve exact file paths, commands, identifiers, failures, and user preferences; remove stale details; use terse bullets; do not mention compaction.",
+            "## Goal\n## Active Approved Plan\n## Constraints & Preferences\n## Progress\n## Key Decisions\n## Relevant Files\n## Tests & Verification\n## Blockers\n## Next Steps",
+            "Rules: preserve exact file paths, commands, identifiers, failures, active approved plan id/milestone/remaining validation, and user preferences; remove stale details; use terse bullets; do not mention compaction.",
         ]
         if focus:
             parts.append(f"Focus: {focus}")
@@ -1378,6 +1388,22 @@ class CodingAgent:
             mode = self._mode_for_plan_decision(result.decision, result.next_permission_mode)
             self.set_permission_mode(mode)
         return result.to_dict()
+
+    def _approved_plan_execution_message(self, plan: dict) -> str:
+        lines = [
+            "Plan approved. You are no longer in plan mode.",
+            "Execute the approved plan as the durable contract for this session.",
+            "Before giving a final answer, satisfy the plan's Validation and Done When sections or explain why a user decision/blocker prevents completion.",
+            "If a high-impact ambiguity blocks execution, call ask_user_question and then continue the same approved plan after the user answers.",
+        ]
+        file_path = str(plan.get("file_path") or "")
+        if file_path:
+            lines.append(f"Plan file: {file_path}")
+        plan_id = str(plan.get("plan_id") or "")
+        title = str(plan.get("title") or "")
+        if plan_id or title:
+            lines.append(f"Approved plan: {plan_id} {title}".strip())
+        return "\n".join(lines)
 
     def _mode_for_plan_decision(self, decision: PlanDecision, fallback: str = "") -> PermissionMode:
         if fallback:
@@ -1494,6 +1520,20 @@ class CodingAgent:
             payload["prompt"] = user_text
         payload.setdefault("run_id", run_state.run_id)
         await self._emit_event("plan_tool_result", run_state, payload)
+
+    def _is_approved_plan_result(self, result: ToolResult) -> bool:
+        if str(result.metadata.get("event") or "") != "plan_reviewed":
+            return False
+        return str(result.metadata.get("status") or "") == PlanStatus.APPROVED.value
+
+    def _append_approved_plan_execution_message(self, result: ToolResult) -> None:
+        self.session.append_message(
+            {
+                "role": "system",
+                "content": self._approved_plan_execution_message(dict(result.metadata)),
+                "metadata": {"synthetic": True, "source": "plan_approval", "plan_id": result.metadata.get("plan_id", "")},
+            }
+        )
 
     def _is_cancelled(self) -> bool:
         return self._cancel_requested

@@ -51,8 +51,8 @@ class VerificationGate:
             return VerificationGateDecision(action="verify", reason="mode_always")
         if has_verifier_continuation:
             return VerificationGateDecision(action="verify", reason="verifier_continuation")
-        if self.has_approved_plan_for_run(run_id):
-            return VerificationGateDecision(action="verify", reason="approved_plan")
+        if self.has_active_approved_plan():
+            return VerificationGateDecision(action="verify", reason="active_approved_plan")
         return VerificationGateDecision(action="finish", reason="no_durable_objective")
 
     def has_unfinished_tasks(self) -> bool:
@@ -66,6 +66,9 @@ class VerificationGate:
 
     def has_approved_plan_for_run(self, run_id: str) -> bool:
         return any(plan.run_id == run_id and plan.status == PlanStatus.APPROVED for plan in self.session.latest_plans())
+
+    def has_active_approved_plan(self) -> bool:
+        return self.session.latest_approved_plan() is not None
 
     def continuation_message(self, decision: VerificationGateDecision) -> str:
         next_action = decision.next_action.strip() or "Continue the run until the verifier condition is satisfied."
@@ -199,6 +202,13 @@ class RunVerifier:
             f"Objective:\n{objective}",
             f"Candidate final answer:\n{candidate_final}",
             f"Budget:\nmodel_calls={model_calls}/{max_model_calls}\ntool_steps={tool_steps}/{max_tool_steps}",
+            (
+                "Verification policy:\n"
+                "- If an approved plan is present, treat it as the execution contract.\n"
+                "- Complete only when the candidate final is supported by recent evidence and satisfies the plan's Validation and Done When sections.\n"
+                "- If the implementation deviated from the plan, complete only when the deviation is explicitly justified and still satisfies the user's objective.\n"
+                "- If concrete work remains, return continue with the next action. If the next step requires a user decision, return needs_input."
+            ),
         ]
         if task_snapshot:
             parts.append(task_snapshot)

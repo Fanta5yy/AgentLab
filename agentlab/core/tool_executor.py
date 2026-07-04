@@ -124,6 +124,7 @@ class ToolExecutor:
             arguments=tool_call.arguments,
             cwd=self.cwd,
             run_config=self.run_config,
+            session_id=self.session.session_id,
         )
         if tool_call.name == "mcp_call_tool":
             outcome = self._mcp_call_permission_outcome(tool_call.arguments, fallback=outcome)

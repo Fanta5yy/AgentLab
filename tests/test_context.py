@@ -82,3 +82,26 @@ def test_context_injects_background_agent_snapshot(tmp_path: Path) -> None:
     assert "Use SendMessage(agent_id=..., wait=true)" in text
     assert "[running] agent-1 explore: inspect auth" in text
     assert "result=agents/agent-1/result.json(pending)" in text
+
+
+def test_compaction_summary_preserves_active_plan_sections(tmp_path: Path) -> None:
+    store = SessionStore(tmp_path)
+    store.append_plan_event(
+        {
+            "plan_id": "plan-1",
+            "run_id": "run-1",
+            "prompt": "plan",
+            "title": "Long task",
+            "markdown": "## Goal\nShip feature\n## Validation\nuv run pytest -q\n## Done When\nTests pass\n## Risks / Questions\nNone",
+            "status": "approved",
+        }
+    )
+    store.append_message({"role": "user", "content": "Please do it"})
+    context = ContextManager(tmp_path, store, "system")
+
+    compacted = context.compact("feature")
+
+    assert "## Active Approved Plan" in compacted.summary
+    assert "plan-1" in compacted.summary
+    assert "uv run pytest -q" in compacted.summary
+    assert "Tests pass" in compacted.summary

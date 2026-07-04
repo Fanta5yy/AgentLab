@@ -145,7 +145,7 @@ Slash commands 由 TUI 本地处理：
 
 - `default`：默认审批模式。只读工具直接执行；写文件、session mutation、未知/可变 shell、网络 shell 和外部副作用工具需要确认。旧值 `ask` 会在读取时归一成 `default`。
 - `acceptEdits`：普通 workspace 文件编辑直接执行；`mkdir/touch/mv/cp/rm/rmdir/sed -i` 这类简单工作区文件 shell 在 sandbox/worktree 保护下可自动执行；protected path、安装、迁移、网络和外部副作用仍需确认。
-- `plan`：只暴露 workspace 读工具、只读 shell、`ask_user_question`、`propose_plan`、任务读取工具和 plan-safe MCP；文件编辑、`Agent` / `SendMessage`、`task_create/update`、外部副作用会被 `blocked_by_mode`，不会弹审批。
+- `plan`：暴露 workspace 读工具、只读 shell、`ask_user_question`、`propose_plan`、任务读取工具、plan-safe MCP，以及只允许写 session plan markdown 的写工具；普通文件编辑、`Agent` / `SendMessage`、`task_create/update`、外部副作用会被 `blocked_by_mode`，不会弹审批。
 - `auto`：只读和普通 workspace 编辑自动执行；shell 写入/格式化走本地规则 reviewer 和 sandbox；安装、迁移、网络、外部 MCP 副作用和 protected path 升级用户审批。它不是完全访问模式。
 - `dontAsk`：只执行只读工具和显式 allow 规则；任何本来需要 prompt 的动作直接阻断，不打开审批 UI。
 
@@ -238,8 +238,8 @@ agentlab/
 - `ToolRegistry` 负责工具 schema、参数校验和执行分发；MCP discovery 后会把非内部外部工具映射成 `mcp__server__tool` schema，plan 模式只暴露 safe/read-only，执行模式下非 safe 工具走审批。Tavily 这类 internal provider 不进入模型 schema，只供 `web_search` 内部调用。
 - TUI 只处理交互展示：输入、模式切换、slash command、审批、计划卡片、diff 展示和 transcript 更新；运行事件先进入 TUI 状态投影，再由 presentation helper 决定默认显示成状态行、inline tool row、block detail 还是 dock row。
 - `SessionStore` 负责 append-only event log、任务快照、plan 快照和 Markdown artifact、compaction boundary、apply transaction、`/undo` 和 legacy checkpoint/rewind。
-- `ContextManager` 把完整 transcript、任务快照、plan snapshot、活跃 prompt window 和项目指令文件分开；项目指令、任务状态和计划状态每轮重新注入，不进入压缩摘要。
-- 提示词工程采用分层装配：主 agent 保持短系统提示词，项目规则、subagent snapshot、Task List、Plan Snapshot、compaction summary 和 recent tail 每轮动态注入；subagent、verifier 和 compaction summary 各自使用专门 prompt，避免把所有控制逻辑堆进一段巨型 system prompt。详见 `notes/20-✅提示词工程设计.md` 和 `notes/24-Claude-Code风格Subagent底座设计.md`。
+- `ContextManager` 把完整 transcript、任务快照、active approved plan、活跃 prompt window 和项目指令文件分开；项目指令、任务状态和计划状态每轮重新注入，不进入压缩摘要。
+- 提示词工程采用分层装配：主 agent 保持短系统提示词，项目规则、subagent snapshot、Task List、Active Approved Plan、compaction summary 和 recent tail 每轮动态注入；subagent、verifier 和 compaction summary 各自使用专门 prompt，避免把所有控制逻辑堆进一段巨型 system prompt。详见 `notes/20-✅提示词工程设计.md` 和 `notes/24-Claude-Code风格Subagent底座设计.md`。
 
 ## 结构化事件
 
@@ -293,7 +293,7 @@ run_cancelled
 
 计划不是只存在 assistant 消息里的 markdown。`propose_plan` 会先写 `plan_event` 审计账本，再维护 session 内的 `plans/plans.json` 当前快照，并把正文落到 `plans/<plan_id>.md`。用户可以用 `/plan show` 查看当前计划状态，用 `/plan open` 拿到 Markdown 文件路径后自行编辑；下一轮模型调用或 resume 前，AgentLab 会检测文件 hash，发现改动就追加 `source=user_edit` 的 `plan_event` 并更新快照。
 
-`ContextManager` 每轮注入的是 Plan Snapshot，而不是从聊天历史猜计划。这样 compaction 可以压缩旧对话，但不会把当前 approved plan 压没。批准计划后，后续 `task_create` 默认带上 active `plan_id`，让 Task List 负责展示执行进度；run-level verifier 仍由 approved plan 或显式 verification mode 触发，不由 task 状态强制触发。
+`ContextManager` 每轮注入的是 active approved plan 全文，而不是从聊天历史猜计划，也不再只截取计划开头。这样 compaction 可以压缩旧对话，但不会把当前 approved plan、Validation 和 Done When 压没。批准计划后会向模型追加执行阶段 reminder，后续 `task_create` 默认带上 active `plan_id`，让 Task List 负责展示执行进度；run-level verifier 会以 session 内 active approved plan 作为验收契约，不由 task 状态强制触发。
 
 ## 任务列表和 subagent
 
@@ -348,14 +348,14 @@ apply 前会做第二阶段冲突检测：如果 sandbox 最终改动的同路�
 AgentLab 把上下文分成三层：
 
 - 完整 transcript：所有 `message`、runtime event、task event、plan event 和 compaction event 继续 append-only 写入 `transcript.jsonl`，便于恢复、调试和面试讲解。
-- 活跃 prompt window：发给模型的窗口只包含 system/project context、任务快照、计划快照、最新 anchored compaction summary 和 token budget 内的 recent tail。
+- 活跃 prompt window：发给模型的窗口只包含 system/project context、任务快照、active approved plan 全文、最新 anchored compaction summary 和 token budget 内的 recent tail。
 - compaction boundary：`/compact`、自动 pre-model、post-tool budget gate 或 context overflow retry 写入 `compaction` event，记录策略、phase、trigger、source/retained message id、before/after token、target/window、可展示 summary、recent tail、usage、warning 和 provider opaque state。
 
 这样设计是为了避免“压缩=删除历史”。旧历史仍可追溯，但模型窗口保持可控。大工具输出会先 spill 到 `tool-results/`，transcript 和活跃窗口只保留 hash、行数、文件元数据和说明，并重新计算 token 估算；新会话的模型侧读取入口统一为 `read_artifact`，旧的 `read_tool_result` 只作为 legacy spill helper 保留。
 
 默认预算不是旧的 `120_000 chars ~= 30k tokens`，而是 token-native：`model_context_window_tokens=200_000`，`compact_trigger_ratio=0.70`，`compact_target_tokens=40_000`，`recent_tail_tokens=8_000`，单条 model-visible item 默认最多 `10_000 tokens`。`context_window_chars` 仍作为兼容 alias 保留，显式传入时才按 `chars // 4` 旧逻辑计算。
 
-摘要采用 anchored summary：重复压缩会把上一次 summary 和本次被压缩的 active history 合并，固定保留目标、约束、进度、关键决策、相关文件、测试结果、阻塞点和下一步。TUI 会渲染 `Context compacted 140k -> 40k` 这类块，`/compact list` 可以列出历史压缩，`/compact show latest` 可以恢复查看完整 Markdown summary。
+摘要采用 anchored summary：重复压缩会把上一次 summary 和本次被压缩的 active history 合并，固定保留目标、active approved plan 摘要、约束、进度、关键决策、相关文件、测试结果、阻塞点和下一步。TUI 会渲染 `Context compacted 140k -> 40k` 这类块，`/compact list` 可以列出历史压缩，`/compact show latest` 可以恢复查看完整 Markdown summary。
 
 Provider 抽象预留了原生压缩接口；默认 DeepSeek 路线优先用模型生成摘要，失败时回退本地结构化摘要。未来 OpenAI Responses 或 Anthropic context editing 可以把 opaque compaction item 原样存回 session。
 
