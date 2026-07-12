@@ -8,6 +8,8 @@ from pathlib import Path
 from typing import Any
 
 from agentlab.permissions import resolve_workspace_path
+from agentlab.tools.file_edits import plan_patch
+from agentlab.tools.patch_format import PatchFormatError
 
 
 @dataclass(slots=True)
@@ -21,6 +23,14 @@ class DiffPreview:
 
 def build_diff_preview(cwd: Path, tool_name: str, arguments: dict[str, Any]) -> DiffPreview | None:
     """Return a unified diff for write/edit tools without mutating files."""
+
+    if tool_name == "apply_patch":
+        try:
+            changes = plan_patch(cwd.resolve(), str(arguments.get("patch") or ""))
+        except PatchFormatError as exc:
+            return DiffPreview(path=exc.path, diff="", error=str(exc))
+        diff = "\n".join(change.diff for change in changes)
+        return DiffPreview(path="(multiple files)", diff=diff or "No changes", error=None)
 
     if tool_name not in {"write_file", "edit_file"}:
         return None
@@ -38,7 +48,10 @@ def build_diff_preview(cwd: Path, tool_name: str, arguments: dict[str, Any]) -> 
     if path.exists():
         if not path.is_file():
             return DiffPreview(path=path_value, diff="", error=f"not a file: {path_value}")
-        old_text = path.read_text(encoding="utf-8", errors="replace")
+        try:
+            old_text = path.read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            return DiffPreview(path=path_value, diff="", error="file is not valid UTF-8")
 
     if tool_name == "write_file":
         new_text = str(arguments.get("content", ""))

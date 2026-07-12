@@ -143,7 +143,7 @@ READ_ONLY_TOOLS = {
     "web_fetch",
 }
 
-ATTENTION_TOOLS = {"write_file", "edit_file", "batch_replace", "run_shell", "sandbox_apply"}
+ATTENTION_TOOLS = {"write_file", "edit_file", "apply_patch", "run_shell", "sandbox_apply"}
 
 
 def present_run_status(run: RunViewModel) -> PresentedRunStatus:
@@ -470,7 +470,7 @@ def tool_label(name: str) -> str:
         "web_fetch": "WebFetch",
         "write_file": "Write",
         "edit_file": "Edit",
-        "batch_replace": "BatchEdit",
+        "apply_patch": "ApplyPatch",
         "run_shell": "Shell",
         "sandbox_apply": "Apply",
         "Agent": "Agent",
@@ -485,8 +485,10 @@ def tool_label(name: str) -> str:
 
 def tool_detail(name: str, arguments: dict[str, Any], metadata: dict[str, Any] | None = None) -> str:
     metadata = metadata or {}
-    if name in {"read_file", "write_file", "edit_file", "batch_replace"}:
+    if name in {"read_file", "write_file", "edit_file"}:
         return str(arguments.get("path") or "")
+    if name == "apply_patch":
+        return f"{len(metadata.get('file_changes') or []) or 'multiple'} files"
     if name == "list_dir":
         return str(arguments.get("path") or ".")
     if name == "search_text":

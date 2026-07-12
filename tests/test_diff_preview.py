@@ -70,3 +70,31 @@ def test_edit_file_diff_preview_reports_missing_old_text(tmp_path: Path) -> None
     assert preview is not None
     assert preview.diff == ""
     assert preview.error == "old text not found"
+
+
+def test_apply_patch_diff_preview_validates_multiple_files_without_writing(tmp_path: Path) -> None:
+    (tmp_path / "a.txt").write_text("old\n", encoding="utf-8")
+    patch = "*** Begin Patch\n*** Update File: a.txt\n@@\n-old\n+new\n*** Add File: b.txt\n+added\n*** End Patch"
+
+    preview = build_diff_preview(tmp_path, "apply_patch", {"patch": patch})
+
+    assert preview is not None
+    assert preview.error is None
+    assert "--- a/a.txt" in preview.diff
+    assert "+++ b/b.txt" in preview.diff
+    assert (tmp_path / "a.txt").read_text(encoding="utf-8") == "old\n"
+    assert not (tmp_path / "b.txt").exists()
+
+
+def test_apply_patch_diff_preview_reports_context_error(tmp_path: Path) -> None:
+    (tmp_path / "a.txt").write_text("old\n", encoding="utf-8")
+
+    preview = build_diff_preview(
+        tmp_path,
+        "apply_patch",
+        {"patch": "*** Begin Patch\n*** Update File: a.txt\n@@\n-missing\n+new\n*** End Patch"},
+    )
+
+    assert preview is not None
+    assert preview.diff == ""
+    assert "does not match" in str(preview.error)

@@ -17,7 +17,7 @@ from tests.conftest import FakeMcpManager, FakeProvider, FakeTurn, init_git_repo
 
 
 PLAN_SCHEMA_NAMES = {
-    "batch_replace",
+    "apply_patch",
     "edit_file",
     "read_file",
     "read_tool_result",
@@ -72,6 +72,75 @@ async def test_read_and_write_file_tools(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_apply_patch_supports_multi_file_add_update_delete_and_move(tmp_path: Path) -> None:
+    registry = create_default_registry(tmp_path)
+    (tmp_path / "old.txt").write_text("before\n", encoding="utf-8")
+    (tmp_path / "remove.txt").write_text("remove\n", encoding="utf-8")
+
+    patch = """*** Begin Patch
+*** Update File: old.txt
+*** Move to: moved.txt
+@@
+-before
++after
+*** Add File: added.txt
++new file
+*** Delete File: remove.txt
+*** End Patch"""
+    result = await registry.run_validated("apply_patch", {"patch": patch})
+
+    assert result.status == ToolStatus.OK
+    assert not (tmp_path / "old.txt").exists()
+    assert (tmp_path / "moved.txt").read_text(encoding="utf-8") == "after\n"
+    assert (tmp_path / "added.txt").read_text(encoding="utf-8") == "new file"
+    assert not (tmp_path / "remove.txt").exists()
+    assert {item["operation"] for item in result.metadata["file_changes"]} == {"move", "add", "delete"}
+
+
+@pytest.mark.asyncio
+async def test_apply_patch_is_atomic_when_a_later_hunk_fails(tmp_path: Path) -> None:
+    registry = create_default_registry(tmp_path)
+    (tmp_path / "a.txt").write_text("one\n", encoding="utf-8")
+    (tmp_path / "b.txt").write_text("two\n", encoding="utf-8")
+
+    patch = """*** Begin Patch
+*** Update File: a.txt
+@@
+-one
++ONE
+*** Update File: b.txt
+@@
+-missing
++TWO
+*** End Patch"""
+    result = await registry.run_validated("apply_patch", {"patch": patch})
+
+    assert result.status == ToolStatus.ERROR
+    assert result.metadata["error_type"] == "patch_context_mismatch"
+    assert (tmp_path / "a.txt").read_text(encoding="utf-8") == "one\n"
+    assert (tmp_path / "b.txt").read_text(encoding="utf-8") == "two\n"
+
+
+@pytest.mark.asyncio
+async def test_apply_patch_rejects_ambiguous_context_and_path_escape(tmp_path: Path) -> None:
+    registry = create_default_registry(tmp_path)
+    (tmp_path / "a.txt").write_text("same\nsame\n", encoding="utf-8")
+
+    ambiguous = await registry.run_validated(
+        "apply_patch",
+        {"patch": "*** Begin Patch\n*** Update File: a.txt\n@@\n-same\n+changed\n*** End Patch"},
+    )
+    escaped = await registry.run_validated(
+        "apply_patch",
+        {"patch": "*** Begin Patch\n*** Add File: ../outside.txt\n+x\n*** End Patch"},
+    )
+
+    assert ambiguous.metadata["error_type"] == "patch_context_ambiguous"
+    assert escaped.metadata["error_type"] == "patch_path_invalid"
+    assert (tmp_path / "a.txt").read_text(encoding="utf-8") == "same\nsame\n"
+
+
+@pytest.mark.asyncio
 async def test_read_file_paginates_large_files_and_reports_next_offset(tmp_path: Path) -> None:
     registry = create_default_registry(tmp_path)
     (tmp_path / "large.txt").write_text("\n".join(f"line-{index}" for index in range(1, 2106)), encoding="utf-8")
@@ -95,6 +164,61 @@ async def test_read_file_rejects_binary_files(tmp_path: Path) -> None:
 
     assert result.status == ToolStatus.ERROR
     assert result.metadata["error_type"] == "binary_file"
+
+
+@pytest.mark.asyncio
+async def test_read_file_rejects_invalid_utf8_after_initial_probe(tmp_path: Path) -> None:
+    registry = create_default_registry(tmp_path)
+    (tmp_path / "invalid.txt").write_bytes(b"a" * 5000 + b"\xff")
+
+    result = await registry.run_validated("read_file", {"path": "invalid.txt"})
+
+    assert result.status == ToolStatus.ERROR
+    assert result.metadata["error_type"] == "invalid_utf8"
+
+
+@pytest.mark.asyncio
+async def test_list_dir_paginates_and_returns_structured_entries(tmp_path: Path) -> None:
+    registry = create_default_registry(tmp_path)
+    for name in ("a.txt", "b.txt", "c.txt"):
+        (tmp_path / name).write_text(name, encoding="utf-8")
+
+    result = await registry.run_validated("list_dir", {"path": ".", "offset": 2, "max_entries": 1})
+
+    assert result.status == ToolStatus.OK
+    assert result.metadata["entries"][0]["path"] == "b.txt"
+    assert result.metadata["next_offset"] == 3
+    assert result.metadata["truncated"] is True
+    assert result.metadata["files_read"] == []
+
+
+@pytest.mark.asyncio
+async def test_search_text_enforces_global_limit_and_relative_paths(tmp_path: Path) -> None:
+    registry = create_default_registry(tmp_path)
+    (tmp_path / "a.txt").write_text("hit\nhit\n", encoding="utf-8")
+    (tmp_path / "b.txt").write_text("hit\n", encoding="utf-8")
+
+    result = await registry.run_validated("search_text", {"pattern": "hit", "max_results": 2})
+
+    assert result.status == ToolStatus.OK
+    assert result.metadata["match_count"] == 2
+    assert result.metadata["truncated"] is True
+    assert all(not Path(item["path"]).is_absolute() for item in result.metadata["matches"])
+
+
+@pytest.mark.asyncio
+async def test_glob_files_respects_gitignore_by_default(tmp_path: Path) -> None:
+    registry = create_default_registry(tmp_path)
+    (tmp_path / ".gitignore").write_text("ignored/\n", encoding="utf-8")
+    (tmp_path / "kept.py").write_text("", encoding="utf-8")
+    (tmp_path / "ignored").mkdir()
+    (tmp_path / "ignored" / "hidden.py").write_text("", encoding="utf-8")
+
+    result = await registry.run_validated("glob_files", {"pattern": "*.py"})
+    all_result = await registry.run_validated("glob_files", {"pattern": "*.py", "no_ignore": True})
+
+    assert result.metadata["matches"] == ["kept.py"]
+    assert "ignored/hidden.py" in all_result.metadata["matches"]
 
 
 @pytest.mark.asyncio

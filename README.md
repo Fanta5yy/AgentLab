@@ -18,7 +18,7 @@ AgentLab 是一个用 Python 实现的 Claude Code 风格终端编码代理。�
 - Plan Mode V2：`plan` 模式下先只读探索，必要时用选项向用户提问，完成后用结构化计划卡片等待批准、继续规划或取消；计划同时写入 session 的 `plans.json` 当前快照和可编辑 Markdown artifact。
 - Diff 预览：`write_file` 和 `edit_file` 在审批前生成只读 unified diff。
 - 选择性目标驱动 Agent loop：简单问答和一次性工具任务自然收尾；已批准 plan、显式 verifier continuation 或 `verification_mode=always` 才进入 verification，预算用尽会暂停而不是直接失败。
-- 内置工具：`read_file`、`read_tool_result`、`read_artifact`、`list_dir`、`search_text`、`glob_files`、`web_search`、`web_fetch`、`edit_file`、`batch_replace`、`write_file`、`run_shell`、`Agent`、`SendMessage`、`ask_user_question`、`propose_plan`、`task_create`、`task_update`、`task_list`、`task_get`。
+- 内置工具：`read_file`、`read_tool_result`、`read_artifact`、`list_dir`、`search_text`、`glob_files`、`web_search`、`web_fetch`、`edit_file`、`apply_patch`、`write_file`、`run_shell`、`Agent`、`SendMessage`、`ask_user_question`、`propose_plan`、`task_create`、`task_update`、`task_list`、`task_get`。
 - Task List：复杂任务可维护 Claude Code 风格 structured task ledger，状态收敛为 `pending/in_progress/completed/cancelled`，写入 session 并在当前 run 的 `# Todos` block 中展示；底部 TaskDock 只作为未完成任务摘要，不再长期占高度。Task 是计划和进度账本，不是 DAG workflow、后台 scheduler 或 stop gate。
 - 会话持久化：每个 session 是 `.agentlab/sessions/<session_id>/` 目录，`transcript.jsonl` 保存 append-only 事件流，`tasks.json` 保存当前 Task List 快照，`agents.json` 保存当前 subagent worker 快照，`plans/` 保存 plan 快照和 Markdown artifact，子 agent transcript 和结构化结果落到 `agents/<agent_id>/transcript.jsonl`、`agents/<agent_id>/result.json`，大工具输出落到各自 session 的 `tool-results/`；模型用 `read_artifact` 读取 tool settlement 返回的 `artifact_ref/result_ref/transcript_ref`，`read_tool_result` 只保留给 legacy spill 路径。
 - 快捷输入：`!cmd` 直接走同一套 shell 工具审批、OS sandbox 和 worktree apply 链路；`@path` 将文件内容注入 prompt。
@@ -27,6 +27,7 @@ AgentLab 是一个用 Python 实现的 Claude Code 风格终端编码代理。�
 - 智能压缩和可见 compaction：`/compact`、post-tool budget gate 和 context overflow retry 都会写入 compaction boundary；完整 transcript 留在 JSONL，TUI 会在处理过程区显示可展开阅读的压缩摘要。
 - macOS Shell OS sandbox：`run_shell` 默认通过 `sandbox-exec` 运行，清理敏感环境变量、网络默认审批、拒绝读常见凭据，并限制写入范围；命令默认超时 120s、最大 600s，长输出只给模型 preview，完整内容落到 `tool-results/`。
 - 文件读取边界：`read_file` 小文件直接返回，大文件按 `offset_line/limit_lines` 分页，默认每页最多 2000 行，二进制文件直接拒绝。
+- 文件变更边界：`apply_patch` 支持一次校验并应用多个文件的新增、修改、删除和移动；任意 hunk 失败时整次变更不落盘。`batch_replace` 已移除，`write_file` 和 `edit_file` 保留用于整文件写入及单文件精确替换。
 - Git worktree sandbox：写工具和可变 shell 先在 `.agentlab/worktrees/<session>/<run>/` 中修改，最终 diff 通过后才 apply 回主 workspace。
 - `/undo` 支持撤销最近一次 apply transaction；legacy `/rewind` 只服务旧 checkpoint session。
 - 状态栏 `ctx` 显示当前 active context token 估算，例如 `30k/200k (15%)`。

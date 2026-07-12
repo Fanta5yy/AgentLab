@@ -40,8 +40,13 @@ class PlannedToolCall:
 
 
 def _session_memory_key(tool_name: str, arguments: dict[str, Any], cwd, *, permission_mode: PermissionMode = PermissionMode.DEFAULT, run_config: AgentRunConfig | None = None) -> str | None:
-    if tool_name in {"write_file", "edit_file", "batch_replace", "read_file", "list_dir", "search_text", "glob_files"}:
+    if tool_name in {"write_file", "edit_file", "apply_patch", "read_file", "list_dir", "search_text", "glob_files"}:
         path = arguments.get("path")
+        if tool_name == "apply_patch":
+            import hashlib
+
+            patch = str(arguments.get("patch") or "")
+            return f"apply_patch:{hashlib.sha256(patch.encode('utf-8')).hexdigest()}"
         if not path:
             return None
         try:

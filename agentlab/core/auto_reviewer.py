@@ -36,7 +36,7 @@ class RuleBasedAutoReviewer:
                 outcome.safer_alternative or "Ask the user before modifying secrets, AgentLab state, or other protected paths.",
             )
 
-        if tool_name in {"write_file", "edit_file", "batch_replace"} and outcome.risk == PermissionRisk.WORKSPACE_WRITE:
+        if tool_name in {"write_file", "edit_file", "apply_patch"} and outcome.risk == PermissionRisk.WORKSPACE_WRITE:
             return AutoReviewResult(AutoReviewAction.APPROVE, "normal workspace file edit")
 
         if outcome.risk == PermissionRisk.WORKSPACE_WRITE:

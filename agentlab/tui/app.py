@@ -4946,8 +4946,10 @@ class AgentLabApp(App):
         await self.query_one("#transcript", TranscriptView).add_system(text)
 
     def _risk_text(self, tool_name: str, arguments: dict[str, Any]) -> str:
-        if tool_name in {"write_file", "edit_file", "batch_replace"}:
+        if tool_name in {"write_file", "edit_file"}:
             return f"will modify {arguments.get('path', 'unknown path')}"
+        if tool_name == "apply_patch":
+            return "will apply a multi-file patch"
         if tool_name == "sandbox_apply":
             return f"will apply sandbox diff for {len(arguments.get('changed_files', []))} files"
         if tool_name == "run_shell":
@@ -5077,8 +5079,10 @@ class AgentLabApp(App):
 
 
 def compact_arguments(tool_name: str, arguments: dict[str, Any]) -> str:
-    if tool_name in {"read_file", "write_file", "edit_file", "batch_replace"}:
+    if tool_name in {"read_file", "write_file", "edit_file"}:
         return str(arguments.get("path", ""))
+    if tool_name == "apply_patch":
+        return "multi-file patch"
     if tool_name == "sandbox_apply":
         changed = arguments.get("changed_files", [])
         return f"{len(changed)} files"
@@ -5237,7 +5241,7 @@ def tool_summary(name: str, arguments: dict[str, Any]) -> str:
         "web_fetch": "读取网页",
         "write_file": "写入文件",
         "edit_file": "修改文件",
-        "batch_replace": "批量修改",
+        "apply_patch": "应用补丁",
         "run_shell": "运行命令",
         "sandbox_apply": "应用沙箱变更",
     }
@@ -5278,7 +5282,7 @@ def tool_label(name: str) -> str:
         "web_fetch": "WebFetch",
         "write_file": "Write",
         "edit_file": "Edit",
-        "batch_replace": "BatchEdit",
+        "apply_patch": "ApplyPatch",
         "run_shell": "Shell",
         "sandbox_apply": "Apply",
     }

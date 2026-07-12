@@ -209,7 +209,7 @@ LEGACY_READ_TOOL_FALLBACKS = {
     "task_get",
 }
 LEGACY_PLAN_ONLY_TOOL_FALLBACKS = {"propose_plan"}
-LEGACY_WRITE_TOOL_FALLBACKS = {"edit_file", "write_file", "batch_replace"}
+LEGACY_WRITE_TOOL_FALLBACKS = {"edit_file", "write_file", "apply_patch"}
 SHELL_TOOLS = {"run_shell"}
 
 SENSITIVE_NAMES = {
@@ -248,6 +248,8 @@ def resolve_workspace_path(cwd: Path, value: str | Path) -> Path:
 
     cwd = cwd.resolve()
     candidate = Path(value)
+    if not candidate.is_absolute() and ".." in candidate.parts:
+        raise ValueError(f"path escapes workspace: {value}")
     if not candidate.is_absolute():
         candidate = cwd / candidate
     resolved = candidate.resolve()
@@ -301,6 +303,13 @@ def describe_tool(*, tool_name: str, tool_annotations: object | None = None, arg
     permission_subject = str(getattr(tool_annotations, "permission_subject", "") or "")
     plan_safe = bool(getattr(tool_annotations, "plan_safe", False))
     destructive = bool(getattr(tool_annotations, "destructive", False))
+    if tool_name == "apply_patch":
+        try:
+            from agentlab.tools.patch_format import parse_patch
+
+            destructive = any(operation.operation in {"delete", "move"} for operation in parse_patch(str(arguments.get("patch") or "")))
+        except Exception:
+            destructive = False
     capabilities = _annotation_capabilities(tool_annotations)
     if not capabilities:
         capabilities = _default_capabilities(tool_name, read_only=read_only, side_effects=side_effects, plan_safe=plan_safe, destructive=destructive)
@@ -542,6 +551,8 @@ def _default_subject(tool_name: str, *, arguments: dict) -> str:
     if tool_name in {"web_search", "web_fetch"}:
         return tool_name
     if tool_name in LEGACY_WRITE_TOOL_FALLBACKS:
+        if tool_name == "apply_patch":
+            return "Edit(*)"
         return f"Edit({arguments.get('path') or '*'})"
     if tool_name == "run_shell":
         return f"Bash({arguments.get('command', '')})"
@@ -626,6 +637,8 @@ def _rule_matches(rule: PermissionRule, *, descriptor: ToolDescriptor, arguments
         if not rule.specifier:
             return True
         if tool in {"Read", "Edit"}:
+            if tool == "Edit" and descriptor.name == "apply_patch":
+                return _patch_rule_matches(rule.specifier, arguments, cwd)
             return _file_rule_matches(rule.specifier, subject_value, cwd)
         return _command_or_name_matches(rule.specifier, subject_value)
     if tool.startswith("mcp__") or descriptor.name.startswith("mcp__") or descriptor.name == "mcp_call_tool":
@@ -663,6 +676,17 @@ def _file_rule_matches(pattern: str, value: str, cwd: Path) -> bool:
     if normalized in {"", "."}:
         normalized = "*"
     return fnmatch(relative, normalized) or fnmatch(f"/{relative}", pattern) or fnmatch(f"./{relative}", pattern)
+
+
+def _patch_rule_matches(pattern: str, arguments: dict, cwd: Path) -> bool:
+    try:
+        from agentlab.tools.patch_format import parse_patch
+
+        operations = parse_patch(str(arguments.get("patch") or ""))
+    except Exception:
+        return False
+    paths = [path for operation in operations for path in (operation.path, operation.move_path) if path]
+    return bool(paths) and all(_file_rule_matches(pattern, path, cwd) for path in paths)
 
 
 def _command_or_name_matches(pattern: str, value: str) -> bool:
@@ -725,6 +749,21 @@ def _outcome_for_rule(
 def _requires_protected_path_review(descriptor: ToolDescriptor, arguments: dict, cwd: Path) -> bool:
     if ToolCapability.WRITE_WORKSPACE not in descriptor.capabilities:
         return False
+    if descriptor.name == "apply_patch":
+        try:
+            from agentlab.tools.patch_format import parse_patch
+
+            operations = parse_patch(str(arguments.get("patch") or ""))
+        except Exception:
+            return False
+        for operation in operations:
+            for relative in filter(None, (operation.path, operation.move_path)):
+                try:
+                    if is_sensitive_path(resolve_workspace_path(cwd, relative), cwd):
+                        return True
+                except ValueError:
+                    continue
+        return False
     path_value = arguments.get(descriptor.path_arg or "path")
     if not path_value:
         return False
@@ -755,6 +794,13 @@ def _is_plan_artifact_write(descriptor: ToolDescriptor, arguments: dict, cwd: Pa
 
 def _protected_path_outcome(tool_name: str, descriptor: ToolDescriptor, arguments: dict, *, metadata: dict[str, Any]) -> PermissionOutcome:
     path_value = arguments.get(descriptor.path_arg or "path", "")
+    if descriptor.name == "apply_patch":
+        try:
+            from agentlab.tools.patch_format import parse_patch
+
+            path_value = ", ".join(path for operation in parse_patch(str(arguments.get("patch") or "")) for path in (operation.path, operation.move_path) if path)
+        except Exception:
+            path_value = "patch targets"
     return _outcome(
         PermissionAction.REVIEW_REQUIRED,
         f"{path_value} is protected and requires explicit review",
@@ -769,6 +815,23 @@ def _protected_path_outcome(tool_name: str, descriptor: ToolDescriptor, argument
 def _workspace_path_error(descriptor: ToolDescriptor, arguments: dict, cwd: Path, *, metadata: dict[str, Any]) -> PermissionOutcome | None:
     if ToolCapability.WRITE_WORKSPACE not in descriptor.capabilities:
         return None
+    if descriptor.name == "apply_patch":
+        try:
+            from agentlab.tools.patch_format import parse_patch
+
+            operations = parse_patch(str(arguments.get("patch") or ""))
+            for operation in operations:
+                for relative in filter(None, (operation.path, operation.move_path)):
+                    resolve_workspace_path(cwd, relative)
+            return None
+        except Exception as exc:
+            return _outcome(
+                PermissionAction.HARD_DENY,
+                f"invalid apply_patch target: {exc}",
+                risk=PermissionRisk.DANGEROUS,
+                agent_instruction="Regenerate the patch with workspace-relative paths.",
+                metadata=metadata,
+            )
     path_value = arguments.get(descriptor.path_arg or "path")
     if not path_value:
         return _outcome(
@@ -797,6 +860,8 @@ def _risk_for_descriptor(descriptor: ToolDescriptor) -> PermissionRisk:
         return PermissionRisk.DANGEROUS
     if ToolCapability.NETWORK in descriptor.capabilities:
         return PermissionRisk.NETWORK
+    if descriptor.destructive and ToolCapability.WRITE_WORKSPACE in descriptor.capabilities:
+        return PermissionRisk.MIGRATION
     if ToolCapability.WRITE_WORKSPACE in descriptor.capabilities:
         return PermissionRisk.WORKSPACE_WRITE
     if ToolCapability.EXTERNAL_SIDE_EFFECT in descriptor.capabilities:

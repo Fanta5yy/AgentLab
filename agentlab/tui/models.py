@@ -206,7 +206,7 @@ class ToolStepViewModel:
             return "visible_tool"
         if self.diff_preview:
             return "visible_tool"
-        if self.name in {"write_file", "edit_file", "batch_replace", "run_shell", "sandbox_apply"}:
+        if self.name in {"write_file", "edit_file", "apply_patch", "run_shell", "sandbox_apply"}:
             return "visible_tool"
         if self.name == "Agent":
             return "subagent_dispatch"

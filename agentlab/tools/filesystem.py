@@ -8,7 +8,6 @@ import os
 import signal
 from contextlib import suppress
 from pathlib import Path
-from fnmatch import fnmatch
 from uuid import uuid4
 
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator
@@ -66,6 +65,7 @@ class ReadFileArgs(BaseModel):
     limit_lines: int = Field(default=MAX_READ_LINES, ge=1, le=MAX_READ_LINES)
     max_line_chars: int = Field(default=MAX_LINE_CHARS, ge=80, le=20_000)
     max_bytes: int | None = Field(default=None, ge=1, le=500_000)
+    show_line_numbers: bool = False
 
 
 class ReadFileTool(WorkspaceTool):
@@ -81,6 +81,8 @@ class ReadFileTool(WorkspaceTool):
         if error is not None:
             return error
         assert path is not None
+        if path.exists() and path.is_dir():
+            return ToolResult(ToolStatus.ERROR, f"Path is a directory: {args.path}. Use list_dir instead.", {"error_type": "path_kind", "retryable": False})
         if not path.exists() or not path.is_file():
             return ToolResult(ToolStatus.ERROR, f"File not found: {args.path}", {"error_type": "tool_error"})
         binary_error = _binary_file_error(path, args.path)
@@ -89,7 +91,7 @@ class ReadFileTool(WorkspaceTool):
         rel = str(path.relative_to(cwd))
         if args.max_bytes is not None:
             data = path.read_bytes()[: args.max_bytes]
-            text = data.decode("utf-8", errors="replace")
+            text = data.decode("utf-8", errors="ignore")
             truncated = path.stat().st_size > args.max_bytes
             suffix = "\n[truncated]" if truncated else ""
             return ToolResult(
@@ -98,9 +100,9 @@ class ReadFileTool(WorkspaceTool):
                 {"files_read": [rel], "truncated": truncated, "legacy_max_bytes": True, "max_bytes": args.max_bytes},
             )
         size = path.stat().st_size
-        default_page = args.offset_line == 1 and args.limit_lines == MAX_READ_LINES and args.max_line_chars == MAX_LINE_CHARS
+        default_page = args.offset_line == 1 and args.limit_lines == MAX_READ_LINES and args.max_line_chars == MAX_LINE_CHARS and not args.show_line_numbers
         if size <= SMALL_FILE_READ_BYTES and default_page:
-            text = path.read_text(encoding="utf-8", errors="replace")
+            text = path.read_text(encoding="utf-8")
             total_lines = text.count("\n") + (1 if text else 0)
             return ToolResult(
                 ToolStatus.OK,
@@ -114,13 +116,13 @@ class ReadFileTool(WorkspaceTool):
                     "total_lines": total_lines,
                 },
             )
-        text, metadata = _read_file_page(path, offset_line=args.offset_line, limit_lines=args.limit_lines, max_line_chars=args.max_line_chars)
+        text, metadata = _read_file_page(path, offset_line=args.offset_line, limit_lines=args.limit_lines, max_line_chars=args.max_line_chars, show_line_numbers=args.show_line_numbers)
         metadata.update({"files_read": [rel], "path": rel})
         return ToolResult(ToolStatus.OK, text, metadata)
 
 
 def _binary_file_error(path: Path, display_path: str) -> ToolResult | None:
-    probe = path.read_bytes()[:4096]
+    probe = path.read_bytes()
     if b"\x00" in probe:
         return ToolResult(
             ToolStatus.ERROR,
@@ -133,16 +135,16 @@ def _binary_file_error(path: Path, display_path: str) -> ToolResult | None:
         return ToolResult(
             ToolStatus.ERROR,
             f"Cannot read non-UTF-8 or binary file as text: {display_path}",
-            {"error_type": "binary_file", "retryable": False},
+            {"error_type": "invalid_utf8", "retryable": False},
         )
     return None
 
 
-def _read_file_page(path: Path, *, offset_line: int, limit_lines: int, max_line_chars: int) -> tuple[str, dict]:
+def _read_file_page(path: Path, *, offset_line: int, limit_lines: int, max_line_chars: int, show_line_numbers: bool = False) -> tuple[str, dict]:
     selected: list[str] = []
     total_lines = 0
     line_truncated = False
-    with path.open("r", encoding="utf-8", errors="replace") as handle:
+    with path.open("r", encoding="utf-8") as handle:
         for total_lines, raw_line in enumerate(handle, start=1):
             if total_lines < offset_line:
                 continue
@@ -152,6 +154,8 @@ def _read_file_page(path: Path, *, offset_line: int, limit_lines: int, max_line_
             if len(line) > max_line_chars:
                 line = line[:max_line_chars] + " [line truncated]"
                 line_truncated = True
+            if show_line_numbers:
+                line = f"{total_lines}: {line}"
             selected.append(line)
     next_offset_line = offset_line + len(selected) if offset_line + len(selected) <= total_lines else None
     truncated = next_offset_line is not None or line_truncated
@@ -343,7 +347,9 @@ def _artifact_path_help(session: object, message: str) -> str:
 
 class ListDirArgs(BaseModel):
     path: str = "."
+    offset: int = Field(default=1, ge=1)
     max_entries: int = Field(default=200, ge=1, le=1000)
+    include_metadata: bool = False
 
 
 class ListDirTool(WorkspaceTool):
@@ -361,18 +367,33 @@ class ListDirTool(WorkspaceTool):
         assert path is not None
         if not path.exists() or not path.is_dir():
             return ToolResult(ToolStatus.ERROR, f"Directory not found: {args.path}", {"error_type": "tool_error"})
+        children = sorted(path.iterdir(), key=lambda item: (not item.is_dir(), item.name.lower()))
+        start = args.offset - 1
+        selected = children[start : start + args.max_entries]
+        entries = []
         rows = []
-        for child in sorted(path.iterdir(), key=lambda item: (not item.is_dir(), item.name.lower()))[: args.max_entries]:
-            marker = "/" if child.is_dir() else ""
-            rows.append(f"{child.relative_to(cwd)}{marker}")
-        files = [str(child.relative_to(cwd)) for child in sorted(path.iterdir(), key=lambda item: (not item.is_dir(), item.name.lower()))[: args.max_entries]]
-        return ToolResult(ToolStatus.OK, "\n".join(rows) or "[empty]", {"files_read": files, "path": str(path)})
+        for child in selected:
+            kind = "symlink" if child.is_symlink() else "directory" if child.is_dir() else "file"
+            rel = str(child.relative_to(cwd))
+            entry = {"path": rel, "name": child.name, "type": kind}
+            if args.include_metadata:
+                stat = child.lstat()
+                entry.update({"size": stat.st_size, "mtime": stat.st_mtime})
+            entries.append(entry)
+            rows.append(rel + ("/" if kind == "directory" else ""))
+        next_offset = args.offset + len(selected) if start + len(selected) < len(children) else None
+        return ToolResult(ToolStatus.OK, "\n".join(rows) or "[empty]", {"entries": entries, "path": str(path), "offset": args.offset, "limit": args.max_entries, "next_offset": next_offset, "truncated": next_offset is not None})
 
 
 class SearchTextArgs(BaseModel):
     pattern: str = Field(min_length=1)
     path: str = "."
     max_results: int = Field(default=100, ge=1, le=500)
+    include: str | None = None
+    literal: bool = False
+    case_sensitive: bool = True
+    hidden: bool = False
+    no_ignore: bool = False
 
 
 class SearchTextTool(WorkspaceTool):
@@ -390,25 +411,52 @@ class SearchTextTool(WorkspaceTool):
         assert path is not None
         if not path.exists():
             return ToolResult(ToolStatus.ERROR, f"Path not found: {args.path}", {"error_type": "tool_error"})
-        process = await asyncio.create_subprocess_exec(
-            "rg",
-            "--line-number",
-            "--color",
-            "never",
-            "--max-count",
-            str(args.max_results),
-            args.pattern,
-            str(path),
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-            cwd=cwd,
-        )
-        stdout, stderr = await process.communicate()
-        if process.returncode not in {0, 1}:
+        command = ["rg", "--json", "--color", "never", "--no-require-git"]
+        if args.literal:
+            command.append("--fixed-strings")
+        if not args.case_sensitive:
+            command.append("--ignore-case")
+        if args.hidden:
+            command.append("--hidden")
+        if args.no_ignore:
+            command.append("--no-ignore")
+        if args.include:
+            command.extend(["--glob", args.include])
+        command.extend([args.pattern, str(path)])
+        process = await asyncio.create_subprocess_exec(*command, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, cwd=cwd)
+        matches: list[dict] = []
+        assert process.stdout is not None
+        while len(matches) <= args.max_results:
+            line = await process.stdout.readline()
+            if not line:
+                break
+            try:
+                event = json.loads(line.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                continue
+            if event.get("type") != "match":
+                continue
+            data = event.get("data") or {}
+            file_path = str((data.get("path") or {}).get("text") or "")
+            try:
+                file_path = Path(file_path).resolve().relative_to(cwd).as_posix()
+            except ValueError:
+                file_path = Path(file_path).as_posix()
+            text = str((data.get("lines") or {}).get("text") or "").rstrip("\n")
+            submatches = data.get("submatches") or []
+            column = int(submatches[0].get("start", 0)) + 1 if submatches else None
+            matches.append({"path": file_path, "line": data.get("line_number"), "column": column, "text": text})
+        truncated = len(matches) > args.max_results
+        if truncated and process.returncode is None:
+            process.terminate()
+        _, stderr = await process.communicate()
+        if process.returncode not in {0, 1, -15, -2}:
             return ToolResult(ToolStatus.ERROR, stderr.decode("utf-8", errors="replace"), {"error_type": "tool_error"})
-        content = stdout.decode("utf-8", errors="replace") or "[no matches]"
+        matches = matches[: args.max_results]
+        content = "\n".join(f"{item['path']}:{item['line']}:{item['column']}:{item['text']}" for item in matches) or "[no matches]"
         limit = min(MAX_OUTPUT_BYTES, ctx.output_limit)
-        return ToolResult(ToolStatus.OK, content[:limit], {"files_read": [str(path.relative_to(cwd))], "returncode": process.returncode, "truncated": len(content) > limit})
+        clipped = len(content) > limit
+        return ToolResult(ToolStatus.OK, content[:limit], {"matches": matches, "match_count": len(matches), "returncode": process.returncode, "truncated": truncated or clipped, "path": str(path.relative_to(cwd))})
 
 
 class WriteFileArgs(BaseModel):
@@ -428,9 +476,25 @@ class WriteFileTool(WorkspaceTool):
     async def run(self, args: WriteFileArgs, ctx: ToolExecutionContext) -> ToolResult:
         cwd = self.effective_cwd(ctx)
         path = self.resolve_for_context(args.path, ctx)
+        existing = b""
+        has_bom = False
+        line_ending = "\n"
+        if path.exists():
+            if not path.is_file():
+                return ToolResult(ToolStatus.ERROR, f"Not a file: {args.path}", {"error_type": "path_kind"})
+            existing = path.read_bytes()
+            has_bom = existing.startswith(b"\xef\xbb\xbf")
+            try:
+                old_text = (existing[3:] if has_bom else existing).decode("utf-8")
+            except UnicodeDecodeError:
+                return ToolResult(ToolStatus.ERROR, f"File is not valid UTF-8: {args.path}", {"error_type": "invalid_utf8", "retryable": False})
+            line_ending = "\r\n" if "\r\n" in old_text else "\n"
+        content = args.content.replace("\r\n", "\n").replace("\r", "\n")
+        if line_ending == "\r\n":
+            content = content.replace("\n", "\r\n")
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(args.content, encoding="utf-8")
-        return ToolResult(ToolStatus.OK, f"Wrote {len(args.content)} characters to {path.relative_to(cwd)}", {"files_modified": [str(path.relative_to(cwd))]})
+        path.write_bytes((b"\xef\xbb\xbf" if has_bom else b"") + content.encode("utf-8"))
+        return ToolResult(ToolStatus.OK, f"Wrote {len(args.content)} characters to {path.relative_to(cwd)}", {"files_modified": [str(path.relative_to(cwd)),], "file_changes": [{"path": str(path.relative_to(cwd)), "operation": "update" if existing else "add"}], "diagnostics": {}})
 
 
 class EditFileArgs(BaseModel):
@@ -461,15 +525,24 @@ class EditFileTool(WorkspaceTool):
         path = self.resolve_for_context(args.path, ctx)
         if not path.exists() or not path.is_file():
             return ToolResult(ToolStatus.ERROR, f"File not found: {args.path}", {"error_type": "tool_error"})
-        text = path.read_text(encoding="utf-8", errors="replace")
+        try:
+            raw = path.read_bytes()
+            bom = raw.startswith(b"\xef\xbb\xbf")
+            text = (raw[3:] if bom else raw).decode("utf-8")
+        except UnicodeDecodeError:
+            return ToolResult(ToolStatus.ERROR, f"File is not valid UTF-8: {args.path}", {"error_type": "invalid_utf8", "retryable": False})
         count = text.count(args.old)
         if count == 0:
             return ToolResult(ToolStatus.ERROR, "old text not found", {"error_type": "tool_error"})
         if count > 1 and not args.replace_all:
             return ToolResult(ToolStatus.ERROR, f"old text matched {count} times; set replace_all=true", {"error_type": "tool_error"})
         updated = text.replace(args.old, args.new, -1 if args.replace_all else 1)
-        path.write_text(updated, encoding="utf-8")
-        return ToolResult(ToolStatus.OK, f"Edited {path.relative_to(cwd)}; replacements={count if args.replace_all else 1}", {"files_modified": [str(path.relative_to(cwd))]})
+        ending = "\r\n" if "\r\n" in text else "\n"
+        updated = updated.replace("\r\n", "\n").replace("\r", "\n")
+        if ending == "\r\n":
+            updated = updated.replace("\n", "\r\n")
+        path.write_bytes((b"\xef\xbb\xbf" if bom else b"") + updated.encode("utf-8"))
+        return ToolResult(ToolStatus.OK, f"Edited {path.relative_to(cwd)}; replacements={count if args.replace_all else 1}", {"files_modified": [str(path.relative_to(cwd))], "file_changes": [{"path": str(path.relative_to(cwd)), "operation": "update"}], "diagnostics": {}})
 
 
 class RunShellArgs(BaseModel):
@@ -514,6 +587,8 @@ class GlobFilesArgs(BaseModel):
     pattern: str = Field(min_length=1)
     path: str = "."
     max_results: int = Field(default=200, ge=1, le=1000)
+    hidden: bool = False
+    no_ignore: bool = False
 
 
 class GlobFilesTool(WorkspaceTool):
@@ -531,57 +606,36 @@ class GlobFilesTool(WorkspaceTool):
         assert path is not None
         if not path.exists() or not path.is_dir():
             return ToolResult(ToolStatus.ERROR, f"Directory not found: {args.path}", {"error_type": "tool_error"})
+        command = ["rg", "--files", "--color", "never", "--no-require-git"]
+        if args.hidden:
+            command.append("--hidden")
+        if args.no_ignore:
+            command.append("--no-ignore")
+        command.extend(["--glob", args.pattern, str(path)])
+        process = await asyncio.create_subprocess_exec(*command, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, cwd=cwd)
         rows: list[str] = []
-        for child in sorted(path.rglob("*")):
-            if not child.is_file():
-                continue
-            rel = str(child.relative_to(cwd))
-            if fnmatch(child.name, args.pattern) or fnmatch(rel, args.pattern):
-                rows.append(rel)
-            if len(rows) >= args.max_results:
+        assert process.stdout is not None
+        while len(rows) <= args.max_results:
+            raw = await process.stdout.readline()
+            if not raw:
                 break
-        return ToolResult(ToolStatus.OK, "\n".join(rows) or "[no matches]", {"path": str(path), "files_read": rows})
-
-
-class BatchReplaceArgs(BaseModel):
-    path: str
-    replacements: list[dict[str, str]]
-
-
-class BatchReplaceTool(WorkspaceTool):
-    name = "batch_replace"
-    description = "Apply multiple exact text replacements to a workspace file."
-    args_model = BatchReplaceArgs
-    annotations = ToolAnnotations(read_only=False, side_effects=True, needs_checkpoint=True, capabilities=(ToolCapability.WRITE_WORKSPACE,), path_arg="path")
-
-    def checkpoint_targets(self, args: BatchReplaceArgs) -> list[str]:
-        return [args.path]
-
-    async def run(self, args: BatchReplaceArgs, ctx: ToolExecutionContext) -> ToolResult:
-        cwd = self.effective_cwd(ctx)
-        path = self.resolve_for_context(args.path, ctx)
-        if not path.exists() or not path.is_file():
-            return ToolResult(ToolStatus.ERROR, f"File not found: {args.path}", {"error_type": "tool_error"})
-        text = path.read_text(encoding="utf-8", errors="replace")
-        updated = text
-        applied = 0
-        for item in args.replacements:
-            old = item.get("old", "")
-            new = item.get("new", "")
-            replace_all = str(item.get("replace_all", "false")).lower() == "true"
-            if not old:
-                return ToolResult(ToolStatus.ERROR, "replacement old text cannot be empty", {"error_type": "tool_error"})
-            count = updated.count(old)
-            if count == 0:
+            value = raw.decode("utf-8", errors="replace").strip()
+            if not value:
                 continue
-            if count > 1 and not replace_all:
-                return ToolResult(ToolStatus.ERROR, f"old text matched {count} times; set replace_all=true", {"error_type": "tool_error"})
-            updated = updated.replace(old, new, -1 if replace_all else 1)
-            applied += 1
-        if updated == text:
-            return ToolResult(ToolStatus.ERROR, "no replacements applied", {"error_type": "tool_error"})
-        path.write_text(updated, encoding="utf-8")
-        return ToolResult(ToolStatus.OK, f"Edited {path.relative_to(cwd)}; replacements={applied}", {"files_modified": [str(path.relative_to(cwd))]})
+            candidate = Path(value)
+            try:
+                value = candidate.resolve().relative_to(cwd).as_posix()
+            except ValueError:
+                value = candidate.as_posix()
+            rows.append(value)
+        truncated = len(rows) > args.max_results
+        if truncated and process.returncode is None:
+            process.terminate()
+        _, stderr = await process.communicate()
+        if process.returncode not in {0, 1, -15, -2}:
+            return ToolResult(ToolStatus.ERROR, stderr.decode("utf-8", errors="replace"), {"error_type": "tool_error"})
+        rows = rows[: args.max_results]
+        return ToolResult(ToolStatus.OK, "\n".join(rows) or "[no matches]", {"path": str(path.relative_to(cwd)), "matches": rows, "match_count": len(rows), "truncated": truncated, "next_hint": "Use a narrower pattern or path." if truncated else ""})
 
 
 class AgentToolArgs(BaseModel):

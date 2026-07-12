@@ -65,7 +65,7 @@ GENERAL_PURPOSE_TOOLS = {
     "search_text",
     "glob_files",
     "edit_file",
-    "batch_replace",
+    "apply_patch",
     "write_file",
     "run_shell",
     "task_create",

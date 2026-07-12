@@ -102,6 +102,34 @@ def test_plan_mode_denies_writes_and_allows_safe_shell(tmp_path: Path) -> None:
     )
 
 
+def test_apply_patch_permission_checks_all_paths_and_modes(tmp_path: Path) -> None:
+    patch = "*** Begin Patch\n*** Add File: src/a.py\n+x\n*** Add File: tests/test_a.py\n+x\n*** End Patch"
+    annotations = ToolAnnotations(read_only=False, side_effects=True, capabilities=("write_workspace",), permission_subject="Edit")
+
+    assert decide_tool_permission(mode=PermissionMode.DEFAULT, tool_name="apply_patch", tool_annotations=annotations, arguments={"patch": patch}, cwd=tmp_path) == PermissionDecision.ASK
+    assert decide_tool_permission(mode=PermissionMode.PLAN, tool_name="apply_patch", tool_annotations=annotations, arguments={"patch": patch}, cwd=tmp_path) == PermissionDecision.DENY
+
+    allowed = decide_tool_permission_outcome(
+        mode=PermissionMode.DEFAULT,
+        tool_name="apply_patch",
+        tool_annotations=annotations,
+        arguments={"patch": patch},
+        cwd=tmp_path,
+        run_config=AgentRunConfig(permission_rules={"allow": ["Edit(**)"]}),
+    )
+    partial = decide_tool_permission_outcome(
+        mode=PermissionMode.DEFAULT,
+        tool_name="apply_patch",
+        tool_annotations=annotations,
+        arguments={"patch": patch},
+        cwd=tmp_path,
+        run_config=AgentRunConfig(permission_rules={"allow": ["Edit(src/**)"]}),
+    )
+
+    assert allowed.action == PermissionAction.ALLOW
+    assert partial.action == PermissionAction.REVIEW_REQUIRED
+
+
 def test_readonly_builtin_agent_is_auto_allowed(tmp_path: Path) -> None:
     assert (
         decide_tool_permission(

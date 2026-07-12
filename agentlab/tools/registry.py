@@ -12,7 +12,6 @@ from agentlab.permissions import PermissionMode, PermissionRuleAction, ToolCapab
 from agentlab.tools.base import Tool, ToolExecutionContext, ToolResult, ToolStatus
 from agentlab.tools.filesystem import (
     AgentTool,
-    BatchReplaceTool,
     EditFileTool,
     GlobFilesTool,
     ListDirTool,
@@ -24,6 +23,7 @@ from agentlab.tools.filesystem import (
     SendMessageTool,
     WriteFileTool,
 )
+from agentlab.tools.file_edits import ApplyPatchTool
 from agentlab.tools.mcp import (
     McpCallToolTool,
     McpListServersTool,
@@ -96,7 +96,7 @@ def create_default_registry(cwd: Path, *, mcp_manager=None) -> ToolRegistry:
             SearchTextTool(cwd),
             GlobFilesTool(cwd),
             EditFileTool(cwd),
-            BatchReplaceTool(cwd),
+            ApplyPatchTool(cwd),
             WriteFileTool(cwd),
             RunShellTool(cwd),
             WebSearchTool(mcp_manager),
@@ -148,7 +148,7 @@ class _McpDirectTool(Tool):
 def _schema_visible_in_read_path(tool: Tool, *, mode: PermissionMode) -> bool:
     annotations = tool.tool_annotations
     descriptor = describe_tool(tool_name=tool.name, tool_annotations=annotations, arguments={})
-    if mode == PermissionMode.PLAN and tool.name in {"write_file", "edit_file", "batch_replace"}:
+    if mode == PermissionMode.PLAN and tool.name in {"write_file", "edit_file", "apply_patch"}:
         return True
     if ToolCapability.RUN_SHELL in descriptor.capabilities:
         return True
@@ -184,7 +184,7 @@ def _bare_rule_hides_name(tool: str, name: str) -> bool:
     if tool == "Read":
         return name in {"read_file", "read_tool_result", "read_artifact", "list_dir", "search_text", "glob_files"}
     if tool == "Edit":
-        return name in {"write_file", "edit_file", "batch_replace"}
+        return name in {"write_file", "edit_file", "apply_patch"}
     if tool == "Bash":
         return name == "run_shell"
     if tool == "Agent":

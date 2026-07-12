@@ -20,7 +20,7 @@ from tests.conftest import FakeProvider, FakeTurn, init_git_repo
 
 
 PLAN_SCHEMA_NAMES = {
-    "batch_replace",
+    "apply_patch",
     "edit_file",
     "read_file",
     "read_tool_result",
@@ -820,7 +820,7 @@ async def test_accept_edits_writes_and_records_transaction(tmp_path: Path) -> No
 
 
 @pytest.mark.asyncio
-async def test_batch_replace_uses_sandbox_and_apply_transaction(tmp_path: Path) -> None:
+async def test_apply_patch_uses_sandbox_and_apply_transaction(tmp_path: Path) -> None:
     target = tmp_path / "hello.py"
     target.write_text("old one\nold two\n", encoding="utf-8")
     init_git_repo(tmp_path)
@@ -829,14 +829,10 @@ async def test_batch_replace_uses_sandbox_and_apply_transaction(tmp_path: Path) 
             FakeTurn(
                 tool_calls=[
                     ToolCall(
-                        "batch-1",
-                        "batch_replace",
+                        "patch-1",
+                        "apply_patch",
                         {
-                            "path": "hello.py",
-                            "replacements": [
-                                {"old": "old one", "new": "new one"},
-                                {"old": "old two", "new": "new two"},
-                            ],
+                            "patch": "*** Begin Patch\n*** Update File: hello.py\n@@\n-old one\n+new one\n old two\n@@\n-old two\n+new two\n*** End Patch",
                         },
                     )
                 ]
@@ -846,7 +842,7 @@ async def test_batch_replace_uses_sandbox_and_apply_transaction(tmp_path: Path) 
     )
     agent = make_agent(tmp_path, provider, mode=PermissionMode.AUTO)
 
-    await agent.run("batch edit hello.py")
+    await agent.run("patch edit hello.py")
 
     assert target.read_text(encoding="utf-8") == "new one\nnew two\n"
     transaction = agent.session.latest_apply_transaction()

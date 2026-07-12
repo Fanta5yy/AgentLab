@@ -13,7 +13,7 @@ from agentlab.permissions import resolve_workspace_path, shell_policy_report
 from agentlab.session import ApplyTransactionFile, SessionStore
 
 
-WRITE_TOOLS = {"write_file", "edit_file", "batch_replace"}
+WRITE_TOOLS = {"write_file", "edit_file", "apply_patch"}
 
 
 class SandboxError(RuntimeError):
@@ -37,6 +37,19 @@ class SandboxApplyResult:
 
 def tool_targets(tool_name: str, arguments: dict) -> list[str]:
     if tool_name in WRITE_TOOLS:
+        if tool_name == "apply_patch":
+            from agentlab.tools.patch_format import PatchFormatError, parse_patch
+
+            try:
+                operations = parse_patch(str(arguments.get("patch") or ""))
+            except PatchFormatError:
+                return []
+            targets: list[str] = []
+            for operation in operations:
+                targets.append(operation.path)
+                if operation.move_path:
+                    targets.append(operation.move_path)
+            return targets
         path = str(arguments.get("path") or "")
         return [path] if path else []
     return []
