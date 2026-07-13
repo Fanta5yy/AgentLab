@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import asyncio
-import difflib
 import shutil
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from agentlab.core.diff import DiffSet, build_diff_set, build_file_diff
 from agentlab.permissions import resolve_workspace_path, shell_policy_report
 from agentlab.session import ApplyTransactionFile, SessionStore
 
@@ -27,12 +27,20 @@ class SandboxDiff:
     diff: str
     changed_files: list[str]
     binary_files: list[str] = field(default_factory=list)
+    review: DiffSet | None = None
 
 
 @dataclass(slots=True)
 class SandboxApplyResult:
     transaction_id: str
     changed_files: list[str]
+
+
+@dataclass(slots=True, frozen=True)
+class _SandboxChange:
+    path: str
+    status: str
+    old_path: str | None = None
 
 
 def tool_targets(tool_name: str, arguments: dict) -> list[str]:
@@ -127,56 +135,61 @@ class GitWorktreeSandbox:
     async def diff(self) -> SandboxDiff | None:
         if not self.active:
             return None
-        changed = await self.changed_files()
-        if not changed:
-            return SandboxDiff(self.sandbox_id, str(self.path), "", [], [])
+        changes = await self._changes()
+        changed = _apply_paths(changes)
+        if not changes:
+            review = build_diff_set(source="sandbox", files=[])
+            return SandboxDiff(self.sandbox_id, str(self.path), "", [], [], review)
         binary: list[str] = []
-        parts: list[str] = []
-        for rel in changed:
-            main_path = self.cwd / rel
-            sandbox_path = self.path / rel
+        files = []
+        for change in changes:
+            before_rel = change.old_path or change.path
+            main_path = self.cwd / before_rel
+            sandbox_path = self.path / change.path
             before_exists = main_path.exists() and main_path.is_file()
             after_exists = sandbox_path.exists() and sandbox_path.is_file()
             if (before_exists and _is_binary(main_path)) or (after_exists and _is_binary(sandbox_path)):
-                binary.append(rel)
+                binary.extend(_apply_paths([change]))
                 continue
             before = main_path.read_text(encoding="utf-8", errors="replace") if before_exists else ""
             after = sandbox_path.read_text(encoding="utf-8", errors="replace") if after_exists else ""
-            lines = difflib.unified_diff(
-                before.splitlines(),
-                after.splitlines(),
-                fromfile=f"a/{rel}",
-                tofile=f"b/{rel}",
-                lineterm="",
+            files.append(
+                build_file_diff(
+                    path=change.path,
+                    old_path=change.old_path,
+                    before=before,
+                    after=after,
+                    before_exists=before_exists,
+                    after_exists=after_exists,
+                    status=change.status if change.status in {"added", "deleted", "modified", "moved"} else None,
+                )
             )
-            part = "\n".join(lines)
-            if part:
-                parts.append(part)
-        return SandboxDiff(self.sandbox_id, str(self.path), "\n".join(parts), changed, binary)
+        review = build_diff_set(source="sandbox", files=files)
+        return SandboxDiff(self.sandbox_id, str(self.path), review.unified(), changed, sorted(set(binary)), review)
 
     async def changed_files(self) -> list[str]:
         if not self.active:
             return []
-        output = await self._git(self.path, "status", "--porcelain", "--untracked-files=all")
-        files: list[str] = []
-        for line in output.splitlines():
-            if not line.strip() or len(line) < 4:
+        return _apply_paths(await self._changes())
+
+    async def _changes(self) -> list[_SandboxChange]:
+        """List workspace changes without Git's human-oriented porcelain parsing."""
+
+        tracked = await self._git(self.path, "diff", "--name-status", "--no-renames", "HEAD")
+        changes: list[_SandboxChange] = []
+        for line in tracked.splitlines():
+            status, separator, path = line.partition("\t")
+            if not separator or not path:
                 continue
-            status = line[:2]
-            rel = line[3:].strip()
-            if " -> " in rel:
-                rel = rel.rsplit(" -> ", 1)[1].strip()
-            if not rel or rel.endswith("/"):
-                continue
-            path = self.path / rel
-            if status == "??":
-                if path.is_dir():
-                    for child in sorted(path.rglob("*")):
-                        if child.is_file():
-                            files.append(str(child.relative_to(self.path)))
-                    continue
-            files.append(rel)
-        return sorted(dict.fromkeys(files))
+            normalized = {"A": "added", "D": "deleted", "M": "modified"}.get(status[:1])
+            if normalized:
+                changes.append(_SandboxChange(path, normalized))
+        untracked = await self._git(self.path, "ls-files", "--others", "--exclude-standard")
+        known = {item.path for item in changes}
+        for path in untracked.splitlines():
+            if path and path not in known:
+                changes.append(_SandboxChange(path, "added"))
+        return _pair_moves(changes, self.cwd, self.path)
 
     async def verify(self, commands: tuple[str, ...], *, run_config=None, permission_mode=None) -> str:
         if not commands:
@@ -313,6 +326,56 @@ def _is_binary(path: Path) -> bool:
         return b"\0" in path.read_bytes()[:4096]
     except OSError:
         return False
+
+
+def _apply_paths(changes: list[_SandboxChange]) -> list[str]:
+    paths: list[str] = []
+    for change in changes:
+        if change.old_path:
+            paths.append(change.old_path)
+        paths.append(change.path)
+    return sorted(dict.fromkeys(paths))
+
+
+def _pair_moves(changes: list[_SandboxChange], cwd: Path, sandbox_path: Path) -> list[_SandboxChange]:
+    """Recognize pure delete/add moves so the review keeps source-path context.
+
+    Git cannot classify an untracked destination as a rename. Pair only exact
+    text matches; everything else remains an explicit delete plus add.
+    """
+
+    additions = [item for item in changes if item.status == "added"]
+    deletions = [item for item in changes if item.status == "deleted"]
+    consumed: set[str] = set()
+    moves: dict[str, _SandboxChange] = {}
+    for deleted in deletions:
+        source = cwd / deleted.path
+        if not source.is_file() or _is_binary(source):
+            continue
+        try:
+            before = source.read_bytes()
+        except OSError:
+            continue
+        for added in additions:
+            if added.path in consumed:
+                continue
+            target = sandbox_path / added.path
+            try:
+                if target.is_file() and not _is_binary(target) and target.read_bytes() == before:
+                    moves[deleted.path] = _SandboxChange(added.path, "moved", old_path=deleted.path)
+                    consumed.add(added.path)
+                    break
+            except OSError:
+                continue
+    result: list[_SandboxChange] = []
+    for change in changes:
+        if change.status == "deleted" and change.path in moves:
+            result.append(moves[change.path])
+        elif change.status == "added" and change.path in consumed:
+            continue
+        else:
+            result.append(change)
+    return result
 
 
 def _hash_text(text: str) -> str:

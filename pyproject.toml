@@ -22,6 +22,7 @@ dev = [
 
 [project.scripts]
 agentlab = "agentlab.cli:app"
+agentlab-eval = "agentlab.evals.cli:app"
 
 [build-system]
 requires = ["hatchling"]
@@ -29,6 +30,7 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["agentlab"]
+force-include = { "evals/cases" = "agentlab/evals/cases" }
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

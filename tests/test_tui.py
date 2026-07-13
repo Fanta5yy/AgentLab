@@ -10,12 +10,14 @@ from rich.console import Console
 from textual.events import MouseScrollDown, MouseScrollUp
 from textual.widgets import Label
 
+from agentlab.core.diff import build_diff_set, build_file_diff
 from agentlab.permissions import PermissionMode
 from agentlab.mcp import McpToolInfo
 from agentlab.providers import ToolCall
 from agentlab.session import SessionStore
 from agentlab.tui import clipboard
 from agentlab.tui.app import ActivityItemWidget, ActivityPanel, AgentLabApp, AssistantMessage, CommandFlowPanel, DecisionBar, PlanQuestionPrompt, PlanReviewPrompt, PlanSummary, RunBlock, StatusBar, SubagentDetailView, SubagentDock, SubagentDockRow, SubagentGroupWidget, SubagentRunWidget, SystemMessage, TaskBlockWidget, TaskDock, TaskDockRow, ToolStepWidget, ToolSummaryWidget, TranscriptView, UserMessage, format_context_usage
+from agentlab.tui.diff_view import DiffReviewView
 from agentlab.tui.models import ActivityItemKind, ActivityItemViewModel, ApprovalViewModel, MessageRole, PlanCardStatus, PlanQuestionViewModel, PlanReviewViewModel, RunStatus, TaskItemStatus, ToolStepStatus, ToolStepViewModel
 from tests.conftest import FakeMcpManager, FakeProvider, FakeTurn, init_git_repo
 
@@ -689,6 +691,48 @@ async def test_manual_tool_collapse_is_preserved_across_refresh(tmp_path: Path) 
 
         assert widget.collapsed
         assert step.collapsed is True
+
+
+@pytest.mark.asyncio
+async def test_diff_command_opens_unified_review_and_restores_transcript(tmp_path: Path) -> None:
+    first = build_file_diff(path="a.py", before="old\n", after="new\n", before_exists=True, after_exists=True)
+    second = build_file_diff(path="b.py", before="", after="added\n", before_exists=False, after_exists=True)
+    review = build_diff_set(source="tool_preview", files=[first, second]).to_payload()
+
+    async with AgentLabApp(cwd=tmp_path, provider=FakeProvider([])).run_test() as pilot:
+        transcript = pilot.app.query_one("#transcript", TranscriptView)
+        run = await transcript.add_run("run-diff", "review")
+        run.upsert_tool(
+            ToolStepViewModel(
+                run_id="run-diff",
+                tool_call_id="write-diff",
+                name="write_file",
+                arguments={"path": "a.py"},
+                status=ToolStepStatus.OK,
+                diff_preview=review,
+            )
+        )
+        transcript.refresh_run("run-diff")
+        await pilot.pause()
+
+        await pilot.click(".diff-preview-summary")
+        await pilot.pause()
+        assert pilot.app._view_mode == "diff_review"
+        await pilot.press("escape")
+        await pilot.app._cmd_diff("")
+        await pilot.pause()
+        detail = pilot.app.query_one(DiffReviewView)
+        assert pilot.app._view_mode == "diff_review"
+        assert detail.current_file is not None
+        assert detail.current_file.path == "a.py"
+        assert "old" in widget_content_text(detail.query_one(".diff-review-patch"))
+
+        await pilot.press("right")
+        assert detail.current_file is not None
+        assert detail.current_file.path == "b.py"
+        await pilot.press("escape")
+        assert pilot.app._view_mode == "parent"
+        assert transcript.display
 
 
 @pytest.mark.asyncio

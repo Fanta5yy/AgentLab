@@ -58,3 +58,23 @@ async def test_worktree_sandbox_requires_valid_head(tmp_path: Path) -> None:
 
     with pytest.raises(SandboxError, match="valid HEAD commit"):
         await sandbox.ensure_started()
+
+
+@pytest.mark.asyncio
+async def test_worktree_sandbox_reports_and_applies_pure_move(tmp_path: Path) -> None:
+    (tmp_path / "old.txt").write_text("same\n", encoding="utf-8")
+    init_git_repo(tmp_path)
+    sandbox = GitWorktreeSandbox(cwd=tmp_path, session=SessionStore(tmp_path), run_id="run-move")
+
+    await sandbox.ensure_started()
+    (sandbox.path / "old.txt").rename(sandbox.path / "new.txt")
+    diff = await sandbox.diff()
+
+    assert diff is not None
+    assert diff.review is not None
+    assert diff.changed_files == ["new.txt", "old.txt"]
+    assert [(item.status, item.old_path, item.path) for item in diff.review.files] == [("moved", "old.txt", "new.txt")]
+
+    await sandbox.apply("move")
+    assert not (tmp_path / "old.txt").exists()
+    assert (tmp_path / "new.txt").read_text(encoding="utf-8") == "same\n"

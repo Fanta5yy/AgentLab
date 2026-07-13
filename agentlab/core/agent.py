@@ -25,6 +25,7 @@ from agentlab.core.models import (
     RunStatus,
     SandboxReviewDecision,
     StopReason,
+    ToolStepState,
     UsageInfo,
 )
 from agentlab.core.auto_reviewer import AutoReviewAction
@@ -65,6 +66,16 @@ EventCallback = Callable[[str, dict], Awaitable[None]]
 UserInputCallback = Callable[[dict], Awaitable[dict]]
 PlanReviewCallback = Callable[[dict], Awaitable[PlanReviewResult]]
 SandboxReviewCallback = Callable[[dict], Awaitable[SandboxReviewDecision]]
+
+
+def _contains_mutable_tool(registry: ToolRegistry, planned: list[PlannedToolCall]) -> bool:
+    """Whether an already-approved segment must finish before a new preview."""
+
+    for item in planned:
+        tool = registry.get(item.tool_call.name)
+        if tool is None or not tool.tool_annotations.read_only:
+            return True
+    return False
 
 
 async def _default_user_input(_: dict) -> dict:
@@ -241,6 +252,18 @@ class CodingAgent:
                 run_state.verifications = verifications
                 await self._emit_event("model_started", run_state, {"user_text": user_text, "model_call": model_calls, "model": self.model})
                 messages = await self._messages_for_model(run_id, run_state, usage, trigger_reason="auto", phase="pre_model")
+                context_status = self.context.window_status(messages=messages)
+                await self._emit_event(
+                    "model_context_prepared",
+                    run_state,
+                    {
+                        "model_call": model_calls,
+                        "estimated_input_tokens": context_status.active_tokens,
+                        "context_window_tokens": context_status.context_window_tokens,
+                        "remaining_tokens": context_status.remaining_tokens,
+                        "compact_trigger_tokens": context_status.trigger_tokens,
+                    },
+                )
                 final_budget_turn = model_calls >= self.max_model_calls
                 if final_budget_turn:
                     messages = self._messages_with_budget_final_prompt(messages, StopReason.PAUSED_MODEL_BUDGET)
@@ -441,12 +464,18 @@ class CodingAgent:
 
                 planned_steps: list[tuple[ToolCall, dict, object, PermissionDecision]] = []
                 planned_calls: list[PlannedToolCall] = []
+                outcomes: list[tuple[ToolStepState, ToolResult]] = []
                 for tool_call in provider_event.tool_calls:
                     self._raise_if_cancelled()
-                    diff_preview = build_diff_preview(self.cwd, tool_call.name, tool_call.arguments)
-                    preview_payload = None
-                    if diff_preview:
-                        preview_payload = {"path": diff_preview.path, "diff": diff_preview.diff, "error": diff_preview.error}
+                    # Write tools are serial. Flush an earlier mutable segment
+                    # before previewing the next tool so its preview sees the
+                    # current sandbox filesystem, not the original workspace.
+                    if _contains_mutable_tool(self.registry, planned_calls):
+                        outcomes.extend(await self.executor.execute_many(planned_calls))
+                        planned_calls.clear()
+                    preview_root = sandbox.tool_cwd(self.cwd)
+                    diff_preview = build_diff_preview(preview_root, tool_call.name, tool_call.arguments)
+                    preview_payload = diff_preview.to_payload() if diff_preview else None
                     step, decision, outcome = self.executor.plan(run_id, tool_call)
                     loop_result = self._shell_loop_breaker_result(
                         tool_call,
@@ -531,7 +560,7 @@ class CodingAgent:
                     planned_steps.append((tool_call, payload, step, decision))
                     planned_calls.append(PlannedToolCall(step=step, tool_call=tool_call, decision=decision, outcome=outcome))
 
-                outcomes = await self.executor.execute_many(planned_calls)
+                outcomes.extend(await self.executor.execute_many(planned_calls))
                 for tool_call, payload, _, _ in planned_steps:
                     matching = next((item for item in outcomes if item[0].tool_call_id == tool_call.id), None)
                     if matching is None:
@@ -1078,6 +1107,11 @@ class CodingAgent:
             "sandbox_id": diff.sandbox_id,
             "sandbox_path": diff.sandbox_path,
             "diff": diff.diff,
+            "diff_review": (
+                diff.review.to_payload()
+                if diff.review
+                else {"schema_version": 2, "source": "sandbox", "files": [], "error": None}
+            ),
             "changed_files": diff.changed_files,
             "binary_files": diff.binary_files,
             "mode": self.permission_mode.value,

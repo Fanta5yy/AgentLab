@@ -110,6 +110,7 @@ class SandboxReviewViewModel:
     sandbox_path: str
     diff: str
     changed_files: list[str]
+    diff_review: dict[str, Any] = field(default_factory=dict)
     resolved: bool = False
     approved: bool | None = None
     future: Any | None = None

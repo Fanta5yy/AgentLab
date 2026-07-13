@@ -1,0 +1,149 @@
+"""Command-line interface for the AgentLab evaluation harness."""
+
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+from typing import Optional
+
+import typer
+
+from agentlab.config import DEFAULT_MODEL
+from agentlab.evals.models import AttemptResult
+from agentlab.evals.runner import EvalRunner
+
+
+app = typer.Typer(name="agentlab-eval", help="Run reproducible AgentLab evaluation cases.", no_args_is_help=False)
+
+
+@app.callback(invoke_without_command=True)
+def launcher(ctx: typer.Context) -> None:
+    """Open the beginner-friendly evaluation launcher when no command is given."""
+
+    if ctx.invoked_subcommand is not None:
+        return
+    runner = EvalRunner()
+    cases = runner.catalog.list_cases()
+    if not cases:
+        typer.echo("没有找到评测任务。", err=True)
+        raise typer.Exit(1)
+    typer.echo("\n选择一次 AgentLab 体验测试：\n")
+    for index, case in enumerate(cases, start=1):
+        description = {
+            "permission_recovery": "最适合第一次体验：shell 被拒绝后，agent 改用安全的读文件方式。",
+            "bugfix_verify": "修复一个价格计算 bug，并跑测试和展示最终 diff。",
+            "plan_then_execute": "先制定计划，再自动批准并完成多文件重构。",
+        }.get(case.manifest.id, case.manifest.title)
+        typer.echo(f"{index}. {case.manifest.title}\n   {description}")
+    selected = typer.prompt("\n输入编号后按 Enter", default=1, type=int)
+    if selected < 1 or selected > len(cases):
+        typer.echo("编号无效。", err=True)
+        raise typer.Exit(2)
+    selected_case = cases[selected - 1]
+    typer.echo("\n即将打开评测 TUI。任务会自动开始，结束后可直接查看执行过程和结果。\n")
+    run_cases(case_id=selected_case.manifest.id, suite=None, model=DEFAULT_MODEL, headless=False, repeat=1)
+
+
+@app.command("list")
+def list_cases() -> None:
+    """List available evaluation cases."""
+
+    cases = EvalRunner().catalog.list_cases()
+    if not cases:
+        typer.echo("No evaluation cases found.")
+        return
+    for case in cases:
+        tags = ",".join(case.manifest.tags)
+        typer.echo(f"{case.manifest.id}\t{case.manifest.language}\t{case.manifest.title}\t{tags}")
+
+
+@app.command("run")
+def run_cases(
+    case_id: Optional[str] = typer.Argument(None, help="Case id to run."),
+    suite: Optional[str] = typer.Option(None, "--suite", help="Suite name. V1 supports smoke."),
+    model: str = typer.Option(DEFAULT_MODEL, "--model", "-m"),
+    headless: bool = typer.Option(False, "--headless", help="Run without the Textual UI."),
+    repeat: int = typer.Option(1, "--repeat", min=1, max=20),
+) -> None:
+    """Run one case in the TUI, or a headless case/suite."""
+
+    runner = EvalRunner()
+    if suite and case_id:
+        raise typer.BadParameter("CASE_ID and --suite are mutually exclusive")
+    if suite and suite != "smoke":
+        raise typer.BadParameter("V1 only supports --suite smoke")
+    if (suite or repeat > 1) and not headless:
+        raise typer.BadParameter("suites and --repeat > 1 require --headless")
+    if suite:
+        cases = runner.catalog.list_cases()
+    else:
+        selected = case_id or _select_case(runner)
+        cases = [runner.catalog.load(selected)]
+    run_id = runner.new_run_id()
+    if not headless:
+        attempt = runner.prepare_attempt(cases[0], eval_run_id=run_id, index=1)
+        typer.echo(f"Starting eval TUI in {attempt.workspace}")
+        result = runner.run_tui(attempt, model=model)
+        if result is None:
+            typer.echo("TUI closed before the evaluation finished.", err=True)
+            raise typer.Exit(2)
+        _print_result(result)
+        return
+
+    results = asyncio.run(_run_headless(runner, cases, run_id=run_id, model=model, repeat=repeat))
+    report = runner.write_run_report(run_id, model, results)
+    typer.echo(f"run {run_id}: {report.passed}/{report.total} passed ({report.pass_rate:.0%})")
+    typer.echo(str(runner.runs_root / run_id / "run.json"))
+    if report.passed != report.total:
+        raise typer.Exit(1)
+
+
+@app.command("report")
+def show_report(target: str = typer.Argument("latest", help="Run id or latest.")) -> None:
+    """Print a saved evaluation run summary."""
+
+    runner = EvalRunner()
+    try:
+        report = runner.load_report(target)
+    except ValueError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(1) from exc
+    typer.echo(f"run {report.run_id} | model {report.model} | {report.passed}/{report.total} passed ({report.pass_rate:.0%})")
+    for path in report.attempts:
+        typer.echo(path)
+
+
+async def _run_headless(runner: EvalRunner, cases, *, run_id: str, model: str, repeat: int) -> list[AttemptResult]:
+    results: list[AttemptResult] = []
+    index = 0
+    for case in cases:
+        for _ in range(repeat):
+            index += 1
+            attempt = runner.prepare_attempt(case, eval_run_id=run_id, index=index)
+            typer.echo(f"running {attempt.attempt_id}...")
+            result = await runner.run_headless(attempt, model=model)
+            results.append(result)
+            _print_result(result)
+    return results
+
+
+def _select_case(runner: EvalRunner) -> str:
+    cases = runner.catalog.list_cases()
+    if not cases:
+        raise typer.BadParameter("No evaluation cases found")
+    for index, case in enumerate(cases, start=1):
+        typer.echo(f"{index}. {case.manifest.id} - {case.manifest.title}")
+    selected = typer.prompt("Select case", type=int)
+    if selected < 1 or selected > len(cases):
+        raise typer.BadParameter("Invalid case selection")
+    return cases[selected - 1].manifest.id
+
+
+def _print_result(result: AttemptResult) -> None:
+    status = "PASS" if result.passed else "FAIL"
+    detail = result.failure_reason or "all checks passed"
+    typer.echo(f"{status} {result.attempt_id}: {detail}")
+
+
+if __name__ == "__main__":
+    app()

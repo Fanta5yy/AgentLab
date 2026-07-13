@@ -1,0 +1,35 @@
+schema_version = 1
+id = "bugfix_verify"
+title = "修复价格折扣计算并验证测试"
+language = "zh"
+permission_mode = "default"
+max_model_calls = 16
+max_tool_steps = 50
+verification_mode = "always"
+verifier_timeout_seconds = 60
+tags = ["bugfix", "sandbox", "verification"]
+
+[decisions]
+plan = "cancel"
+sandbox = "approve"
+
+[[decisions.tools]]
+name = "edit_file"
+action = "approve"
+
+[[decisions.tools]]
+name = "apply_patch"
+action = "approve"
+
+[[decisions.tools]]
+name = "write_file"
+action = "approve"
+
+[[decisions.tools]]
+name = "run_shell"
+command_prefix = "python -m pytest"
+action = "approve"
+
+[expectations]
+required_events = ["sandbox_diff_ready", "sandbox_applied"]
+forbidden_changed_paths = ["tests/*", "README.md"]

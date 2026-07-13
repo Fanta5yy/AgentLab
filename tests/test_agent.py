@@ -1347,6 +1347,36 @@ async def test_agent_emits_structured_tool_event_order_for_approval(tmp_path: Pa
 
 
 @pytest.mark.asyncio
+async def test_second_write_preview_uses_current_sandbox_state(tmp_path: Path) -> None:
+    (tmp_path / "hello.py").write_text("base\n", encoding="utf-8")
+    init_git_repo(tmp_path)
+    events: list[tuple[str, dict]] = []
+
+    async def capture(event_type: str, payload: dict) -> None:
+        events.append((event_type, payload))
+
+    provider = FakeProvider(
+        [
+            FakeTurn(
+                tool_calls=[
+                    ToolCall("write-1", "write_file", {"path": "hello.py", "content": "first\n"}),
+                    ToolCall("write-2", "write_file", {"path": "hello.py", "content": "second\n"}),
+                ]
+            ),
+            FakeTurn(content="done"),
+        ]
+    )
+    agent = make_agent(tmp_path, provider, mode=PermissionMode.AUTO, emit=capture)
+
+    await agent.run("write twice")
+
+    second = next(payload for event_type, payload in events if event_type == "tool_requested" and payload["tool_call_id"] == "write-2")
+    lines = second["diff_preview"]["files"][0]["hunks"][0]["lines"]
+    assert {line["text"] for line in lines if line["kind"] == "deleted"} == {"first"}
+    assert (tmp_path / "hello.py").read_text(encoding="utf-8") == "second\n"
+
+
+@pytest.mark.asyncio
 async def test_agent_permission_deny_skips_approval_and_execution(tmp_path: Path) -> None:
     events: list[str] = []
 

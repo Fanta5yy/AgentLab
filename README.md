@@ -16,11 +16,12 @@ AgentLab 是一个用 Python 实现的 Claude Code 风格终端编码代理。�
 - 权限模式快捷键：`Shift+Tab` / `Alt+M` 循环 `default -> acceptEdits -> plan -> auto`；`dontAsk` 只通过 CLI、配置或 slash command 显式进入，`ask` 只是 `default` 的兼容别名。
 - 固定审批条：写文件、shell 和最终 sandbox apply 需要确认时，输入框上方显示紧凑 DecisionBar，支持 `1/y/Enter` 批准、`2/n/Esc` 拒绝、`3` 或直接输入反馈让 agent 换方案；tool step 只保留活动细节，不再塞大块按钮。
 - Plan Mode V2：`plan` 模式下先只读探索，必要时用选项向用户提问，完成后用结构化计划卡片等待批准、继续规划或取消；计划同时写入 session 的 `plans.json` 当前快照和可编辑 Markdown artifact。
-- Diff 预览：`write_file` 和 `edit_file` 在审批前生成只读 unified diff。
+- Diff 审阅：写工具在审批前生成带文件状态、增删统计、hunk 和行号的结构化 unified diff；transcript 只保留首个 hunk 摘要，点击摘要、`Ctrl+G` 或 `/diff` 可进入按文件浏览的审阅视图。最终 sandbox diff 使用同一套结构，`auto` apply 后也能回看本轮改动。
 - 选择性目标驱动 Agent loop：简单问答和一次性工具任务自然收尾；已批准 plan、显式 verifier continuation 或 `verification_mode=always` 才进入 verification，预算用尽会暂停而不是直接失败。
 - 内置工具：`read_file`、`read_tool_result`、`read_artifact`、`list_dir`、`search_text`、`glob_files`、`web_search`、`web_fetch`、`edit_file`、`apply_patch`、`write_file`、`run_shell`、`Agent`、`SendMessage`、`ask_user_question`、`propose_plan`、`task_create`、`task_update`、`task_list`、`task_get`。
 - Task List：复杂任务可维护 Claude Code 风格 structured task ledger，状态收敛为 `pending/in_progress/completed/cancelled`，写入 session 并在当前 run 的 `# Todos` block 中展示；底部 TaskDock 只作为未完成任务摘要，不再长期占高度。Task 是计划和进度账本，不是 DAG workflow、后台 scheduler 或 stop gate。
 - 会话持久化：每个 session 是 `.agentlab/sessions/<session_id>/` 目录，`transcript.jsonl` 保存 append-only 事件流，`tasks.json` 保存当前 Task List 快照，`agents.json` 保存当前 subagent worker 快照，`plans/` 保存 plan 快照和 Markdown artifact，子 agent transcript 和结构化结果落到 `agents/<agent_id>/transcript.jsonl`、`agents/<agent_id>/result.json`，大工具输出落到各自 session 的 `tool-results/`；模型用 `read_artifact` 读取 tool settlement 返回的 `artifact_ref/result_ref/transcript_ref`，`read_tool_result` 只保留给 legacy spill 路径。
+- Eval Harness：独立的 `agentlab-eval` 用真实 provider 在隔离 fixture 中跑可复现评测，不进入日常 `pytest`。V1 包含 bugfix + verification、plan 到多文件执行、权限拒绝后的恢复三个场景；每次 attempt 保存 session、sandbox diff、verifier 输出、结构化指标和最终报告到 `.agentlab/evals/runs/`。评测 TUI 会自动提交任务并展示与普通 run 相同的 transcript，审批由 case 的脚本策略自动决策。
 - 快捷输入：`!cmd` 直接走同一套 shell 工具审批、OS sandbox 和 worktree apply 链路；`@path` 将文件内容注入 prompt。
 - Token-native 上下文预算：默认有效窗口 `200k tokens`，DeepSeek v4 profile 记录 provider 最大 `1M tokens`，自动压缩在 70% 左右触发并尽量收敛到 `40k tokens`。
 - 长任务预算：默认 `40` 次 provider turn、`240` 个工具步骤；最后一轮禁用工具生成阶段性总结，工具步骤只作为防循环保险丝。
@@ -69,6 +70,38 @@ uv run agentlab --shell-sandbox-backend auto
 uv run agentlab --shell-network-policy deny
 uv run agentlab --help
 ```
+
+## 真实模型评测
+
+评测命令与日常单元测试分开：它会复制 `evals/cases/<case>/fixture/` 到新的 workspace，初始化 Git 基线，再调用真实模型。因此有 API 成本和随机性，不会在每次 `uv run pytest` 或普通 PR 中自动执行。
+
+第一次体验只需要运行：
+
+```bash
+uv run agentlab-eval
+```
+
+终端会用中文列出三个任务。输入编号后，AgentLab TUI 自动打开并开始任务；你只需要看它怎么读文件、调用工具、改代码和给出结果。任务结束后先看 TUI 最后的 `eval PASSED` 或 `eval FAILED`，不必先理解报告目录、headless、suite 或 repeat。
+
+```bash
+# 查看可用场景
+uv run agentlab-eval list
+
+# 默认启动 TUI，自动提交场景任务；完成后保留界面供查看 transcript 和 diff
+uv run agentlab-eval run bugfix_verify
+
+# 无界面单次运行，适合脚本或快速回归
+uv run agentlab-eval run permission_recovery --headless
+
+# 批量 smoke 或重复运行必须使用无界面模式
+uv run agentlab-eval run --suite smoke --headless
+uv run agentlab-eval run bugfix_verify --headless --repeat 3
+
+# 查看最近一次报告
+uv run agentlab-eval report latest
+```
+
+`case.toml` 定义模型预算、初始权限模式、脚本化审批和预期 runtime event；`task.md` 是真实用户任务；`verify.py` 用 fixture 中的测试和 session event 判定结果。未知的审批请求默认拒绝，评测固定拒绝网络，并且不会读取用户的 MCP 配置。报告优先记录 provider usage；provider 没有返回 usage 时会标注为 token estimate，不会伪装成真实成本。完整取舍见 `notes/28-评测Harness设计.md`。
 
 ## TUI 使用
 
@@ -141,6 +174,7 @@ Slash commands 由 TUI 本地处理：
 - `Ctrl+C`：运行中请求取消；空闲时退出。
 - `Ctrl+D`：退出。
 - `Ctrl+L`：清空当前输入。
+- `Ctrl+G`：打开当前 run 最新可用 diff；审阅视图中 `Left` / `Right` 切换文件，`[` / `]` 切换 hunk，`c` 复制当前文件 patch，`Esc` 返回 transcript。
 
 ## 权限模式
 
@@ -208,6 +242,7 @@ agentlab/
   cli.py               Typer 入口
   core/
     agent.py           agent loop 和工具调用编排
+    diff.py            结构化 diff、hunk、行号和 unified patch 序列化
     diff_preview.py    写文件类工具的只读 diff 预览
     context.py         历史上下文装配和 compaction
     models.py          typed runtime models
@@ -215,6 +250,7 @@ agentlab/
     tool_executor.py   工具执行和权限前置
   tui/
     app.py             Textual UI、transcript、slash command、审批和计划卡片
+    diff_view.py       统一视图 diff 审阅器和 transcript 摘要
     models.py          TUI view model 和占位扩展字段
     state.py           TUI 状态投影、pending 决策和 dock/status 摘要
     presentation.py    run/tool/activity/task/subagent 的展示模型和降噪规则
@@ -342,7 +378,7 @@ apply 前会做第二阶段冲突检测：如果 sandbox 最终改动的同路�
 
 如果 workspace 是还没有任何 commit 的 git 仓库，写文件工具仍会失败并提示缺少有效 `HEAD`；`run_shell` 会降级为只使用 OS sandbox 在主 workspace 中运行，并在工具 metadata 里标记 `worktree_sandbox_degraded`，避免简单 shell 检查因为 worktree 初始化失败而反复重试。
 
-更完整的设计说明见 `notes/16-Git-Worktree-Sandbox设计.md`。
+更完整的设计说明见 `notes/16-Git-Worktree-Sandbox设计.md`；结构化 diff 字段、审阅交互和 session 边界见 `notes/29-结构化Diff审阅设计.md`。
 
 ## 上下文压缩
 
@@ -372,6 +408,7 @@ uv run pytest -q
 
 ```bash
 uv run agentlab --help
+uv run agentlab-eval --help
 ```
 
 当前测试覆盖：
@@ -380,10 +417,11 @@ uv run agentlab --help
 - 工具参数校验、文件工具行为、MCP discovery/call 和任务状态工具。
 - agent loop 的多轮工具调用、审批和拒绝路径、plan mode 提问/审批/切模式、stream fallback、审批记忆、post-tool 压缩和 context overflow 压缩后重试。
 - verification gate 的跳过/继续、RunVerifier 的完成/继续/需要输入/阻塞、预算暂停和异常 fallback。
-- diff preview 的新建、覆盖、替换和失败场景。
+- 结构化 diff 的新建、覆盖、替换、移动、多 hunk、无末尾换行和失败场景；连续 sandbox 编辑的 preview 基准与最终 sandbox apply。
 - TUI prompt 提交、模式切换、slash command、固定 DecisionBar 审批 Approve / Reject / Tell Agent、最终 sandbox diff 确认、计划卡片、diff、streaming delta、Todos transcript block、transient TaskDock/SubagentDock、ActivityPanel、subagent compact row、child-session detail、artifact polling 聚合、`/clear`、`/plan`、`/compact`、`/compact list/show`、`/undo`、legacy `/rewind`、`/agents`、`/mcp`、session 恢复。
 - 鼠标滚动、键盘滚动、auto-follow、紧凑消息和工具折叠状态。
 - apply transaction undo、legacy checkpoint restore / rewind、task event、expanded compaction payload、压缩后新消息保留、`Agent` / `SendMessage`、并行 subagent 事件转发和后台 worker 快照展示。
+- Eval Harness 的 manifest/case 校验、fixture Git 隔离、脚本审批、verifier 失败边界、headless run、报告写入和 TUI 自动启动/完成回调；真实 provider 场景由 `agentlab-eval` 手工或发布前运行，不进入 pytest。
 
 ## 后续路线
 

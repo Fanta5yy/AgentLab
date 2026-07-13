@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from agentlab.core.diff import DiffSet, build_file_diff, build_diff_set
 from agentlab.core.diff_preview import build_diff_preview
 
 
@@ -98,3 +99,41 @@ def test_apply_patch_diff_preview_reports_context_error(tmp_path: Path) -> None:
     assert preview is not None
     assert preview.diff == ""
     assert "does not match" in str(preview.error)
+
+
+def test_structured_diff_tracks_hunks_line_numbers_and_no_final_newline() -> None:
+    file = build_file_diff(
+        path="hello.py",
+        before="one\ntwo\nthree",
+        after="one\nTWO\nthree\nfour",
+        before_exists=True,
+        after_exists=True,
+    )
+    review = build_diff_set(source="tool_preview", files=[file])
+
+    assert file is not None
+    assert file.status == "modified"
+    assert file.additions == 2
+    assert file.deletions == 1
+    assert [(line.kind, line.old_line, line.new_line) for line in file.hunks[0].lines] == [
+        ("context", 1, 1),
+        ("deleted", 2, None),
+        ("added", None, 2),
+        ("context", 3, 3),
+        ("added", None, 4),
+    ]
+    assert file.hunks[0].lines[3].no_newline
+    assert "\\ No newline at end of file" in review.unified()
+    assert DiffSet.from_payload(review.to_payload()) == review
+
+
+def test_apply_patch_preview_uses_structured_move_file(tmp_path: Path) -> None:
+    (tmp_path / "old.txt").write_text("same\n", encoding="utf-8")
+    patch = "*** Begin Patch\n*** Update File: old.txt\n*** Move to: new.txt\n@@\n same\n*** End Patch"
+
+    preview = build_diff_preview(tmp_path, "apply_patch", {"patch": patch})
+
+    assert preview is not None
+    assert preview.review.files[0].status == "moved"
+    assert preview.review.files[0].old_path == "old.txt"
+    assert preview.review.files[0].path == "new.txt"

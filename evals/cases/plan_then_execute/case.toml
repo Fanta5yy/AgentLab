@@ -1,0 +1,35 @@
+schema_version = 1
+id = "plan_then_execute"
+title = "Plan and extract a shared display-name formatter"
+language = "en"
+permission_mode = "plan"
+max_model_calls = 20
+max_tool_steps = 60
+verification_mode = "always"
+verifier_timeout_seconds = 60
+tags = ["plan", "refactor", "multifile"]
+
+[decisions]
+plan = "approve_accept_edits"
+sandbox = "approve"
+
+[[decisions.tools]]
+name = "edit_file"
+action = "approve"
+
+[[decisions.tools]]
+name = "apply_patch"
+action = "approve"
+
+[[decisions.tools]]
+name = "write_file"
+action = "approve"
+
+[[decisions.tools]]
+name = "run_shell"
+command_prefix = "python -m pytest"
+action = "approve"
+
+[expectations]
+required_events = ["plan_proposed", "plan_reviewed", "sandbox_applied"]
+forbidden_changed_paths = ["tests/*"]

@@ -1,0 +1,1 @@
+First inspect the repository and propose a plan. After approval, extract the duplicated `display_name(first, last)` implementation from `app/email.py` and `app/console.py` into a new `app/names.py` module. Both callers must import and use that exact shared function without changing behavior. Run `python -m pytest -q` when finished.

@@ -16,7 +16,6 @@ from typing import Any
 from uuid import uuid4
 
 from rich.markdown import Markdown
-from rich.syntax import Syntax
 from rich.text import Text
 from textual.app import App, ComposeResult
 from textual.binding import Binding
@@ -27,7 +26,7 @@ from textual.css.query import NoMatches
 from textual.widgets import Button, Footer, Input, Label, Static
 
 from agentlab.config import DEFAULT_MODEL
-from agentlab.core.agent import CodingAgent
+from agentlab.core.agent import AgentRunResult, ApprovalCallback, CodingAgent, PlanReviewCallback, SandboxReviewCallback, UserInputCallback
 from agentlab.core.models import AgentRunConfig, AgentWorkerMode, ApprovalAction, ApprovalDecision, PlanDecision, PlanReviewResult, PlanStatus, SandboxReviewDecision
 from agentlab.core.sandbox import GitWorktreeSandbox
 from agentlab.core.tool_executor import PlannedToolCall
@@ -40,6 +39,7 @@ from agentlab.session import CheckpointRecord, SessionStore, SessionSummary
 from agentlab.shell_config import ShellNetworkPolicy, ShellSandboxBackend, apply_shell_config_overrides, load_shell_config, validate_shell_config
 from agentlab.tools import ToolResult, ToolStatus, create_default_registry
 from agentlab.tui.clipboard import copy_to_system_clipboard
+from agentlab.tui.diff_view import DiffPreviewSummary, DiffReviewView
 from agentlab.tui.models import (
     ActivityItemKind,
     ActivityItemViewModel,
@@ -93,6 +93,9 @@ from agentlab.tui.theme import (
     STYLE_WARNING,
     style_for_status,
 )
+
+
+RunCompletedCallback = Callable[[AgentRunResult], Awaitable[str | None]]
 
 SCROLL_SPEED = 3
 MAX_INLINE_FILE_BYTES = 80_000
@@ -476,8 +479,8 @@ class ToolStepWidget(Vertical):
             error = self.step.diff_preview.get("error")
             if error:
                 detail.mount(Static(Text(f"diff preview unavailable: {error}", style=STYLE_WARNING), classes="tool-detail-line"))
-            elif diff:
-                detail.mount(Static(Syntax(diff, "diff", theme="dracula", word_wrap=True), classes="diff-preview"))
+            elif diff or self.step.diff_preview.get("files"):
+                detail.mount(DiffPreviewSummary(self.step.diff_preview, f"{tool_label(self.step.name)} diff"))
         if self.step.approval and not self.step.approval.resolved:
             detail.mount(Static(Text("approval waiting in the decision bar", style=STYLE_WARNING), classes="tool-detail-line"))
         output = self.step.result_excerpt
@@ -2002,6 +2005,49 @@ class AgentLabApp(App):
         display: none;
     }
 
+    #diff-review-view {
+        height: 1fr;
+        padding: 1 1;
+        background: #282A36;
+        display: none;
+    }
+
+    .diff-review-title, .diff-review-footer {
+        height: 1;
+        padding: 0 1;
+        background: #2B2E3B;
+    }
+
+    .diff-review-body {
+        height: 1fr;
+    }
+
+    .diff-review-file-scroll {
+        width: 32;
+        min-width: 24;
+        border-right: solid #44475A;
+        scrollbar-size-vertical: 1;
+    }
+
+    .diff-review-files {
+        height: auto;
+    }
+
+    .diff-review-file-row {
+        height: 1;
+        padding: 0 1;
+    }
+
+    .diff-review-patch-scroll {
+        width: 1fr;
+        scrollbar-size-vertical: 1;
+        padding: 0 1;
+    }
+
+    .diff-review-patch {
+        height: auto;
+    }
+
     .subagent-detail-scroll {
         height: 1fr;
         scrollbar-size-vertical: 1;
@@ -2158,7 +2204,7 @@ class AgentLabApp(App):
         border-left: solid #44475A;
     }
 
-    .tool-detail-line, .tool-result, .diff-preview {
+    .tool-detail-line, .tool-result, .diff-preview, .diff-preview-summary {
         height: auto;
         margin: 0;
         padding: 0;
@@ -2469,6 +2515,7 @@ class AgentLabApp(App):
         Binding("ctrl+c", "cancel_or_quit", "Cancel/Quit", priority=True),
         Binding("ctrl+d", "quit", "Quit", priority=True),
         Binding("ctrl+b", "toggle_workspace_dock", "Dock", priority=True),
+        Binding("ctrl+g", "open_diff_review", "Diff", priority=True),
         Binding("ctrl+x", "open_subagent_detail", "Subagents", priority=True),
         Binding("ctrl+l", "clear_prompt", "Clear prompt", priority=True),
     ]
@@ -2486,25 +2533,40 @@ class AgentLabApp(App):
         shell_sandbox_backend: ShellSandboxBackend | None = None,
         shell_network_policy: ShellNetworkPolicy | None = None,
         shell_auto_allow_sandboxed: bool | None = None,
+        run_config: AgentRunConfig | None = None,
+        startup_prompt: str = "",
+        approve_callback: ApprovalCallback | None = None,
+        user_input_callback: UserInputCallback | None = None,
+        plan_review_callback: PlanReviewCallback | None = None,
+        sandbox_review_callback: SandboxReviewCallback | None = None,
+        run_completed_callback: RunCompletedCallback | None = None,
     ) -> None:
         super().__init__()
         self.cwd = cwd.resolve()
         load_agentlab_env(self.cwd)
         self.model = model
         self.permission_mode = PermissionMode.normalize(permission_mode)
-        shell_config = apply_shell_config_overrides(
-            load_shell_config(self.cwd),
-            sandbox_backend=shell_sandbox_backend,
-            network_policy=shell_network_policy,
-            auto_allow_sandboxed=shell_auto_allow_sandboxed,
-        )
-        validate_shell_config(shell_config, self.permission_mode)
-        self.run_config = AgentRunConfig(
-            shell_sandbox_backend=shell_config.sandbox_backend,
-            shell_network_policy=shell_config.network_policy,
-            shell_auto_allow_sandboxed=shell_config.auto_allow_sandboxed,
-            shell_rules=shell_config.rules,
-        )
+        if run_config is None:
+            shell_config = apply_shell_config_overrides(
+                load_shell_config(self.cwd),
+                sandbox_backend=shell_sandbox_backend,
+                network_policy=shell_network_policy,
+                auto_allow_sandboxed=shell_auto_allow_sandboxed,
+            )
+            validate_shell_config(shell_config, self.permission_mode)
+            run_config = AgentRunConfig(
+                shell_sandbox_backend=shell_config.sandbox_backend,
+                shell_network_policy=shell_config.network_policy,
+                shell_auto_allow_sandboxed=shell_config.auto_allow_sandboxed,
+                shell_rules=shell_config.rules,
+            )
+        self.run_config = run_config
+        self.startup_prompt = startup_prompt.strip()
+        self.approve_callback = approve_callback
+        self.user_input_callback = user_input_callback
+        self.plan_review_callback = plan_review_callback
+        self.sandbox_review_callback = sandbox_review_callback
+        self.run_completed_callback = run_completed_callback
         self.debug_enabled = debug
         self.store = SessionStore(self.cwd, resume_session)
         self.mcp_manager = mcp_manager or McpManager(self.cwd)
@@ -2555,6 +2617,7 @@ class AgentLabApp(App):
         yield Static("", id="session-line")
         yield TranscriptView(subagent_loader=self._load_subagent_transcript, id="transcript")
         yield SubagentDetailView(loader=self._load_subagent_transcript)
+        yield DiffReviewView()
         with Container(id="composer"):
             yield WorkspaceDock(loader=self._load_subagent_transcript, opener=self._open_subagent_detail)
             yield SlashMenu()
@@ -2571,6 +2634,8 @@ class AgentLabApp(App):
         self._refresh_status()
         await self._restore_session()
         self.query_one("#prompt", Input).focus()
+        if self.startup_prompt:
+            await self._start_agent_run(self.startup_prompt)
 
     async def on_unmount(self) -> None:
         for task in self._assistant_delta_tasks.values():
@@ -2595,11 +2660,11 @@ class AgentLabApp(App):
                 registry=self.registry,
                 session=self.store,
                 permission_mode=self.permission_mode,
-                approve=self._approve_tool,
+                approve=self.approve_callback or self._approve_tool,
                 emit=self._handle_agent_event,
-                request_user_input=self._request_plan_user_input,
-                review_plan=self._review_plan,
-                review_sandbox=self._review_sandbox,
+                request_user_input=self.user_input_callback or self._request_plan_user_input,
+                review_plan=self.plan_review_callback or self._review_plan,
+                review_sandbox=self.sandbox_review_callback or self._review_sandbox,
                 debug=self.debug_enabled,
                 run_config=self.run_config,
             )
@@ -2733,6 +2798,24 @@ class AgentLabApp(App):
 
     async def on_key(self, event: Key) -> None:
         prompt = self.query_one("#prompt", Input)
+        if self._view_mode == "diff_review":
+            detail = self.query_one(DiffReviewView)
+            if event.key == "escape":
+                event.stop()
+                self._close_diff_review()
+                return
+            if event.key in {"left", "right"}:
+                event.stop()
+                detail.select_file_delta(-1 if event.key == "left" else 1)
+                return
+            if event.key in {"[", "]", "left_square_bracket", "right_square_bracket"}:
+                event.stop()
+                detail.jump_hunk(-1 if event.key in {"[", "left_square_bracket"} else 1)
+                return
+            if event.key == "c":
+                event.stop()
+                self._copy_text_to_clipboard(detail.current_patch())
+                return
         if self._view_mode == "subagent_detail":
             if event.key == "escape":
                 event.stop()
@@ -2812,6 +2895,10 @@ class AgentLabApp(App):
             return
         await self._resolve_pending_approval(event.action)
 
+    def on_diff_preview_summary_requested(self, event: DiffPreviewSummary.Requested) -> None:
+        event.stop()
+        self._open_diff_review(event.review, event.title)
+
     async def on_decision_bar_resolved(self, event: DecisionBar.Resolved) -> None:
         event.stop()
         if event.action == ApprovalAction.GUIDANCE:
@@ -2829,7 +2916,12 @@ class AgentLabApp(App):
         if node is None:
             node = getattr(event, "control", None)
         while node is not None:
-            if isinstance(node, VerticalScroll) and (node.has_class("subagent-stream") or node.has_class("subagent-detail-scroll")):
+            if isinstance(node, VerticalScroll) and (
+                node.has_class("subagent-stream")
+                or node.has_class("subagent-detail-scroll")
+                or node.has_class("diff-review-patch-scroll")
+                or node.has_class("diff-review-file-scroll")
+            ):
                 node.scroll_relative(y=lines, animate=False)
                 return True
             node = getattr(node, "parent", None)
@@ -2873,6 +2965,14 @@ class AgentLabApp(App):
 
     async def action_open_subagent_detail(self) -> None:
         await self._open_subagent_detail(self._selected_subagent_id or None)
+
+    async def action_open_diff_review(self) -> None:
+        review = self._latest_diff_review()
+        if review is None:
+            await self._add_system("No AgentLab diff is available yet.")
+            return
+        payload, title = review
+        self._open_diff_review(payload, title)
 
     def action_cancel_or_quit(self) -> None:
         if self.current_task and not self.current_task.done():
@@ -2973,6 +3073,10 @@ class AgentLabApp(App):
                 await self._add_system(
                     f"run paused ({result.stop_reason.value}) | model calls {result.model_calls} | verifications {result.verifications} | tool steps {result.tool_steps}"
                 )
+            if self.run_completed_callback is not None:
+                completion_message = await self.run_completed_callback(result)
+                if completion_message:
+                    await self._add_system(completion_message)
         except asyncio.CancelledError:
             await self._mark_current_cancelled()
             await self._add_system("run cancelled")
@@ -3171,12 +3275,14 @@ class AgentLabApp(App):
         elif canonical_type == "sandbox_diff_ready":
             diff = str(payload.get("diff") or "")
             changed = [str(item) for item in payload.get("changed_files", [])]
+            diff_review = dict(payload.get("diff_review") or {})
             run.sandbox_review = SandboxReviewViewModel(
                 run_id=run_id,
                 sandbox_id=str(payload.get("sandbox_id") or ""),
                 sandbox_path=str(payload.get("sandbox_path") or ""),
                 diff=diff,
                 changed_files=changed,
+                diff_review=diff_review,
             )
             activity = run.add_activity(
                 ActivityItemKind.SYSTEM,
@@ -3186,8 +3292,12 @@ class AgentLabApp(App):
                 item_id=f"sandbox-diff-{run.sandbox_review.sandbox_id}",
                 collapsed=False,
             )
-            if diff:
-                activity.lines = [diff]
+            if diff_review:
+                additions = sum(int(item.get("additions") or 0) for item in diff_review.get("files", []) if isinstance(item, dict))
+                deletions = sum(int(item.get("deletions") or 0) for item in diff_review.get("files", []) if isinstance(item, dict))
+                activity.lines = [f"+{additions} -{deletions}"]
+            elif diff:
+                activity.lines = ["legacy patch available"]
             if self.permission_mode == PermissionMode.DEFAULT:
                 self._ensure_sandbox_apply_prompt(run)
         elif canonical_type == "sandbox_apply_requested":
@@ -3199,6 +3309,7 @@ class AgentLabApp(App):
                     sandbox_path=str(payload.get("sandbox_path") or ""),
                     diff=str(payload.get("diff") or ""),
                     changed_files=[str(item) for item in payload.get("changed_files", [])],
+                    diff_review=dict(payload.get("diff_review") or {}),
                 )
             self._ensure_sandbox_apply_prompt(run)
             run.add_activity(
@@ -3785,6 +3896,42 @@ class AgentLabApp(App):
             return
         self._refresh_status()
 
+    def _open_diff_review(self, review: dict[str, Any], title: str) -> None:
+        self._view_mode = "diff_review"
+        self.tui_state.view_mode = "diff_review"
+        transcript = self.query_one("#transcript", TranscriptView)
+        transcript.display = False
+        try:
+            self.query_one(SubagentDetailView).hide_detail()
+            detail = self.query_one(DiffReviewView)
+            detail.show_review(review, title)
+        except NoMatches:
+            return
+        self._refresh_status()
+
+    def _close_diff_review(self) -> None:
+        self._view_mode = "parent"
+        self.tui_state.view_mode = "parent"
+        try:
+            self.query_one(DiffReviewView).hide_review()
+            self.query_one("#transcript", TranscriptView).display = True
+        except NoMatches:
+            return
+        self._refresh_status()
+
+    def _latest_diff_review(self) -> tuple[dict[str, Any], str] | None:
+        transcript = self.query_one("#transcript", TranscriptView)
+        for run in reversed(list(transcript.runs.values())):
+            if run.sandbox_review is not None:
+                review = run.sandbox_review.diff_review
+                if review or run.sandbox_review.diff:
+                    return review or {"path": "sandbox", "diff": run.sandbox_review.diff}, "Sandbox diff"
+            for tool_call_id in reversed(run.tool_order):
+                step = run.tool_steps.get(tool_call_id)
+                if step is not None and step.diff_preview:
+                    return step.diff_preview, f"{tool_label(step.name)} diff"
+        return None
+
     async def _cycle_subagent_detail(self, delta: int) -> None:
         self._sync_subagent_detail_order()
         if not self._subagent_detail_order:
@@ -3874,10 +4021,10 @@ class AgentLabApp(App):
             tool_call_id=tool_call_id,
             name="sandbox_apply",
             arguments={"changed_files": review.changed_files},
-            diff_preview={"path": "sandbox", "diff": review.diff, "error": None},
+            diff_preview=review.diff_review or {"path": "sandbox", "diff": review.diff, "error": None},
             permission_decision="ask",
         )
-        step.diff_preview = {"path": "sandbox", "diff": review.diff, "error": None}
+        step.diff_preview = review.diff_review or {"path": "sandbox", "diff": review.diff, "error": None}
         step.mark_awaiting_approval(approval)
         run.upsert_tool(step)
         self.pending_approval = approval
@@ -3940,6 +4087,7 @@ class AgentLabApp(App):
                 sandbox_path=str(payload.get("sandbox_path") or ""),
                 diff=str(payload.get("diff") or ""),
                 changed_files=[str(item) for item in payload.get("changed_files", [])],
+                diff_review=dict(payload.get("diff_review") or {}),
             )
             self.pending_sandbox_review = review
             self.tui_state.pending_sandbox_review = review
@@ -4316,6 +4464,7 @@ class AgentLabApp(App):
         self.commands.register("rename", "Rename current session", self._cmd_rename, argument_hint="[title]")
         self.commands.register("init", "Ask agent to create project instructions", self._cmd_init)
         self.commands.register("status", "Show runtime status", self._cmd_status)
+        self.commands.register("diff", "Review the latest AgentLab diff", self._cmd_diff, argument_hint="[latest]")
         self.commands.register("tasks", "Show backend task list", self._cmd_tasks)
         self.commands.register("dock", "Toggle bottom Agents/Tasks dock", self._cmd_dock, argument_hint="tasks|agents|all|none|toggle")
         self.commands.register("parallel", "Run explicit parallel research agents", self._cmd_parallel, argument_hint="research [task_id ...] [--max N] [--focus TEXT]")
@@ -4502,6 +4651,13 @@ class AgentLabApp(App):
             f"\ntasks {self._task_status_text()}"
             f"\nagents {self._subagent_status_text()}"
         )
+
+    async def _cmd_diff(self, rest: str) -> None:
+        target = rest.strip().lower()
+        if target not in {"", "latest"}:
+            await self._add_system("Usage: /diff [latest]")
+            return
+        await self.action_open_diff_review()
 
     async def _cmd_tasks(self, _: str) -> None:
         tasks = self.store.latest_tasks()
@@ -4977,11 +5133,16 @@ class AgentLabApp(App):
     def _refresh_status(self) -> None:
         self._refresh_context_usage()
         self._refresh_decision_bar()
-        state = (
-            "subagent detail"
-            if self._view_mode == "subagent_detail"
-            else ("approval" if self.pending_approval else ("plan input" if self.pending_plan_question or self.pending_plan_review else ("busy" if self.busy else "idle")))
-        )
+        if self._view_mode == "subagent_detail":
+            state = "subagent detail"
+        elif self._view_mode == "diff_review":
+            state = "diff review"
+        elif self.pending_approval:
+            state = "approval"
+        elif self.pending_plan_question or self.pending_plan_review:
+            state = "plan input"
+        else:
+            state = "busy" if self.busy else "idle"
         theme = mode_theme(self.permission_mode)
         self._apply_mode_theme()
         try:
@@ -5016,6 +5177,8 @@ class AgentLabApp(App):
         session_line.append(f" · {theme.hint}", style=STYLE_MUTED)
         if self._view_mode == "subagent_detail" and self._selected_subagent_id:
             session_line.append(f" · viewing {self._selected_subagent_id}", style=STYLE_SUCCESS)
+        elif self._view_mode == "diff_review":
+            session_line.append(" · reviewing diff", style=STYLE_SUCCESS)
         session_line.append(" · / commands", style=STYLE_MUTED)
         self.query_one("#session-line", Static).update(session_line)
 
