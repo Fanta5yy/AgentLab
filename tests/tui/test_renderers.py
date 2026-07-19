@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 
-from agentlab.tui.renderers import PREVIEW_LINE_CHARS, render_fallback, render_task
+from agentlab.tui.renderers import PREVIEW_LINE_CHARS, render_fallback, render_task, tool_activity_summary
 from agentlab.tui.state import TranscriptEntry, TranscriptKind
 
 
@@ -83,3 +83,22 @@ def test_error_preview_is_bounded_even_for_one_line_json() -> None:
     assert presentation.preview_lines
     assert all(len(line) <= PREVIEW_LINE_CHARS for line in presentation.preview_lines)
     assert "..." in presentation.preview_lines[0]
+
+
+def test_live_tool_activity_uses_renderer_targets_and_semantic_verbs() -> None:
+    cases = [
+        ("read_file", {"path": "README.md"}, "Reading README.md..."),
+        ("web_search", {"query": "Textual layout"}, "Searching the web Textual layout..."),
+        ("run_shell", {"command": "uv run pytest -q"}, "Running command uv run pytest -q..."),
+        ("apply_patch", {"path": "agentlab/tui/events.py"}, "Applying patch agentlab/tui/events.py..."),
+        ("mcp_call_tool", {"server": "docs", "tool": "search"}, "Calling MCP tool MCP/docs..."),
+        ("custom_tool", {"command": "check"}, "Running custom_tool check..."),
+    ]
+    for tool_name, arguments, expected in cases:
+        entry = _entry(tool_name, arguments=arguments, status="running")
+        entry.streaming = True
+        assert tool_activity_summary(entry) == expected
+
+    approval = _entry("run_shell", arguments={"command": "rm -rf build"}, status="awaiting_approval")
+    approval.streaming = True
+    assert tool_activity_summary(approval) == "Waiting for approval..."

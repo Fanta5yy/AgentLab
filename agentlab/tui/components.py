@@ -341,7 +341,8 @@ class ActivityPane(Static):
         colors = palette_for(self.state)
         frames = BRAILLE_FRAMES if live.phase == "composing" else WORK_FRAMES
         frame = frames[int(monotonic() / 0.08) % len(frames)]
-        self.update(Text(f"{frame} {live.label or 'Working...'}", style=colors.primary))
+        label = _one_line(live.label or "Running...", max(8, self.size.width - 3))
+        self.update(Text(f"{frame} {label}", style=colors.primary))
 
 
 class WorkspacePane(Static):
@@ -379,7 +380,8 @@ class WorkspacePane(Static):
             if workspace.agents_expanded:
                 for agent in active_agents[:5]:
                     marker = "◐" if agent.background else "●"
-                    text.append(f"\n  {marker} {agent.name} · {_one_line(agent.task, 100)}", style=colors.text_dim)
+                    activity = agent.latest_activity if agent.active_tool and agent.latest_activity else agent.active_tool or agent.latest_activity or agent.task
+                    text.append(f"\n  {marker} {agent.name} · {_one_line(activity, 100)}", style=colors.text_dim)
         self.update(text)
 
 

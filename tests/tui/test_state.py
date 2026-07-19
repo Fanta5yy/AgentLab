@@ -42,6 +42,44 @@ def test_completed_thinking_tracks_live_duration_without_changing_replay_project
     assert replay.transcript.entries["run:model:1:thinking"].duration_ms is None
 
 
+def test_live_activity_projects_runtime_phases_and_clears_completed_tools() -> None:
+    state = AppState()
+    reduce_event(state, adapt_runtime_event("run_started", {"run_id": "run", "user_text": "inspect"}))
+    assert state.live.label == "Starting run..."
+
+    reduce_event(state, adapt_runtime_event("model_started", {"run_id": "run", "model_call": 1}))
+    assert state.live.label == "Waiting for model..."
+    reduce_event(state, adapt_runtime_event("model_context_prepared", {"run_id": "run", "model_call": 1, "estimated_input_tokens": 100}))
+    assert state.live.label == "Preparing context..."
+
+    reduce_event(state, adapt_runtime_event("thinking_delta", {"run_id": "run", "model_call": 1, "delta": "reasoning"}))
+    assert state.live.phase == "thinking"
+    assert not state.live.visible
+
+    reduce_event(state, adapt_runtime_event("assistant_delta", {"run_id": "run", "model_call": 1, "delta": "answer"}))
+    assert state.live.label == "Writing response..."
+
+    tool = {"run_id": "run", "model_call": 1, "tool_call_id": "read-1", "name": "read_file", "arguments": {"path": "README.md"}}
+    reduce_event(state, adapt_runtime_event("tool_started", tool))
+    assert state.live.label == "Reading README.md..."
+
+    reduce_event(state, adapt_runtime_event("tool_finished", {**tool, "status": "ok", "result": "read"}))
+    assert not state.live.visible
+    assert state.live.label == ""
+
+
+def test_run_completion_marks_requested_activity_inactive_before_next_run() -> None:
+    state = AppState()
+    request = {"run_id": "first", "model_call": 1, "tool_call_id": "shell-1", "name": "run_shell", "arguments": {"command": "pytest"}}
+    reduce_event(state, adapt_runtime_event("tool_requested", request))
+    reduce_event(state, adapt_runtime_event("run_cancelled", {"run_id": "first"}))
+
+    assert state.live.items["tool:shell-1"].status == "cancelled"
+    reduce_event(state, adapt_runtime_event("run_started", {"run_id": "second", "user_text": "next"}))
+    assert not state.live.items
+    assert state.live.label == "Starting run..."
+
+
 def test_thinking_defaults_to_single_line_summary_and_expands_on_demand() -> None:
     state = AppState()
     entry = TranscriptEntry(
@@ -169,7 +207,7 @@ def test_agent_progress_projects_once_and_links_parent_tool() -> None:
     tool = state.transcript.entries["run:model:1:tool:agent-call"]
     assert agent.tool_count == 1
     assert agent.model_calls == 2
-    assert agent.latest_activity == "README describes AgentLab."
+    assert agent.latest_activity == "Response ready"
     assert agent.tokens == 120
     assert tool.metadata["agent_id"] == "agent-1"
 

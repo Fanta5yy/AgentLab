@@ -588,11 +588,12 @@ class AgentLabApp(App[None]):
         decision = self.query_one(DecisionPanel)
         footer = self.query_one(TwoLineFooter)
 
+        composer_height = max(3, composer.outer_size.height)
         bands = [
             ("activity", activity, activity.outer_size.height if activity.display else 0, 1),
             ("workspace", workspace, workspace.outer_size.height if workspace.display else 0, 1),
             ("queue", queue, queue.outer_size.height if queue.display else 0, 2),
-            ("composer", composer, composer.outer_size.height, 3),
+            ("composer", composer, composer_height, 3),
         ]
         footer_height = footer.outer_size.height or 2
         desired_total = footer_height + sum(desired for _, _, desired, _ in bands)

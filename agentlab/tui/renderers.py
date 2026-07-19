@@ -125,12 +125,16 @@ def render_write(entry: TranscriptEntry, _: AppState | None = None) -> ToolPrese
     diff = dict(entry.metadata.get("diff_preview") or {})
     files = diff.get("changed_files") or entry.arguments.get("changed_files") or []
     chip = f"{len(files)} files" if isinstance(files, list) and files else ""
-    label = "Edit" if entry.tool_name in {"edit_file", "apply_patch", "sandbox_apply"} else "Write"
+    actions = {
+        "write_file": ("Writing", "Wrote"),
+        "edit_file": ("Editing", "Edited"),
+        "apply_patch": ("Applying patch", "Applied patch"),
+        "sandbox_apply": ("Applying patch", "Applied patch"),
+    }
     body = str(diff.get("diff") or entry.content)
     return _presentation(
         entry,
-        "Using" if entry.streaming else "Used",
-        label=label,
+        actions.get(entry.tool_name, ("Writing", "Wrote"))[0 if entry.streaming else 1],
         argument=path,
         chip=chip,
         result=body,
@@ -211,7 +215,13 @@ def render_agent(entry: TranscriptEntry, state: AppState | None = None) -> ToolP
 def render_mcp(entry: TranscriptEntry, _: AppState | None = None) -> ToolPresentation:
     server = _first_argument(entry, "server") or str(entry.metadata.get("mcp_server") or "MCP")
     tool = _first_argument(entry, "tool") or str(entry.metadata.get("mcp_tool") or entry.tool_name)
-    return _presentation(entry, "Using" if entry.streaming else "Used", label=tool, argument=f"MCP/{server}", include_progress=True)
+    actions = {
+        "mcp_list_servers": ("Listing", "Listed"),
+        "mcp_list_tools": ("Listing", "Listed"),
+        "mcp_call_tool": ("Calling", "Called"),
+    }
+    action = actions.get(entry.tool_name, ("Using", "Used"))[0 if entry.streaming else 1]
+    return _presentation(entry, action, label=tool, argument=f"MCP/{server}", include_progress=True)
 
 
 def render_fallback(entry: TranscriptEntry, _: AppState | None = None) -> ToolPresentation:
@@ -223,6 +233,45 @@ def render_fallback(entry: TranscriptEntry, _: AppState | None = None) -> ToolPr
         argument=argument,
         include_progress=True,
     )
+
+
+def tool_activity_summary(entry: TranscriptEntry, state: AppState | None = None) -> str:
+    """Return the compact, present-tense description used by live activity UIs."""
+
+    if entry.status == "awaiting_approval":
+        return "Waiting for approval..."
+    if entry.status == "review_ready" and entry.tool_name == "sandbox_apply":
+        return "Reviewing changes..."
+    if entry.status == "preparing":
+        return "Preparing tool..."
+
+    presentation = default_tool_renderers().render(entry, state)
+    action = presentation.action
+    label = presentation.label
+    target = presentation.argument
+
+    if entry.tool_name == "web_search":
+        action, label = "Searching the web", ""
+    elif entry.tool_name == "run_shell":
+        action, label = "Running command", ""
+    elif entry.tool_name == "Agent":
+        action, label = "Starting agent", ""
+    elif entry.tool_name == "SendMessage":
+        action, label = "Sending message", ""
+    elif entry.tool_name == "mcp_list_servers":
+        action, label, target = "Listing MCP servers", "", ""
+    elif entry.tool_name == "mcp_list_tools":
+        action, label = "Listing MCP tools", ""
+    elif entry.tool_name == "mcp_call_tool":
+        action, label = "Calling MCP tool", ""
+    elif entry.tool_name in {"write_file", "edit_file", "apply_patch", "sandbox_apply"}:
+        label = ""
+    elif action == "Using":
+        action = f"Running {label or entry.tool_name or 'tool'}"
+        label = ""
+
+    parts = [part for part in (action, label, target) if part]
+    return " ".join(parts).strip() + "..."
 
 
 def _presentation(

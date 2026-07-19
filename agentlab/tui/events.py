@@ -8,6 +8,7 @@ from time import monotonic
 from typing import Any
 
 from agentlab.session import SessionEvent
+from agentlab.tui.renderers import tool_activity_summary
 from agentlab.tui.state import AgentViewState, ActivityItem, AppState, TranscriptEntry, TranscriptKind
 
 
@@ -105,6 +106,8 @@ def reduce_event(state: AppState, event: UiEvent) -> Region:
     regions = Region.FOOTER
 
     if event_type == "run_started":
+        state.live.items.clear()
+        state.live.order.clear()
         if "welcome" in state.transcript.entries:
             state.transcript.entries.pop("welcome", None)
             state.transcript.order = [entry_id for entry_id in state.transcript.order if entry_id != "welcome"]
@@ -120,7 +123,7 @@ def reduce_event(state: AppState, event: UiEvent) -> Region:
         state.live.run_id = run_id
         state.live.visible = True
         state.live.phase = "waiting"
-        state.live.label = "Working..."
+        state.live.label = "Starting run..."
         state.footer.busy = True
         return Region.TRANSCRIPT | Region.LIVE | Region.FOOTER
 
@@ -132,11 +135,11 @@ def reduce_event(state: AppState, event: UiEvent) -> Region:
             state.live.items[item_id] = item
             state.live.order.append(item_id)
         item.detail = "Waiting for model" if event_type == "model_started" else _context_detail(payload)
-        item.status = "running"
+        item.status = "waiting"
         item.revision += 1
         state.live.visible = True
         state.live.phase = "waiting"
-        state.live.label = "Preparing context" if event_type == "model_context_prepared" else "Working..."
+        state.live.label = "Preparing context..." if event_type == "model_context_prepared" else "Waiting for model..."
         return Region.LIVE | Region.FOOTER
 
     if event_type in {"thinking_delta", "thinking_message"}:
@@ -171,6 +174,7 @@ def reduce_event(state: AppState, event: UiEvent) -> Region:
         entry.touch()
         state.live.phase = "composing"
         state.live.visible = entry.streaming
+        state.live.label = "Writing response..." if entry.streaming else ""
         if event_type == "assistant_message":
             _collapse_old_steps(state)
         return Region.TRANSCRIPT | Region.LIVE
@@ -183,8 +187,8 @@ def reduce_event(state: AppState, event: UiEvent) -> Region:
         entry.status = "preparing"
         entry.streaming = True
         entry.touch()
-        state.live.phase = "tool"
-        state.live.visible = True
+        _update_tool_activity(state, entry)
+        _sync_live_tool_activity(state)
         return Region.TRANSCRIPT | Region.LIVE
 
     if event_type in {"tool_requested", "permission_requested", "tool_started", "tool_progress", "tool_finished"}:
@@ -213,8 +217,7 @@ def reduce_event(state: AppState, event: UiEvent) -> Region:
         entry.touch()
         _update_tool_activity(state, entry)
         _group_tool(state, entry)
-        state.live.phase = "tool"
-        state.live.label = "Working..."
+        _sync_live_tool_activity(state)
         if event_type == "tool_finished":
             _collapse_old_steps(state)
         regions |= Region.TRANSCRIPT | Region.LIVE
@@ -267,6 +270,7 @@ def reduce_event(state: AppState, event: UiEvent) -> Region:
         entry.expanded = entry.status in {"awaiting_approval", "error"}
         entry.touch()
         _update_tool_activity(state, entry)
+        _sync_live_tool_activity(state)
         return Region.TRANSCRIPT | Region.LIVE | Region.FOOTER
 
     if event_type in {"task_created", "task_updated", "task_listed", "agent_task_updated", "subagent_task_updated"}:
@@ -317,8 +321,9 @@ def reduce_event(state: AppState, event: UiEvent) -> Region:
         state.live.visible = False
         state.live.phase = "idle"
         state.live.label = ""
+        active_statuses = {"waiting", "preparing", "requested", "running", "awaiting_approval", "review_ready"}
         for item in state.live.items.values():
-            if item.status == "running":
+            if item.status in active_statuses:
                 item.status = "done" if event_type == "run_finished" else event_type.removeprefix("run_")
                 item.revision += 1
         for entry in state.transcript.entries.values():
@@ -515,11 +520,23 @@ def _update_tool_activity(state: AppState, entry: TranscriptEntry) -> None:
         item = ActivityItem(activity_id, entry.tool_name or "Tool")
         state.live.items[activity_id] = item
         state.live.order.append(activity_id)
-    item.label = entry.tool_name or "Tool"
+    item.label = tool_activity_summary(entry, state)
     item.detail = _tool_detail(entry)
     item.status = entry.status
     item.revision += 1
-    state.live.visible = entry.streaming or any(candidate.status == "running" for candidate in state.live.items.values())
+
+
+def _sync_live_tool_activity(state: AppState) -> None:
+    active_statuses = {"preparing", "requested", "running", "awaiting_approval", "review_ready"}
+    active = [state.live.items[item_id] for item_id in state.live.order if state.live.items[item_id].status in active_statuses]
+    if active:
+        state.live.visible = True
+        state.live.phase = "tool"
+        state.live.label = active[-1].label
+        return
+    state.live.visible = False
+    state.live.phase = "waiting"
+    state.live.label = ""
 
 
 def _reduce_tasks(state: AppState, payload: dict[str, Any]) -> None:
@@ -571,11 +588,11 @@ def _reduce_agent(state: AppState, event: UiEvent, event_type: str, payload: dic
     tool_name = str(payload.get("name") or "")
     if event_type.endswith("model_started"):
         current.phase = "running"
-        current.latest_activity = "Calling model..."
+        current.latest_activity = "Waiting for model..."
     elif event_type.endswith("assistant_message"):
         current.phase = "running"
         current.latest_text = str(payload.get("content") or "").strip()
-        current.latest_activity = _last_line(current.latest_text) or "Still working..."
+        current.latest_activity = "Response ready"
     elif event_type.endswith("tool_requested") or event_type.endswith("tool_started"):
         current.phase = "running"
         current.active_tool = tool_name
@@ -632,13 +649,16 @@ def _link_agent_tool(state: AppState, agent: AgentViewState) -> None:
 
 
 def _agent_tool_activity(name: str, payload: dict[str, Any]) -> str:
-    arguments = dict(payload.get("arguments") or {})
-    target = ""
-    for key in ("path", "pattern", "query", "command", "url"):
-        if arguments.get(key):
-            target = str(arguments[key]).splitlines()[0]
-            break
-    return f"Using {name}{f' ({target})' if target else ''}" if name else "Using a tool"
+    entry = TranscriptEntry(
+        id="agent-activity",
+        kind=TranscriptKind.TOOL,
+        tool_name=name,
+        arguments=dict(payload.get("arguments") or {}),
+        metadata=dict(payload.get("metadata") or {}),
+        status="running",
+        streaming=True,
+    )
+    return tool_activity_summary(entry)
 
 
 def _last_line(value: str) -> str:

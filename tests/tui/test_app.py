@@ -9,7 +9,7 @@ import pytest
 
 from agentlab.session import SessionStore
 from agentlab.tui.app import AgentLabApp
-from agentlab.tui.components import CompletionMenu, PromptEditor, PromptFrame, TranscriptEntryWidget, TranscriptView, TwoLineFooter
+from agentlab.tui.components import ActivityPane, CompletionMenu, PromptEditor, PromptFrame, TranscriptEntryWidget, TranscriptView, TwoLineFooter, WorkspacePane
 from agentlab.tui.decisions import DecisionKind
 from agentlab.tui.events import Region
 from agentlab.tui.state import AgentViewState, PromptSubmission, QueueItem, TranscriptKind
@@ -35,6 +35,32 @@ async def test_app_mounts_kimi_ordered_shell_and_submits_prompt(tmp_path: Path) 
         entries = list(app.state.transcript.entries.values())
         assert any(entry.kind == TranscriptKind.USER and entry.content == "say hi" for entry in entries)
         assert any(entry.kind == TranscriptKind.ASSISTANT and entry.content == "hello" for entry in entries)
+
+
+@pytest.mark.asyncio
+async def test_live_and_agent_panes_render_semantic_activity_within_terminal_width(tmp_path: Path) -> None:
+    app = AgentLabApp(cwd=tmp_path, provider=FakeProvider([]))
+    async with app.run_test(size=(40, 24)) as pilot:
+        await app._on_runtime_event("run_started", {"run_id": "run", "user_text": "inspect"})
+        await app._on_runtime_event(
+            "tool_started",
+            {"run_id": "run", "model_call": 1, "tool_call_id": "shell-1", "name": "run_shell", "arguments": {"command": "pytest " + "x" * 120}},
+        )
+        await pilot.pause()
+
+        activity = app.query_one(ActivityPane)
+        activity.sync()
+        assert activity.display
+        assert "Running command" in activity.render().plain
+        assert len(activity.render().plain) <= 40
+
+        base = {"run_id": "run", "parent_tool_call_id": "shell-1", "agent_id": "agent-1", "agent_name": "explore", "task": "Inspect event flow"}
+        await app._on_runtime_event("agent_started", base)
+        await app._on_runtime_event("agent_tool_started", {**base, "tool_call_id": "read-1", "name": "read_file", "arguments": {"path": "README.md"}})
+        app.state.workspace.agents_expanded = True
+        workspace = app.query_one(WorkspacePane)
+        workspace.sync()
+        assert "Reading README.md..." in workspace.render().plain
 
 
 @pytest.mark.asyncio

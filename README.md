@@ -8,6 +8,7 @@ AgentLab 是一个用 Python 实现的终端编码代理。核心工作流参考
 
 - Textual fullscreen TUI：固定顺序是 Transcript、Live activity、Tasks/Agents、Queued messages、Composer slot、两行 footer。Transcript 占满下方 chrome 之外的剩余空间，composer 和 footer 始终贴在终端底部；审批、问题、Plan review 和 sandbox apply 会替换编辑器，结束后恢复原草稿和焦点。
 - Kimi Code/Claude Code 风格 transcript：thinking、assistant 和 tool call 使用由 run/model-call/tool-call 派生的稳定 entry id，在原位置持续更新。模型 delta 每 50ms 合并，工具参数/进度每 100ms 合并；同一步多个读取工具形成默认折叠的 Read Group，多个 Agent/SendMessage 形成 Agent Group。完成的 thinking 默认显示 `Thought for Ns` 摘要，成功 tool 默认只显示语义化动作、关键参数和统计，错误保留有界诊断；`Ctrl+O` 或鼠标点击才展开 thinking 原文、格式化参数和结果。用户消息用 `✨`、assistant 用 `●`，thinking、tool 和错误使用统一的语义 marker 与有界预览。
+- 运行状态语义化：Live activity 根据 runtime event 显示 `Preparing context...`、`Waiting for model...`、`Writing response...` 和工具专属的进行式状态；Tasks/Agents pane 优先显示活跃子 agent 的当前工具。状态只来自已知事件和已校验的工具参数，不猜测模型正文，也不使用随机动词。
 - TUI V2 状态边界：`AgentLabRuntime -> event adapter -> pure AppState reducer -> keyed widgets`。Textual 组件不直接访问 agent、provider、session、MCP 或 sandbox；`AppState` 也不保存 widget 和 asyncio Future。
 - Transcript 窗口：新 session 的完整投影保留在内存，默认只挂载最近 15 轮；滚到顶部继续加载旧轮次。最近 30 个完成步骤保持原顺序，更早的连续 thinking/tool 步骤收进 `STEP_SUMMARY`，摘要显示思考次数和工具数，点击或 `Ctrl+O` 可恢复展开。
 - 输入队列与 steer：busy 时普通提交进入 FIFO，每次 run 结束只取一个；`Ctrl+S` 把队列中的非 shell 输入和当前草稿写入活跃 run 的 steer 审计流，`!` shell 项始终留在队列里按原顺序执行。
