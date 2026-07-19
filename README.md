@@ -6,8 +6,8 @@ AgentLab 是一个用 Python 实现的终端编码代理。核心工作流参考
 
 ## 当前能力
 
-- Textual fullscreen TUI：固定顺序是 Transcript、Live activity、Tasks/Agents、Queued messages、Composer slot、两行 footer。审批、问题、Plan review 和 sandbox apply 会替换编辑器，结束后恢复原草稿和焦点。
-- Kimi Code 风格 transcript：thinking、assistant 和 tool call 使用由 run/model-call/tool-call 派生的稳定 entry id，在原位置持续更新。模型 delta 每 50ms 合并，工具参数/进度每 100ms 合并；同一步多个读取工具形成展开的 Read Group，多个 Agent/SendMessage 形成 Agent Group。用户消息用 `✨`、assistant 用 `●`，thinking、tool 和错误使用统一的语义 marker 与有界预览。
+- Textual fullscreen TUI：固定顺序是 Transcript、Live activity、Tasks/Agents、Queued messages、Composer slot、两行 footer。Transcript 占满下方 chrome 之外的剩余空间，composer 和 footer 始终贴在终端底部；审批、问题、Plan review 和 sandbox apply 会替换编辑器，结束后恢复原草稿和焦点。
+- Kimi Code/Claude Code 风格 transcript：thinking、assistant 和 tool call 使用由 run/model-call/tool-call 派生的稳定 entry id，在原位置持续更新。模型 delta 每 50ms 合并，工具参数/进度每 100ms 合并；同一步多个读取工具形成默认折叠的 Read Group，多个 Agent/SendMessage 形成 Agent Group。完成的 thinking 默认显示 `Thought for Ns` 摘要，成功 tool 默认只显示语义化动作、关键参数和统计，错误保留有界诊断；`Ctrl+O` 或鼠标点击才展开 thinking 原文、格式化参数和结果。用户消息用 `✨`、assistant 用 `●`，thinking、tool 和错误使用统一的语义 marker 与有界预览。
 - TUI V2 状态边界：`AgentLabRuntime -> event adapter -> pure AppState reducer -> keyed widgets`。Textual 组件不直接访问 agent、provider、session、MCP 或 sandbox；`AppState` 也不保存 widget 和 asyncio Future。
 - Transcript 窗口：新 session 的完整投影保留在内存，默认只挂载最近 15 轮；滚到顶部继续加载旧轮次。最近 30 个完成步骤保持原顺序，更早的连续 thinking/tool 步骤收进 `STEP_SUMMARY`，摘要显示思考次数和工具数，点击或 `Ctrl+O` 可恢复展开。
 - 输入队列与 steer：busy 时普通提交进入 FIFO，每次 run 结束只取一个；`Ctrl+S` 把队列中的非 shell 输入和当前草稿写入活跃 run 的 steer 审计流，`!` shell 项始终留在队列里按原顺序执行。
@@ -35,7 +35,7 @@ TUI 分层与交互取舍见 `notes/04-TUI-交互层.md`；queue、steer、compa
 - `/undo` 支持撤销最近一次 apply transaction；legacy `/rewind` 只服务旧 checkpoint session。
 - 状态栏 `ctx` 显示当前 active context token 估算，例如 `30k/200k (15%)`。
 - Claude Code 风格 subagent：内置只读 `explore`、`research`、`plan`，并预留 `general-purpose` 写入型 profile；支持 `.agentlab/agents/*.md` 项目级自定义 agent。模型通过 `Agent(...)` 启动前台或后台 worker，通过 `SendMessage(agent_id=..., wait=true)` join 或读取 terminal result。内置只读 subagent 默认自动允许，不再弹审批；子 agent 使用 fresh context，不继承父聊天历史；完整 transcript 和 `result.json` 留在 `agents/<agent_id>/`，父级 transcript 显示单 Agent 或 Agent Group，workspace band 显示活跃 worker、工具数和耗时，`/agents show <id>` 或 `Ctrl+X` 打开结构化 child timeline。缺失或损坏的 child transcript 只影响详情内容，不影响主 session。详见 `notes/24-Claude-Code风格Subagent底座设计.md` 和 `notes/25-Web调研委派设计.md`。
-- Web 调研闭环：`web_search` / `web_fetch` 是只读、plan-safe 的原生入口。`web_search` 底层可用 Tavily MCP，但 Tavily 是内部 provider，不作为裸 MCP 工具暴露给模型；`web_fetch` 直接 HTTP 获取网页并支持 markdown/text/html。简单事实由主 agent 快速查询，多来源、最新动态、竞品或框架文档调研优先派 `Agent(agent="research")`。Tavily quota/plan limit 会被标成真实错误，backend quota 或 artifact 猜路径连续失败会触发 research loop breaker，要求模型基于已有来源回答并说明限制。
+- Web 调研 V2：`web_search` / `web_fetch` 是稳定的产品接口，首期由 Tavily MCP provider 实现搜索但不向模型暴露裸 MCP。未配置 provider 时不注册 `web_search`；`web_fetch` 仍可读取已知 URL。首次访问一个公网 hostname 会明确请求确认，普通同意会把这个精确 hostname 写入用户级 `~/.agentlab/config.toml` 的 `[web] allow_hosts`；localhost、IP、私网/DNS 私网解析和跨域跳转绕过永远拒绝。网页全文进入 session artifact，长页可带 `prompt` 做一次无工具定向摘要。多来源调研仍优先派 `Agent(agent="research")`，其 hostname 确认会穿透到父会话。
 - MCP 集成：读取 `~/.agentlab/mcp.json`、workspace `.mcp.json` 和 legacy `.agentlab/mcp.json`，支持 stdio 和 Streamable HTTP server；模型每轮都能看到当前 MCP server 摘要，可按需 discovery 并调用非内部的 `mcp__server__tool`，read-only/safe 工具自动执行，外部副作用工具走审批。
 
 以下入口仍然是占位或后续增强：hooks 配置、状态栏脚本、provider 精确 tokenizer/rate limit、跨进程后台 supervisor 和 Dynamic Workflow。
@@ -168,7 +168,7 @@ Slash commands 由 TUI 本地处理：
 
 - `Enter`：提交；`Shift+Enter` / `Ctrl+J`：换行。
 - `Ctrl+G`：用外部编辑器编辑当前草稿，命令来自 `/editor`、`$VISUAL` 或 `$EDITOR`。
-- `Ctrl+O`：统一展开或折叠 thinking、tool output、group 和 compaction。
+- `Ctrl+O`：统一切换 thinking、tool output、group 和 compaction 的 verbose 详情；默认 thinking 和 tool 只显示摘要。
 - `Ctrl+S`：把所有非 shell 队列项和当前草稿 steer 到活跃 run。
 - `Up`：编辑器为空时取回最近一个 queued message 继续编辑。
 - `Ctrl+T`：展开或折叠 Task pane。
@@ -362,7 +362,7 @@ Task 可以带 `execution_hint`、`workspace_scope` 和 `parallel_group`。这�
 
 `Agent(...)` 会启动一个独立 subagent。v1 只执行只读 `explore`、`research`、`plan`；`general-purpose` 作为写入型 profile 预留在 schema 中，但会被标记为 reserved。内置只读 subagent 在默认权限下自动执行，未知、写入型或外部副作用 MCP 仍走审批或被拒。每个子 agent 都有独立 context window、工具白名单、权限模式和预算，完整 transcript 写到父 session 的 `agents/<agent_id>/transcript.jsonl`，结构化结果写到 `agents/<agent_id>/result.json`。中间工具结果留在子上下文里，子 agent 自己产生的 spill 结果也从自己的 `tool-results/` 读取；主上下文直接接收 compact handoff，同时保留 `result_ref/transcript_ref/artifact_ref` 给 `read_artifact` 精确读取。
 
-`web_search` 和 `web_fetch` 是 AgentLab 原生的只读 Web 工具。`web_search` 目前用 Tavily MCP 做内部搜索 provider，但模型只看到 AgentLab 自己的参数：`max_results` 默认 8、最大 20，`search_type=auto|fast|deep`，`livecrawl=fallback|preferred`，`max_context_chars` 最大 50k；单次 backend 响应限制在 256 KiB。`web_fetch` 不再走 Tavily extract，而是直接 HTTP GET，只允许 http/https，默认 30s、最大 120s，响应体最大 5 MiB，拒绝图片和非文本 MIME，HTML 默认转 Markdown。主 agent 默认只适合做 quick lookup；多来源核对、最新动态、竞品/框架文档调研、深度研究优先派 `Agent(agent="research")`。Tavily 返回 429/432/plan limit 等 payload 时会进入 `web_quota_exceeded`，不会再伪装成成功结果。
+`web_search` 和 `web_fetch` 是 AgentLab 原生 Web 接口。搜索层有 provider registry 和能力协商，当前只上线 Tavily；模型只看到 `max_results`、`search_type`、`livecrawl`、`max_context_chars`，显式请求未支持选项会返回 `web_option_unsupported`，不会静默忽略。搜索未配置时 schema 中没有 `web_search`。抓取层是 DNS 固定、逐跳校验的异步 HTTP 客户端：只接受公网 hostname，每一跳重新解析并拒绝所有非公网 IPv4/IPv6；跨 hostname 跳转必须先单独获批。`web_fetch(prompt=...)` 对超过 preview 阈值的页面最多额外调用一次当前模型做定向摘要，失败时回退确定性正文 preview，完整正文始终进入 artifact。Web 成本由单次上限、工具/子 agent 步数与 provider 终止错误控制；旧的 Web 次数预算字段已删除。详见 `notes/31-Web调研V2重构.md`。
 
 `Agent(background=true)` 会把子 agent 作为当前 TUI 进程内的后台 worker 启动，工具调用立即返回 `agent_id`、`transcript_ref` 和 `result_ref`；worker 后续状态写入 `agents.json`，完成后写 `result.json`、task evidence 和 runtime event。后台 worker 退出 AgentLab 后不会继续跑，正在运行的记录会标为 `paused`；`/agents resume <agent_id>` 复用同一个 agent id 和 transcript，不创建 linked continuation。
 

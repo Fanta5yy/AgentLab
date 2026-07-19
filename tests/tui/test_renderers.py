@@ -1,0 +1,85 @@
+from __future__ import annotations
+
+import json
+
+from agentlab.tui.renderers import PREVIEW_LINE_CHARS, render_fallback, render_task
+from agentlab.tui.state import TranscriptEntry, TranscriptKind
+
+
+def _entry(
+    tool_name: str,
+    *,
+    arguments: dict | None = None,
+    content: str = "",
+    metadata: dict | None = None,
+    status: str = "ok",
+    expanded: bool = False,
+) -> TranscriptEntry:
+    return TranscriptEntry(
+        id=f"tool:{tool_name}",
+        kind=TranscriptKind.TOOL,
+        tool_name=tool_name,
+        arguments=arguments or {},
+        content=content,
+        metadata=metadata or {},
+        status=status,
+        expanded=expanded,
+    )
+
+
+def test_task_result_is_semantic_and_collapsed_by_default() -> None:
+    tasks = [
+        {"id": "task-1", "subject": "Inspect layout", "status": "pending", "schema_version": 2},
+        {"id": "task-2", "subject": "Run tests", "status": "pending", "schema_version": 2},
+        {"id": "task-3", "subject": "Verify output", "status": "pending", "schema_version": 2},
+    ]
+    entry = _entry(
+        "task_create",
+        arguments={"subject": "Inspect layout"},
+        content=json.dumps({"tasks": tasks, "task": tasks[0]}),
+        metadata={"tasks": tasks, "task": tasks[0]},
+    )
+
+    collapsed = render_task(entry)
+    assert "Created" in collapsed.title
+    assert "3 tasks" in collapsed.label
+    assert "schema_version" not in collapsed.body
+    assert len(collapsed.preview_lines) == 0
+
+    entry.expanded = True
+    expanded = render_task(entry)
+    assert "Arguments:" in expanded.body
+    assert "Result:" in expanded.body
+    assert '"schema_version": 2' in expanded.body
+
+
+def test_fallback_hides_structured_payload_until_expanded() -> None:
+    entry = _entry(
+        "custom_tool",
+        arguments={"command": "pytest", "payload": {"secret": "long detail"}},
+        content="result",
+    )
+
+    collapsed = render_fallback(entry)
+    assert collapsed.argument == "pytest"
+    assert "secret" not in collapsed.body
+    assert "long detail" not in collapsed.body
+
+    entry.expanded = True
+    expanded = render_fallback(entry)
+    assert '"payload"' in expanded.body
+    assert "long detail" in expanded.body
+
+
+def test_error_preview_is_bounded_even_for_one_line_json() -> None:
+    entry = _entry(
+        "task_create",
+        arguments={"subject": "Create tasks"},
+        content=json.dumps({"error": "x" * 1000}),
+        status="error",
+    )
+
+    presentation = render_task(entry)
+    assert presentation.preview_lines
+    assert all(len(line) <= PREVIEW_LINE_CHARS for line in presentation.preview_lines)
+    assert "..." in presentation.preview_lines[0]

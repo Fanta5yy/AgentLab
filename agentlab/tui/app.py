@@ -39,9 +39,11 @@ from agentlab.tui.clipboard import copy_to_system_clipboard
 from agentlab.tui.commands import SlashCommandRegistry
 from agentlab.tui.components import (
     ActivityPane,
+    CompletionMenu,
     ComposerSlot,
     DecisionPanel,
     PromptEditor,
+    PromptFrame,
     QueuePane,
     TranscriptEntryWidget,
     TranscriptView,
@@ -110,12 +112,13 @@ class AgentLabApp(App[None]):
     CSS = """
     Screen {
         layout: vertical;
+        layers: base completion;
         background: $background;
         color: $text;
     }
 
     #transcript {
-        height: auto;
+        height: 1fr;
         padding: 1 1 0 1;
         scrollbar-size-vertical: 1;
         background: $background;
@@ -177,11 +180,10 @@ class AgentLabApp(App[None]):
     }
 
     #completion-menu {
-        height: auto;
-        max-height: 9;
-        margin: 0 1 0 1;
+        height: 3;
+        position: absolute;
+        layer: completion;
         padding: 0 1;
-        border: round $panel;
         background: $surface;
         display: none;
     }
@@ -434,6 +436,7 @@ class AgentLabApp(App[None]):
             yield QueuePane(self.state)
             yield ComposerSlot(self.state)
             yield TwoLineFooter(self.state)
+        yield CompletionMenu(self.state)
 
     async def on_mount(self) -> None:
         self.register_theme(DARK_THEME)
@@ -577,6 +580,7 @@ class AgentLabApp(App[None]):
         if not self.is_mounted:
             return
         transcript = self.query_one(TranscriptView)
+        lower = self.query_one("#lower-chrome", Vertical)
         activity = self.query_one(ActivityPane)
         workspace = self.query_one(WorkspacePane)
         queue = self.query_one(QueuePane)
@@ -615,8 +619,23 @@ class AgentLabApp(App[None]):
         planned_lower_height = footer_height + sum(allocated.values())
         available = max(0, self.size.height - planned_lower_height)
         transcript.display = available > 0
-        transcript.styles.height = "auto"
+        transcript.styles.height = available
         transcript.styles.max_height = available
+        lower.styles.height = planned_lower_height
+        self.call_after_refresh(self._sync_completion_overlay)
+
+    def _sync_completion_overlay(self) -> None:
+        menu = self.query_one(CompletionMenu)
+        frame = self.query_one(PromptFrame)
+        max_rows = min(CompletionMenu.VISIBLE_ITEMS, frame.region.y)
+        if not self.state.composer.completion_items or not frame.display or max_rows <= 0:
+            menu.sync(visible_items=0)
+            return
+
+        menu.styles.width = max(1, frame.region.width)
+        menu.styles.height = max_rows
+        menu.styles.offset = (frame.region.x, frame.region.y - max_rows)
+        menu.sync(visible_items=max_rows)
 
     async def _launch_submission(self, submission: PromptSubmission) -> None:
         if self.current_task is not None and not self.current_task.done():
@@ -681,7 +700,10 @@ class AgentLabApp(App[None]):
             self.state.composer.mode = ComposerMode.PROMPT
             self.state.composer.placeholder = "Ask AgentLab, type / for commands"
         self._update_completions(text)
-        self.query_one(ComposerSlot).sync(self.broker.current)
+        await self._refresh_regions(Region.COMPOSER)
+
+    def on_prompt_editor_layout_changed(self, _: PromptEditor.LayoutChanged) -> None:
+        self.call_after_refresh(self._sync_flow_layout)
 
     async def on_prompt_editor_shell_cancelled(self, _: PromptEditor.ShellCancelled) -> None:
         self.state.composer.mode = ComposerMode.PROMPT
@@ -786,7 +808,7 @@ class AgentLabApp(App[None]):
             size = len(self.state.composer.completion_items)
             delta = -1 if event.key == "up" else 1
             self.state.composer.completion_index = (self.state.composer.completion_index + delta) % size
-            self.query_one(ComposerSlot).sync(self.broker.current)
+            self._sync_completion_overlay()
 
     async def on_mouse_up(self, _: events.MouseUp) -> None:
         text = self.screen.get_selected_text()
@@ -896,6 +918,7 @@ class AgentLabApp(App[None]):
             at = editor.text.rfind("@")
             value = editor.text[:at] + selected["value"] + " "
         self._clear_completions()
+        self._sync_completion_overlay()
         editor.load_text(value)
         editor.focus()
 
@@ -948,7 +971,8 @@ class AgentLabApp(App[None]):
     async def action_toggle_details(self) -> None:
         expanded = not self.state.transcript.all_steps_expanded
         self.state.transcript.all_steps_expanded = expanded
-        for entry in self.state.transcript.entries.values():
+        for entry_id in self.state.transcript.visible_ids():
+            entry = self.state.transcript.entries[entry_id]
             if entry.kind in {
                 TranscriptKind.THINKING,
                 TranscriptKind.TOOL,
@@ -1188,10 +1212,9 @@ class AgentLabApp(App[None]):
         await self._refresh_regions(Region.TRANSCRIPT | Region.WORKSPACE | Region.QUEUE | Region.COMPOSER | Region.FOOTER)
 
     def _rebind_components(self) -> None:
-        for widget_type in (TranscriptView, ActivityPane, WorkspacePane, QueuePane, ComposerSlot, TwoLineFooter):
+        for widget_type in (TranscriptView, ActivityPane, WorkspacePane, QueuePane, ComposerSlot, CompletionMenu, TwoLineFooter):
             widget = self.query_one(widget_type)
             widget.state = self.state
-        self.query_one(ComposerSlot).query_one("#completion-menu").state = self.state
 
     async def _cmd_rename(self, rest: str) -> None:
         if not rest:

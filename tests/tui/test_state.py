@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+from agentlab.tui import events as tui_events
+from agentlab.tui.components import TranscriptEntryWidget
 from agentlab.tui.events import adapt_runtime_event, entry_is_hidden_by_group, reduce_event
-from agentlab.tui.state import AppState, TranscriptKind
+from agentlab.tui.renderers import default_tool_renderers
+from agentlab.tui.state import AppState, TranscriptEntry, TranscriptKind
 
 
 def test_live_and_replayed_events_use_stable_entry_ids() -> None:
@@ -21,6 +24,43 @@ def test_live_and_replayed_events_use_stable_entry_ids() -> None:
     assert first.transcript.order == second.transcript.order
     assert first.transcript.entries["run-1:model:1:assistant"].content == "hello"
     assert not first.transcript.entries["run-1:model:1:assistant"].streaming
+
+
+def test_completed_thinking_tracks_live_duration_without_changing_replay_projection(monkeypatch) -> None:
+    live = AppState()
+    timestamps = iter((10.0, 11.2))
+    monkeypatch.setattr(tui_events, "monotonic", lambda: next(timestamps))
+    reduce_event(live, adapt_runtime_event("thinking_delta", {"run_id": "run", "model_call": 1, "delta": "private reasoning"}))
+    reduce_event(live, adapt_runtime_event("thinking_message", {"run_id": "run", "model_call": 1, "content": "private reasoning"}))
+
+    entry = live.transcript.entries["run:model:1:thinking"]
+    assert entry.duration_ms == 1200
+    assert not entry.streaming
+
+    replay = AppState()
+    reduce_event(replay, adapt_runtime_event("thinking_message", {"run_id": "run", "model_call": 1, "content": "private reasoning"}))
+    assert replay.transcript.entries["run:model:1:thinking"].duration_ms is None
+
+
+def test_thinking_defaults_to_single_line_summary_and_expands_on_demand() -> None:
+    state = AppState()
+    entry = TranscriptEntry(
+        id="run:model:1:thinking",
+        kind=TranscriptKind.THINKING,
+        content="private reasoning\nthat must stay collapsed",
+        duration_ms=1,
+    )
+    state.transcript.upsert(entry)
+    widget = TranscriptEntryWidget(state, entry.id, default_tool_renderers())
+
+    collapsed = widget._render_entry(entry).plain
+    assert collapsed == "● Thought for 1s"
+    assert "private reasoning" not in collapsed
+
+    entry.expanded = True
+    expanded = widget._render_entry(entry).plain
+    assert expanded.startswith("● Thought for 1s\n  private reasoning")
+    assert "that must stay collapsed" in expanded
 
 
 def test_read_tools_roll_up_into_expandable_group() -> None:
@@ -137,6 +177,27 @@ def test_agent_progress_projects_once_and_links_parent_tool() -> None:
 def test_app_state_rejects_future_or_widget_references() -> None:
     state = AppState()
     state.assert_pure_data()
+
+
+def test_new_tools_inherit_global_verbose_state() -> None:
+    state = AppState()
+    state.transcript.all_steps_expanded = True
+
+    reduce_event(
+        state,
+        adapt_runtime_event(
+            "tool_requested",
+            {
+                "run_id": "run",
+                "model_call": 1,
+                "tool_call_id": "tool-1",
+                "name": "read_file",
+                "arguments": {"path": "README.md"},
+            },
+        ),
+    )
+
+    assert state.transcript.entries["run:model:1:tool:tool-1"].expanded
 
 
 def test_sandbox_lifecycle_keeps_diff_for_replay() -> None:

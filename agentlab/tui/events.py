@@ -142,11 +142,15 @@ def reduce_event(state: AppState, event: UiEvent) -> Region:
     if event_type in {"thinking_delta", "thinking_message"}:
         entry = _model_entry(state, event, TranscriptKind.THINKING)
         if event_type == "thinking_delta":
+            if entry.started_at is None:
+                entry.started_at = monotonic()
             entry.content += str(payload.get("delta") or "")
             entry.streaming = True
         else:
             entry.content = str(payload.get("content") or entry.content)
             entry.streaming = False
+            if entry.started_at is not None:
+                entry.duration_ms = max(0, round((monotonic() - entry.started_at) * 1000))
         entry.title = "Thinking"
         entry.touch()
         state.live.phase = "thinking"
@@ -175,7 +179,7 @@ def reduce_event(state: AppState, event: UiEvent) -> Region:
         entry = _tool_entry(state, event)
         entry.title = str(payload.get("name") or entry.tool_name or "Preparing tool")
         entry.tool_name = str(payload.get("name") or entry.tool_name)
-        entry.content += str(payload.get("arguments_delta") or "")
+        entry.arguments_text += str(payload.get("arguments_delta") or "")
         entry.status = "preparing"
         entry.streaming = True
         entry.touch()
@@ -194,8 +198,8 @@ def reduce_event(state: AppState, event: UiEvent) -> Region:
                 entry.metadata[key] = payload[key]
         if event_type == "tool_progress":
             entry.metadata["progress"] = payload.get("progress")
-        else:
-            entry.content = str(payload.get("result") or entry.content)
+        elif "result" in payload:
+            entry.content = str(payload.get("result") or "")
         entry.status = {
             "tool_requested": "requested",
             "permission_requested": "awaiting_approval",
@@ -204,10 +208,8 @@ def reduce_event(state: AppState, event: UiEvent) -> Region:
             "tool_finished": str(payload.get("status") or "ok"),
         }[event_type]
         entry.streaming = event_type in {"tool_requested", "permission_requested", "tool_started", "tool_progress"}
-        entry.expanded = entry.status not in {"ok", "completed"}
         if payload.get("diff_preview"):
             entry.metadata["diff_preview"] = payload["diff_preview"]
-            entry.expanded = True
         entry.touch()
         _update_tool_activity(state, entry)
         _group_tool(state, entry)
@@ -239,7 +241,7 @@ def reduce_event(state: AppState, event: UiEvent) -> Region:
                 title="Sandbox",
                 tool_call_id=sandbox_id,
                 tool_name="sandbox_apply",
-                expanded=False,
+                expanded=state.transcript.all_steps_expanded,
             )
         )
         entry.arguments = {"changed_files": list(payload.get("changed_files") or [])}
@@ -305,7 +307,7 @@ def reduce_event(state: AppState, event: UiEvent) -> Region:
                 content=str(payload.get("summary_markdown") or payload.get("summary") or ""),
                 status=str(payload.get("strategy") or "completed"),
                 metadata=dict(payload),
-                expanded=False,
+                expanded=state.transcript.all_steps_expanded,
             )
         )
         return Region.TRANSCRIPT | Region.FOOTER
@@ -360,7 +362,7 @@ def _model_entry(state: AppState, event: UiEvent, kind: TranscriptKind) -> Trans
             model_call=event.model_call,
             step_key=f"{event.run_id}:model:{event.model_call}",
             streaming=True,
-            expanded=kind != TranscriptKind.THINKING,
+            expanded=state.transcript.all_steps_expanded if kind == TranscriptKind.THINKING else False,
         )
     )
 
@@ -403,7 +405,7 @@ def _tool_entry(state: AppState, event: UiEvent) -> TranscriptEntry:
             step_key=f"{event.run_id}:model:{event.model_call}",
             tool_call_id=tool_call_id,
             streaming=True,
-            expanded=False,
+            expanded=state.transcript.all_steps_expanded,
         )
     )
     if tool_index != "":
@@ -439,7 +441,7 @@ def _group_tool(state: AppState, entry: TranscriptEntry) -> None:
             model_call=entry.model_call,
             step_key=entry.step_key,
             title=title,
-            expanded=False,
+            expanded=state.transcript.all_steps_expanded,
         )
         first_index = min(state.transcript.order.index(item.id) for item in siblings)
         state.transcript.entries[group_id] = group
@@ -448,7 +450,6 @@ def _group_tool(state: AppState, entry: TranscriptEntry) -> None:
     completed = sum(item.status in {"ok", "completed"} for item in siblings)
     group.content = f"{completed}/{len(siblings)} complete"
     group.status = "running" if any(item.streaming for item in siblings) else "ok"
-    group.expanded = group_name in {"read", "agent"}
     group.touch()
 
 

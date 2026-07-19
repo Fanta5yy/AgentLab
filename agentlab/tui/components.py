@@ -162,21 +162,21 @@ class TranscriptEntryWidget(Static):
 
     def _render_thinking(self, entry: TranscriptEntry) -> Text:
         colors = palette_for(self.state)
-        lines = entry.content.splitlines() or [""]
         text = Text()
         if entry.streaming:
             frame = BRAILLE_FRAMES[int(monotonic() / 0.08) % len(BRAILLE_FRAMES)]
-            text.append(f"{frame} thinking...", style=f"italic {colors.text_dim}")
-            visible = lines[-2:]
+            text.append(f"{frame} Thinking...", style=f"italic {colors.text_dim}")
+            return text
+
+        text.append("● ", style=colors.text_dim)
+        if entry.duration_ms is None:
+            text.append("Thought", style=f"italic {colors.text_dim}")
         else:
-            text.append("● ", style=colors.text_dim)
-            visible = lines if entry.expanded else lines[:2]
-        for line in visible:
-            if text:
-                text.append("\n")
-            text.append(f"  {line}", style=f"italic {colors.text_dim}")
-        if not entry.streaming and not entry.expanded and len(lines) > 2:
-            text.append(f"\n  ... ({len(lines) - 2} more lines, ctrl+o to expand)", style=colors.text_muted)
+            seconds = max(1, (entry.duration_ms + 999) // 1000)
+            text.append(f"Thought for {seconds}s", style=f"italic {colors.text_dim}")
+        if entry.expanded and entry.content:
+            text.append("\n  ")
+            text.append(entry.content, style=f"italic {colors.text_dim}")
         return text
 
     def _render_tool(self, entry: TranscriptEntry) -> Text:
@@ -408,31 +408,48 @@ class QueuePane(Static):
 
 
 class CompletionMenu(Static):
+    VISIBLE_ITEMS = 3
+
     def __init__(self, state: AppState, **kwargs: Any) -> None:
         super().__init__("", id="completion-menu", **kwargs)
         self.state = state
+        self.visible_items = self.VISIBLE_ITEMS
 
-    def sync(self) -> None:
+    def sync(self, *, visible_items: int | None = None) -> None:
+        if visible_items is not None:
+            self.visible_items = max(0, min(self.VISIBLE_ITEMS, visible_items))
         items = self.state.composer.completion_items
-        self.display = bool(items)
-        if not items:
+        self.display = bool(items) and self.visible_items > 0
+        if not self.display:
             self.update("")
             return
         colors = palette_for(self.state)
         text = Text()
-        for index, item in enumerate(items[:8]):
-            if index:
+        selected_index = min(self.state.composer.completion_index, len(items) - 1)
+        start = _completion_window_start(selected_index, len(items), self.visible_items)
+        # Textual may dispatch the first text-change before this menu has a layout size.
+        available_width = max(1, (self.size.width or self.app.size.width) - 2)
+        command_width = min(34, max(18, available_width - 12))
+        for index in range(start, min(len(items), start + self.visible_items)):
+            if text:
                 text.append("\n")
+            item = items[index]
             selected = index == self.state.composer.completion_index
-            text.append("❯ " if selected else "  ", style=colors.accent)
-            text.append(str(item.get("label") or ""), style=f"bold {colors.primary}" if selected else colors.text)
+            line = Text("❯ " if selected else "  ", style=colors.accent)
+            label = _one_line(str(item.get("label") or ""), command_width).ljust(command_width)
+            line.append(label, style=f"bold {colors.primary}" if selected else colors.text)
             detail = str(item.get("detail") or "")
             if detail:
-                text.append(f"  {detail}", style=colors.text_dim)
+                line.append(f"  {detail}", style=colors.text_dim)
+            line.truncate(available_width, overflow="ellipsis")
+            text.append_text(line)
         self.update(text)
 
 
 class PromptEditor(TextArea):
+    class LayoutChanged(Message):
+        pass
+
     class Submitted(Message):
         def __init__(self, text: str) -> None:
             super().__init__()
@@ -472,7 +489,10 @@ class PromptEditor(TextArea):
         lines = max(1, self.text.count("\n") + 1)
         self.styles.height = min(8, lines)
         if isinstance(self.parent, PromptFrame):
-            self.parent.styles.height = min(10, max(3, lines + 2))
+            height = min(10, max(3, lines + 2))
+            if self.parent.styles.height != height:
+                self.parent.styles.height = height
+                self.post_message(self.LayoutChanged())
 
 
 class PromptFrame(Horizontal):
@@ -609,7 +629,6 @@ class ComposerSlot(Vertical):
         self.state = state
 
     def compose(self) -> ComposeResult:
-        yield CompletionMenu(self.state)
         yield PromptFrame(id="prompt-frame")
         yield DecisionPanel(self.state)
 
@@ -625,9 +644,6 @@ class ComposerSlot(Vertical):
         frame.sync(self.state)
         decision.state = self.state
         decision.sync(request)
-        menu = self.query_one(CompletionMenu)
-        menu.state = self.state
-        menu.sync()
 
 
 class TwoLineFooter(Vertical):
@@ -689,6 +705,13 @@ def _decision_content(request: DecisionRequest) -> tuple[str, str, list[tuple[st
     payload = request.payload
     if request.kind == DecisionKind.APPROVAL:
         tool = str(payload.get("tool_name") or "tool").replace("_", " ")
+        if payload.get("web_domain_approval"):
+            host = str(payload.get("web_host") or "this hostname")
+            return (
+                f"Allow {host}?",
+                f"AgentLab will fetch this public hostname. Yes permanently allows exactly {host} in your user configuration; Trust for this session does not persist it.",
+                [("Yes, permanently allow", "approve"), ("Trust for this session", "approve_session"), ("No", "deny"), ("Guide", "guidance")],
+            )
         return (
             f"Approve {tool}?",
             _compact_mapping(payload.get("arguments") or {}),
@@ -815,6 +838,13 @@ def _format_duration(milliseconds: int) -> str:
 def _one_line(value: str, limit: int) -> str:
     text = " ".join(value.split())
     return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def _completion_window_start(selected: int, total: int, visible: int) -> int:
+    """Advance only after selection moves past the last visible completion."""
+    if total <= visible:
+        return 0
+    return min(max(0, selected - visible + 1), total - visible)
 
 
 def _widget_id(entry_id: str) -> str:

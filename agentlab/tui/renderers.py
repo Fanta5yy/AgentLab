@@ -3,10 +3,17 @@
 from __future__ import annotations
 
 import json
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import Any
 
 from agentlab.tui.state import AppState, TranscriptEntry
+
+
+PREVIEW_LINE_CHARS = 240
+COLLAPSED_ERROR_LINES = 3
+FAILED_STATUSES = {"error", "failed", "denied", "blocked"}
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,68 +70,116 @@ def default_tool_renderers() -> ToolRendererRegistry:
     registry.register({"web_search", "web_fetch"}, render_web)
     registry.register({"run_shell"}, render_shell)
     registry.register({"write_file", "edit_file", "apply_patch", "sandbox_apply"}, render_write)
-    registry.register({"task_create", "task_update", "task_list", "task_get"}, render_task)
+    registry.register({"task_create", "task_update", "task_replan", "task_list", "task_get"}, render_task)
     registry.register({"Agent", "SendMessage"}, render_agent)
     registry.register({"mcp_list_servers", "mcp_list_tools", "mcp_call_tool"}, render_mcp)
     return registry
 
 
 def render_read(entry: TranscriptEntry, _: AppState | None = None) -> ToolPresentation:
-    path = str(entry.arguments.get("path") or entry.arguments.get("pattern") or entry.arguments.get("query") or ".")
+    argument = _first_argument(entry, "path", "pattern", "query") or "."
+    action = {
+        "list_dir": ("Listing", "Listed"),
+        "search_text": ("Searching", "Searched"),
+        "glob_files": ("Matching", "Matched"),
+    }.get(entry.tool_name, ("Reading", "Read"))[0 if entry.streaming else 1]
     lines = _line_count(entry.content)
     chip = f"{lines} {'line' if lines == 1 else 'lines'}" if lines else ""
-    action = "Reading" if entry.streaming else "Read"
-    return _presentation(entry, action, argument=path, chip=chip, collapsed_lines=0)
+    return _presentation(entry, action, argument=argument, chip=chip)
 
 
 def render_web(entry: TranscriptEntry, _: AppState | None = None) -> ToolPresentation:
-    target = str(entry.arguments.get("query") or entry.arguments.get("url") or "")
-    action = "Fetching" if entry.streaming else "Fetched"
-    return _presentation(entry, action, label="Web", argument=target, collapsed_lines=3)
+    target = _first_argument(entry, "query", "url")
+    provider = str(entry.metadata.get("provider") or entry.metadata.get("backend") or "")
+    host = str(entry.metadata.get("host") or "")
+    source_count = int(entry.metadata.get("source_count") or 0)
+    if entry.tool_name == "web_search":
+        action = "Searching" if entry.streaming else "Searched"
+    else:
+        action = "Fetching" if entry.streaming else "Fetched"
+        target = host or target
+    if entry.status in FAILED_STATUSES:
+        action = "Web request failed"
+    parts = [part for part in (provider, f"{source_count} sources" if source_count else "", "artifact" if entry.metadata.get("artifact_ref") else "") if part]
+    if entry.metadata.get("summary_used"):
+        parts.append("summary")
+    if entry.metadata.get("redirect_url"):
+        parts.append("redirect approval")
+    if entry.metadata.get("error_type"):
+        parts.append(str(entry.metadata["error_type"]))
+    return _presentation(entry, action, label="Web", argument=target, chip=" · ".join(parts), include_progress=True)
 
 
 def render_shell(entry: TranscriptEntry, _: AppState | None = None) -> ToolPresentation:
-    command = str(entry.arguments.get("command") or "")
+    command = _one_line(_first_argument(entry, "command"), 160)
     duration = int(entry.metadata.get("duration_ms") or 0)
-    chip = _duration(duration)
-    if entry.status in {"error", "failed", "denied"}:
+    if entry.status in FAILED_STATUSES:
         action = "Command failed"
     else:
         action = "Running a command" if entry.streaming else "Ran a command"
-    command_lines = tuple(f"$ {line}" if index == 0 else f"  {line}" for index, line in enumerate(command.splitlines()))
-    result_lines = _preview(entry.content, 10 if not entry.expanded else None)
-    preview = command_lines[:10] + result_lines
-    return ToolPresentation(_marker(entry), action, chip=chip, preview_lines=preview, tone=_tone(entry), expandable=True)
+    return _presentation(entry, action, argument=command, chip=_duration(duration), include_progress=True)
 
 
 def render_write(entry: TranscriptEntry, _: AppState | None = None) -> ToolPresentation:
-    path = str(entry.arguments.get("path") or entry.arguments.get("file_path") or "")
+    path = _first_argument(entry, "path", "file_path")
     diff = dict(entry.metadata.get("diff_preview") or {})
-    body = str(diff.get("diff") or entry.content)
     files = diff.get("changed_files") or entry.arguments.get("changed_files") or []
     chip = f"{len(files)} files" if isinstance(files, list) and files else ""
     label = "Edit" if entry.tool_name in {"edit_file", "apply_patch", "sandbox_apply"} else "Write"
-    action = "Using" if entry.streaming else "Used"
-    limit = None if entry.expanded else 10
-    return ToolPresentation(
-        _marker(entry), action, label, path, chip, _preview(body, limit), _tone(entry), bool(body)
+    body = str(diff.get("diff") or entry.content)
+    return _presentation(
+        entry,
+        "Using" if entry.streaming else "Used",
+        label=label,
+        argument=path,
+        chip=chip,
+        result=body,
+        include_progress=True,
     )
 
 
 def render_task(entry: TranscriptEntry, _: AppState | None = None) -> ToolPresentation:
-    subject = str(entry.arguments.get("subject") or entry.arguments.get("task_id") or "")
-    return _presentation(entry, "Using" if entry.streaming else "Used", label="Task", argument=subject, collapsed_lines=3)
+    tasks = _task_payloads(entry)
+    task = _task_payload(entry, tasks)
+    count = len(tasks)
+    subject = str(task.get("subject") or entry.arguments.get("subject") or entry.arguments.get("task_id") or "")
+    status = str(task.get("status") or "")
+
+    if entry.tool_name == "task_create":
+        action = "Creating" if entry.streaming else "Created"
+        requested = entry.arguments.get("tasks")
+        count = count or (len(requested) if isinstance(requested, list) else 1)
+        label = f"{count} {'task' if count == 1 else 'tasks'}"
+    elif entry.tool_name == "task_update":
+        action = "Updating" if entry.streaming else "Updated"
+        label = "Task"
+    elif entry.tool_name == "task_replan":
+        action = "Replanning" if entry.streaming else "Replanned"
+        label = "Task"
+    elif entry.tool_name == "task_list":
+        action = "Listing" if entry.streaming else "Listed"
+        label = f"{count} {'task' if count == 1 else 'tasks'}"
+        subject = ""
+    else:
+        action = "Getting" if entry.streaming else "Got"
+        label = "Task"
+
+    if entry.status in FAILED_STATUSES:
+        action = "Task failed"
+        label = ""
+
+    chip = _task_status_chip(tasks) if entry.tool_name == "task_list" else status
+    return _presentation(entry, action, label=label, argument=subject, chip=chip, include_progress=True)
 
 
 def render_agent(entry: TranscriptEntry, state: AppState | None = None) -> ToolPresentation:
     agent_id = str(entry.metadata.get("agent_id") or "")
     agent = state.workspace.agents.get(agent_id) if state is not None and agent_id else None
-    task = str(entry.arguments.get("task") or entry.arguments.get("description") or entry.arguments.get("agent_id") or "")
+    task = _first_argument(entry, "task", "description", "agent_id")
     if agent is None:
-        return _presentation(entry, "Starting" if entry.streaming else "Used", label="Agent", argument=task, collapsed_lines=2)
+        return _presentation(entry, "Starting" if entry.streaming else "Used", label="Agent", argument=task, include_progress=True)
     phase = agent.phase
     marker = "✗" if phase in {"failed", "cancelled"} else "●" if phase in {"completed", "blocked"} else "⠋"
-    action = f"{agent.name} Agent"
     status = {
         "completed": "Completed",
         "blocked": "Blocked",
@@ -139,20 +194,35 @@ def render_agent(entry: TranscriptEntry, state: AppState | None = None) -> ToolP
         stats.append(elapsed)
     if agent.tokens:
         stats.append(f"{_tokens(agent.tokens)} tokens")
-    preview = tuple(line for line in (agent.latest_activity, agent.result or agent.error) if line)[:2]
-    return ToolPresentation(marker, action, status, agent.task or task, " · ".join(stats), preview, _agent_tone(phase), True)
+    details = "\n".join(line for line in (agent.latest_activity, agent.result or agent.error) if line)
+    preview = _details(entry, result=details, include_progress=True)
+    return ToolPresentation(
+        marker,
+        f"{agent.name} Agent",
+        status,
+        agent.task or task,
+        " · ".join(stats),
+        preview,
+        _agent_tone(phase),
+        _is_expandable(entry, result=details),
+    )
 
 
 def render_mcp(entry: TranscriptEntry, _: AppState | None = None) -> ToolPresentation:
-    server = str(entry.arguments.get("server") or entry.metadata.get("mcp_server") or "MCP")
-    tool = str(entry.arguments.get("tool") or entry.metadata.get("mcp_tool") or entry.tool_name)
-    return _presentation(entry, "Using" if entry.streaming else "Used", label=tool, argument=f"MCP/{server}", collapsed_lines=3)
+    server = _first_argument(entry, "server") or str(entry.metadata.get("mcp_server") or "MCP")
+    tool = _first_argument(entry, "tool") or str(entry.metadata.get("mcp_tool") or entry.tool_name)
+    return _presentation(entry, "Using" if entry.streaming else "Used", label=tool, argument=f"MCP/{server}", include_progress=True)
 
 
 def render_fallback(entry: TranscriptEntry, _: AppState | None = None) -> ToolPresentation:
-    arguments = json.dumps(entry.arguments, ensure_ascii=False, default=str)
-    argument = arguments if len(arguments) <= 180 else arguments[:177] + "..."
-    return _presentation(entry, "Using" if entry.streaming else "Used", label=entry.tool_name or "Tool", argument=argument, collapsed_lines=3)
+    argument = _fallback_argument(entry.arguments)
+    return _presentation(
+        entry,
+        "Using" if entry.streaming else "Used",
+        label=entry.tool_name or "Tool",
+        argument=argument,
+        include_progress=True,
+    )
 
 
 def _presentation(
@@ -162,18 +232,134 @@ def _presentation(
     label: str = "",
     argument: str = "",
     chip: str = "",
-    collapsed_lines: int = 3,
+    result: str | None = None,
+    include_progress: bool = False,
 ) -> ToolPresentation:
-    limit = None if entry.expanded else collapsed_lines
-    preview = _preview(entry.content, limit) if collapsed_lines or entry.expanded else ()
-    return ToolPresentation(_marker(entry), action, label, argument, chip, preview, _tone(entry), bool(entry.content))
+    effective_result = entry.content if result is None else result
+    return ToolPresentation(
+        _marker(entry),
+        action,
+        label,
+        _one_line(argument, 180),
+        chip,
+        _details(entry, result=effective_result, include_progress=include_progress),
+        _tone(entry),
+        _is_expandable(entry, result=effective_result),
+    )
+
+
+def _details(entry: TranscriptEntry, *, result: str, include_progress: bool) -> tuple[str, ...]:
+    if entry.expanded:
+        lines: list[str] = []
+        arguments = _format_arguments(entry)
+        if arguments:
+            lines.append("Arguments:")
+            lines.extend(f"  {line}" for line in arguments.splitlines())
+        if result:
+            lines.append("Result:")
+            lines.extend(f"  {line}" for line in _format_result(result).splitlines())
+        return tuple(lines)
+    if entry.status in FAILED_STATUSES and result:
+        return _preview(result, COLLAPSED_ERROR_LINES)
+    if include_progress and entry.streaming:
+        progress = _progress_text(entry)
+        if progress:
+            return _preview(progress, 2)
+    return ()
+
+
+def _format_arguments(entry: TranscriptEntry) -> str:
+    if entry.arguments:
+        return json.dumps(entry.arguments, ensure_ascii=False, indent=2, default=str)
+    return entry.arguments_text
+
+
+def _format_result(result: str) -> str:
+    try:
+        parsed = json.loads(result)
+    except (TypeError, ValueError):
+        return result
+    return json.dumps(parsed, ensure_ascii=False, indent=2, default=str)
+
+
+def _is_expandable(entry: TranscriptEntry, *, result: str) -> bool:
+    return bool(entry.arguments or entry.arguments_text or result)
+
+
+def _progress_text(entry: TranscriptEntry) -> str:
+    progress = entry.metadata.get("progress")
+    if isinstance(progress, dict):
+        for key in ("message", "line", "status", "phase", "output"):
+            if progress.get(key):
+                return str(progress[key])
+    if progress not in {None, ""}:
+        return str(progress)
+    return ""
+
+
+def _task_payloads(entry: TranscriptEntry) -> list[dict[str, Any]]:
+    raw = entry.metadata.get("tasks")
+    if not isinstance(raw, list):
+        raw = _json_mapping(entry.content).get("tasks")
+    if not isinstance(raw, list):
+        return []
+    return [dict(item) for item in raw if isinstance(item, dict)]
+
+
+def _task_payload(entry: TranscriptEntry, tasks: list[dict[str, Any]]) -> dict[str, Any]:
+    raw = entry.metadata.get("task")
+    if not isinstance(raw, dict):
+        raw = _json_mapping(entry.content).get("task")
+    if isinstance(raw, dict):
+        return dict(raw)
+    return tasks[0] if tasks else {}
+
+
+def _json_mapping(value: str) -> dict[str, Any]:
+    try:
+        parsed = json.loads(value)
+    except (TypeError, ValueError):
+        return {}
+    return dict(parsed) if isinstance(parsed, dict) else {}
+
+
+def _task_status_chip(tasks: list[dict[str, Any]]) -> str:
+    counts = Counter(str(task.get("status") or "pending") for task in tasks)
+    return " · ".join(f"{count} {status}" for status, count in counts.items())
+
+
+def _fallback_argument(arguments: dict[str, Any]) -> str:
+    for key in ("path", "file_path", "query", "pattern", "url", "command", "subject", "task_id", "id", "name"):
+        value = arguments.get(key)
+        if isinstance(value, (str, int, float, bool)) and str(value):
+            return str(value)
+    for key, value in arguments.items():
+        if isinstance(value, (str, int, float, bool)) and str(value):
+            return f"{key}={value}"
+    return ""
+
+
+def _first_argument(entry: TranscriptEntry, *keys: str) -> str:
+    for key in keys:
+        if entry.arguments.get(key) not in {None, ""}:
+            return str(entry.arguments[key])
+    return ""
 
 
 def _preview(value: str, limit: int | None) -> tuple[str, ...]:
-    lines = value.splitlines()
-    if limit is None or len(lines) <= limit:
-        return tuple(lines)
-    return (*lines[:limit], f"... ({len(lines) - limit} more lines, ctrl+o to expand)")
+    return _bounded_lines(value.splitlines(), limit)
+
+
+def _bounded_lines(lines: list[str], limit: int | None) -> tuple[str, ...]:
+    bounded = [_one_line(line, PREVIEW_LINE_CHARS) for line in lines]
+    if limit is None or len(bounded) <= limit:
+        return tuple(bounded)
+    return (*bounded[:limit], f"... ({len(bounded) - limit} more lines, ctrl+o to expand)")
+
+
+def _one_line(value: str, limit: int) -> str:
+    line = " ".join(str(value).splitlines()).strip()
+    return line if len(line) <= limit else line[: max(0, limit - 3)] + "..."
 
 
 def _line_count(value: str) -> int:
@@ -181,7 +367,7 @@ def _line_count(value: str) -> int:
 
 
 def _marker(entry: TranscriptEntry) -> str:
-    if entry.status in {"error", "failed", "denied", "blocked"}:
+    if entry.status in FAILED_STATUSES:
         return "✗"
     if entry.streaming or entry.status in {"running", "requested", "preparing", "awaiting_approval"}:
         return "⠋"
@@ -189,7 +375,7 @@ def _marker(entry: TranscriptEntry) -> str:
 
 
 def _tone(entry: TranscriptEntry) -> str:
-    if entry.status in {"error", "failed", "denied", "blocked"}:
+    if entry.status in FAILED_STATUSES:
         return "error"
     if entry.status in {"awaiting_approval", "cancelled", "paused"}:
         return "warning"

@@ -1,13 +1,14 @@
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 
 import pytest
 from textual.containers import VerticalScroll
 
 from agentlab.tui.app import AgentLabApp
-from agentlab.tui.components import ComposerSlot, WorkspacePane
+from agentlab.tui.components import ComposerSlot, PromptEditor, WorkspacePane
 from agentlab.tui.decisions import DecisionKind, DecisionRequest
 from agentlab.tui.events import Region
 from agentlab.tui.screens import SubagentScreen
@@ -28,6 +29,7 @@ from tests.conftest import FakeProvider
 SNAPSHOT_CASES = [
     ("welcome-dark-80x24", (80, 24), "agentlab-dark", "welcome"),
     ("welcome-light-40x16", (40, 16), "agentlab-light", "welcome"),
+    ("slash-completion-dark-120x40", (120, 40), "agentlab-dark", "slash_completion"),
     ("approval-light-40x16", (40, 16), "agentlab-light", "approval"),
     ("streaming-dark-80x24", (80, 24), "agentlab-dark", "streaming"),
     ("plan-light-80x24", (80, 24), "agentlab-light", "plan"),
@@ -91,17 +93,24 @@ async def test_tui_svg_snapshot(
         snapshot.parent.mkdir(parents=True, exist_ok=True)
         snapshot.write_text(svg, encoding="utf-8")
     assert snapshot.exists(), f"Missing snapshot: {snapshot}"
-    assert svg == snapshot.read_text(encoding="utf-8")
+    assert svg == _normalize_svg(snapshot.read_text(encoding="utf-8"))
 
 
 def _normalize_svg(svg: str) -> str:
-    """Keep snapshots stable without whitespace-only text nodes at line ends."""
+    """Keep snapshots stable across whitespace and Textual's process-specific IDs."""
 
+    svg = re.sub(r"terminal-\d+", "terminal-stable", svg)
     return "\n".join(line.rstrip() for line in svg.splitlines()) + "\n"
 
 
 async def _populate(app: AgentLabApp, scenario: str) -> None:
     if scenario == "welcome":
+        return
+    if scenario == "slash_completion":
+        editor = app.query_one(PromptEditor)
+        editor.load_text("/")
+        app._update_completions("/")
+        await app._refresh_regions(Region.COMPOSER)
         return
     if scenario == "streaming":
         await app._on_runtime_event("run_started", {"run_id": "run-stream", "user_text": "Explain the event flow"})
@@ -124,9 +133,26 @@ async def _populate(app: AgentLabApp, scenario: str) -> None:
             }
             await app._on_runtime_event("tool_requested", payload)
             await app._on_runtime_event("tool_finished", payload)
-        shell = {
+        tasks = [
+            {"id": "task-1", "subject": "Inspect layout", "status": "pending", "schema_version": 2},
+            {"id": "task-2", "subject": "Summarize tools", "status": "pending", "schema_version": 2},
+            {"id": "task-3", "subject": "Run tests", "status": "pending", "schema_version": 2},
+        ]
+        task = {
             "run_id": "run-tools",
             "model_call": 2,
+            "tool_call_id": "task-1",
+            "name": "task_create",
+            "arguments": {"tasks": tasks},
+            "status": "ok",
+            "result": '{"tasks": [{"schema_version": 2}], "task": {"schema_version": 2}}',
+            "metadata": {"tasks": tasks, "task": tasks[0]},
+        }
+        await app._on_runtime_event("tool_requested", task)
+        await app._on_runtime_event("tool_finished", task)
+        shell = {
+            "run_id": "run-tools",
+            "model_call": 3,
             "tool_call_id": "shell-1",
             "name": "run_shell",
             "arguments": {"command": "uv run pytest tests/tui -q"},

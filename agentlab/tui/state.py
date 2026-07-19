@@ -66,10 +66,13 @@ class TranscriptEntry:
     tool_call_id: str = ""
     tool_name: str = ""
     arguments: dict[str, Any] = field(default_factory=dict)
+    arguments_text: str = ""
     metadata: dict[str, Any] = field(default_factory=dict)
     member_ids: list[str] = field(default_factory=list)
     streaming: bool = False
-    expanded: bool = True
+    started_at: float | None = None
+    duration_ms: int | None = None
+    expanded: bool = False
     revision: int = 0
 
     def touch(self) -> None:

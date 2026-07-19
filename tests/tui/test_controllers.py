@@ -46,7 +46,9 @@ async def test_streaming_controller_batches_tool_arguments_for_100ms() -> None:
     await asyncio.sleep(0.06)
 
     assert len(refreshes) == 1
-    assert state.transcript.entries["run:model:1:tool:call"].content == '{"path":"README.md"}'
+    entry = state.transcript.entries["run:model:1:tool:call"]
+    assert entry.content == ""
+    assert entry.arguments_text == '{"path":"README.md"}'
     await controller.close()
 
 
@@ -65,7 +67,9 @@ async def test_partial_tool_call_id_settles_to_one_replay_stable_entry() -> None
 
     tool_ids = [entry.id for entry in state.transcript.entries.values() if entry.kind.value == "tool"]
     assert tool_ids == ["run:model:1:tool:call-1"]
-    assert state.transcript.entries[tool_ids[0]].content == '{"path":"a.py"}'
+    entry = state.transcript.entries[tool_ids[0]]
+    assert entry.content == ""
+    assert entry.arguments_text == '{"path":"a.py"}'
     await controller.close()
 
 

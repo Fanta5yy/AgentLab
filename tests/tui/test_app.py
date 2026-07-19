@@ -9,7 +9,7 @@ import pytest
 
 from agentlab.session import SessionStore
 from agentlab.tui.app import AgentLabApp
-from agentlab.tui.components import PromptEditor, TranscriptEntryWidget, TranscriptView
+from agentlab.tui.components import CompletionMenu, PromptEditor, PromptFrame, TranscriptEntryWidget, TranscriptView, TwoLineFooter
 from agentlab.tui.decisions import DecisionKind
 from agentlab.tui.events import Region
 from agentlab.tui.state import AgentViewState, PromptSubmission, QueueItem, TranscriptKind
@@ -20,7 +20,7 @@ from tests.conftest import FakeProvider, FakeTurn
 async def test_app_mounts_kimi_ordered_shell_and_submits_prompt(tmp_path: Path) -> None:
     app = AgentLabApp(cwd=tmp_path, provider=FakeProvider([FakeTurn(content="hello")]))
     async with app.run_test(size=(80, 24)) as pilot:
-        assert [widget.id for widget in app.screen.children] == ["transcript", "lower-chrome"]
+        assert [widget.id for widget in app.screen.children] == ["transcript", "lower-chrome", "completion-menu"]
         assert [widget.id for widget in app.query_one("#lower-chrome").children] == [
             "live-activity", "workspace-pane", "queue-pane", "composer-slot", "two-line-footer"
         ]
@@ -38,6 +38,82 @@ async def test_app_mounts_kimi_ordered_shell_and_submits_prompt(tmp_path: Path) 
 
 
 @pytest.mark.asyncio
+async def test_bare_slash_opens_command_completions(tmp_path: Path) -> None:
+    app = AgentLabApp(cwd=tmp_path, provider=FakeProvider([]))
+    async with app.run_test(size=(80, 24)) as pilot:
+        await pilot.press("/")
+        await pilot.pause()
+
+        assert app.state.composer.completion_kind == "slash"
+        assert any(item["value"] == "/help " for item in app.state.composer.completion_items)
+        menu = app.query_one(CompletionMenu)
+        frame = app.query_one(PromptFrame)
+        editor = app.query_one(PromptEditor)
+        footer = app.query_one(TwoLineFooter)
+        assert menu.parent is app.screen
+        assert menu.region.height == CompletionMenu.VISIBLE_ITEMS
+        assert menu.region.bottom == frame.region.y
+        assert menu.region.bottom <= footer.region.y
+        assert menu.region.y >= 0
+        assert menu.region.right <= app.size.width
+        assert frame.display
+        assert editor.display
+        assert editor.has_focus
+        assert menu.display
+        assert menu.render().plain.strip()
+        assert len(menu.render().plain.splitlines()) == CompletionMenu.VISIBLE_ITEMS
+        assert "/agents" in menu.render().plain
+
+        for _ in range(CompletionMenu.VISIBLE_ITEMS - 1):
+            await pilot.press("down")
+        await pilot.pause()
+
+        initial_window = menu.render().plain
+        assert app.state.composer.completion_index == CompletionMenu.VISIBLE_ITEMS - 1
+        assert app.state.composer.completion_items[0]["label"] in initial_window
+
+        await pilot.press("down")
+        await pilot.pause()
+
+        selected = app.state.composer.completion_items[app.state.composer.completion_index]["label"]
+        rendered = menu.render().plain
+        assert f"❯ {selected}" in rendered
+        assert app.state.composer.completion_items[0]["label"] not in rendered
+
+
+@pytest.mark.asyncio
+async def test_completion_overlay_reanchors_for_multiline_input_and_narrow_layout(tmp_path: Path) -> None:
+    app = AgentLabApp(cwd=tmp_path, provider=FakeProvider([]))
+    async with app.run_test(size=(80, 24)) as pilot:
+        await app._on_runtime_event(
+            "task_listed",
+            {"tasks": [{"id": "task-1", "subject": "Inspect overlay", "status": "in_progress"}]},
+        )
+        app.state.queue.items.append(QueueItem(PromptSubmission("queued prompt", "queued prompt")))
+        app.state.footer.busy = True
+        await app._refresh_regions(Region.WORKSPACE | Region.QUEUE | Region.FOOTER)
+        await pilot.press("/")
+        await pilot.pause()
+
+        editor = app.query_one(PromptEditor)
+        menu = app.query_one(CompletionMenu)
+        frame = app.query_one(PromptFrame)
+        assert menu.region.bottom == frame.region.y
+
+        await pilot.press("shift+enter")
+        await pilot.pause()
+        assert frame.region.height > 3
+        assert menu.region.bottom == frame.region.y
+
+        await pilot.resize_terminal(40, 16)
+        await pilot.pause()
+        assert menu.region.height == CompletionMenu.VISIBLE_ITEMS
+        assert menu.region.y >= 0
+        assert menu.region.bottom == frame.region.y
+        assert editor.has_focus
+
+
+@pytest.mark.asyncio
 async def test_short_transcript_flows_and_long_transcript_preserves_lower_chrome(tmp_path: Path) -> None:
     short = AgentLabApp(cwd=tmp_path, provider=FakeProvider([]))
     async with short.run_test(size=(80, 24)) as pilot:
@@ -45,7 +121,7 @@ async def test_short_transcript_flows_and_long_transcript_preserves_lower_chrome
         transcript = short.query_one(TranscriptView)
         lower = short.query_one("#lower-chrome")
         assert lower.region.y == transcript.region.bottom
-        assert lower.region.bottom < 24
+        assert lower.region.bottom == 24
 
     long = AgentLabApp(cwd=tmp_path, provider=FakeProvider([]))
     async with long.run_test(size=(80, 24)) as pilot:
@@ -56,7 +132,7 @@ async def test_short_transcript_flows_and_long_transcript_preserves_lower_chrome
         transcript = long.query_one(TranscriptView)
         lower = long.query_one("#lower-chrome")
         assert lower.region.y == transcript.region.bottom
-        assert lower.region.bottom <= 24
+        assert lower.region.bottom == 24
         assert transcript.max_scroll_y > 0
 
 
@@ -163,16 +239,18 @@ async def test_ctrl_o_collapses_and_expands_read_group_members(tmp_path: Path) -
         group_id = "run:model:1:group:read"
         widget = app.query_one(TranscriptView).widgets[group_id]
         assert isinstance(widget, TranscriptEntryWidget)
-        assert "a.py" in widget._render_entry(app.state.transcript.entries[group_id]).plain
+        initial = widget._render_entry(app.state.transcript.entries[group_id]).plain
+        assert "a.py" not in initial
+        assert "ctrl+o to expand" in initial
 
         await app.action_toggle_details()
+        expanded = widget._render_entry(app.state.transcript.entries[group_id])
+        assert "a.py" in expanded.plain
+
         await app.action_toggle_details()
         collapsed = widget._render_entry(app.state.transcript.entries[group_id])
         assert "ctrl+o to expand" in collapsed.plain
         assert "a.py" not in collapsed.plain
-
-        await app.action_toggle_details()
-        assert "a.py" in widget._render_entry(app.state.transcript.entries[group_id]).plain
 
 
 @pytest.mark.asyncio

@@ -49,7 +49,11 @@ class SlashCommandRegistry:
         return True
 
     def suggest(self, value: str) -> list[SlashCommand]:
-        query = value[1:].split(maxsplit=1)[0].lower() if value.startswith("/") else value.lower()
+        if value.startswith("/"):
+            words = value[1:].split(maxsplit=1)
+            query = words[0].lower() if words else ""
+        else:
+            query = value.lower()
         matches = [command for command in self._commands.values() if command.name.startswith(query)]
         return sorted(matches, key=lambda command: command.name)
 
