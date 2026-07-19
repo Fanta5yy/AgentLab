@@ -1,0 +1,346 @@
+"""Runtime facade between Textual controllers and AgentLab core services."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Awaitable, Callable
+from pathlib import Path
+from typing import Any
+
+from agentlab.config import DEFAULT_MODEL
+from agentlab.core.agent import (
+    AgentRunResult,
+    ApprovalCallback,
+    CodingAgent,
+    PlanReviewCallback,
+    SandboxReviewCallback,
+    UserInputCallback,
+)
+from agentlab.core.models import AgentRunConfig, AgentWorkerMode, ApprovalDecision, RunState
+from agentlab.core.shell_service import DirectShellResult, DirectShellService
+from agentlab.core.subagent import SubagentRunner, effective_subagent_permission, load_subagent_registry
+from agentlab.env import load_agentlab_env
+from agentlab.mcp import McpManager
+from agentlab.permissions import PermissionMode
+from agentlab.providers import DeepSeekProvider, LLMProvider
+from agentlab.session import SESSION_SCHEMA_VERSION, SessionEvent, SessionStore, SessionSummary
+from agentlab.shell_config import (
+    ShellNetworkPolicy,
+    ShellSandboxBackend,
+    apply_shell_config_overrides,
+    load_shell_config,
+    validate_shell_config,
+)
+from agentlab.tools import create_default_registry
+
+
+RuntimeEventSink = Callable[[str, dict[str, Any]], Awaitable[None]]
+
+
+class RuntimeBusyError(RuntimeError):
+    pass
+
+
+class LegacySessionError(RuntimeError):
+    def __init__(self, store: SessionStore) -> None:
+        self.session_id = store.session_id
+        self.transcript_path = store.transcript_path
+        super().__init__(
+            f"Session {store.session_id} uses a legacy schema and cannot be resumed. "
+            f"Its transcript remains available at {store.transcript_path}."
+        )
+
+
+async def _noop_event(_: str, __: dict[str, Any]) -> None:
+    return None
+
+
+async def _deny_approval(*_: object) -> ApprovalDecision:
+    return ApprovalDecision.deny()
+
+
+class AgentLabRuntime:
+    """Own all non-visual AgentLab objects used by the TUI."""
+
+    def __init__(
+        self,
+        *,
+        cwd: Path,
+        model: str = DEFAULT_MODEL,
+        permission_mode: PermissionMode = PermissionMode.DEFAULT,
+        resume_session: str | None = None,
+        debug: bool = False,
+        provider: LLMProvider | None = None,
+        mcp_manager: McpManager | None = None,
+        shell_sandbox_backend: ShellSandboxBackend | None = None,
+        shell_network_policy: ShellNetworkPolicy | None = None,
+        shell_auto_allow_sandboxed: bool | None = None,
+        run_config: AgentRunConfig | None = None,
+        approve_callback: ApprovalCallback | None = None,
+        user_input_callback: UserInputCallback | None = None,
+        plan_review_callback: PlanReviewCallback | None = None,
+        sandbox_review_callback: SandboxReviewCallback | None = None,
+        event_sink: RuntimeEventSink | None = None,
+    ) -> None:
+        self.cwd = cwd.resolve()
+        load_agentlab_env(self.cwd)
+        self.model = model
+        self.permission_mode = PermissionMode.normalize(permission_mode)
+        self.debug = debug
+        self.provider = provider
+        self.mcp_manager = mcp_manager or McpManager(self.cwd)
+        self.event_sink = event_sink or _noop_event
+        self.approve_callback = approve_callback or _deny_approval
+        self.user_input_callback = user_input_callback
+        self.plan_review_callback = plan_review_callback
+        self.sandbox_review_callback = sandbox_review_callback
+        self.run_config = run_config or self._load_run_config(
+            shell_sandbox_backend,
+            shell_network_policy,
+            shell_auto_allow_sandboxed,
+        )
+        self.store = SessionStore(self.cwd, resume_session)
+        if resume_session and self.store.is_legacy:
+            raise LegacySessionError(self.store)
+        self.registry = create_default_registry(self.cwd, mcp_manager=self.mcp_manager)
+        self.agent: CodingAgent | None = None
+        self._run_lock = asyncio.Lock()
+        self._closed = False
+
+    @property
+    def busy(self) -> bool:
+        return self._run_lock.locked()
+
+    @property
+    def session_id(self) -> str:
+        return self.store.session_id
+
+    @property
+    def active_run_id(self) -> str:
+        return self.agent._active_run_id if self.agent is not None else ""
+
+    def set_event_sink(self, sink: RuntimeEventSink) -> None:
+        self.event_sink = sink
+        if self.agent is not None:
+            self.agent.emit = sink
+
+    def set_decision_handlers(
+        self,
+        *,
+        approve: ApprovalCallback,
+        request_user_input: UserInputCallback,
+        review_plan: PlanReviewCallback,
+        review_sandbox: SandboxReviewCallback,
+    ) -> None:
+        self.approve_callback = approve
+        self.user_input_callback = request_user_input
+        self.plan_review_callback = review_plan
+        self.sandbox_review_callback = review_sandbox
+        if self.agent is not None:
+            self.agent.approve = approve
+            self.agent.request_user_input = request_user_input
+            self.agent.review_plan = review_plan
+            self.agent.review_sandbox = review_sandbox
+            self.agent.executor.approve = approve
+            self.agent.executor.request_user_input = request_user_input
+            self.agent.executor.review_plan = review_plan
+
+    def ensure_agent(self) -> CodingAgent:
+        if self._closed:
+            raise RuntimeError("AgentLab runtime is closed.")
+        if self.agent is None:
+            self.provider = self.provider or DeepSeekProvider()
+            self.agent = CodingAgent(
+                cwd=self.cwd,
+                model=self.model,
+                provider=self.provider,
+                registry=self.registry,
+                session=self.store,
+                permission_mode=self.permission_mode,
+                approve=self.approve_callback,
+                emit=self.event_sink,
+                request_user_input=self.user_input_callback,
+                review_plan=self.plan_review_callback,
+                review_sandbox=self.sandbox_review_callback,
+                debug=self.debug,
+                run_config=self.run_config,
+            )
+        return self.agent
+
+    async def run_prompt(self, display_text: str, model_text: str | None = None) -> AgentRunResult:
+        if self.busy:
+            raise RuntimeBusyError("AgentLab is already running.")
+        async with self._run_lock:
+            return await self.ensure_agent().run(
+                model_text if model_text is not None else display_text,
+                display_text=display_text,
+            )
+
+    async def run_shell(self, command: str) -> DirectShellResult:
+        if self.busy:
+            raise RuntimeBusyError("AgentLab is already running.")
+        async with self._run_lock:
+            return await DirectShellService(cwd=self.cwd, agent=self.ensure_agent()).run(command)
+
+    def request_steer(self, display_text: str, model_text: str | None = None) -> bool:
+        return self.ensure_agent().request_steer(display_text, model_text)
+
+    def request_cancel(self) -> None:
+        if self.agent is not None:
+            self.agent.request_cancel()
+
+    def set_model(self, model: str) -> None:
+        self.model = model.strip()
+        if self.agent is not None:
+            self.agent.set_model(self.model)
+
+    def set_permission_mode(self, mode: PermissionMode | str) -> PermissionMode:
+        if isinstance(mode, str) and mode not in {item.value for item in PermissionMode}:
+            raise ValueError(f"Unknown permission mode: {mode}")
+        self.permission_mode = PermissionMode.normalize(mode)
+        if self.agent is not None:
+            self.agent.set_permission_mode(self.permission_mode)
+        return self.permission_mode
+
+    def cycle_permission_mode(self) -> PermissionMode:
+        return self.set_permission_mode(self.permission_mode.next_interactive())
+
+    def list_sessions(self) -> list[SessionSummary]:
+        return SessionStore.list_session_summaries(self.cwd)
+
+    async def switch_session(self, session_id: str) -> list[SessionEvent]:
+        if self.busy:
+            raise RuntimeBusyError("Cannot switch sessions while a run is active.")
+        store = SessionStore(self.cwd, session_id)
+        if store.is_legacy:
+            raise LegacySessionError(store)
+        if self.agent is not None:
+            await self.agent.subagent_supervisor.pause_all()
+        self.store = store
+        self.agent = None
+        self.ensure_agent()
+        return self.store.load()
+
+    def rename_session(self, title: str) -> str:
+        title = " ".join(title.split())
+        if not title:
+            raise ValueError("Session title cannot be empty.")
+        self.store.set_title(title)
+        return title
+
+    def compact(self, focus: str = "") -> SessionEvent:
+        compacted = self.ensure_agent().context.compact(focus, trigger_reason="manual", phase="standalone")
+        return self.store.append_compaction({"run_id": "local", **compacted.payload})
+
+    def undo(self, target: str = "latest"):
+        transaction = self.store.latest_apply_transaction() if target == "latest" else self.store.get_apply_transaction(target)
+        if transaction is None:
+            raise ValueError(f"Apply transaction not found: {target}")
+        return self.store.undo_apply_transaction(transaction.transaction_id)
+
+    def rewind(self, target: str = "latest", scope: str = "both"):
+        if scope not in {"code", "conversation", "both"}:
+            raise ValueError(f"Unknown rewind scope: {scope}")
+        checkpoint = self.store.latest_checkpoint() if target == "latest" else self.store.get_checkpoint(target)
+        if checkpoint is None:
+            raise ValueError(f"Checkpoint not found: {target}")
+        self.store.rewind(checkpoint.checkpoint_id, scope)
+        return checkpoint
+
+    def replay_events(self) -> list[SessionEvent]:
+        return self.store.load()
+
+    def agent_profiles(self):
+        return load_subagent_registry(self.cwd)
+
+    async def start_subagent(self, agent_name: str, task: str, *, resume_agent_id: str = ""):
+        registry = self.agent_profiles()
+        focus = ""
+        if resume_agent_id:
+            previous = self.store.get_agent(resume_agent_id)
+            if previous is None:
+                raise ValueError(f"Subagent not found: {resume_agent_id}")
+            agent_name = previous.agent_name
+            task = previous.task
+            focus = previous.description or "resume same subagent transcript"
+        profile = registry.get(agent_name)
+        if profile is None:
+            raise ValueError(f"Unknown subagent: {agent_name}")
+        if profile.permission_mode != PermissionMode.PLAN or profile.isolation.value != "readonly":
+            raise ValueError(f"Subagent {profile.name} is reserved for a later write-capable phase.")
+        agent = self.ensure_agent()
+        runner = SubagentRunner(
+            self.cwd,
+            profile=profile,
+            provider=agent.provider,
+            model=agent.model,
+            parent_session=self.store,
+            run_config=agent.run_config,
+            permission_mode=effective_subagent_permission(self.permission_mode, profile.permission_mode),
+            apply_permission_mode=self.permission_mode,
+            approve=agent.approve,
+            request_user_input=agent.request_user_input,
+            review_plan=agent.review_plan,
+            parent_run_id="local",
+            run_mode=AgentWorkerMode.BACKGROUND,
+            sub_run_id=resume_agent_id or None,
+        )
+        record = agent.agent_supervisor.start(runner, task=task, focus=focus, parent_run_id="local")
+        await agent._emit_event(
+            "agent_started",
+            RunState(run_id="local", user_text=""),
+            {
+                "agent_name": profile.name,
+                "agent_id": record.agent_id,
+                "task": task,
+                "focus": focus,
+                "background": True,
+                "status": record.status.value,
+                "transcript_ref": record.transcript_ref,
+                "result_ref": record.result_ref,
+            },
+        )
+        return record
+
+    async def stop_subagent(self, agent_id: str) -> bool:
+        agent = self.ensure_agent()
+        if agent_id == "all":
+            await agent.agent_supervisor.stop_all()
+            return True
+        return await agent.agent_supervisor.stop(agent_id)
+
+    def context_usage(self) -> tuple[int, int]:
+        status = self.ensure_agent().context.window_status()
+        return status.active_tokens, status.context_window_tokens
+
+    async def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        if self.agent is not None:
+            await self.agent.subagent_supervisor.pause_all()
+        await self.mcp_manager.close()
+
+    def _load_run_config(
+        self,
+        sandbox_backend: ShellSandboxBackend | None,
+        network_policy: ShellNetworkPolicy | None,
+        auto_allow_sandboxed: bool | None,
+    ) -> AgentRunConfig:
+        shell = apply_shell_config_overrides(
+            load_shell_config(self.cwd),
+            sandbox_backend=sandbox_backend,
+            network_policy=network_policy,
+            auto_allow_sandboxed=auto_allow_sandboxed,
+        )
+        validate_shell_config(shell, self.permission_mode)
+        return AgentRunConfig(
+            shell_sandbox_backend=shell.sandbox_backend,
+            shell_network_policy=shell.network_policy,
+            shell_auto_allow_sandboxed=shell.auto_allow_sandboxed,
+            shell_rules=shell.rules,
+        )
+
+
+def session_schema_version() -> int:
+    return SESSION_SCHEMA_VERSION

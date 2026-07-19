@@ -25,6 +25,7 @@ from agentlab.core.models import (
 )
 
 TRANSCRIPT_FILE = "transcript.jsonl"
+SESSION_FILE = "session.json"
 TASKS_FILE = "tasks.json"
 PLANS_DIR = "plans"
 PLANS_FILE = "plans.json"
@@ -33,6 +34,7 @@ APPLY_TRANSACTION_DIR = "apply-transactions"
 AGENTS_DIR = "agents"
 AGENTS_FILE = "agents.json"
 TOOL_RESULTS_DIR = "tool-results"
+SESSION_SCHEMA_VERSION = 2
 TASK_SNAPSHOT_SCHEMA_VERSION = 1
 PLAN_SNAPSHOT_SCHEMA_VERSION = 1
 AGENT_SNAPSHOT_SCHEMA_VERSION = 1
@@ -89,6 +91,7 @@ class SessionSummary:
     updated_at: str
     event_count: int
     fallback_summary: str = ""
+    schema_version: int = 0
 
 
 @dataclass(slots=True)
@@ -139,6 +142,7 @@ class SessionStore:
         self.session_dir.mkdir(parents=True, exist_ok=True)
         self.transcript_path = self.session_dir / TRANSCRIPT_FILE
         self.path = self.transcript_path
+        self.session_path = self.session_dir / SESSION_FILE
         self.tasks_path = self.session_dir / TASKS_FILE
         self.agents_path = self.session_dir / AGENTS_FILE
         self.plans_dir = self.session_dir / PLANS_DIR
@@ -154,6 +158,39 @@ class SessionStore:
         self.transaction_root.mkdir(parents=True, exist_ok=True)
         if session_dir is None and session_id and not self.path.exists():
             raise FileNotFoundError(f"Session not found: {session_id}")
+        if (session_id is None and session_dir is None) or (session_dir is not None and not self.session_path.exists() and not self.path.exists()):
+            self._write_session_manifest()
+
+    @property
+    def schema_version(self) -> int:
+        if not self.session_path.exists():
+            return 0
+        try:
+            data = json.loads(self.session_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError, TypeError):
+            return 0
+        return int(data.get("schema_version") or 0)
+
+    @property
+    def is_legacy(self) -> bool:
+        return self.schema_version != SESSION_SCHEMA_VERSION
+
+    def _write_session_manifest(self) -> None:
+        if self.session_path.exists():
+            return
+        self.session_path.write_text(
+            json.dumps(
+                {
+                    "schema_version": SESSION_SCHEMA_VERSION,
+                    "session_id": self.session_id,
+                    "created_at": now_iso(),
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
 
     @classmethod
     def list_sessions(cls, cwd: Path) -> list[str]:
@@ -206,6 +243,13 @@ class SessionStore:
                     fallback = content
         fallback = _one_line(fallback)
         display_title = title or fallback or path.stem
+        manifest = path.parent / SESSION_FILE
+        schema_version = 0
+        if manifest.exists():
+            try:
+                schema_version = int(json.loads(manifest.read_text(encoding="utf-8")).get("schema_version") or 0)
+            except (OSError, ValueError, TypeError):
+                schema_version = 0
         return SessionSummary(
             session_id=session_id or path.parent.name,
             title=_one_line(display_title),
@@ -213,6 +257,7 @@ class SessionStore:
             updated_at=updated_at or created_at,
             event_count=event_count,
             fallback_summary=fallback,
+            schema_version=schema_version,
         )
 
     def append(self, event_type: str, payload: dict[str, Any]) -> SessionEvent:
@@ -232,6 +277,30 @@ class SessionStore:
 
     def append_message(self, payload: dict[str, Any]) -> SessionEvent:
         return self.append("message", self._normalize_message(payload))
+
+    def append_steer_event(self, payload: dict[str, Any]) -> SessionEvent:
+        data = dict(payload)
+        data.setdefault("steer_id", f"steer-{uuid4().hex[:12]}")
+        data.setdefault("status", "queued")
+        return self.append("steer_event", data)
+
+    def pending_steers(self) -> list[dict[str, Any]]:
+        pending: dict[str, dict[str, Any]] = {}
+        order: list[str] = []
+        for event in self.load():
+            if event.type != "steer_event":
+                continue
+            steer_id = str(event.payload.get("steer_id") or "")
+            if not steer_id:
+                continue
+            status = str(event.payload.get("status") or "queued")
+            if status == "queued":
+                if steer_id not in pending:
+                    order.append(steer_id)
+                pending[steer_id] = dict(event.payload)
+            else:
+                pending.pop(steer_id, None)
+        return [pending[steer_id] for steer_id in order if steer_id in pending]
 
     def append_session_meta(self, payload: dict[str, Any]) -> SessionEvent:
         data = dict(payload)
@@ -386,6 +455,17 @@ class SessionStore:
                         created_at=event.created_at,
                     )
         return None
+
+    def list_compactions(self) -> list[CompactionRecord]:
+        records: list[CompactionRecord] = []
+        for event in self.load():
+            if event.type != "compaction":
+                continue
+            records.append(self._compaction_from_payload({**event.payload, "created_at": event.created_at}))
+        return records
+
+    def get_compaction(self, compaction_id: str) -> CompactionRecord | None:
+        return next((item for item in self.list_compactions() if item.compaction_id == compaction_id), None)
 
     def latest_tasks(self) -> list[TaskItem]:
         snapshot = self._load_task_snapshot()

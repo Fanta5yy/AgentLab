@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 
 from agentlab.core.models import AgentEvent, AgentRunRecord, AgentWorkerMode, AgentWorkerStatus
-from agentlab.session import ApplyTransactionFile, SessionStore
+from agentlab.session import SESSION_SCHEMA_VERSION, ApplyTransactionFile, SessionStore
 
 
 def _hash_text(text: str) -> str:
@@ -24,6 +24,48 @@ def test_session_jsonl_roundtrip(tmp_path: Path) -> None:
     assert store.path.exists()
     assert store.agents_dir.exists()
     assert store.tool_results_dir.exists()
+
+
+def test_session_manifest_marks_v2_and_legacy_sessions(tmp_path: Path) -> None:
+    current = SessionStore(tmp_path)
+    current.append_message({"role": "user", "content": "current"})
+
+    legacy_dir = current.root / "legacy-session"
+    legacy_dir.mkdir()
+    (legacy_dir / "transcript.jsonl").write_text(
+        json.dumps(
+            {
+                "type": "message",
+                "payload": {"role": "user", "content": "legacy"},
+                "created_at": "2026-01-01T00:00:00+00:00",
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    restored = SessionStore(tmp_path, current.session_id)
+    legacy = SessionStore(tmp_path, "legacy-session")
+    summaries = {item.session_id: item for item in SessionStore.list_session_summaries(tmp_path)}
+
+    assert restored.schema_version == SESSION_SCHEMA_VERSION
+    assert not restored.is_legacy
+    assert legacy.schema_version == 0
+    assert legacy.is_legacy
+    assert summaries[current.session_id].schema_version == SESSION_SCHEMA_VERSION
+    assert summaries["legacy-session"].schema_version == 0
+
+
+def test_pending_steers_follow_append_only_queue_and_drain_order(tmp_path: Path) -> None:
+    store = SessionStore(tmp_path)
+    first = store.append_steer_event({"run_id": "run-1", "display_text": "first", "model_text": "FIRST"})
+    second = store.append_steer_event({"run_id": "run-1", "display_text": "second", "model_text": "SECOND"})
+
+    pending = store.pending_steers()
+    assert [item["display_text"] for item in pending] == ["first", "second"]
+
+    store.append_steer_event({**first.payload, "status": "drained"})
+    assert [item["steer_id"] for item in store.pending_steers()] == [second.payload["steer_id"]]
 
 
 def test_agent_snapshot_roundtrip_and_update(tmp_path: Path) -> None:

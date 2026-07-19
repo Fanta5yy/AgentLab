@@ -38,6 +38,11 @@ class ProviderEvent:
     tool_calls: list[ToolCall] | None = None
     usage: UsageInfo | None = None
     raw: Any | None = None
+    thinking: str = ""
+    tool_call_index: int | None = None
+    tool_call_id: str = ""
+    tool_name: str = ""
+    arguments_delta: str = ""
 
 
 @dataclass(slots=True)

@@ -1,0 +1,103 @@
+from __future__ import annotations
+
+from agentlab.tui.events import adapt_runtime_event, entry_is_hidden_by_group, reduce_event
+from agentlab.tui.state import AppState, TranscriptKind
+
+
+def test_live_and_replayed_events_use_stable_entry_ids() -> None:
+    first = AppState()
+    second = AppState()
+    events = [
+        adapt_runtime_event("run_started", {"run_id": "run-1", "user_text": "hello"}),
+        adapt_runtime_event("assistant_delta", {"run_id": "run-1", "model_call": 1, "delta": "hel"}),
+        adapt_runtime_event("assistant_message", {"run_id": "run-1", "model_call": 1, "content": "hello"}),
+    ]
+
+    for event in events:
+        reduce_event(first, event)
+    for event in events:
+        reduce_event(second, event)
+
+    assert first.transcript.order == second.transcript.order
+    assert first.transcript.entries["run-1:model:1:assistant"].content == "hello"
+    assert not first.transcript.entries["run-1:model:1:assistant"].streaming
+
+
+def test_read_tools_roll_up_into_expandable_group() -> None:
+    state = AppState()
+    reduce_event(state, adapt_runtime_event("run_started", {"run_id": "run-1", "user_text": "read"}))
+    for index, path in enumerate(("a.py", "b.py")):
+        payload = {
+            "run_id": "run-1",
+            "model_call": 1,
+            "tool_index": index,
+            "tool_call_id": f"read-{index}",
+            "name": "read_file",
+            "arguments": {"path": path},
+            "status": "ok",
+            "result": path,
+        }
+        reduce_event(state, adapt_runtime_event("tool_requested", payload))
+        reduce_event(state, adapt_runtime_event("tool_finished", payload))
+
+    group = state.transcript.entries["run-1:model:1:group:read"]
+    assert group.kind == TranscriptKind.TOOL_GROUP
+    assert group.member_ids == ["run-1:model:1:tool:read-0", "run-1:model:1:tool:read-1"]
+    assert all(entry_is_hidden_by_group(state, member_id) for member_id in group.member_ids)
+
+
+def test_transcript_mounts_recent_fifteen_rounds_and_loads_older() -> None:
+    state = AppState()
+    for index in range(20):
+        reduce_event(state, adapt_runtime_event("run_started", {"run_id": f"run-{index}", "user_text": str(index)}))
+
+    visible = state.transcript.visible_ids()
+    assert "run-0:user" not in visible
+    assert "run-5:user" in visible
+    assert state.transcript.load_older()
+    assert "run-0:user" in state.transcript.visible_ids()
+
+
+def test_old_completed_steps_are_collapsed_but_remain_expandable() -> None:
+    state = AppState()
+    reduce_event(state, adapt_runtime_event("run_started", {"run_id": "run", "user_text": "many"}))
+    for index in range(35):
+        payload = {
+            "run_id": "run",
+            "model_call": index + 1,
+            "tool_call_id": f"write-{index}",
+            "name": "write_file",
+            "arguments": {"path": f"{index}.txt"},
+            "status": "ok",
+        }
+        reduce_event(state, adapt_runtime_event("tool_finished", payload))
+
+    oldest = state.transcript.entries["run:model:1:tool:write-0"]
+    newest = state.transcript.entries["run:model:35:tool:write-34"]
+    assert oldest.metadata["auto_summary"] is True
+    assert not oldest.expanded
+    assert not newest.metadata.get("auto_summary", False)
+
+
+def test_app_state_rejects_future_or_widget_references() -> None:
+    state = AppState()
+    state.assert_pure_data()
+
+
+def test_sandbox_lifecycle_keeps_diff_for_replay() -> None:
+    state = AppState()
+    payload = {
+        "run_id": "run",
+        "sandbox_id": "sandbox-1",
+        "changed_files": ["a.py"],
+        "diff_review": {"schema_version": 2, "source": "sandbox", "files": []},
+    }
+
+    reduce_event(state, adapt_runtime_event("sandbox_diff_ready", payload))
+    reduce_event(state, adapt_runtime_event("sandbox_apply_requested", payload))
+    reduce_event(state, adapt_runtime_event("sandbox_applied", payload))
+
+    entry = state.transcript.entries["run:sandbox:sandbox-1"]
+    assert entry.status == "ok"
+    assert entry.metadata["diff_review"]["source"] == "sandbox"
+    assert not entry.streaming

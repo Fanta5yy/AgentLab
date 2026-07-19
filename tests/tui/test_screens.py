@@ -1,0 +1,60 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from agentlab.core.diff import build_diff_set, build_file_diff
+from agentlab.tui.app import AgentLabApp
+from agentlab.tui.screens import DiffScreen, SubagentScreen
+from tests.conftest import FakeProvider
+
+
+@pytest.mark.asyncio
+async def test_diff_screen_navigates_files_hunks_and_copies_patch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    first = build_file_diff(path="a.py", before="one\ntwo\nthree\nfour\n", after="ONE\ntwo\nthree\nFOUR\n", context_lines=0)
+    second = build_file_diff(path="b.py", before="x\n", after="y\n")
+    review = build_diff_set(source="tool_preview", files=[first, second]).to_payload()
+    copied: list[str] = []
+    monkeypatch.setattr("agentlab.tui.screens.copy_to_system_clipboard", lambda text: copied.append(text) or True)
+    app = AgentLabApp(cwd=tmp_path, provider=FakeProvider([]))
+
+    async with app.run_test(size=(80, 24)) as pilot:
+        screen = DiffScreen(review)
+        app.push_screen(screen)
+        await pilot.pause()
+        assert screen.selected_file == 0
+        assert screen.query_one("#diff-files-scroll").display
+
+        await pilot.press("right")
+        assert screen.selected_file == 1
+        await pilot.press("left")
+        await pilot.press("right_square_bracket")
+        assert screen.selected_hunk == 1
+        await pilot.press("c")
+
+        assert copied and "a.py" in copied[0]
+
+
+@pytest.mark.asyncio
+async def test_diff_screen_hides_file_sidebar_on_narrow_terminal(tmp_path: Path) -> None:
+    review = build_diff_set(source="tool_preview", files=[build_file_diff(path="a.py", before="x", after="y")]).to_payload()
+    app = AgentLabApp(cwd=tmp_path, provider=FakeProvider([]))
+
+    async with app.run_test(size=(40, 16)) as pilot:
+        screen = DiffScreen(review)
+        app.push_screen(screen)
+        await pilot.pause()
+        assert not screen.query_one("#diff-files-scroll").display
+
+
+@pytest.mark.asyncio
+async def test_subagent_screen_closes_with_ctrl_x(tmp_path: Path) -> None:
+    app = AgentLabApp(cwd=tmp_path, provider=FakeProvider([]))
+    async with app.run_test() as pilot:
+        app.push_screen(SubagentScreen({"agent_id": "agent-1", "status": "running", "task": "inspect"}, "child transcript"))
+        await pilot.pause()
+        assert isinstance(app.screen, SubagentScreen)
+        await pilot.press("ctrl+x")
+        await pilot.pause()
+        assert not isinstance(app.screen, SubagentScreen)

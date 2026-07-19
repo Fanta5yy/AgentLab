@@ -15,6 +15,9 @@ from agentlab.env import load_agentlab_env
 from agentlab.providers.base import LLMProvider, ModelContextProfile, ProviderEvent, ProviderResponse, ToolCall
 
 
+MAX_TOOL_CALL_DELTA_BYTES = 64 * 1024
+
+
 class DeepSeekProvider(LLMProvider):
     """OpenAI-compatible DeepSeek chat completions provider."""
 
@@ -102,12 +105,19 @@ class DeepSeekProvider(LLMProvider):
         try:
             stream = await self._client.chat.completions.create(**request)
             content_parts: list[str] = []
+            thinking_parts: list[str] = []
             tool_buffers: dict[int, dict[str, Any]] = {}
+            tool_preview_bytes: dict[int, int] = {}
             async for chunk in stream:
                 choice = chunk.choices[0] if chunk.choices else None
                 if choice is None:
                     continue
                 delta = choice.delta
+                reasoning = str(getattr(delta, "reasoning_content", "") or "")
+                if reasoning:
+                    emitted = True
+                    thinking_parts.append(reasoning)
+                    yield ProviderEvent("thinking_delta", content=reasoning, raw=chunk)
                 if delta.content:
                     emitted = True
                     content_parts.append(delta.content)
@@ -123,6 +133,21 @@ class DeepSeekProvider(LLMProvider):
                             buffer["name"] += tool_delta.function.name
                         if tool_delta.function.arguments:
                             buffer["arguments"] += tool_delta.function.arguments
+                    arguments_delta = str(getattr(tool_delta.function, "arguments", "") or "")
+                    preview_delta, used_bytes = _bounded_utf8_delta(
+                        arguments_delta,
+                        used_bytes=tool_preview_bytes.get(index, 0),
+                        limit=MAX_TOOL_CALL_DELTA_BYTES,
+                    )
+                    tool_preview_bytes[index] = used_bytes
+                    yield ProviderEvent(
+                        "tool_call_delta",
+                        raw=chunk,
+                        tool_call_index=index,
+                        tool_call_id=buffer["id"],
+                        tool_name=buffer["name"],
+                        arguments_delta=preview_delta,
+                    )
             tool_calls: list[ToolCall] = []
             for index in sorted(tool_buffers):
                 raw = tool_buffers[index]
@@ -138,7 +163,12 @@ class DeepSeekProvider(LLMProvider):
                         arguments=args,
                     )
                 )
-            yield ProviderEvent("message_done", content="".join(content_parts), tool_calls=tool_calls)
+            yield ProviderEvent(
+                "message_done",
+                content="".join(content_parts),
+                thinking="".join(thinking_parts),
+                tool_calls=tool_calls,
+            )
         except Exception:
             if emitted:
                 raise
@@ -156,3 +186,14 @@ def _usage_from_response(response: Any) -> UsageInfo | None:
         input_tokens=int(getattr(usage, "prompt_tokens", 0) or 0),
         output_tokens=int(getattr(usage, "completion_tokens", 0) or 0),
     )
+
+
+def _bounded_utf8_delta(value: str, *, used_bytes: int, limit: int) -> tuple[str, int]:
+    remaining = max(0, limit - used_bytes)
+    if not value or remaining == 0:
+        return "", used_bytes
+    encoded = value.encode("utf-8")
+    if len(encoded) <= remaining:
+        return value, used_bytes + len(encoded)
+    preview = encoded[:remaining].decode("utf-8", errors="ignore")
+    return preview, used_bytes + len(preview.encode("utf-8"))

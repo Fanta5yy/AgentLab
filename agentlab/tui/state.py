@@ -1,111 +1,216 @@
-"""Small state container for the fullscreen TUI.
-
-The reducer currently tracks cross-cutting UI state and delegates run mutation
-to the existing RunViewModel instances.  It gives the app one place to keep
-pending decisions, dock data, and status summaries while the widget layer is
-gradually split out.
-"""
+"""Pure data state for the TUI V2 projection."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from enum import StrEnum
+from time import monotonic
 from typing import Any
+from uuid import uuid4
 
-from agentlab.tui.models import (
-    ApprovalViewModel,
-    PlanQuestionViewModel,
-    PlanReviewViewModel,
-    RunViewModel,
-    SandboxReviewViewModel,
-    SubagentRunViewModel,
-    TaskItemViewModel,
-)
+
+class TranscriptKind(StrEnum):
+    USER = "user"
+    ASSISTANT = "assistant"
+    THINKING = "thinking"
+    TOOL = "tool"
+    TOOL_GROUP = "tool_group"
+    STATUS = "status"
+    TASKS = "tasks"
+    SUBAGENT = "subagent"
+    PLAN = "plan"
+    COMPACTION = "compaction"
+
+
+class ComposerMode(StrEnum):
+    PROMPT = "prompt"
+    SHELL = "shell"
+    APPROVAL = "approval"
+    QUESTION = "question"
+    PLAN_REVIEW = "plan_review"
+    SANDBOX_REVIEW = "sandbox_review"
+
+
+class ThemeMode(StrEnum):
+    AUTO = "auto"
+    DARK = "dark"
+    LIGHT = "light"
 
 
 @dataclass(slots=True)
-class TuiStatusSummary:
-    context: str = "unknown"
-    usage: str = "unknown"
-    model_calls: int = 0
-    verifications: int = 0
-    tool_steps: int = 0
-    active_transaction_id: str = ""
+class PromptSubmission:
+    display_text: str
+    model_text: str
+    shell: bool = False
+    submission_id: str = field(default_factory=lambda: f"prompt-{uuid4().hex[:12]}")
 
 
 @dataclass(slots=True)
-class TuiState:
-    runs: dict[str, RunViewModel] = field(default_factory=dict)
-    pending_approval: ApprovalViewModel | None = None
-    pending_plan_question: PlanQuestionViewModel | None = None
-    pending_plan_review: PlanReviewViewModel | None = None
-    pending_sandbox_review: SandboxReviewViewModel | None = None
-    tasks: dict[str, TaskItemViewModel] = field(default_factory=dict)
-    task_order: list[str] = field(default_factory=list)
-    subagents: dict[str, SubagentRunViewModel] = field(default_factory=dict)
-    subagent_order: list[str] = field(default_factory=list)
-    view_mode: str = "parent"
-    selected_subagent_id: str = ""
-    subagent_detail_order: list[str] = field(default_factory=list)
-    task_block_by_run: dict[str, list[str]] = field(default_factory=dict)
-    workspace_dock_mode: str = "summary"
-    task_dock_collapsed: bool = False
-    subagent_dock_collapsed: bool = False
-    workspace_dock_hidden: bool = False
-    clipboard_notice_until: float = 0.0
-    status: TuiStatusSummary = field(default_factory=TuiStatusSummary)
-
-    def ordered_tasks(self) -> list[TaskItemViewModel]:
-        ordered = [self.tasks[task_id] for task_id in self.task_order if task_id in self.tasks]
-        extras = [task for task_id, task in self.tasks.items() if task_id not in self.task_order]
-        return [*ordered, *extras]
-
-    def ordered_subagents(self) -> list[SubagentRunViewModel]:
-        ordered = [self.subagents[sub_run_id] for sub_run_id in self.subagent_order if sub_run_id in self.subagents]
-        extras = [subagent for sub_run_id, subagent in self.subagents.items() if sub_run_id not in self.subagent_order]
-        return [*ordered, *extras]
+class QueueItem:
+    submission: PromptSubmission
+    created_at: float = field(default_factory=monotonic)
+    status: str = "queued"
 
 
-@dataclass(frozen=True, slots=True)
-class TuiEventResult:
-    event_type: str
+@dataclass(slots=True)
+class TranscriptEntry:
+    id: str
+    kind: TranscriptKind
     run_id: str = ""
-    refresh_run: bool = True
-    refresh_messages: bool = False
-    refresh_activity: bool = False
-    refresh_status: bool = True
-    refresh_tasks: bool = False
-    refresh_subagents: bool = False
-    refresh_decision: bool = False
+    model_call: int = 0
+    step_key: str = ""
+    title: str = ""
+    content: str = ""
+    status: str = ""
+    tool_call_id: str = ""
+    tool_name: str = ""
+    arguments: dict[str, Any] = field(default_factory=dict)
+    metadata: dict[str, Any] = field(default_factory=dict)
+    member_ids: list[str] = field(default_factory=list)
+    streaming: bool = False
+    expanded: bool = True
+    revision: int = 0
+
+    def touch(self) -> None:
+        self.revision += 1
 
 
-def reduce_tui_event(state: TuiState, event_type: str, payload: dict[str, Any]) -> TuiEventResult:
-    """Record cross-cutting event metadata.
+@dataclass(slots=True)
+class TranscriptState:
+    entries: dict[str, TranscriptEntry] = field(default_factory=dict)
+    order: list[str] = field(default_factory=list)
+    run_order: list[str] = field(default_factory=list)
+    mounted_rounds: int = 15
+    follow: bool = True
+    all_steps_expanded: bool = False
 
-    Run-specific mutation is still performed by AgentLabApp while the large
-    Textual file is being split.  This reducer owns state that spans widgets.
-    """
+    def upsert(self, entry: TranscriptEntry) -> TranscriptEntry:
+        current = self.entries.get(entry.id)
+        if current is None:
+            self.entries[entry.id] = entry
+            self.order.append(entry.id)
+            if entry.run_id and entry.kind == TranscriptKind.USER and entry.run_id not in self.run_order:
+                self.run_order.append(entry.run_id)
+            return entry
+        return current
 
-    run_id = str(payload.get("run_id") or "")
-    usage = payload.get("usage")
-    if isinstance(usage, dict):
-        input_tokens = int(usage.get("input_tokens") or 0)
-        output_tokens = int(usage.get("output_tokens") or 0)
-        state.status.usage = f"in {input_tokens} / out {output_tokens}"
-    if "model_calls" in payload:
-        state.status.model_calls = int(payload.get("model_calls") or 0)
-    if "verifications" in payload:
-        state.status.verifications = int(payload.get("verifications") or 0)
-    if "tool_steps" in payload:
-        state.status.tool_steps = int(payload.get("tool_steps") or 0)
-    if "transaction_id" in payload:
-        state.status.active_transaction_id = str(payload.get("transaction_id") or state.status.active_transaction_id)
+    def visible_ids(self) -> list[str]:
+        if len(self.run_order) <= self.mounted_rounds:
+            return list(self.order)
+        mounted = set(self.run_order[-self.mounted_rounds :])
+        return [entry_id for entry_id in self.order if not self.entries[entry_id].run_id or self.entries[entry_id].run_id in mounted]
 
-    if event_type == "assistant_delta":
-        return TuiEventResult(event_type, run_id, refresh_run=False, refresh_messages=True, refresh_status=False)
-    if event_type in {"agent_model_started", "agent_assistant_message", "agent_tool_requested", "agent_tool_started", "agent_tool_finished", "subagent_model_started", "subagent_assistant_message", "subagent_tool_requested", "subagent_tool_started", "subagent_tool_finished"}:
-        return TuiEventResult(event_type, run_id, refresh_run=False, refresh_activity=True, refresh_subagents=True)
-    if event_type in {"task_created", "task_updated", "task_listed", "agent_task_updated", "subagent_task_updated"}:
-        return TuiEventResult(event_type, run_id, refresh_tasks=True)
-    if event_type in {"permission_requested", "sandbox_apply_requested", "sandbox_diff_ready"}:
-        return TuiEventResult(event_type, run_id, refresh_decision=True)
-    return TuiEventResult(event_type, run_id)
+    def load_older(self, rounds: int = 15) -> bool:
+        before = self.mounted_rounds
+        self.mounted_rounds = min(len(self.run_order), self.mounted_rounds + max(1, rounds))
+        return self.mounted_rounds != before
+
+
+@dataclass(slots=True)
+class ActivityItem:
+    id: str
+    label: str
+    detail: str = ""
+    status: str = "running"
+    revision: int = 0
+
+
+@dataclass(slots=True)
+class LivePaneState:
+    run_id: str = ""
+    items: dict[str, ActivityItem] = field(default_factory=dict)
+    order: list[str] = field(default_factory=list)
+    visible: bool = False
+
+
+@dataclass(slots=True)
+class ComposerState:
+    mode: ComposerMode = ComposerMode.PROMPT
+    draft: str = ""
+    saved_draft: str = ""
+    placeholder: str = "Ask AgentLab, type / for commands"
+    decision_id: str = ""
+    decision_payload: dict[str, Any] = field(default_factory=dict)
+    completion_kind: str = ""
+    completion_items: list[dict[str, str]] = field(default_factory=list)
+    completion_index: int = 0
+
+
+@dataclass(slots=True)
+class QueueState:
+    items: list[QueueItem] = field(default_factory=list)
+
+
+@dataclass(slots=True)
+class WorkspaceState:
+    tasks: dict[str, dict[str, Any]] = field(default_factory=dict)
+    task_order: list[str] = field(default_factory=list)
+    agents: dict[str, dict[str, Any]] = field(default_factory=dict)
+    agent_order: list[str] = field(default_factory=list)
+    pane_visible: bool = True
+    tasks_expanded: bool = True
+    agents_expanded: bool = True
+
+
+@dataclass(slots=True)
+class NavigationState:
+    view: str = "main"
+    selected_subagent_id: str = ""
+    selected_diff: dict[str, Any] = field(default_factory=dict)
+    interrupt_armed_at: float = 0.0
+
+
+@dataclass(slots=True)
+class FooterState:
+    mode: str = "default"
+    model: str = ""
+    cwd: str = ""
+    git_branch: str = "no-git"
+    busy: bool = False
+    active_tasks: int = 0
+    active_agents: int = 0
+    context_tokens: int = 0
+    context_window: int = 0
+    notice: str = ""
+
+
+@dataclass(slots=True)
+class ThemeState:
+    configured: ThemeMode = ThemeMode.AUTO
+    resolved: ThemeMode = ThemeMode.DARK
+
+
+@dataclass(slots=True)
+class AppState:
+    transcript: TranscriptState = field(default_factory=TranscriptState)
+    live: LivePaneState = field(default_factory=LivePaneState)
+    composer: ComposerState = field(default_factory=ComposerState)
+    queue: QueueState = field(default_factory=QueueState)
+    workspace: WorkspaceState = field(default_factory=WorkspaceState)
+    navigation: NavigationState = field(default_factory=NavigationState)
+    footer: FooterState = field(default_factory=FooterState)
+    theme: ThemeState = field(default_factory=ThemeState)
+
+    def assert_pure_data(self) -> None:
+        """Fail fast if a widget or Future is accidentally stored in state."""
+
+        import asyncio
+
+        from textual.widget import Widget
+
+        stack: list[Any] = [self]
+        seen: set[int] = set()
+        while stack:
+            value = stack.pop()
+            marker = id(value)
+            if marker in seen:
+                continue
+            seen.add(marker)
+            if isinstance(value, (Widget, asyncio.Future)):
+                raise TypeError(f"AppState cannot contain {type(value).__name__}")
+            if hasattr(value, "__dataclass_fields__"):
+                stack.extend(getattr(value, name) for name in value.__dataclass_fields__)
+            elif isinstance(value, dict):
+                stack.extend(value.values())
+            elif isinstance(value, (list, tuple, set)):
+                stack.extend(value)

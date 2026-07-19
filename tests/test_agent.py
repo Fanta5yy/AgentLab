@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import asyncio
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from pydantic import BaseModel
@@ -472,6 +473,126 @@ async def test_request_cancel_emits_run_cancelled_and_stops(tmp_path: Path) -> N
 
     assert any(event_type == "run_cancelled" for event_type, _ in events)
     assert len(provider.requests) == 1
+
+
+@pytest.mark.asyncio
+async def test_run_keeps_display_text_out_of_model_prompt(tmp_path: Path) -> None:
+    provider = FakeProvider([FakeTurn(content="done")])
+    session = SessionStore(tmp_path)
+    emitted: list[tuple[str, dict]] = []
+
+    async def capture(event: str, payload: dict) -> None:
+        emitted.append((event, payload))
+
+    result = await make_agent(tmp_path, provider, session=session, emit=capture).run(
+        "inspect README\n\n<workspace_file path=\"README.md\">body</workspace_file>",
+        display_text="inspect @README.md",
+    )
+
+    assert result.final_text == "done"
+    sent_users = [message for message in provider.requests[0]["messages"] if message.get("role") == "user"]
+    assert sent_users[-1]["content"].endswith("</workspace_file>")
+    assert next(payload for event, payload in emitted if event == "run_started")["user_text"] == "inspect @README.md"
+    stored_user = [event.payload for event in session.load() if event.type == "message" and event.payload.get("role") == "user"][-1]
+    assert stored_user["metadata"]["display_text"] == "inspect @README.md"
+
+
+@pytest.mark.asyncio
+async def test_steer_is_injected_at_next_model_boundary(tmp_path: Path) -> None:
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    class GatedProvider(FakeProvider):
+        async def stream(self, messages, tools, model, run_config=None):
+            self.requests.append({"messages": messages, "tools": tools, "model": model, "stream": True})
+            turn = self.turns.pop(0)
+            if len(self.requests) == 1:
+                started.set()
+                await release.wait()
+            yield ProviderEvent("message_done", content=turn.content, tool_calls=turn.tool_calls or [])
+
+    provider = GatedProvider([FakeTurn(content="first answer"), FakeTurn(content="revised answer")])
+    session = SessionStore(tmp_path)
+    agent = make_agent(tmp_path, provider, session=session)
+
+    run_task = asyncio.create_task(agent.run("initial request"))
+    await started.wait()
+    assert agent.request_steer("also inspect tests", "also inspect tests in detail")
+    release.set()
+    result = await run_task
+
+    assert result.final_text == "revised answer"
+    assert result.model_calls == 2
+    second_users = [message for message in provider.requests[1]["messages"] if message.get("role") == "user"]
+    assert second_users[-1]["content"] == "also inspect tests in detail"
+    assert second_users[-1]["metadata"]["display_text"] == "also inspect tests"
+    assert session.pending_steers() == []
+    steer_statuses = [event.payload["status"] for event in session.load() if event.type == "steer_event"]
+    assert steer_statuses == ["queued", "drained"]
+
+
+@pytest.mark.asyncio
+async def test_budget_exhaustion_keeps_unconsumed_steer_for_next_run(tmp_path: Path) -> None:
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    class GatedProvider(FakeProvider):
+        async def stream(self, messages, tools, model, run_config=None):
+            self.requests.append({"messages": messages, "tools": tools, "model": model, "stream": True})
+            started.set()
+            await release.wait()
+            yield ProviderEvent("message_done", content="budget summary")
+
+    provider = GatedProvider([FakeTurn(content="budget summary")])
+    session = SessionStore(tmp_path)
+    agent = make_agent(
+        tmp_path,
+        provider,
+        session=session,
+        run_config=AgentRunConfig(max_model_calls=1),
+    )
+
+    run_task = asyncio.create_task(agent.run("long task"))
+    await started.wait()
+    assert agent.request_steer("continue with tests")
+    release.set()
+    result = await run_task
+
+    assert result.stop_reason == StopReason.PAUSED_MODEL_BUDGET
+    assert [item["display_text"] for item in session.pending_steers()] == ["continue with tests"]
+
+
+@pytest.mark.asyncio
+async def test_pending_steer_drains_after_pre_model_compaction(tmp_path: Path) -> None:
+    provider = FakeProvider([FakeTurn(content="done")])
+    session = SessionStore(tmp_path)
+    session.append_message({"role": "user", "content": "old " * 800})
+    session.append_message({"role": "assistant", "content": "old handled"})
+    session.append_steer_event(
+        {
+            "run_id": "previous-run",
+            "display_text": "new guidance",
+            "model_text": "new guidance for the model",
+        }
+    )
+    emitted: list[str] = []
+
+    async def capture(event: str, _: dict) -> None:
+        emitted.append(event)
+
+    agent = make_agent(
+        tmp_path,
+        provider,
+        session=session,
+        emit=capture,
+        run_config=AgentRunConfig(context_window_chars=120, compact_trigger_ratio=0.1, recent_turns_to_keep=1),
+    )
+
+    await agent.run("current request")
+
+    assert emitted.index("context_compacted") < emitted.index("steer_drained") < emitted.index("model_context_prepared")
+    users = [message for message in provider.requests[0]["messages"] if message.get("role") == "user"]
+    assert users[-1]["content"] == "new guidance for the model"
 
 
 @pytest.mark.asyncio
@@ -1510,6 +1631,90 @@ def test_deepseek_v4_profile_uses_1m_provider_window_without_api_key(monkeypatch
     assert profile.provider_max_context_tokens == 1_000_000
     assert profile.effective_context_window_tokens == 200_000
     assert profile.max_output_tokens == 384_000
+
+
+@pytest.mark.asyncio
+async def test_deepseek_stream_normalizes_thinking_and_tool_call_deltas() -> None:
+    class Stream:
+        def __init__(self, chunks: list[object]) -> None:
+            self._chunks = iter(chunks)
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            try:
+                return next(self._chunks)
+            except StopIteration as exc:
+                raise StopAsyncIteration from exc
+
+    class Completions:
+        async def create(self, **_: object):
+            first = SimpleNamespace(
+                reasoning_content="inspect ",
+                content="I will ",
+                tool_calls=[SimpleNamespace(index=0, id="call-", function=SimpleNamespace(name="read_", arguments='{"pa'))],
+            )
+            second = SimpleNamespace(
+                reasoning_content="README",
+                content="read it.",
+                tool_calls=[SimpleNamespace(index=0, id="1", function=SimpleNamespace(name="file", arguments='th":"README.md"}'))],
+            )
+            return Stream([SimpleNamespace(choices=[SimpleNamespace(delta=first)]), SimpleNamespace(choices=[SimpleNamespace(delta=second)])])
+
+    provider = DeepSeekProvider(api_key="test-key")
+    provider._client = SimpleNamespace(chat=SimpleNamespace(completions=Completions()))
+
+    events = [event async for event in provider.stream(messages=[], tools=[], model="fake")]
+
+    assert [event.type for event in events] == [
+        "thinking_delta",
+        "content_delta",
+        "tool_call_delta",
+        "thinking_delta",
+        "content_delta",
+        "tool_call_delta",
+        "message_done",
+    ]
+    assert events[2].tool_call_id == "call-"
+    assert events[5].tool_call_id == "call-1"
+    assert events[-1].thinking == "inspect README"
+    assert events[-1].content == "I will read it."
+    assert events[-1].tool_calls == [ToolCall("call-1", "read_file", {"path": "README.md"})]
+
+
+@pytest.mark.asyncio
+async def test_deepseek_tool_call_delta_preview_is_bounded() -> None:
+    arguments = json.dumps({"content": "x" * 70_000})
+
+    class Stream:
+        def __aiter__(self):
+            self._done = False
+            return self
+
+        async def __anext__(self):
+            if self._done:
+                raise StopAsyncIteration
+            self._done = True
+            delta = SimpleNamespace(
+                reasoning_content=None,
+                content=None,
+                tool_calls=[SimpleNamespace(index=0, id="call-1", function=SimpleNamespace(name="write_file", arguments=arguments))],
+            )
+            return SimpleNamespace(choices=[SimpleNamespace(delta=delta)])
+
+    class Completions:
+        async def create(self, **_: object):
+            return Stream()
+
+    provider = DeepSeekProvider(api_key="test-key")
+    provider._client = SimpleNamespace(chat=SimpleNamespace(completions=Completions()))
+    events = [event async for event in provider.stream(messages=[], tools=[], model="fake")]
+
+    delta = next(event for event in events if event.type == "tool_call_delta")
+    done = events[-1]
+    assert len(delta.arguments_delta.encode("utf-8")) <= 64 * 1024
+    assert done.tool_calls[0].arguments["content"] == "x" * 70_000
 
 
 @pytest.mark.asyncio

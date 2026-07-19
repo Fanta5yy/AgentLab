@@ -179,12 +179,30 @@ class CodingAgent:
         self.verification_gate = VerificationGate(session=session)
         self._cancel_requested = False
         self._active_user_text = ""
+        self._active_run_id = ""
         self._active_sandbox: GitWorktreeSandbox | None = None
 
     def request_cancel(self) -> None:
         """Ask the current run to stop at the next safe await/checkpoint."""
 
         self._cancel_requested = True
+
+    def request_steer(self, display_text: str, model_text: str | None = None) -> bool:
+        """Buffer user guidance for the next model-call boundary."""
+
+        display = display_text.strip()
+        model = (model_text if model_text is not None else display_text).strip()
+        if not display or not model or not self._active_run_id:
+            return False
+        self.session.append_steer_event(
+            {
+                "run_id": self._active_run_id,
+                "display_text": display,
+                "model_text": model,
+                "status": "queued",
+            }
+        )
+        return True
 
     def set_permission_mode(self, mode: PermissionMode) -> None:
         normalized = PermissionMode.normalize(mode)
@@ -214,9 +232,10 @@ class CodingAgent:
             return
         await preload()
 
-    async def run(self, user_text: str) -> AgentRunResult:
+    async def run(self, user_text: str, *, display_text: str | None = None) -> AgentRunResult:
+        visible_user_text = (display_text if display_text is not None else user_text).strip()
         run_id = uuid4().hex
-        run_state = RunState(run_id=run_id, user_text=user_text, status=RunStatus.STARTED)
+        run_state = RunState(run_id=run_id, user_text=visible_user_text, status=RunStatus.STARTED)
         sandbox = GitWorktreeSandbox(
             cwd=self.cwd,
             session=self.session,
@@ -228,8 +247,15 @@ class CodingAgent:
         self.executor.reset_web_budget()
         self._cancel_requested = False
         self._active_user_text = user_text
-        await self._emit_event("run_started", run_state, {"user_text": user_text, "model": self.model})
-        self.session.append_message({"role": "user", "content": user_text})
+        self._active_run_id = run_id
+        await self._emit_event("run_started", run_state, {"user_text": visible_user_text, "model": self.model})
+        self.session.append_message(
+            {
+                "role": "user",
+                "content": user_text,
+                "metadata": {"display_text": visible_user_text} if visible_user_text != user_text else {},
+            }
+        )
         await self._preload_mcp_always_load()
 
         model_calls = 0
@@ -250,8 +276,10 @@ class CodingAgent:
                 run_state.status = RunStatus.MODEL_STARTED
                 run_state.model_calls = model_calls
                 run_state.verifications = verifications
-                await self._emit_event("model_started", run_state, {"user_text": user_text, "model_call": model_calls, "model": self.model})
+                await self._emit_event("model_started", run_state, {"user_text": visible_user_text, "model_call": model_calls, "model": self.model})
                 messages = await self._messages_for_model(run_id, run_state, usage, trigger_reason="auto", phase="pre_model")
+                if await self._drain_pending_steers(run_state):
+                    messages = self.context.build_messages()
                 context_status = self.context.window_status(messages=messages)
                 await self._emit_event(
                     "model_context_prepared",
@@ -290,6 +318,13 @@ class CodingAgent:
                     ]
                 self.session.append_message(assistant_message)
 
+                if provider_event.thinking:
+                    await self._emit_event(
+                        "thinking_message",
+                        run_state,
+                        {"content": provider_event.thinking, "model_call": model_calls},
+                    )
+
                 if provider_event.content:
                     event_name = "assistant_progress" if provider_event.tool_calls else "assistant_message"
                     await self._emit_event(event_name, run_state, {"content": provider_event.content, "model_call": model_calls})
@@ -314,6 +349,20 @@ class CodingAgent:
                     return await self._pause_run(run_state, paused, StopReason.PAUSED_MODEL_BUDGET, tool_steps, usage)
 
                 if not provider_event.tool_calls:
+                    if self.session.pending_steers():
+                        await self._emit_event(
+                            "run_continued",
+                            run_state,
+                            {
+                                "reason": "user_steer",
+                                "next_action": "Respond to the user's additional guidance.",
+                                "model_calls": model_calls,
+                                "verifications": verifications,
+                                "tool_steps": tool_steps,
+                                "usage": usage.to_dict(),
+                            },
+                        )
+                        continue
                     gate = self.verification_gate.decide(
                         mode=self.run_config.verification_mode,
                         run_id=run_id,
@@ -465,7 +514,7 @@ class CodingAgent:
                 planned_steps: list[tuple[ToolCall, dict, object, PermissionDecision]] = []
                 planned_calls: list[PlannedToolCall] = []
                 outcomes: list[tuple[ToolStepState, ToolResult]] = []
-                for tool_call in provider_event.tool_calls:
+                for tool_index, tool_call in enumerate(provider_event.tool_calls):
                     self._raise_if_cancelled()
                     # Write tools are serial. Flush an earlier mutable segment
                     # before previewing the next tool so its preview sees the
@@ -496,6 +545,8 @@ class CodingAgent:
                         "decision": decision.value,
                         "diff_preview": preview_payload,
                         "metadata": step.metadata,
+                        "model_call": model_calls,
+                        "tool_index": tool_index,
                     }
                     await self._emit_event("tool_requested", run_state, payload)
                     if loop_result is not None:
@@ -582,7 +633,7 @@ class CodingAgent:
                     }
                     await self._emit_event("tool_finished", run_state, finished_payload)
                     await self._emit_task_event_if_needed(run_state, result)
-                    await self._emit_plan_event_if_needed(run_state, result, user_text)
+                    await self._emit_plan_event_if_needed(run_state, result, visible_user_text)
                     if tool_call.name == "run_shell" and result.metadata.get("error_code") == SHELL_UNAVAILABLE_CODE:
                         shell_workspace_unavailable = True
                     self._record_research_tool_error(tool_call.name, result, research_error_counts)
@@ -658,6 +709,7 @@ class CodingAgent:
             )
             return AgentRunResult(str(exc), tool_steps, model_calls, verifications, StopReason.ERROR, usage)
         finally:
+            self._active_run_id = ""
             self.executor.sandbox = None
             self._active_sandbox = None
 
@@ -1192,9 +1244,17 @@ class CodingAgent:
                 }
             )
 
-    async def _consume_provider_stream(self, run_id: str, messages: list[dict], *, tools_enabled: bool = True) -> ProviderEvent:
+    async def _consume_provider_stream(
+        self,
+        run_id: str,
+        messages: list[dict],
+        *,
+        model_call: int = 0,
+        tools_enabled: bool = True,
+    ) -> ProviderEvent:
         tools = self.registry.schemas(self.permission_mode, run_config=self.run_config) if tools_enabled else []
         content_parts: list[str] = []
+        thinking_parts: list[str] = []
         tool_calls: list[ToolCall] = []
         usage = UsageInfo()
         emitted = False
@@ -1205,7 +1265,35 @@ class CodingAgent:
                 if event.type == "content_delta" and event.content:
                     emitted = True
                     content_parts.append(event.content)
-                    await self._emit_event("assistant_delta", None, {"run_id": run_id, "delta": event.content, "final": False})
+                    await self._emit_event(
+                        "assistant_delta",
+                        None,
+                        {"run_id": run_id, "delta": event.content, "final": False, "model_call": model_call},
+                    )
+                    continue
+                if event.type == "thinking_delta" and event.content:
+                    emitted = True
+                    thinking_parts.append(event.content)
+                    await self._emit_transient_event(
+                        "thinking_delta",
+                        None,
+                        {"run_id": run_id, "delta": event.content, "model_call": model_call},
+                    )
+                    continue
+                if event.type == "tool_call_delta":
+                    emitted = True
+                    await self._emit_transient_event(
+                        "tool_call_delta",
+                        None,
+                        {
+                            "run_id": run_id,
+                            "model_call": model_call,
+                            "tool_call_index": event.tool_call_index,
+                            "tool_call_id": event.tool_call_id,
+                            "name": event.tool_name,
+                            "arguments_delta": event.arguments_delta,
+                        },
+                    )
                     continue
                 if event.usage:
                     usage.merge(event.usage)
@@ -1219,6 +1307,7 @@ class CodingAgent:
                         tool_calls=tool_calls or (event.tool_calls or []),
                         usage=usage if usage.input_tokens or usage.output_tokens or usage.cost_usd else event.usage,
                         raw=event.raw,
+                        thinking=event.thinking or "".join(thinking_parts),
                     )
         except Exception as exc:
             if self._is_context_overflow(exc):
@@ -1228,9 +1317,19 @@ class CodingAgent:
             self._raise_if_cancelled()
             response = await self.provider.complete(messages=messages, tools=tools, model=self.model)
             if response.content:
-                await self._emit_event("assistant_delta", None, {"run_id": run_id, "delta": response.content, "final": False})
+                await self._emit_event(
+                    "assistant_delta",
+                    None,
+                    {"run_id": run_id, "delta": response.content, "final": False, "model_call": model_call},
+                )
             return ProviderEvent(type="message_done", content=response.content, tool_calls=response.tool_calls, usage=response.usage, raw=response.raw)
-        return ProviderEvent(type="message_done", content="".join(content_parts), tool_calls=tool_calls, usage=usage)
+        return ProviderEvent(
+            type="message_done",
+            content="".join(content_parts),
+            thinking="".join(thinking_parts),
+            tool_calls=tool_calls,
+            usage=usage,
+        )
 
     async def _consume_with_context_retry(
         self,
@@ -1242,7 +1341,12 @@ class CodingAgent:
         tools_enabled: bool = True,
     ) -> ProviderEvent:
         try:
-            return await self._consume_provider_stream(run_id, messages, tools_enabled=tools_enabled)
+            return await self._consume_provider_stream(
+                run_id,
+                messages,
+                model_call=run_state.model_calls,
+                tools_enabled=tools_enabled,
+            )
         except Exception as exc:
             if not self._is_context_overflow(exc):
                 raise
@@ -1255,7 +1359,35 @@ class CodingAgent:
             )
             await self._record_compaction(run_id, run_state, compacted)
             usage.merge(self.context.window_status(messages=compacted.messages).usage())
-            return await self._consume_provider_stream(run_id, compacted.messages, tools_enabled=tools_enabled)
+            return await self._consume_provider_stream(
+                run_id,
+                compacted.messages,
+                model_call=run_state.model_calls,
+                tools_enabled=tools_enabled,
+            )
+
+    async def _drain_pending_steers(self, run_state: RunState) -> bool:
+        pending = self.session.pending_steers()
+        if not pending:
+            return False
+        for item in pending:
+            steer_id = str(item.get("steer_id") or "")
+            display_text = str(item.get("display_text") or item.get("model_text") or "")
+            model_text = str(item.get("model_text") or display_text)
+            self.session.append_message(
+                {
+                    "role": "user",
+                    "content": model_text,
+                    "metadata": {"source": "steer", "steer_id": steer_id, "display_text": display_text},
+                }
+            )
+            self.session.append_steer_event({**item, "status": "drained"})
+            await self._emit_event(
+                "steer_drained",
+                run_state,
+                {"steer_id": steer_id, "display_text": display_text},
+            )
+        return True
 
     async def _messages_for_model(
         self,

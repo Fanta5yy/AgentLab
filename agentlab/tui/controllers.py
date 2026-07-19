@@ -1,0 +1,180 @@
+"""State-oriented controllers for streaming and prompt submission."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Awaitable, Callable
+from dataclasses import replace
+from typing import Any
+
+from agentlab.tui.events import Region, UiEvent, adapt_runtime_event, reduce_event
+from agentlab.tui.mentions import expand_file_mentions
+from agentlab.tui.runtime import AgentLabRuntime
+from agentlab.tui.state import AppState, PromptSubmission, QueueItem
+
+
+RefreshCallback = Callable[[Region], Awaitable[None] | None]
+LaunchCallback = Callable[[PromptSubmission], Awaitable[None]]
+
+
+class StreamingController:
+    """Batch model and tool deltas before reducing them into AppState."""
+
+    def __init__(self, state: AppState, refresh: RefreshCallback) -> None:
+        self.state = state
+        self.refresh = refresh
+        self._buffers: dict[str, UiEvent] = {}
+        self._tasks: dict[str, asyncio.Task[None]] = {}
+
+    async def handle(self, event_type: str, payload: dict[str, Any]) -> None:
+        event = adapt_runtime_event(event_type, payload)
+        if event_type in {"assistant_delta", "thinking_delta"}:
+            key = f"{event_type}:{event.run_id}:{event.model_call}"
+            self._merge_delta(key, event, "delta")
+            self._schedule(key, 0.05)
+            return
+        if event_type == "tool_call_delta":
+            key = self._tool_delta_key(event)
+            self._merge_delta(key, event, "arguments_delta")
+            self._schedule(key, 0.1)
+            return
+        if event_type == "tool_progress":
+            key = f"tool_progress:{event.run_id}:{payload.get('tool_call_id', '')}"
+            self._buffers[key] = event
+            self._schedule(key, 0.1)
+            return
+        if event_type in {"assistant_message", "assistant_progress", "thinking_message"}:
+            prefix = "thinking_delta" if event_type == "thinking_message" else "assistant_delta"
+            await self._flush_key(f"{prefix}:{event.run_id}:{event.model_call}")
+        if event_type in {"tool_requested", "tool_started", "tool_finished"}:
+            await self._flush_matching(self._tool_delta_key(event))
+            await self._flush_matching(f"tool_progress:{event.run_id}:{payload.get('tool_call_id', '')}")
+        regions = reduce_event(self.state, event)
+        await self._refresh(regions)
+
+    async def replay(self, events: list[UiEvent]) -> Region:
+        regions = Region.NONE
+        for event in events:
+            regions |= reduce_event(self.state, event)
+        await self._refresh(regions)
+        return regions
+
+    async def flush_all(self) -> None:
+        for key in list(self._buffers):
+            await self._flush_key(key)
+
+    async def close(self) -> None:
+        await self.flush_all()
+        for task in self._tasks.values():
+            if not task.done():
+                task.cancel()
+        self._tasks.clear()
+
+    def _merge_delta(self, key: str, event: UiEvent, field: str) -> None:
+        current = self._buffers.get(key)
+        if current is None:
+            self._buffers[key] = event
+            return
+        payload = dict(current.payload)
+        payload[field] = str(payload.get(field) or "") + str(event.payload.get(field) or "")
+        for name in ("name", "tool_call_id", "tool_call_index"):
+            if event.payload.get(name) not in {None, ""}:
+                payload[name] = event.payload[name]
+        self._buffers[key] = replace(current, payload=payload, step_key=event.step_key or current.step_key)
+
+    def _schedule(self, key: str, delay: float) -> None:
+        task = self._tasks.get(key)
+        if task is None or task.done():
+            self._tasks[key] = asyncio.create_task(self._flush_later(key, delay))
+
+    async def _flush_later(self, key: str, delay: float) -> None:
+        await asyncio.sleep(delay)
+        await self._flush_key(key)
+
+    async def _flush_matching(self, prefix: str) -> None:
+        for key in [candidate for candidate in self._buffers if candidate.startswith(prefix)]:
+            await self._flush_key(key)
+
+    async def _flush_key(self, key: str) -> None:
+        event = self._buffers.pop(key, None)
+        current_task = asyncio.current_task()
+        task = self._tasks.pop(key, None)
+        if task is not None and task is not current_task and not task.done():
+            task.cancel()
+        if event is None:
+            return
+        await self._refresh(reduce_event(self.state, event))
+
+    async def _refresh(self, regions: Region) -> None:
+        if not regions:
+            return
+        result = self.refresh(regions)
+        if result is not None:
+            await result
+
+    def _tool_delta_key(self, event: UiEvent) -> str:
+        index = event.payload.get("tool_call_index", event.payload.get("tool_index"))
+        identity = f"index:{index}" if index is not None else f"id:{event.payload.get('tool_call_id', '')}"
+        return f"tool_call_delta:{event.run_id}:{event.model_call}:{identity}"
+
+
+class SubmissionController:
+    """Own FIFO queueing, recall, and steer transfer rules."""
+
+    def __init__(self, *, state: AppState, runtime: AgentLabRuntime, launch: LaunchCallback) -> None:
+        self.state = state
+        self.runtime = runtime
+        self.launch = launch
+
+    async def submit(self, text: str) -> str:
+        raw = text.strip()
+        if not raw:
+            return "empty"
+        shell = raw.startswith("!")
+        display = raw if not shell else raw[1:].lstrip()
+        if shell:
+            submission = PromptSubmission(display_text=display, model_text=display, shell=True)
+        else:
+            expanded = expand_file_mentions(self.runtime.cwd, raw)
+            submission = PromptSubmission(display_text=expanded.display_text, model_text=expanded.model_text)
+            if expanded.warnings:
+                self.state.footer.notice = "; ".join(expanded.warnings)
+        if self.runtime.busy:
+            self.state.queue.items.append(QueueItem(submission))
+            return "queued"
+        await self.launch(submission)
+        return "launched"
+
+    async def schedule_next(self) -> bool:
+        if self.runtime.busy or not self.state.queue.items:
+            return False
+        item = self.state.queue.items.pop(0)
+        item.status = "running"
+        await self.launch(item.submission)
+        return True
+
+    def recall_latest(self) -> str:
+        if not self.state.queue.items:
+            return ""
+        return self.state.queue.items.pop().submission.display_text
+
+    def steer(self, draft: str = "") -> int:
+        candidates: list[PromptSubmission] = []
+        retained: list[QueueItem] = []
+        for item in self.state.queue.items:
+            if item.submission.shell:
+                retained.append(item)
+            else:
+                candidates.append(item.submission)
+        draft_text = draft.strip()
+        if draft_text and not draft_text.startswith("!"):
+            expanded = expand_file_mentions(self.runtime.cwd, draft_text)
+            candidates.append(PromptSubmission(expanded.display_text, expanded.model_text))
+        sent = 0
+        for submission in candidates:
+            if self.runtime.request_steer(submission.display_text, submission.model_text):
+                sent += 1
+            else:
+                retained.append(QueueItem(submission))
+        self.state.queue.items = retained
+        return sent

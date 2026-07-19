@@ -56,16 +56,24 @@ def main(
             raise typer.Exit(1) from exc
         raise
 
-    AgentLabApp(
-        cwd=cwd,
-        model=model,
-        permission_mode=permission_mode,
-        resume_session=resume,
-        debug=debug,
-        shell_sandbox_backend=shell_sandbox_backend,
-        shell_network_policy=shell_network_policy,
-        shell_auto_allow_sandboxed=shell_auto_allow_sandboxed,
-    ).run()
+    try:
+        AgentLabApp(
+            cwd=cwd,
+            model=model,
+            permission_mode=permission_mode,
+            resume_session=resume,
+            debug=debug,
+            shell_sandbox_backend=shell_sandbox_backend,
+            shell_network_policy=shell_network_policy,
+            shell_auto_allow_sandboxed=shell_auto_allow_sandboxed,
+        ).run()
+    except Exception as exc:
+        from agentlab.tui.runtime import LegacySessionError
+
+        if isinstance(exc, LegacySessionError):
+            typer.echo(str(exc), err=True)
+            raise typer.Exit(2) from exc
+        raise
 
 
 if __name__ == "__main__":
