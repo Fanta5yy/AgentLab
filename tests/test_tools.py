@@ -421,7 +421,7 @@ async def test_plan_mode_schemas_include_plan_artifact_writers(tmp_path: Path) -
 
     registry = create_default_registry(tmp_path)
     names = {schema["function"]["name"] for schema in registry.schemas(PermissionMode.PLAN)}
-    assert names == PLAN_SCHEMA_NAMES
+    assert names == PLAN_SCHEMA_NAMES - {"web_search"}
 
 
 @pytest.mark.asyncio

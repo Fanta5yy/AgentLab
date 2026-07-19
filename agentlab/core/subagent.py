@@ -33,7 +33,6 @@ from agentlab.permissions import PermissionDecision, PermissionMode
 from agentlab.providers.base import LLMProvider, ToolCall
 from agentlab.session import SessionStore, now_iso
 from agentlab.tools import ToolResult, ToolStatus, create_default_registry
-from agentlab.tools.web import WebResearchBudget
 
 AgentProgressCallback = Callable[[dict[str, Any]], Awaitable[None]]
 SubagentProgressCallback = AgentProgressCallback
@@ -564,7 +563,6 @@ class SubagentRunner:
         previous_sub_run_id: str = "",
         parent_sandbox: GitWorktreeSandbox | None = None,
         emit_progress: SubagentProgressCallback | None = None,
-        web_budget: WebResearchBudget | None = None,
     ) -> None:
         self.cwd = cwd.resolve()
         self.profile = profile
@@ -589,12 +587,8 @@ class SubagentRunner:
         self.previous_sub_run_id = previous_sub_run_id
         self.mcp_manager = mcp_manager
         self.mcp_lock = mcp_lock
-        self.web_budget = web_budget or WebResearchBudget(
-            max_searches=self.run_config.research_web_max_searches if profile.name == "research" else self.run_config.web_max_searches,
-            max_fetches=self.run_config.research_web_max_fetches if profile.name == "research" else self.run_config.web_max_fetches,
-        )
         self.allow_plan_safe_mcp = allow_plan_safe_mcp
-        self.registry = create_default_registry(self.cwd, mcp_manager=mcp_manager)
+        self.registry = create_default_registry(self.cwd, mcp_manager=mcp_manager, web_config=self.run_config.web_config)
         self.allowed_tools = self._effective_allowed_tools(set(allowed_tools or profile.tools))
         self.permission_mode = permission_mode or profile.permission_mode
         self.apply_permission_mode = apply_permission_mode or self.permission_mode
@@ -725,6 +719,7 @@ class SubagentRunner:
                     break
                 result = await self._execute_tool_call(tool_call)
                 self.tool_steps += 1
+                _merge_web_summary_usage(self.usage, result)
                 self._merge_tool_metadata(result)
                 self.session.append_message(
                     {
@@ -827,7 +822,6 @@ class SubagentRunner:
             sandbox=self.sandbox,
             artifact_session=self.session,
             mcp_lock=self.mcp_lock,
-            web_budget=self.web_budget,
         )
         step, decision, outcome = executor.plan(self.sub_run_id, tool_call)
         base_payload = {
@@ -839,32 +833,49 @@ class SubagentRunner:
         }
         await self._emit_progress("agent_tool_requested", base_payload)
         if decision == PermissionDecision.ASK:
-            self._update_run_record(AgentWorkerStatus.BLOCKED, last_event=f"parent permission required: {tool_call.name}", waiting_for="")
-            content = "\n\n".join(
-                part
-                for part in (
-                    f"Agent {self.profile.name} needs parent permission for {tool_call.name}.",
-                    f"Reason: {outcome.reason}",
-                    f"Agent instruction: {outcome.agent_instruction}" if outcome.agent_instruction else "",
-                    f"Safer alternative: {outcome.safer_alternative}" if outcome.safer_alternative else "",
-                    "Parent agent should decide whether to run this tool itself, change permission mode, or re-dispatch the subagent with narrower read-only scope.",
+            if outcome.metadata.get("web_domain_approval") and self.approve is not None:
+                self._update_run_record(AgentWorkerStatus.WAITING_PERMISSION, last_event=f"waiting for hostname approval: {tool_call.name}", waiting_for=tool_call.name)
+                approval = await self.approve(tool_call, decision)
+                executor.remember_approval(tool_call, approval)
+                if approval.approved:
+                    step, decision, outcome = executor.plan(self.sub_run_id, tool_call)
+                    base_payload["decision"] = decision.value
+                    base_payload["metadata"] = step.metadata
+                else:
+                    result = ToolResult(
+                        ToolStatus.DENIED,
+                        f"Permission denied for {tool_call.name}: hostname approval was declined.",
+                        {"error_type": "web_host_denied", "agent_blocked": True, **outcome.metadata_dict()},
+                    )
+                    await self._emit_progress("agent_tool_finished", {**base_payload, "status": result.status.value, "result": result.content, "metadata": result.metadata})
+                    return result
+            if decision == PermissionDecision.ASK:
+                self._update_run_record(AgentWorkerStatus.BLOCKED, last_event=f"parent permission required: {tool_call.name}", waiting_for="")
+                content = "\n\n".join(
+                    part
+                    for part in (
+                        f"Agent {self.profile.name} needs parent permission for {tool_call.name}.",
+                        f"Reason: {outcome.reason}",
+                        f"Agent instruction: {outcome.agent_instruction}" if outcome.agent_instruction else "",
+                        f"Safer alternative: {outcome.safer_alternative}" if outcome.safer_alternative else "",
+                        "Parent agent should decide whether to run this tool itself, change permission mode, or re-dispatch the subagent with narrower read-only scope.",
+                    )
+                    if part
                 )
-                if part
-            )
-            result = ToolResult(
-                ToolStatus.DENIED,
-                content,
-                {
-                    "error_type": "agent_parent_permission_required",
-                    "agent_blocked": True,
-                    "subagent_blocked": True,
-                    "requested_tool": tool_call.name,
-                    "requested_arguments": tool_call.arguments,
-                    **outcome.metadata_dict(),
-                },
-            )
-            await self._emit_progress("agent_tool_finished", {**base_payload, "status": result.status.value, "result": result.content, "metadata": result.metadata})
-            return result
+                result = ToolResult(
+                    ToolStatus.DENIED,
+                    content,
+                    {
+                        "error_type": "agent_parent_permission_required",
+                        "agent_blocked": True,
+                        "subagent_blocked": True,
+                        "requested_tool": tool_call.name,
+                        "requested_arguments": tool_call.arguments,
+                        **outcome.metadata_dict(),
+                    },
+                )
+                await self._emit_progress("agent_tool_finished", {**base_payload, "status": result.status.value, "result": result.content, "metadata": result.metadata})
+                return result
         if decision == PermissionDecision.DENY:
             content = "\n\n".join(
                 part
@@ -909,7 +920,6 @@ class SubagentRunner:
             },
         )
         return result
-
     async def _finalize_sandbox(self, result: SubagentResult) -> SubagentResult:
         if not self.sandbox.active:
             return result
@@ -1270,6 +1280,19 @@ class SubagentRunner:
             lines.append("files:")
             lines.extend(f"- {path}" for path in files_read[:12])
         return "\n".join(lines)
+
+
+def _merge_web_summary_usage(usage: UsageInfo, result: ToolResult) -> None:
+    raw = result.metadata.get("web_summary_usage")
+    if not isinstance(raw, dict):
+        return
+    usage.merge(
+        UsageInfo(
+            input_tokens=int(raw.get("input_tokens") or 0),
+            output_tokens=int(raw.get("output_tokens") or 0),
+            cost_usd=float(raw.get("cost_usd") or 0.0),
+        )
+    )
 
 
 class ExploreSubagent:

@@ -33,6 +33,7 @@ from agentlab.shell_config import (
     validate_shell_config,
 )
 from agentlab.tools import create_default_registry
+from agentlab.web.config import load_web_config
 
 
 RuntimeEventSink = Callable[[str, dict[str, Any]], Awaitable[None]]
@@ -103,7 +104,7 @@ class AgentLabRuntime:
         self.store = SessionStore(self.cwd, resume_session)
         if resume_session and self.store.is_legacy:
             raise LegacySessionError(self.store)
-        self.registry = create_default_registry(self.cwd, mcp_manager=self.mcp_manager)
+        self.registry = create_default_registry(self.cwd, mcp_manager=self.mcp_manager, web_config=self.run_config.web_config)
         self.agent: CodingAgent | None = None
         self._run_lock = asyncio.Lock()
         self._closed = False
@@ -415,6 +416,7 @@ class AgentLabRuntime:
             shell_network_policy=shell.network_policy,
             shell_auto_allow_sandboxed=shell.auto_allow_sandboxed,
             shell_rules=shell.rules,
+            web_config=load_web_config(self.cwd),
         )
 
 

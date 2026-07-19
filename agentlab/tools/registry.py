@@ -35,6 +35,7 @@ from agentlab.tools.mcp import (
 from agentlab.tools.planning import AskUserQuestionTool, ProposePlanTool
 from agentlab.tools.tasks import TaskCreateTool, TaskGetTool, TaskListTool, TaskUpdateTool
 from agentlab.tools.web import WebFetchTool, WebSearchTool
+from agentlab.web.config import WebConfig, load_web_config
 
 
 class ToolRegistry:
@@ -54,7 +55,12 @@ class ToolRegistry:
             tools = [tool for tool in tools if _schema_visible_in_read_path(tool, mode=mode)]
         else:
             tools = [tool for tool in tools if not getattr(tool, "plan_only", False)]
-        schemas = [tool.schema() for tool in tools if not _schema_denied(tool.name, run_config)]
+        schemas = [
+            tool.schema()
+            for tool in tools
+            if not _schema_denied(tool.name, run_config)
+            and not (tool.name == "web_search" and hasattr(tool, "available") and not tool.available())
+        ]
         if self.mcp_manager is not None:
             for tool in self.mcp_manager.cached_tools():
                 if is_internal_mcp_server(tool.server):
@@ -86,7 +92,8 @@ class ToolRegistry:
         return name.startswith("mcp__") and name not in self._tools
 
 
-def create_default_registry(cwd: Path, *, mcp_manager=None) -> ToolRegistry:
+def create_default_registry(cwd: Path, *, mcp_manager=None, web_config: WebConfig | None = None) -> ToolRegistry:
+    web_config = web_config or load_web_config(cwd)
     return ToolRegistry(
         [
             ReadFileTool(cwd),
@@ -99,8 +106,8 @@ def create_default_registry(cwd: Path, *, mcp_manager=None) -> ToolRegistry:
             ApplyPatchTool(cwd),
             WriteFileTool(cwd),
             RunShellTool(cwd),
-            WebSearchTool(mcp_manager),
-            WebFetchTool(mcp_manager),
+            WebSearchTool(mcp_manager, config=web_config),
+            WebFetchTool(mcp_manager, config=web_config),
             AgentTool(cwd),
             SendMessageTool(cwd),
             McpListServersTool(mcp_manager),
@@ -151,6 +158,8 @@ def _schema_visible_in_read_path(tool: Tool, *, mode: PermissionMode) -> bool:
     if mode == PermissionMode.PLAN and tool.name in {"write_file", "edit_file", "apply_patch"}:
         return True
     if ToolCapability.RUN_SHELL in descriptor.capabilities:
+        return True
+    if tool.name == "web_fetch":
         return True
     if getattr(annotations, "plan_only", False) or getattr(tool, "plan_only", False):
         return mode == PermissionMode.PLAN

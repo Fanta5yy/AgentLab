@@ -90,6 +90,19 @@ async def _default_sandbox_review(_: dict) -> SandboxReviewDecision:
     return SandboxReviewDecision(approved=False)
 
 
+def _merge_web_summary_usage(usage: UsageInfo, result: ToolResult) -> None:
+    raw = result.metadata.get("web_summary_usage")
+    if not isinstance(raw, dict):
+        return
+    usage.merge(
+        UsageInfo(
+            input_tokens=int(raw.get("input_tokens") or 0),
+            output_tokens=int(raw.get("output_tokens") or 0),
+            cost_usd=float(raw.get("cost_usd") or 0.0),
+        )
+    )
+
+
 @dataclass(slots=True)
 class AgentRunResult:
     final_text: str
@@ -221,9 +234,11 @@ class CodingAgent:
 
     def _mcp_snapshot_text(self) -> str:
         manager = getattr(self.registry, "mcp_manager", None)
-        if manager is None or not hasattr(manager, "snapshot_text"):
-            return ""
-        return str(manager.snapshot_text())
+        snapshot = str(manager.snapshot_text()) if manager is not None and hasattr(manager, "snapshot_text") else ""
+        search = self.registry.get("web_search")
+        if search is not None and hasattr(search, "available") and not search.available():
+            return "\n".join(part for part in (snapshot, "Web search is unavailable because no configured search provider is healthy. web_fetch remains available for approved known URLs.") if part)
+        return snapshot
 
     async def _preload_mcp_always_load(self) -> None:
         manager = getattr(self.registry, "mcp_manager", None)
@@ -244,7 +259,6 @@ class CodingAgent:
         )
         self._active_sandbox = sandbox
         self.executor.sandbox = sandbox
-        self.executor.reset_web_budget()
         self._cancel_requested = False
         self._active_user_text = user_text
         self._active_run_id = run_id
@@ -617,6 +631,7 @@ class CodingAgent:
                     if matching is None:
                         continue
                     step, result = matching
+                    _merge_web_summary_usage(usage, result)
                     tool_steps += 1
                     run_state.tool_steps = tool_steps
                     if result.status not in {ToolStatus.DENIED, ToolStatus.CANCELLED}:

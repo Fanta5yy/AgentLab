@@ -5,8 +5,12 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from enum import StrEnum
 from fnmatch import fnmatch
+import ipaddress
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
+
+from agentlab.web.config import normalize_host
 
 
 class PermissionMode(StrEnum):
@@ -383,6 +387,12 @@ def decide_tool_permission_outcome(
             metadata=metadata,
         )
 
+    # Fetching a page is an external network operation even though it does not
+    # mutate the workspace. Keep host approval policy ahead of generic rules so
+    # neither a broad allow rule nor AUTO can bypass SSRF protections.
+    if tool_name == "web_fetch":
+        return _web_fetch_permission_outcome(mode=mode, arguments=arguments, run_config=run_config, metadata=metadata)
+
     rule_match = _permission_rules_from_run_config(run_config).match(descriptor=descriptor, arguments=arguments, cwd=cwd)
     if rule_match is not None:
         return _outcome_for_rule(tool_name, descriptor, arguments, cwd, mode=mode, rule_match=rule_match, metadata=metadata)
@@ -498,6 +508,74 @@ def decide_tool_permission_outcome(
         user_explanation=f"{tool_name} may have side effects and requires review.",
         agent_instruction="Wait for review before using unclassified tools.",
         metadata=metadata,
+    )
+
+
+def _web_fetch_permission_outcome(*, mode: PermissionMode, arguments: dict, run_config: object | None, metadata: dict[str, Any]) -> PermissionOutcome:
+    raw_url = str(arguments.get("url") or "")
+    try:
+        parsed = urlsplit(raw_url)
+        host = normalize_host(parsed.hostname or "")
+    except (ValueError, TypeError):
+        parsed = None
+        host = ""
+    try:
+        literal = ipaddress.ip_address(host) if host else None
+    except ValueError:
+        literal = None
+    if (
+        parsed is None
+        or parsed.scheme.lower() not in {"http", "https"}
+        or not host
+        or parsed.username is not None
+        or parsed.password is not None
+        or host == "localhost"
+        or host.endswith(".localhost")
+        or literal is not None
+    ):
+        return _outcome(
+            PermissionAction.HARD_DENY,
+            "web_fetch only permits public HTTP(S) hostnames; localhost, IP literals, and URL credentials are forbidden",
+            risk=PermissionRisk.NETWORK,
+            agent_instruction="Do not retry this URL. Use a public hostname without credentials.",
+            metadata={**metadata, "web_domain_approval": True, "web_host": host, "web_permanent_deny": True},
+        )
+    web_config = getattr(run_config, "web_config", None)
+    if web_config is None and isinstance(run_config, dict):
+        web_config = run_config.get("web_config")
+    policy = getattr(web_config, "domain_policy", None)
+    policy_decision = policy.decision(host) if policy is not None else "ask"
+    web_metadata = {**metadata, "web_domain_approval": True, "web_host": host, "web_host_policy": policy_decision}
+    if policy_decision == "deny":
+        return _outcome(
+            PermissionAction.HARD_DENY,
+            f"web_fetch is denied for hostname {host}",
+            risk=PermissionRisk.NETWORK,
+            agent_instruction="Do not retry this hostname. Choose another public source.",
+            metadata=web_metadata,
+        )
+    if policy_decision == "allow":
+        return _outcome(
+            PermissionAction.ALLOW,
+            f"web_fetch hostname {host} is approved",
+            risk=PermissionRisk.NETWORK,
+            metadata=web_metadata,
+        )
+    if mode == PermissionMode.DONT_ASK:
+        return _outcome(
+            PermissionAction.BLOCKED_BY_MODE,
+            f"web_fetch needs hostname approval for {host}, but dontAsk mode cannot prompt",
+            risk=PermissionRisk.NETWORK,
+            agent_instruction="Use an already approved hostname or ask the user to allow this hostname.",
+            metadata=web_metadata,
+        )
+    return _outcome(
+        PermissionAction.REVIEW_REQUIRED,
+        f"web_fetch needs approval for public hostname {host}",
+        risk=PermissionRisk.NETWORK,
+        user_explanation=f"AgentLab will fetch {host}. Normal approval permanently allows this exact hostname in your user configuration.",
+        agent_instruction="Wait for hostname approval before fetching this page.",
+        metadata=web_metadata,
     )
 
 

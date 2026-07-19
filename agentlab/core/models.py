@@ -23,6 +23,7 @@ from agentlab.config import (
     TOOL_RESULT_TOKEN_LIMIT,
 )
 from agentlab.shell_config import ShellRuleConfig
+from agentlab.web.config import WebConfig
 
 
 class StopReason(StrEnum):
@@ -177,11 +178,7 @@ class AgentRunConfig:
     shell_auto_allow_sandboxed: bool = True
     shell_rules: ShellRuleConfig = field(default_factory=ShellRuleConfig)
     permission_rules: Any | None = None
-    # Legacy telemetry defaults. Web tools no longer hard-gate on per-run counts.
-    web_max_searches: int = 1
-    web_max_fetches: int = 2
-    research_web_max_searches: int = 2
-    research_web_max_fetches: int = 4
+    web_config: WebConfig = field(default_factory=WebConfig)
 
 
 @dataclass(slots=True)
@@ -189,7 +186,7 @@ class ApprovalDecision:
     approved: bool = False
     action: ApprovalAction | str | None = None
     feedback: str = ""
-    remember: Literal["none", "session"] = "none"
+    remember: Literal["none", "session", "user_web_host"] = "none"
 
     def __post_init__(self) -> None:
         if self.action is None:
@@ -202,11 +199,11 @@ class ApprovalDecision:
             self.approved = False
 
     @classmethod
-    def approve(cls, *, remember: Literal["none", "session"] = "none") -> "ApprovalDecision":
+    def approve(cls, *, remember: Literal["none", "session", "user_web_host"] = "none") -> "ApprovalDecision":
         return cls(approved=True, action=ApprovalAction.APPROVE, remember=remember)
 
     @classmethod
-    def deny(cls, *, remember: Literal["none", "session"] = "none") -> "ApprovalDecision":
+    def deny(cls, *, remember: Literal["none", "session", "user_web_host"] = "none") -> "ApprovalDecision":
         return cls(approved=False, action=ApprovalAction.DENY, remember=remember)
 
     @classmethod

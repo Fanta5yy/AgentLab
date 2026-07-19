@@ -18,6 +18,7 @@ from agentlab.permissions import (
 from agentlab.core.models import AgentRunConfig
 from agentlab.shell_config import ShellRuleConfig, load_shell_config
 from agentlab.permissions import shell_policy_report
+from agentlab.web.config import WebConfig, WebDomainPolicy
 
 
 def test_permission_mode_cycles_through_interactive_modes() -> None:
@@ -49,6 +50,21 @@ def test_default_write_asks_but_read_allows(tmp_path: Path) -> None:
         )
         == PermissionDecision.ALLOW
     )
+
+
+def test_web_fetch_uses_exact_host_policy_and_never_auto_allows_unknown_hosts(tmp_path: Path) -> None:
+    config = AgentRunConfig(web_config=WebConfig(domain_policy=WebDomainPolicy(allow_hosts=["docs.example.com"], ask_hosts=["ask.example.com"], deny_hosts=["deny.example.com"], config_path=tmp_path / "config.toml")))
+    assert decide_tool_permission(mode=PermissionMode.AUTO, tool_name="web_fetch", arguments={"url": "https://docs.example.com/a"}, cwd=tmp_path, run_config=config) == PermissionDecision.ALLOW
+    assert decide_tool_permission(mode=PermissionMode.AUTO, tool_name="web_fetch", arguments={"url": "https://www.docs.example.com/a"}, cwd=tmp_path, run_config=config) == PermissionDecision.ASK
+    assert decide_tool_permission(mode=PermissionMode.DEFAULT, tool_name="web_fetch", arguments={"url": "https://deny.example.com/a"}, cwd=tmp_path, run_config=config) == PermissionDecision.DENY
+    assert decide_tool_permission(mode=PermissionMode.DONT_ASK, tool_name="web_fetch", arguments={"url": "https://ask.example.com/a"}, cwd=tmp_path, run_config=config) == PermissionDecision.DENY
+
+
+def test_web_fetch_hard_denies_private_and_ip_urls(tmp_path: Path) -> None:
+    for url in ("http://localhost/a", "http://127.0.0.1/a", "http://169.254.169.254/latest", "file:///etc/passwd"):
+        outcome = decide_tool_permission_outcome(mode=PermissionMode.DEFAULT, tool_name="web_fetch", arguments={"url": url}, cwd=tmp_path, run_config=AgentRunConfig())
+        assert outcome.decision == PermissionDecision.DENY
+        assert outcome.metadata["web_permanent_deny"] is True
     assert (
         decide_tool_permission(
             mode=PermissionMode.DEFAULT,

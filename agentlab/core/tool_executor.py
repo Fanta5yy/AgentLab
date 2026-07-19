@@ -8,14 +8,13 @@ from time import monotonic
 from typing import Any
 
 from agentlab.core.models import AgentRunConfig, ApprovalDecision, ToolStepState
-from agentlab.core.auto_reviewer import AutoReviewAction, RuleBasedAutoReviewer
+from agentlab.core.auto_reviewer import AutoReviewAction, AutoReviewResult, RuleBasedAutoReviewer
 from agentlab.core.sandbox import WRITE_TOOLS, GitWorktreeSandbox, SandboxError
 from agentlab.permissions import PermissionAction, PermissionDecision, PermissionMode, PermissionOutcome, PermissionRisk, decide_tool_permission_outcome, shell_policy_report
 from agentlab.shell_errors import is_shell_unavailable_error, is_worktree_head_missing_error, shell_unavailable_message, shell_unavailable_metadata
 from agentlab.session import SessionStore
 from agentlab.tools import ToolRegistry, ToolResult, ToolStatus
 from agentlab.tools.base import ToolExecutionContext
-from agentlab.tools.web import WebResearchBudget
 
 
 @dataclass(slots=True)
@@ -40,6 +39,12 @@ class PlannedToolCall:
 
 
 def _session_memory_key(tool_name: str, arguments: dict[str, Any], cwd, *, permission_mode: PermissionMode = PermissionMode.DEFAULT, run_config: AgentRunConfig | None = None) -> str | None:
+    if tool_name == "web_fetch":
+        from agentlab.web.config import normalize_host
+        from urllib.parse import urlsplit
+
+        host = normalize_host(urlsplit(str(arguments.get("url") or "")).hostname or "")
+        return f"web_fetch:{host}" if host else None
     if tool_name in {"write_file", "edit_file", "apply_patch", "read_file", "list_dir", "search_text", "glob_files"}:
         path = arguments.get("path")
         if tool_name == "apply_patch":
@@ -84,7 +89,6 @@ class ToolExecutor:
         mcp_lock=None,
         agent_supervisor=None,
         subagent_supervisor=None,
-        web_budget: WebResearchBudget | None = None,
     ) -> None:
         self.cwd = cwd
         self.registry = registry
@@ -99,10 +103,6 @@ class ToolExecutor:
         self.mcp_lock = mcp_lock
         self.agent_supervisor = agent_supervisor or subagent_supervisor
         self.subagent_supervisor = self.agent_supervisor
-        self.web_budget = web_budget or WebResearchBudget(
-            max_searches=run_config.web_max_searches,
-            max_fetches=run_config.web_max_fetches,
-        )
         self.emit_progress = emit_progress
         self.is_cancelled = is_cancelled
         self.request_user_input = request_user_input
@@ -112,12 +112,6 @@ class ToolExecutor:
 
     def set_permission_mode(self, mode: PermissionMode) -> None:
         self.permission_mode = PermissionMode.normalize(mode)
-
-    def reset_web_budget(self, *, max_searches: int | None = None, max_fetches: int | None = None) -> None:
-        self.web_budget = WebResearchBudget(
-            max_searches=max_searches if max_searches is not None else self.run_config.web_max_searches,
-            max_fetches=max_fetches if max_fetches is not None else self.run_config.web_max_fetches,
-        )
 
     def plan(self, run_id: str, tool_call) -> tuple[ToolStepState, PermissionDecision, PermissionOutcome]:
         step = ToolStepState(run_id=run_id, tool_call_id=tool_call.id, name=tool_call.name, arguments=tool_call.arguments)
@@ -248,6 +242,12 @@ class ToolExecutor:
         )
 
     def auto_review(self, tool_call, outcome: PermissionOutcome):
+        if outcome.risk == PermissionRisk.NETWORK or outcome.metadata.get("web_domain_approval"):
+            return AutoReviewResult(
+                AutoReviewAction.ESCALATE_TO_USER,
+                "network hostname approval requires human review",
+                outcome.safer_alternative or "Use an already approved public hostname or ask the user to approve this hostname.",
+            )
         return self.auto_reviewer.review(tool_name=tool_call.name, arguments=tool_call.arguments, outcome=outcome)
 
     def _mcp_permission_metadata(self, tool_name: str, arguments: dict) -> dict[str, object]:
@@ -278,6 +278,11 @@ class ToolExecutor:
         }
 
     def remember_approval(self, tool_call, decision: ApprovalDecision) -> None:
+        if tool_call.name == "web_fetch" and decision.approved and decision.remember in {"none", "user_web_host"}:
+            host = str(tool_call.arguments.get("url") or "")
+            policy = self.run_config.web_config.domain_policy
+            if policy.allow_host(host):
+                return
         if decision.remember != "session":
             return
         key = _session_memory_key(
@@ -315,7 +320,6 @@ class ToolExecutor:
             mcp_lock=self.mcp_lock,
             agent_supervisor=self.agent_supervisor,
             subagent_supervisor=self.subagent_supervisor,
-            web_budget=self.web_budget,
         )
         try:
             if self.sandbox is not None and self.permission_mode != PermissionMode.PLAN:

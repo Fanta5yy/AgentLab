@@ -211,7 +211,7 @@ async def test_research_loop_breaker_stops_web_after_quota_error(tmp_path: Path)
 
     assert result.final_text == "Answered from existing sources and explained Tavily limit."
     tool_messages = [message for message in session.messages() if message.get("role") == "tool"]
-    assert tool_messages[0]["metadata"]["error_type"] == "web_quota_exceeded"
+    assert tool_messages[0]["metadata"]["error_type"] == "web_provider_quota"
     assert tool_messages[1]["metadata"]["error_type"] == "research_loop_breaker_denied"
     assert manager.call_tool_calls == [("tavily", "tavily_search", {"query": "Anthropic latest", "max_results": 8})]
 
@@ -737,7 +737,7 @@ async def test_plan_mode_exposes_only_read_tools_and_blocks_write(tmp_path: Path
     )
     await make_agent(tmp_path, provider, mode=PermissionMode.PLAN, review_plan=review).run("make file")
     exposed = {schema["function"]["name"] for schema in provider.requests[0]["tools"]}
-    assert exposed == PLAN_SCHEMA_NAMES
+    assert exposed == PLAN_SCHEMA_NAMES - {"web_search"}
     assert not (tmp_path / "hello.py").exists()
 
 
@@ -1938,7 +1938,7 @@ async def test_agent_tool_uses_read_only_agent_tools(tmp_path: Path) -> None:
     assert "Result:" in result.content
     assert result.metadata["result_ref"].endswith("/result.json")
     exposed = {schema["function"]["name"] for schema in provider.requests[0]["tools"]}
-    assert exposed == {"read_file", "read_tool_result", "read_artifact", "list_dir", "search_text", "glob_files", "web_search", "web_fetch", "task_list", "task_get"}
+    assert exposed == {"read_file", "read_tool_result", "read_artifact", "list_dir", "search_text", "glob_files", "web_fetch", "task_list", "task_get"}
     agent_paths = list((session.agents_dir).glob("agent-*/transcript.jsonl"))
     assert len(agent_paths) == 1
     assert "README says hello." in agent_paths[0].read_text(encoding="utf-8")
