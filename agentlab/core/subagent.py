@@ -8,6 +8,7 @@ from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
+from time import monotonic
 from typing import Any
 from uuid import uuid4
 
@@ -24,6 +25,7 @@ from agentlab.core.models import (
     ApprovalDecision,
     TaskEvidence,
     TaskStatus,
+    UsageInfo,
 )
 from agentlab.core.sandbox import GitWorktreeSandbox, SandboxError
 from agentlab.core.tool_executor import PlannedToolCall, ToolExecutor
@@ -236,6 +238,8 @@ class SubagentHandoff:
     agent_id: str = ""
     agent_name: str = ""
     result_ref: str = ""
+    usage: dict[str, Any] = field(default_factory=dict)
+    duration_ms: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -256,6 +260,8 @@ class SubagentHandoff:
             "sub_run_id": self.sub_run_id or self.agent_id,
             "agent": self.agent or self.agent_name,
             "handoff_ref": self.handoff_ref or self.result_ref,
+            "usage": dict(self.usage),
+            "duration_ms": self.duration_ms,
         }
 
     def compact_dict(self) -> dict[str, Any]:
@@ -291,6 +297,8 @@ class SubagentResult:
     open_questions: list[str] = field(default_factory=list)
     status: str = "ok"
     handoff: SubagentHandoff | None = None
+    usage: UsageInfo = field(default_factory=UsageInfo)
+    duration_ms: int = 0
 
     def to_metadata(self) -> dict[str, Any]:
         metadata = {
@@ -306,6 +314,8 @@ class SubagentResult:
             "risks": self.risks,
             "open_questions": self.open_questions,
             "status": self.status,
+            "usage": self.usage.to_dict(),
+            "duration_ms": self.duration_ms,
         }
         if self.handoff is not None:
             metadata.update(
@@ -596,6 +606,8 @@ class SubagentRunner:
         self.files_modified: list[str] = []
         self.risks: list[str] = []
         self.open_questions: list[str] = []
+        self.usage = UsageInfo()
+        self._started_at = 0.0
         self.sandbox = parent_sandbox or GitWorktreeSandbox(
             cwd=self.cwd,
             session=self.parent_session or self.session,
@@ -605,6 +617,8 @@ class SubagentRunner:
         self._owns_sandbox = parent_sandbox is None
 
     async def run(self, task: str, focus: str = "") -> SubagentResult:
+        self._started_at = monotonic()
+        self.usage = UsageInfo()
         self.delegated_task = task
         self.focus = focus
         self._upsert_run_record(AgentWorkerStatus.RUNNING, task=task, focus=focus, last_event="started")
@@ -629,6 +643,7 @@ class SubagentRunner:
                 "agent_assistant_message",
                 {"content": result.summary, "model_call": 1, "status": result.status},
             )
+            self._finalize_metrics(result)
             result = self._finalize_handoff_result(result)
             await self._record_finished(result)
             return result
@@ -651,10 +666,12 @@ class SubagentRunner:
                 risks=[message],
                 status="error",
             )
+            self._finalize_metrics(result)
             result = self._finalize_handoff_result(result)
             await self._record_finished(result)
             return result
         result = await self._finalize_sandbox(result)
+        self._finalize_metrics(result)
         result = self._finalize_handoff_result(result)
         await self._record_finished(result)
         return result
@@ -676,6 +693,7 @@ class SubagentRunner:
                     tools=self._schemas(),
                     model=self.model,
                 )
+            self.usage.merge(response.usage)
             assistant_message = {"role": "assistant", "content": response.content}
             if response.tool_calls:
                 assistant_message["tool_calls"] = [
@@ -694,6 +712,7 @@ class SubagentRunner:
                         "content": response.content,
                         "model_call": model_calls,
                         "has_tool_calls": bool(response.tool_calls),
+                        "usage": self.usage.to_dict(),
                     },
                 )
             if not response.tool_calls:
@@ -741,6 +760,11 @@ class SubagentRunner:
             open_questions=self.open_questions,
             status=final_status,
         )
+
+    def _finalize_metrics(self, result: SubagentResult) -> None:
+        result.usage = self.usage
+        if self._started_at > 0:
+            result.duration_ms = max(0, round((monotonic() - self._started_at) * 1000))
 
     def _budget_summary(self, reason: str, *, model_calls: int) -> str:
         lines = [
@@ -1158,6 +1182,8 @@ class SubagentRunner:
             agent_id=self.sub_run_id,
             agent=self.profile.name,
             agent_name=self.profile.name,
+            usage=result.usage.to_dict(),
+            duration_ms=result.duration_ms,
         )
 
     def _parse_handoff_json(self, text: str) -> dict[str, Any]:

@@ -1,21 +1,38 @@
-"""Textual widgets for the AgentLab TUI V2 shell."""
+"""Kimi-style Textual widgets backed only by AppState."""
 
 from __future__ import annotations
 
+from time import monotonic
 from typing import Any
 
+from rich import box
 from rich.markdown import Markdown
+from rich.panel import Panel
+from rich.table import Table
 from rich.text import Text
 from textual import events
 from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.message import Message
-from textual.widgets import Button, Static, TextArea
+from textual.widgets import Static, TextArea
 
 from agentlab.tui.decisions import DecisionKind, DecisionRequest
 from agentlab.tui.events import entry_is_hidden_by_group
-from agentlab.tui.renderers import ToolRendererRegistry, default_tool_renderers
-from agentlab.tui.state import AppState, ComposerMode, TranscriptEntry, TranscriptKind
+from agentlab.tui.palette import palette_for
+from agentlab.tui.renderers import ToolPresentation, ToolRendererRegistry, default_tool_renderers
+from agentlab.tui.state import AgentViewState, AppState, ComposerMode, TranscriptEntry, TranscriptKind
+
+
+BRAILLE_FRAMES = ("⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏")
+WORK_FRAMES = ("◐", "◓", "◑", "◒")
+FOOTER_TIPS = (
+    "shift+tab mode",
+    "ctrl+o expand",
+    "ctrl+s steer",
+    "ctrl+g editor",
+    "ctrl+e diff",
+    "ctrl+x agents",
+)
 
 
 class TranscriptEntryWidget(Static):
@@ -33,10 +50,34 @@ class TranscriptEntryWidget(Static):
 
     def on_mount(self) -> None:
         self.refresh_entry(force=True)
+        self.set_interval(0.08, self._animate)
+
+    def on_resize(self, _: events.Resize) -> None:
+        entry = self.state.transcript.entries.get(self.entry_id)
+        if entry is not None and entry.id == "welcome":
+            self.refresh_entry(force=True)
+
+    def _animate(self) -> None:
+        entry = self.state.transcript.entries.get(self.entry_id)
+        if entry is None:
+            return
+        agent_active = False
+        if entry.tool_name == "Agent":
+            agent_id = str(entry.metadata.get("agent_id") or "")
+            agent = self.state.workspace.agents.get(agent_id)
+            agent_active = agent is not None and agent.phase in {"queued", "running", "waiting_permission"}
+        if entry.streaming or agent_active:
+            self.refresh_entry(force=True)
 
     async def on_click(self) -> None:
         entry = self.state.transcript.entries[self.entry_id]
-        if entry.kind in {TranscriptKind.TOOL, TranscriptKind.TOOL_GROUP, TranscriptKind.THINKING, TranscriptKind.COMPACTION}:
+        if entry.kind in {
+            TranscriptKind.TOOL,
+            TranscriptKind.TOOL_GROUP,
+            TranscriptKind.THINKING,
+            TranscriptKind.COMPACTION,
+            TranscriptKind.STEP_SUMMARY,
+        }:
             self.post_message(self.Toggled(self.entry_id))
 
     def refresh_entry(self, *, force: bool = False) -> None:
@@ -48,61 +89,184 @@ class TranscriptEntryWidget(Static):
         self.update(self._render_entry(entry))
 
     def _render_entry(self, entry: TranscriptEntry):
+        colors = palette_for(self.state)
+        if entry.id == "welcome":
+            return self._render_welcome(entry)
         if entry.kind == TranscriptKind.USER:
-            line = Text("› ", style="bold cyan")
-            line.append(entry.content, style="bold bold")
-            return line
+            return _role_grid("✨", Text(entry.content, style=f"bold {colors.role_user}"))
         if entry.kind == TranscriptKind.ASSISTANT:
-            if not entry.content and entry.streaming:
-                return Text("Responding…", style="dim")
-            return Markdown(entry.content or "")
+            content = Markdown(entry.content) if entry.content else Text("Responding...", style=colors.text_dim)
+            return _role_grid("●", content, marker_style=colors.text)
         if entry.kind == TranscriptKind.THINKING:
-            marker = "▾" if entry.expanded else "▸"
-            if not entry.expanded:
-                return Text(f"{marker} Thinking", style="dim italic")
-            text = Text(f"{marker} Thinking\n", style="dim italic")
-            text.append(entry.content, style="dim")
-            return text
+            return self._render_thinking(entry)
         if entry.kind == TranscriptKind.TOOL:
             return self._render_tool(entry)
         if entry.kind == TranscriptKind.TOOL_GROUP:
-            marker = "▾" if entry.expanded else "▸"
-            text = Text(f"{marker} {entry.title}  {entry.content}", style=_status_style(entry.status))
-            if entry.expanded:
-                for member_id in entry.member_ids:
-                    member = self.state.transcript.entries.get(member_id)
-                    if member is None:
-                        continue
-                    presentation = self.renderers.render(member)
-                    text.append(f"\n   {presentation.icon} {presentation.title}", style=_status_style(member.status))
-                    if presentation.detail:
-                        text.append(f"  {presentation.detail}", style="dim")
-            return text
+            return self._render_tool_group(entry)
+        if entry.kind == TranscriptKind.STEP_SUMMARY:
+            marker = "▾" if entry.expanded else "…"
+            return Text(f"{marker} {entry.content}", style=colors.text_dim)
         if entry.kind == TranscriptKind.PLAN:
-            text = Text(f"Plan · {entry.title}\n", style="bold magenta")
-            text.append(entry.content, style="bold")
+            text = Text(f"● Current plan · {entry.title}\n", style=f"bold {colors.primary}")
+            text.append(entry.content, style=colors.text)
             return text
         if entry.kind == TranscriptKind.COMPACTION:
-            marker = "▾" if entry.expanded else "▸"
-            text = Text(f"{marker} {entry.title}", style="dim")
+            marker = "▾" if entry.expanded else "●"
+            text = Text(f"{marker} {entry.title}", style=colors.text_dim)
             if entry.expanded and entry.content:
-                text.append(f"\n{entry.content}", style="dim")
+                text.append(f"\n  {entry.content}", style=colors.text_dim)
             return text
-        if entry.kind == TranscriptKind.TASKS:
-            return Text(entry.content, style="dim")
         if entry.kind == TranscriptKind.SUBAGENT:
-            return Text(entry.content, style="magenta")
-        title = f"{entry.title}: " if entry.title else ""
-        return Text(title + entry.content, style="dim")
+            return Text(entry.content, style=colors.primary)
+        title = f"{entry.title} · " if entry.title else ""
+        return Text(title + entry.content, style=colors.text_dim)
+
+    def _render_welcome(self, entry: TranscriptEntry):
+        colors = palette_for(self.state)
+        meta = entry.metadata
+        # The compact welcome keeps the lower chrome usable on short terminals
+        # where the full metadata panel would consume the whole viewport.
+        if self.size.width and (self.size.width < 48 or self.size.height < 18):
+            text = Text("Welcome to AgentLab!\n", style=f"bold {colors.primary}")
+            text.append("Type /help for help.\n", style=colors.text_dim)
+            text.append(f"Model: {meta.get('model') or self.state.footer.model}\n")
+            text.append(f"Directory: {meta.get('cwd') or self.state.footer.cwd}", style=colors.text_dim)
+            return text
+        header = Table.grid(padding=(0, 2), expand=True)
+        header.add_column(width=4, no_wrap=True)
+        header.add_column(ratio=1)
+        monogram = Text("A\nL", style=f"bold {colors.primary}", justify="center")
+        welcome = Text("Welcome to AgentLab!\n", style=f"bold {colors.primary}")
+        welcome.append("Type /help for help information.", style=colors.text_dim)
+        header.add_row(monogram, welcome)
+        details = Text()
+        rows = [
+            ("Directory", str(meta.get("cwd") or self.state.footer.cwd)),
+            ("Session", str(meta.get("session_id") or self.state.footer.session_id)),
+            ("Model", str(meta.get("model") or self.state.footer.model)),
+            ("Version", str(meta.get("version") or self.state.footer.version)),
+        ]
+        mcp = str(meta.get("mcp_summary") or self.state.footer.mcp_summary)
+        if mcp:
+            rows.append(("MCP", mcp))
+        for index, (label, value) in enumerate(rows):
+            if index:
+                details.append("\n")
+            details.append(f"{label + ':':<11}", style=f"bold {colors.text_dim}")
+            details.append(value or "-")
+        body = Table.grid(expand=True)
+        body.add_row(header)
+        body.add_row("")
+        body.add_row(details)
+        return Panel(body, box=box.ROUNDED, border_style=colors.primary, padding=(1, 2), expand=True)
+
+    def _render_thinking(self, entry: TranscriptEntry) -> Text:
+        colors = palette_for(self.state)
+        lines = entry.content.splitlines() or [""]
+        text = Text()
+        if entry.streaming:
+            frame = BRAILLE_FRAMES[int(monotonic() / 0.08) % len(BRAILLE_FRAMES)]
+            text.append(f"{frame} thinking...", style=f"italic {colors.text_dim}")
+            visible = lines[-2:]
+        else:
+            text.append("● ", style=colors.text_dim)
+            visible = lines if entry.expanded else lines[:2]
+        for line in visible:
+            if text:
+                text.append("\n")
+            text.append(f"  {line}", style=f"italic {colors.text_dim}")
+        if not entry.streaming and not entry.expanded and len(lines) > 2:
+            text.append(f"\n  ... ({len(lines) - 2} more lines, ctrl+o to expand)", style=colors.text_muted)
+        return text
 
     def _render_tool(self, entry: TranscriptEntry) -> Text:
-        presentation = self.renderers.render(entry)
-        marker = "▾" if entry.expanded else "▸"
-        text = Text(f"{marker} {presentation.icon} {presentation.title}", style=_status_style(entry.status))
-        if presentation.detail:
-            text.append(f"  {presentation.detail}", style="dim")
-        if presentation.body:
-            text.append(f"\n{presentation.body}", style="dim")
+        presentation = self.renderers.render(entry, self.state)
+        colors = palette_for(self.state)
+        tone = _tone_color(self.state, presentation.tone)
+        text = Text()
+        text.append(f"{presentation.marker} ", style=tone)
+        text.append(presentation.action, style=f"bold {tone}")
+        if presentation.label:
+            text.append(f" {presentation.label}", style=f"bold {colors.primary}")
+        if presentation.argument:
+            text.append(f" ({_one_line(presentation.argument, 180)})", style=colors.text_dim)
+        if presentation.chip:
+            text.append(f" · {presentation.chip}", style=colors.text_dim)
+        preview = list(presentation.preview_lines)
+        if entry.tool_name == "Agent" and str(entry.metadata.get("agent_id") or ""):
+            preview = preview[:2]
+            while len(preview) < 2:
+                preview.append("")
+        for line in preview:
+            text.append(f"\n  {line}", style=colors.text_dim)
+        return text
+
+    def _render_tool_group(self, entry: TranscriptEntry) -> Text:
+        return self._render_agent_group(entry) if entry.title == "Agents" else self._render_read_group(entry)
+
+    def _render_read_group(self, entry: TranscriptEntry) -> Text:
+        colors = palette_for(self.state)
+        members = [self.state.transcript.entries[item] for item in entry.member_ids if item in self.state.transcript.entries]
+        pending = sum(item.streaming for item in members)
+        failed = sum(item.status in {"error", "failed", "denied"} for item in members)
+        line_count = sum(len(item.content.splitlines()) for item in members if item.content)
+        marker = "⠋" if pending else "✗" if failed == len(members) and members else "●"
+        tone = colors.text if pending else colors.error if failed == len(members) and members else colors.success
+        label = f"Reading {len(members)} files..." if pending else f"Read {len(members)} files"
+        text = Text(f"{marker} ", style=tone)
+        text.append(label, style=f"bold {colors.primary if not failed else tone}")
+        if not pending and line_count:
+            text.append(f" · {line_count} lines", style=colors.text_dim)
+        if failed and failed != len(members):
+            text.append(f" · {failed} failed", style=colors.error)
+        if not entry.expanded:
+            text.append(" · ctrl+o to expand", style=colors.text_muted)
+            return text
+        for index, member in enumerate(members):
+            branch = "└─" if index == len(members) - 1 else "├─"
+            path = str(member.arguments.get("path") or member.arguments.get("pattern") or ".")
+            suffix = "reading..." if member.streaming else "failed" if member.status in {"error", "failed", "denied"} else f"{len(member.content.splitlines())} lines"
+            text.append(f"\n  {branch} {path} · {suffix}", style=colors.error if suffix == "failed" else colors.text_dim)
+        return text
+
+    def _render_agent_group(self, entry: TranscriptEntry) -> Text:
+        colors = palette_for(self.state)
+        pairs: list[tuple[TranscriptEntry, AgentViewState | None]] = []
+        for member_id in entry.member_ids:
+            member = self.state.transcript.entries.get(member_id)
+            if member is None:
+                continue
+            agent_id = str(member.metadata.get("agent_id") or "")
+            pairs.append((member, self.state.workspace.agents.get(agent_id)))
+        phases = [agent.phase if agent is not None else ("running" if member.streaming else "completed") for member, agent in pairs]
+        terminal = {"completed", "blocked", "failed", "cancelled"}
+        all_done = bool(phases) and all(phase in terminal for phase in phases)
+        text = Text("● ", style=colors.success if all_done else colors.text)
+        if all_done:
+            text.append(f"{len(pairs)} agents finished", style=f"bold {colors.primary}")
+        else:
+            counts = [(name, phases.count(name)) for name in ("completed", "running", "queued", "failed") if phases.count(name)]
+            breakdown = ", ".join(f"{count} {'done' if name == 'completed' else name}" for name, count in counts)
+            text.append(f"Running {len(pairs)} agents{f' ({breakdown})' if breakdown else ''}", style=f"bold {colors.primary}")
+        elapsed = max((_agent_elapsed_ms(agent) for _, agent in pairs if agent is not None), default=0)
+        if elapsed:
+            text.append(f" · {_format_duration(elapsed)}", style=colors.text_dim)
+        if not entry.expanded:
+            text.append(" · ctrl+o to expand", style=colors.text_muted)
+            return text
+        for index, (member, agent) in enumerate(pairs):
+            branch = "└─" if index == len(pairs) - 1 else "├─"
+            name = agent.name if agent is not None else str(member.arguments.get("agent") or "agent")
+            task = agent.task if agent is not None else str(member.arguments.get("task") or member.arguments.get("description") or "")
+            phase = agent.phase if agent is not None else ("running" if member.streaming else "completed")
+            stats = _agent_stats(agent)
+            text.append(f"\n  {branch} {name} · {_one_line(task, 100)}{stats} · {_phase_label(phase)}", style=colors.text_dim)
+            if agent is not None and phase not in terminal:
+                continuation = "   " if index == len(pairs) - 1 else "│  "
+                text.append(f"\n  {continuation}    {agent.latest_activity or 'Still working...'}", style=colors.text_muted)
+            elif agent is not None and phase in {"failed", "cancelled"} and agent.error:
+                continuation = "   " if index == len(pairs) - 1 else "│  "
+                text.append(f"\n  {continuation}    Error: {_one_line(agent.error, 120)}", style=colors.error)
         return text
 
 
@@ -134,6 +298,7 @@ class TranscriptView(VerticalScroll):
                 self.widgets[entry_id] = widget
                 before = next((self.widgets[item] for item in desired[index + 1 :] if item in self.widgets), None)
                 await self.mount(widget, before=before)
+            widget.state = self.state
             widget.refresh_entry()
         if desired != self._visible_order:
             for index, entry_id in enumerate(desired):
@@ -145,12 +310,12 @@ class TranscriptView(VerticalScroll):
         if should_follow:
             self.call_after_refresh(self.scroll_end, animate=False)
 
-    async def on_mouse_scroll_up(self, event: events.MouseScrollUp) -> None:
+    async def on_mouse_scroll_up(self, _: events.MouseScrollUp) -> None:
         if self.scroll_y <= 0:
             self.post_message(self.LoadOlder())
         self.state.transcript.follow = False
 
-    async def on_mouse_scroll_down(self, event: events.MouseScrollDown) -> None:
+    async def on_mouse_scroll_down(self, _: events.MouseScrollDown) -> None:
         if self.scroll_y >= self.max_scroll_y - 1:
             self.state.transcript.follow = True
 
@@ -160,26 +325,23 @@ class ActivityPane(Static):
         super().__init__("", id="live-activity", **kwargs)
         self.state = state
 
+    def on_mount(self) -> None:
+        self.set_interval(0.08, self.sync)
+
     def sync(self) -> None:
-        self.display = self.state.live.visible
+        live = self.state.live
+        self.display = (
+            live.visible
+            and live.phase in {"waiting", "tool", "shell", "composing"}
+            and self.state.composer.mode in {ComposerMode.PROMPT, ComposerMode.SHELL}
+        )
         if not self.display:
             self.update("")
             return
-        lines = Text()
-        active_statuses = {"running", "requested", "preparing", "review_ready", "awaiting_approval"}
-        visible = [
-            self.state.live.items[item_id]
-            for item_id in self.state.live.order
-            if item_id in self.state.live.items and self.state.live.items[item_id].status in active_statuses
-        ]
-        for index, item in enumerate(visible[-6:]):
-            if index:
-                lines.append("\n")
-            marker = "●" if item.status in {"running", "requested", "preparing"} else "·"
-            lines.append(f"{marker} {item.label}", style=_status_style(item.status))
-            if item.detail:
-                lines.append(f"  {item.detail}", style="dim")
-        self.update(lines)
+        colors = palette_for(self.state)
+        frames = BRAILLE_FRAMES if live.phase == "composing" else WORK_FRAMES
+        frame = frames[int(monotonic() / 0.08) % len(frames)]
+        self.update(Text(f"{frame} {live.label or 'Working...'}", style=colors.primary))
 
 
 class WorkspacePane(Static):
@@ -189,39 +351,35 @@ class WorkspacePane(Static):
 
     def sync(self) -> None:
         workspace = self.state.workspace
-        active_tasks = [
-            workspace.tasks[item_id]
-            for item_id in workspace.task_order
-            if item_id in workspace.tasks and str(workspace.tasks[item_id].get("status") or "") not in {"completed", "cancelled"}
-        ]
+        tasks = [workspace.tasks[item_id] for item_id in workspace.task_order if item_id in workspace.tasks]
         active_agents = [
             workspace.agents[item_id]
             for item_id in workspace.agent_order
-            if item_id in workspace.agents and str(workspace.agents[item_id].get("status") or "") not in {"completed", "cancelled", "dismissed"}
+            if item_id in workspace.agents and workspace.agents[item_id].phase in {"queued", "running", "waiting_permission", "paused"}
         ]
-        self.display = workspace.pane_visible and bool(active_tasks or active_agents)
+        self.display = workspace.pane_visible and bool(tasks or active_agents)
         if not self.display:
             self.update("")
             return
-        text = Text()
-        if active_tasks:
-            marker = "▾" if workspace.tasks_expanded else "▸"
-            text.append(f"{marker} Tasks {len(active_tasks)}", style="bold green")
+        colors = palette_for(self.state)
+        width = max(1, self.size.width)
+        text = Text("─" * width, style=colors.border)
+        if tasks:
+            text.append("\n  Todo", style=f"bold {colors.primary}")
             if workspace.tasks_expanded:
-                for task in active_tasks[:5]:
+                for task in _visible_tasks(tasks):
                     status = str(task.get("status") or "pending")
                     label = str(task.get("active_form") or task.get("subject") or task.get("id") or "Task")
-                    text.append(f"\n  {_status_marker(status)} {label}", style=_status_style(status))
+                    marker, style = _task_marker(status, self.state)
+                    text.append(f"\n  {marker} {label}", style=style)
+                if len(tasks) > 5:
+                    text.append(f"\n  … +{len(tasks) - 5} more · ctrl+t to expand", style=colors.text_dim)
         if active_agents:
-            if text:
-                text.append("\n")
-            marker = "▾" if workspace.agents_expanded else "▸"
-            text.append(f"{marker} Agents {len(active_agents)}", style="bold magenta")
+            text.append(f"\n  Agents · {len(active_agents)} active", style=f"bold {colors.primary}")
             if workspace.agents_expanded:
                 for agent in active_agents[:5]:
-                    status = str(agent.get("status") or "running")
-                    label = str(agent.get("task") or agent.get("agent_name") or agent.get("agent_id") or "Agent")
-                    text.append(f"\n  {_status_marker(status)} {label[:120]}", style=_status_style(status))
+                    marker = "◐" if agent.background else "●"
+                    text.append(f"\n  {marker} {agent.name} · {_one_line(agent.task, 100)}", style=colors.text_dim)
         self.update(text)
 
 
@@ -236,10 +394,16 @@ class QueuePane(Static):
         if not items:
             self.update("")
             return
-        text = Text(f"Queued {len(items)}", style="bold blue")
+        colors = palette_for(self.state)
+        text = Text("─" * max(1, self.size.width), style=colors.border)
         for item in items[:4]:
-            prefix = "$" if item.submission.shell else "›"
-            text.append(f"\n  {prefix} {item.submission.display_text[:140]}", style="dim")
+            if item.submission.shell:
+                text.append(f"\n  ❯ $ {_one_line(item.submission.display_text, 140)}", style=colors.shell_mode)
+            else:
+                text.append(f"\n  ❯ {_one_line(item.submission.display_text, 140)}", style=colors.accent)
+        has_steerable = any(not item.submission.shell for item in items)
+        hint = "↑ to edit · ctrl+s to steer immediately" if self.state.footer.busy and has_steerable else "↑ to edit · will send after current task"
+        text.append(f"\n  {hint}", style=colors.text_dim)
         self.update(text)
 
 
@@ -254,16 +418,17 @@ class CompletionMenu(Static):
         if not items:
             self.update("")
             return
+        colors = palette_for(self.state)
         text = Text()
         for index, item in enumerate(items[:8]):
             if index:
                 text.append("\n")
             selected = index == self.state.composer.completion_index
-            style = "reverse" if selected else "bold"
-            text.append(str(item.get("label") or ""), style=style)
+            text.append("❯ " if selected else "  ", style=colors.accent)
+            text.append(str(item.get("label") or ""), style=f"bold {colors.primary}" if selected else colors.text)
             detail = str(item.get("detail") or "")
             if detail:
-                text.append(f"  {detail}", style=("reverse dim" if selected else "dim"))
+                text.append(f"  {detail}", style=colors.text_dim)
         self.update(text)
 
 
@@ -280,15 +445,7 @@ class PromptEditor(TextArea):
         pass
 
     def __init__(self, **kwargs: Any) -> None:
-        super().__init__(
-            "",
-            id="prompt-editor",
-            soft_wrap=True,
-            show_line_numbers=False,
-            compact=True,
-            placeholder="Ask AgentLab, type / for commands",
-            **kwargs,
-        )
+        super().__init__("", id="prompt-editor", soft_wrap=True, show_line_numbers=False, compact=True, placeholder="Ask AgentLab, type / for commands", **kwargs)
 
     async def on_key(self, event: events.Key) -> None:
         if event.key == "enter":
@@ -313,10 +470,27 @@ class PromptEditor(TextArea):
 
     def on_text_area_changed(self, _: TextArea.Changed) -> None:
         lines = max(1, self.text.count("\n") + 1)
-        self.styles.height = min(10, max(3, lines + 2))
+        self.styles.height = min(8, lines)
+        if isinstance(self.parent, PromptFrame):
+            self.parent.styles.height = min(10, max(3, lines + 2))
+
+
+class PromptFrame(Horizontal):
+    def compose(self) -> ComposeResult:
+        yield Static(">", id="prompt-marker")
+        yield PromptEditor()
+
+    def sync(self, state: AppState) -> None:
+        shell = state.composer.mode == ComposerMode.SHELL
+        self.set_class(shell, "shell-mode")
+        marker = self.query_one("#prompt-marker", Static)
+        marker.update("!" if shell else ">")
+        self.border_title = " ! shell mode " if shell else ""
 
 
 class DecisionPanel(Vertical):
+    can_focus = True
+
     class Resolved(Message):
         def __init__(self, request_id: str, action: str, text: str = "") -> None:
             super().__init__()
@@ -324,55 +498,109 @@ class DecisionPanel(Vertical):
             self.action = action
             self.text = text
 
-    def __init__(self, **kwargs: Any) -> None:
+    def __init__(self, state: AppState, **kwargs: Any) -> None:
         super().__init__(id="decision-panel", **kwargs)
+        self.state = state
         self.request: DecisionRequest | None = None
-        self._actions: dict[str, str] = {}
+        self._actions: list[tuple[str, str]] = []
 
     def compose(self) -> ComposeResult:
         yield Static("", id="decision-title")
         yield Static("", id="decision-body")
+        yield Static("", id="decision-options")
         yield TextArea("", id="decision-editor", compact=True, soft_wrap=True, show_line_numbers=False)
-        with Horizontal(id="decision-actions"):
-            yield Button("Approve", id="decision-primary", variant="success")
-            yield Button("Reject", id="decision-secondary", variant="error")
-            yield Button("More", id="decision-tertiary")
-            yield Button("More", id="decision-quaternary")
+        yield Static("", id="decision-hint")
 
     def sync(self, request: DecisionRequest | None) -> None:
+        previous_id = self.request.id if self.request is not None else ""
         self.request = request
         self.display = request is not None
         if request is None or not self.is_mounted:
             return
-        title, body, actions, show_editor = _decision_content(request)
-        self.query_one("#decision-title", Static).update(Text(title, style="bold"))
-        self.query_one("#decision-body", Static).update(body)
-        editor = self.query_one("#decision-editor", TextArea)
-        editor.display = show_editor
-        editor.placeholder = {
-            DecisionKind.APPROVAL: "Optional guidance",
-            DecisionKind.QUESTION: "Your answer",
-            DecisionKind.PLAN_REVIEW: "Optional feedback",
-            DecisionKind.SANDBOX_REVIEW: "",
-        }[request.kind]
-        editor.load_text("")
-        buttons = [
-            self.query_one("#decision-primary", Button),
-            self.query_one("#decision-secondary", Button),
-            self.query_one("#decision-tertiary", Button),
-            self.query_one("#decision-quaternary", Button),
-        ]
-        self._actions.clear()
-        for button, (label, action) in zip(buttons, actions, strict=True):
-            button.label = label
-            self._actions[button.id or ""] = action
-            button.display = bool(label)
+        if previous_id != request.id:
+            self.state.composer.decision_index = 0
+            self.state.composer.decision_feedback = False
+            self.query_one("#decision-editor", TextArea).load_text("")
+        title, body, self._actions = _decision_content(request)
+        colors = palette_for(self.state)
+        self.query_one("#decision-title", Static).update(Text(f"▶ {title}", style=f"bold {colors.warning}"))
+        self.query_one("#decision-body", Static).update(Text(body, style=colors.text) if isinstance(body, str) else body)
+        self._sync_options()
+        if previous_id != request.id:
+            self.call_after_refresh(self.focus)
 
-    async def on_button_pressed(self, event: Button.Pressed) -> None:
-        if self.request is None:
-            return
+    def _sync_options(self) -> None:
+        colors = palette_for(self.state)
+        selected = min(self.state.composer.decision_index, max(0, len(self._actions) - 1))
+        self.state.composer.decision_index = selected
+        text = Text()
+        for index, (label, _) in enumerate(self._actions):
+            if index:
+                text.append("\n")
+            active = index == selected
+            text.append("  ▶ " if active else "    ", style=colors.accent)
+            text.append(f"{index + 1}. {label}", style=f"bold {colors.accent}" if active else colors.text_strong)
+        self.query_one("#decision-options", Static).update(text)
         editor = self.query_one("#decision-editor", TextArea)
-        self.post_message(self.Resolved(self.request.id, self._actions.get(event.button.id or "", ""), editor.text.strip()))
+        action = self._actions[selected][1] if self._actions else ""
+        editor.display = self.state.composer.decision_feedback or self._always_needs_text(action)
+        editor.placeholder = "Type feedback or an answer"
+        hint = "↑/↓ select · number choose · enter confirm"
+        if editor.display:
+            hint += " · type text before confirming"
+        self.query_one("#decision-hint", Static).update(Text(hint, style=colors.text_dim))
+
+    async def on_key(self, event: events.Key) -> None:
+        if self.request is None or not self._actions:
+            return
+        if event.key in {"up", "down"}:
+            event.stop()
+            delta = -1 if event.key == "up" else 1
+            self.state.composer.decision_index = (self.state.composer.decision_index + delta) % len(self._actions)
+            self.state.composer.decision_feedback = False
+            self._sync_options()
+            return
+        if len(event.character or "") == 1 and (event.character or "").isdigit():
+            index = int(event.character or "0") - 1
+            if 0 <= index < len(self._actions):
+                event.stop()
+                self.state.composer.decision_index = index
+                await self._choose()
+            return
+        if event.key == "enter":
+            event.stop()
+            event.prevent_default()
+            await self._choose()
+
+    async def on_click(self, event: events.Click) -> None:
+        if self.request is None or not self._actions:
+            return
+        options = self.query_one("#decision-options", Static)
+        index = event.screen_y - options.region.y
+        if 0 <= index < len(self._actions):
+            self.state.composer.decision_index = index
+            await self._choose()
+
+    async def _choose(self) -> None:
+        if self.request is None or not self._actions:
+            return
+        label, action = self._actions[self.state.composer.decision_index]
+        editor = self.query_one("#decision-editor", TextArea)
+        if self._needs_feedback(action) and not self.state.composer.decision_feedback and not self._always_needs_text(action):
+            self.state.composer.decision_feedback = True
+            self._sync_options()
+            self.call_after_refresh(editor.focus)
+            return
+        value = editor.text.strip()
+        if self.request.kind == DecisionKind.QUESTION and action == "submit" and not value:
+            value = label
+        self.post_message(self.Resolved(self.request.id, "submit" if action == "submit_custom" else action, value))
+
+    def _needs_feedback(self, action: str) -> bool:
+        return action in {"guidance", "continue_planning", "submit_custom"} or self._always_needs_text(action)
+
+    def _always_needs_text(self, action: str) -> bool:
+        return bool(self.request is not None and self.request.kind == DecisionKind.QUESTION and action == "submit_custom")
 
 
 class ComposerSlot(Vertical):
@@ -382,17 +610,24 @@ class ComposerSlot(Vertical):
 
     def compose(self) -> ComposeResult:
         yield CompletionMenu(self.state)
-        yield PromptEditor()
-        yield DecisionPanel()
+        yield PromptFrame(id="prompt-frame")
+        yield DecisionPanel(self.state)
 
     def sync(self, request: DecisionRequest | None = None) -> None:
+        frame = self.query_one(PromptFrame)
         editor = self.query_one(PromptEditor)
         decision = self.query_one(DecisionPanel)
-        editor.display = self.state.composer.mode in {ComposerMode.PROMPT, ComposerMode.SHELL}
+        prompt_visible = self.state.composer.mode in {ComposerMode.PROMPT, ComposerMode.SHELL}
+        frame.display = prompt_visible
+        editor.display = prompt_visible
         editor.set_class(self.state.composer.mode == ComposerMode.SHELL, "shell-mode")
         editor.placeholder = self.state.composer.placeholder
+        frame.sync(self.state)
+        decision.state = self.state
         decision.sync(request)
-        self.query_one(CompletionMenu).sync()
+        menu = self.query_one(CompletionMenu)
+        menu.state = self.state
+        menu.sync()
 
 
 class TwoLineFooter(Vertical):
@@ -404,85 +639,182 @@ class TwoLineFooter(Vertical):
         yield Static("", id="footer-primary")
         yield Static("", id="footer-secondary")
 
+    def on_mount(self) -> None:
+        self.set_interval(1.0, self.sync)
+
     def sync(self) -> None:
         footer = self.state.footer
+        colors = palette_for(self.state)
+        width = max(1, self.size.width)
         first = Text()
-        first.append(f" {footer.mode} ", style="bold black on cyan")
-        first.append(f" {footer.model}", style="bold")
-        cwd_label = footer.cwd.rstrip("/").rsplit("/", 1)[-1] or footer.cwd
-        first.append(f"  {cwd_label}", style="dim")
-        first.append(f"  git:{footer.git_branch}", style="dim")
+        mode = _mode_label(footer.mode)
+        if mode:
+            first.append(mode, style=f"bold {colors.warning if footer.mode in {'auto', 'dontAsk'} else colors.primary}")
+        model = footer.model + (f" thinking: {footer.thinking}" if footer.thinking else "")
+        _append_segment(first, model, f"bold {colors.text}")
         if footer.active_tasks:
-            first.append(f"  tasks:{footer.active_tasks}", style="green")
+            _append_segment(first, f"[{footer.active_tasks} tasks running]", colors.primary)
         if footer.active_agents:
-            first.append(f"  agents:{footer.active_agents}", style="magenta")
-        first.append("  ⇧tab mode  ^O details  ^S steer", style="dim")
-        second = Text(" " + (footer.notice or ("working" if footer.busy else "ready")), style="dim")
+            _append_segment(first, f"[{footer.active_agents} agents running]", colors.primary)
+        _append_segment(first, _shorten_cwd(footer.cwd), colors.text_dim)
+        if footer.git_branch not in {"", "no-git"}:
+            _append_segment(first, footer.git_branch, colors.text_dim)
+        tip_index = int(monotonic() // 10) % len(FOOTER_TIPS)
+        primary_tip = FOOTER_TIPS[tip_index]
+        pair = primary_tip + " | " + FOOTER_TIPS[(tip_index + 1) % len(FOOTER_TIPS)]
+        tip = pair if first.cell_len + len(pair) + 2 <= width else primary_tip
+        if first.cell_len + len(tip) + 2 <= width:
+            first.append(" " * (width - first.cell_len - len(tip)))
+            first.append(tip, style=colors.text_muted)
+        first.truncate(width, overflow="ellipsis")
+
+        context = ""
         if footer.context_window:
             percentage = min(100, round(footer.context_tokens / footer.context_window * 100))
-            second.append(f"  context {footer.context_tokens:,}/{footer.context_window:,} ({percentage}%)", style="dim")
+            context = f"context: {percentage}% ({_format_tokens(footer.context_tokens)}/{_format_tokens(footer.context_window)})"
+        second = Text()
+        notice = footer.notice
+        if notice:
+            second.append(_one_line(notice, width), style=f"bold {colors.warning}")
+        if context:
+            available = max(0, width - second.cell_len - len(context))
+            second.append(" " * available)
+            second.append(context, style=colors.text)
+        second.truncate(width, overflow="ellipsis")
         self.query_one("#footer-primary", Static).update(first)
         self.query_one("#footer-secondary", Static).update(second)
 
 
-def _decision_content(request: DecisionRequest) -> tuple[str, str, list[tuple[str, str]], bool]:
+def _decision_content(request: DecisionRequest) -> tuple[str, str, list[tuple[str, str]]]:
     payload = request.payload
     if request.kind == DecisionKind.APPROVAL:
         tool = str(payload.get("tool_name") or "tool").replace("_", " ")
-        arguments = payload.get("arguments") or {}
         return (
             f"Approve {tool}?",
-            _compact_mapping(arguments),
-            [("Yes", "approve"), ("Trust", "approve_session"), ("No", "deny"), ("Guide", "guidance")],
-            True,
+            _compact_mapping(payload.get("arguments") or {}),
+            [("Yes", "approve"), ("Trust for this session", "approve_session"), ("No", "deny"), ("Guide", "guidance")],
         )
     if request.kind == DecisionKind.QUESTION:
         options = [str(item) for item in payload.get("options", [])]
-        body = str(payload.get("question") or "")
-        if options:
-            body += "\n" + "  ".join(f"{index + 1}. {option}" for index, option in enumerate(options))
-        return ("Question", body, [("Send", "submit"), ("Cancel", "cancel"), ("", ""), ("", "")], True)
+        actions = [(option, "submit") for option in options]
+        actions.append(("Type another answer", "submit_custom"))
+        actions.append(("Cancel", "cancel"))
+        return ("Question", str(payload.get("question") or ""), actions)
     if request.kind == DecisionKind.PLAN_REVIEW:
-        body = str(payload.get("markdown") or payload.get("title") or "Review the proposed plan.")
         return (
-            "Review plan",
-            body,
-            [("Run", "approve_default"), ("Edits", "approve_accept_edits"), ("Auto", "approve_auto"), ("Redo", "continue_planning")],
-            True,
+            "Ready to build with this plan?",
+            str(payload.get("markdown") or payload.get("title") or "Review the proposed plan."),
+            [("Run with default permissions", "approve_default"), ("Accept edits", "approve_accept_edits"), ("Run automatically", "approve_auto"), ("Keep planning", "continue_planning")],
         )
     files = payload.get("changed_files") or []
-    body = f"Apply {len(files)} changed files?"
-    return ("Apply sandbox diff?", body, [("Apply", "approve"), ("Drop", "deny"), ("Diff", "diff"), ("", "")], False)
+    return ("Apply sandbox diff?", f"Apply {len(files)} changed files?", [("Apply", "approve"), ("Discard", "deny"), ("Preview diff", "diff")])
 
 
 def _compact_mapping(value: Any) -> str:
     if not isinstance(value, dict):
         return str(value)
-    lines = []
-    for key, item in list(value.items())[:8]:
-        text = str(item)
-        lines.append(f"{key}: {text[:240]}")
-    return "\n".join(lines)
+    return "\n".join(f"{key}: {str(item)[:240]}" for key, item in list(value.items())[:8])
 
 
-def _status_style(status: str) -> str:
-    if status in {"error", "failed", "denied", "blocked"}:
-        return "red"
-    if status in {"awaiting_approval", "cancelled", "paused"}:
-        return "yellow"
-    if status in {"ok", "completed", "done"}:
-        return "green"
-    return "cyan"
+def _role_grid(marker: str, content: Any, marker_style: str = "") -> Table:
+    table = Table.grid(padding=0, expand=True)
+    table.add_column(width=3, no_wrap=True)
+    table.add_column(ratio=1)
+    table.add_row(Text(f"{marker} ", style=marker_style), content)
+    return table
 
 
-def _status_marker(status: str) -> str:
-    if status in {"ok", "completed", "done"}:
-        return "✓"
-    if status in {"failed", "error", "blocked"}:
-        return "×"
-    if status in {"waiting_permission", "awaiting_approval"}:
-        return "?"
-    return "·"
+def _tone_color(state: AppState, tone: str) -> str:
+    colors = palette_for(state)
+    return {"error": colors.error, "warning": colors.warning, "success": colors.success, "running": colors.text}.get(tone, colors.text_dim)
+
+
+def _task_marker(status: str, state: AppState) -> tuple[str, str]:
+    colors = palette_for(state)
+    if status in {"completed", "done"}:
+        return "✓", f"strike {colors.text_dim}"
+    if status in {"in_progress", "running"}:
+        return "●", f"bold {colors.text}"
+    if status in {"failed", "blocked", "cancelled"}:
+        return "✗", colors.error
+    return "○", colors.text
+
+
+def _visible_tasks(tasks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    active = [item for item in tasks if str(item.get("status") or "") in {"in_progress", "running"}]
+    pending = [item for item in tasks if str(item.get("status") or "pending") == "pending"]
+    done = [item for item in tasks if item not in active and item not in pending]
+    selected = [*active[:5]]
+    selected.extend(pending[: max(0, 4 - len(selected))])
+    if len(selected) < 5 and done:
+        selected.append(done[-1])
+    return selected[:5]
+
+
+def _agent_elapsed_ms(agent: AgentViewState | None) -> int:
+    if agent is None:
+        return 0
+    if agent.duration_ms:
+        return agent.duration_ms
+    if agent.started_at:
+        end = agent.finished_at or monotonic()
+        return max(0, round((end - agent.started_at) * 1000))
+    return 0
+
+
+def _agent_stats(agent: AgentViewState | None) -> str:
+    if agent is None:
+        return ""
+    parts = [f"{agent.tool_count} {'tool' if agent.tool_count == 1 else 'tools'}"]
+    elapsed = _agent_elapsed_ms(agent)
+    if elapsed:
+        parts.append(_format_duration(elapsed))
+    if agent.tokens:
+        parts.append(f"{_format_tokens(agent.tokens)} tokens")
+    return " · " + " · ".join(parts)
+
+
+def _phase_label(phase: str) -> str:
+    return {"completed": "✓ Completed", "failed": "✗ Failed", "cancelled": "⊘ Cancelled", "blocked": "Blocked", "paused": "Paused", "queued": "Waiting"}.get(phase, "Running")
+
+
+def _mode_label(mode: str) -> str:
+    return {"acceptEdits": "edits", "plan": "plan", "auto": "auto", "dontAsk": "dontAsk"}.get(mode, "")
+
+
+def _shorten_cwd(path: str) -> str:
+    if not path:
+        return ""
+    parts = path.rstrip("/").split("/")
+    if len(parts) <= 3:
+        return path
+    return "…/" + "/".join(parts[-3:])
+
+
+def _append_segment(text: Text, value: str, style: str) -> None:
+    if not value:
+        return
+    if text:
+        text.append("  ")
+    text.append(value, style=style)
+
+
+def _format_tokens(value: int) -> str:
+    if value < 1024:
+        return str(value)
+    return f"{value / 1024:.1f}k"
+
+
+def _format_duration(milliseconds: int) -> str:
+    seconds = milliseconds // 1000
+    if seconds < 60:
+        return f"{seconds}s"
+    return f"{seconds // 60}m{seconds % 60}s"
+
+
+def _one_line(value: str, limit: int) -> str:
+    text = " ".join(value.split())
+    return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
 def _widget_id(entry_id: str) -> str:

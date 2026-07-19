@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
@@ -249,6 +250,81 @@ class AgentLabRuntime:
 
     def replay_events(self) -> list[SessionEvent]:
         return self.store.load()
+
+    def load_subagent_detail(self, agent_id: str):
+        """Project a child session into pure TUI data without exposing SessionStore."""
+
+        from agentlab.tui.events import adapt_session_event, reduce_event
+        from agentlab.tui.state import AgentViewState, AppState, SubagentDetail
+
+        record = self.store.get_agent(agent_id)
+        if record is None:
+            return None
+        agent = AgentViewState.from_payload(record.to_dict())
+        detail = SubagentDetail(agent=agent)
+        transcript_path = self._subagent_reference_path(record.transcript_ref)
+        if transcript_path is None or not transcript_path.exists():
+            detail.error = "Child transcript is unavailable."
+        else:
+            state = AppState()
+            model_call = 0
+            try:
+                for index, line in enumerate(transcript_path.read_text(encoding="utf-8").splitlines()):
+                    if not line.strip():
+                        continue
+                    raw = json.loads(line)
+                    payload = dict(raw.get("payload") or {})
+                    if raw.get("type") == "message":
+                        metadata = dict(payload.get("metadata") or {})
+                        metadata["run_id"] = agent_id
+                        if payload.get("role") == "assistant":
+                            model_call += 1
+                        metadata["model_call"] = model_call
+                        payload["metadata"] = metadata
+                    event = SessionEvent(str(raw.get("type") or ""), payload, str(raw.get("created_at") or ""))
+                    adapted = adapt_session_event(event, fallback_index=index)
+                    if adapted is not None:
+                        reduce_event(state, adapted)
+            except (OSError, json.JSONDecodeError, TypeError, ValueError) as exc:
+                detail.error = f"Child transcript could not be fully read: {str(exc) or exc.__class__.__name__}"
+            detail.transcript = state.transcript
+        result_path = self._subagent_reference_path(record.result_ref)
+        if result_path is not None and result_path.exists():
+            try:
+                loaded = json.loads(result_path.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    detail.result = loaded
+                    usage = dict(loaded.get("usage") or {})
+                    detail.agent.input_tokens = max(
+                        detail.agent.input_tokens, int(usage.get("input_tokens") or 0)
+                    )
+                    detail.agent.output_tokens = max(
+                        detail.agent.output_tokens, int(usage.get("output_tokens") or 0)
+                    )
+                    detail.agent.duration_ms = max(
+                        detail.agent.duration_ms, int(loaded.get("duration_ms") or 0)
+                    )
+                    detail.agent.result = detail.agent.result or str(
+                        loaded.get("headline") or loaded.get("summary") or ""
+                    )
+                    status = str(loaded.get("status") or "")
+                    if status == "blocked":
+                        detail.agent.phase = "blocked"
+                    elif status == "error":
+                        detail.agent.phase = "failed"
+            except (OSError, json.JSONDecodeError, TypeError):
+                if not detail.error:
+                    detail.error = "Subagent result is unavailable."
+        return detail
+
+    def _subagent_reference_path(self, reference: str) -> Path | None:
+        if not reference:
+            return None
+        candidate = (self.store.session_dir / reference).resolve()
+        root = self.store.session_dir.resolve()
+        if not candidate.is_relative_to(root):
+            return None
+        return candidate
 
     def agent_profiles(self):
         return load_subagent_registry(self.cwd)

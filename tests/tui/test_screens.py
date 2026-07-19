@@ -6,7 +6,9 @@ import pytest
 
 from agentlab.core.diff import build_diff_set, build_file_diff
 from agentlab.tui.app import AgentLabApp
+from agentlab.tui.components import TranscriptEntryWidget
 from agentlab.tui.screens import DiffScreen, SubagentScreen
+from agentlab.tui.state import AgentViewState, SubagentDetail, TranscriptEntry, TranscriptKind, TranscriptState
 from tests.conftest import FakeProvider
 
 
@@ -51,10 +53,22 @@ async def test_diff_screen_hides_file_sidebar_on_narrow_terminal(tmp_path: Path)
 @pytest.mark.asyncio
 async def test_subagent_screen_closes_with_ctrl_x(tmp_path: Path) -> None:
     app = AgentLabApp(cwd=tmp_path, provider=FakeProvider([]))
+    transcript = TranscriptState()
+    transcript.upsert(TranscriptEntry("agent-1:user", TranscriptKind.USER, run_id="agent-1", content="inspect"))
+    transcript.upsert(
+        TranscriptEntry("agent-1:assistant", TranscriptKind.ASSISTANT, run_id="agent-1", content="child result")
+    )
+    detail = SubagentDetail(
+        agent=AgentViewState(id="agent-1", name="explore", task="inspect", phase="running"),
+        transcript=transcript,
+    )
     async with app.run_test() as pilot:
-        app.push_screen(SubagentScreen({"agent_id": "agent-1", "status": "running", "task": "inspect"}, "child transcript"))
+        app.push_screen(SubagentScreen(detail))
         await pilot.pause()
         assert isinstance(app.screen, SubagentScreen)
+        child_entry = app.screen.query(".transcript-entry").last(TranscriptEntryWidget)
+        assert child_entry
+        assert child_entry.state.transcript.entries["agent-1:assistant"].content == "child result"
         await pilot.press("ctrl+x")
         await pilot.pause()
         assert not isinstance(app.screen, SubagentScreen)

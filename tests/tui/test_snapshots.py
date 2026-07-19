@@ -4,36 +4,72 @@ import os
 from pathlib import Path
 
 import pytest
+from textual.containers import VerticalScroll
 
 from agentlab.tui.app import AgentLabApp
 from agentlab.tui.components import ComposerSlot, WorkspacePane
 from agentlab.tui.decisions import DecisionKind, DecisionRequest
 from agentlab.tui.events import Region
-from agentlab.tui.state import ComposerMode
+from agentlab.tui.screens import SubagentScreen
+from agentlab.tui.state import (
+    AgentViewState,
+    ComposerMode,
+    PromptSubmission,
+    QueueItem,
+    SubagentDetail,
+    ThemeMode,
+    TranscriptEntry,
+    TranscriptKind,
+    TranscriptState,
+)
 from tests.conftest import FakeProvider
 
 
 SNAPSHOT_CASES = [
-    ("welcome-dark-40x16", (40, 16), "agentlab-dark", "welcome"),
+    ("welcome-dark-80x24", (80, 24), "agentlab-dark", "welcome"),
+    ("welcome-light-40x16", (40, 16), "agentlab-light", "welcome"),
     ("approval-light-40x16", (40, 16), "agentlab-light", "approval"),
     ("streaming-dark-80x24", (80, 24), "agentlab-dark", "streaming"),
     ("plan-light-80x24", (80, 24), "agentlab-light", "plan"),
     ("tools-dark-120x40", (120, 40), "agentlab-dark", "tools"),
-    ("subagent-light-120x40", (120, 40), "agentlab-light", "subagent"),
+    ("queue-tasks-dark-80x24", (80, 24), "agentlab-dark", "queue_tasks"),
+    ("single-agent-dark-80x24", (80, 24), "agentlab-dark", "single_agent"),
+    ("agent-group-light-120x40", (120, 40), "agentlab-light", "agent_group"),
+    ("subagent-detail-light-120x40", (120, 40), "agentlab-light", "subagent_detail"),
 ]
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("name", "size", "theme", "scenario"), SNAPSHOT_CASES)
-async def test_tui_svg_snapshot(tmp_path: Path, name: str, size: tuple[int, int], theme: str, scenario: str) -> None:
+async def test_tui_svg_snapshot(
+    tmp_path: Path,
+    name: str,
+    size: tuple[int, int],
+    theme: str,
+    scenario: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("agentlab.tui.components.monotonic", lambda: 10.0)
+    monkeypatch.setattr("agentlab.tui.events.monotonic", lambda: 10.0)
     app = AgentLabApp(cwd=tmp_path, provider=FakeProvider([]))
     async with app.run_test(size=size) as pilot:
         app.theme = theme
+        app.state.theme.resolved = ThemeMode.LIGHT if theme == "agentlab-light" else ThemeMode.DARK
         app.state.footer.cwd = "/workspace/AgentLab"
         app.state.footer.git_branch = "main"
         app.state.footer.model = "deepseek-v4"
         app.state.footer.context_tokens = 24_000
         app.state.footer.context_window = 200_000
+        welcome = app.state.transcript.entries.get("welcome")
+        if welcome is not None:
+            welcome.metadata.update(
+                cwd="/workspace/AgentLab",
+                session_id="session-fixed",
+                model="deepseek-v4",
+                version="0.1.0",
+                mcp_summary="filesystem, docs",
+            )
+            welcome.touch()
         await app._refresh_regions(Region.TRANSCRIPT | Region.LIVE | Region.WORKSPACE | Region.QUEUE | Region.COMPOSER | Region.FOOTER)
         await _populate(app, scenario)
         await pilot.pause()
@@ -41,12 +77,14 @@ async def test_tui_svg_snapshot(tmp_path: Path, name: str, size: tuple[int, int]
         for widget in app.screen.walk_children():
             if widget.region.width == 0 or widget.region.height == 0:
                 continue
+            if any(isinstance(parent, VerticalScroll) for parent in widget.ancestors):
+                continue
             assert widget.region.x >= 0
             assert widget.region.y >= 0
             assert widget.region.right <= size[0]
             assert widget.region.bottom <= size[1]
 
-        svg = app.export_screenshot(title=f"AgentLab {scenario}", simplify=True)
+        svg = _normalize_svg(app.export_screenshot(title=f"AgentLab {scenario}", simplify=True))
 
     snapshot = Path(__file__).parents[1] / "snapshots" / "tui_v2" / f"{name}.svg"
     if os.getenv("UPDATE_TUI_SNAPSHOTS") == "1":
@@ -54,6 +92,12 @@ async def test_tui_svg_snapshot(tmp_path: Path, name: str, size: tuple[int, int]
         snapshot.write_text(svg, encoding="utf-8")
     assert snapshot.exists(), f"Missing snapshot: {snapshot}"
     assert svg == snapshot.read_text(encoding="utf-8")
+
+
+def _normalize_svg(svg: str) -> str:
+    """Keep snapshots stable without whitespace-only text nodes at line ends."""
+
+    return "\n".join(line.rstrip() for line in svg.splitlines()) + "\n"
 
 
 async def _populate(app: AgentLabApp, scenario: str) -> None:
@@ -114,12 +158,89 @@ async def _populate(app: AgentLabApp, scenario: str) -> None:
         app.state.composer.mode = ComposerMode.PLAN_REVIEW
         app.query_one(ComposerSlot).sync(request)
         return
-    app.state.workspace.agents["agent-fixed"] = {
-        "agent_id": "agent-fixed",
-        "agent_name": "research",
-        "task": "Compare Kimi Code streaming and grouping behavior",
-        "status": "running",
-    }
-    app.state.workspace.agent_order.append("agent-fixed")
-    app.state.footer.active_agents = 1
-    app.query_one(WorkspacePane).sync()
+    if scenario == "queue_tasks":
+        await app._on_runtime_event(
+            "task_listed",
+            {
+                "tasks": [
+                    {"id": "task-1", "subject": "Inspect event flow", "status": "in_progress"},
+                    {"id": "task-2", "subject": "Update renderers", "status": "pending"},
+                    {"id": "task-3", "subject": "Run focused tests", "status": "completed"},
+                ]
+            },
+        )
+        app.state.queue.items.extend(
+            [
+                QueueItem(PromptSubmission("Also inspect narrow terminals", "Also inspect narrow terminals")),
+                QueueItem(PromptSubmission("uv run pytest tests/tui -q", "uv run pytest tests/tui -q", shell=True)),
+            ]
+        )
+        app.state.footer.busy = True
+        app.query_one(WorkspacePane).sync()
+        await app._refresh_regions(Region.QUEUE | Region.FOOTER)
+        return
+    if scenario in {"single_agent", "agent_group"}:
+        await app._on_runtime_event("run_started", {"run_id": "run-agents", "user_text": "Delegate the investigation"})
+        count = 1 if scenario == "single_agent" else 2
+        for index in range(count):
+            call_id = f"agent-call-{index}"
+            agent_id = f"agent-{index}"
+            await app._on_runtime_event(
+                "tool_requested",
+                {
+                    "run_id": "run-agents",
+                    "model_call": 1,
+                    "tool_call_id": call_id,
+                    "name": "Agent",
+                    "arguments": {"agent": "explore", "task": f"Inspect module {index + 1}"},
+                },
+            )
+            base = {
+                "run_id": "run-agents",
+                "parent_tool_call_id": call_id,
+                "agent_id": agent_id,
+                "agent_name": "explore",
+                "task": f"Inspect module {index + 1}",
+            }
+            await app._on_runtime_event("agent_started", base)
+            await app._on_runtime_event(
+                "agent_tool_started",
+                {**base, "tool_call_id": f"read-{index}", "name": "read_file", "arguments": {"path": f"module_{index}.py"}},
+            )
+            await app._on_runtime_event(
+                "agent_assistant_message",
+                {**base, "content": f"Reviewing module_{index}.py", "model_call": 1, "usage": {"input_tokens": 400, "output_tokens": 40}},
+            )
+            if scenario == "agent_group" and index == 0:
+                await app._on_runtime_event(
+                    "agent_finished",
+                    {**base, "status": "ok", "summary": "Module is stable", "tool_steps": 1, "duration_ms": 3200},
+                )
+        return
+    if scenario == "subagent_detail":
+        transcript = TranscriptState()
+        transcript.upsert(TranscriptEntry("agent-fixed:user", TranscriptKind.USER, run_id="agent-fixed", content="Inspect the renderer"))
+        transcript.upsert(
+            TranscriptEntry(
+                "agent-fixed:assistant",
+                TranscriptKind.ASSISTANT,
+                run_id="agent-fixed",
+                content="The renderer keeps stable entry IDs and bounded previews.",
+            )
+        )
+        detail = SubagentDetail(
+            agent=AgentViewState(
+                id="agent-fixed",
+                name="explore",
+                task="Inspect the renderer",
+                phase="completed",
+                tool_count=3,
+                duration_ms=4200,
+                input_tokens=1800,
+                output_tokens=220,
+                result="Renderer projection is stable.",
+            ),
+            transcript=transcript,
+            result={"headline": "Renderer projection is stable.", "findings": ["Entries update in place."]},
+        )
+        app.push_screen(SubagentScreen(detail))

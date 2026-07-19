@@ -74,9 +74,64 @@ def test_old_completed_steps_are_collapsed_but_remain_expandable() -> None:
 
     oldest = state.transcript.entries["run:model:1:tool:write-0"]
     newest = state.transcript.entries["run:model:35:tool:write-34"]
+    summary = state.transcript.entries["run:step-summary"]
     assert oldest.metadata["auto_summary"] is True
     assert not oldest.expanded
     assert not newest.metadata.get("auto_summary", False)
+    assert summary.kind == TranscriptKind.STEP_SUMMARY
+    assert summary.member_ids == [f"run:model:{index + 1}:tool:write-{index}" for index in range(5)]
+    assert summary.content == "thought 0 times, used 5 tools"
+    assert entry_is_hidden_by_group(state, oldest.id)
+    summary.expanded = True
+    assert not entry_is_hidden_by_group(state, oldest.id)
+
+
+def test_agent_progress_projects_once_and_links_parent_tool() -> None:
+    state = AppState()
+    reduce_event(state, adapt_runtime_event("run_started", {"run_id": "run", "user_text": "delegate"}))
+    reduce_event(
+        state,
+        adapt_runtime_event(
+            "tool_requested",
+            {
+                "run_id": "run",
+                "model_call": 1,
+                "tool_call_id": "agent-call",
+                "name": "Agent",
+                "arguments": {"agent": "explore", "task": "inspect files"},
+            },
+        ),
+    )
+    base = {
+        "run_id": "run",
+        "parent_tool_call_id": "agent-call",
+        "agent_id": "agent-1",
+        "agent_name": "explore",
+        "task": "inspect files",
+    }
+    reduce_event(state, adapt_runtime_event("agent_started", base))
+    reduce_event(
+        state,
+        adapt_runtime_event(
+            "agent_tool_started",
+            {**base, "tool_call_id": "read-1", "name": "read_file", "arguments": {"path": "README.md"}},
+        ),
+    )
+    reduce_event(
+        state,
+        adapt_runtime_event(
+            "agent_assistant_message",
+            {**base, "model_call": 2, "content": "README describes AgentLab.", "usage": {"input_tokens": 100, "output_tokens": 20}},
+        ),
+    )
+
+    agent = state.workspace.agents["agent-1"]
+    tool = state.transcript.entries["run:model:1:tool:agent-call"]
+    assert agent.tool_count == 1
+    assert agent.model_calls == 2
+    assert agent.latest_activity == "README describes AgentLab."
+    assert agent.tokens == 120
+    assert tool.metadata["agent_id"] == "agent-1"
 
 
 def test_app_state_rejects_future_or_widget_references() -> None:

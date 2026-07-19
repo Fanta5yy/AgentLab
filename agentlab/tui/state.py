@@ -20,6 +20,7 @@ class TranscriptKind(StrEnum):
     SUBAGENT = "subagent"
     PLAN = "plan"
     COMPACTION = "compaction"
+    STEP_SUMMARY = "step_summary"
 
 
 class ComposerMode(StrEnum):
@@ -121,6 +122,8 @@ class LivePaneState:
     items: dict[str, ActivityItem] = field(default_factory=dict)
     order: list[str] = field(default_factory=list)
     visible: bool = False
+    phase: str = "idle"
+    label: str = ""
 
 
 @dataclass(slots=True)
@@ -134,6 +137,8 @@ class ComposerState:
     completion_kind: str = ""
     completion_items: list[dict[str, str]] = field(default_factory=list)
     completion_index: int = 0
+    decision_index: int = 0
+    decision_feedback: bool = False
 
 
 @dataclass(slots=True)
@@ -142,10 +147,78 @@ class QueueState:
 
 
 @dataclass(slots=True)
+class AgentViewState:
+    id: str
+    name: str = "agent"
+    task: str = ""
+    parent_tool_call_id: str = ""
+    step_key: str = ""
+    phase: str = "queued"
+    background: bool = False
+    tool_count: int = 0
+    model_calls: int = 0
+    input_tokens: int = 0
+    output_tokens: int = 0
+    started_at: float = 0.0
+    finished_at: float = 0.0
+    duration_ms: int = 0
+    latest_activity: str = ""
+    latest_text: str = ""
+    active_tool: str = ""
+    result: str = ""
+    error: str = ""
+    transcript_ref: str = ""
+    result_ref: str = ""
+    parent_agent_id: str = ""
+    depth: int = 0
+    attention: str = ""
+    tool_call_ids: list[str] = field(default_factory=list)
+    revision: int = 0
+
+    @property
+    def tokens(self) -> int:
+        return self.input_tokens + self.output_tokens
+
+    def touch(self) -> None:
+        self.revision += 1
+
+    @classmethod
+    def from_payload(cls, payload: dict[str, Any]) -> "AgentViewState":
+        agent_id = str(payload.get("agent_id") or payload.get("sub_run_id") or "")
+        usage = dict(payload.get("usage") or {})
+        result = payload.get("result")
+        result_text = ""
+        if isinstance(result, dict):
+            result_text = str(result.get("headline") or result.get("summary") or "")
+        elif result is not None:
+            result_text = str(result)
+        return cls(
+            id=agent_id,
+            name=str(payload.get("agent_name") or payload.get("agent") or "agent"),
+            task=str(payload.get("task") or payload.get("description") or ""),
+            parent_tool_call_id=str(payload.get("parent_tool_call_id") or ""),
+            phase=str(payload.get("status") or payload.get("phase") or "queued"),
+            background=bool(payload.get("background")),
+            tool_count=int(payload.get("tool_steps") or payload.get("tool_count") or 0),
+            model_calls=int(payload.get("model_calls") or 0),
+            input_tokens=int(usage.get("input_tokens") or payload.get("input_tokens") or 0),
+            output_tokens=int(usage.get("output_tokens") or payload.get("output_tokens") or 0),
+            duration_ms=int(payload.get("duration_ms") or 0),
+            latest_activity=str(payload.get("last_event") or ""),
+            result=result_text or str(payload.get("summary") or payload.get("headline") or ""),
+            error=str(payload.get("error") or ""),
+            transcript_ref=str(payload.get("transcript_ref") or ""),
+            result_ref=str(payload.get("result_ref") or payload.get("artifact_ref") or ""),
+            parent_agent_id=str(payload.get("parent_agent_id") or ""),
+            depth=int(payload.get("depth") or 0),
+        )
+
+
+@dataclass(slots=True)
 class WorkspaceState:
     tasks: dict[str, dict[str, Any]] = field(default_factory=dict)
     task_order: list[str] = field(default_factory=list)
-    agents: dict[str, dict[str, Any]] = field(default_factory=dict)
+    agents: dict[str, AgentViewState] = field(default_factory=dict)
     agent_order: list[str] = field(default_factory=list)
     pane_visible: bool = True
     tasks_expanded: bool = True
@@ -172,6 +245,18 @@ class FooterState:
     context_tokens: int = 0
     context_window: int = 0
     notice: str = ""
+    thinking: str = ""
+    session_id: str = ""
+    version: str = ""
+    mcp_summary: str = ""
+
+
+@dataclass(slots=True)
+class SubagentDetail:
+    agent: AgentViewState
+    transcript: TranscriptState = field(default_factory=TranscriptState)
+    result: dict[str, Any] = field(default_factory=dict)
+    error: str = ""
 
 
 @dataclass(slots=True)

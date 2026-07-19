@@ -14,6 +14,11 @@ from textual.widgets import Static
 
 from agentlab.core.diff import DiffFile, DiffSet, unified_file
 from agentlab.tui.clipboard import copy_to_system_clipboard
+from agentlab.tui.components import TranscriptEntryWidget
+from agentlab.tui.events import entry_is_hidden_by_group
+from agentlab.tui.palette import palette_for
+from agentlab.tui.renderers import default_tool_renderers
+from agentlab.tui.state import AgentViewState, AppState, SubagentDetail
 
 
 class DiffScreen(Screen[None]):
@@ -157,27 +162,97 @@ class DiffScreen(Screen[None]):
 class SubagentScreen(Screen[None]):
     BINDINGS = [Binding("escape", "dismiss", "Close"), Binding("ctrl+x", "dismiss", "Close")]
 
-    def __init__(self, payload: dict[str, Any], transcript: str = "") -> None:
+    def __init__(self, detail: SubagentDetail | dict[str, Any], transcript: str = "") -> None:
         super().__init__()
-        self.payload = payload
-        self.transcript = transcript
+        if isinstance(detail, SubagentDetail):
+            self.detail = detail
+        else:
+            agent = AgentViewState.from_payload(detail)
+            self.detail = SubagentDetail(agent=agent, error="Legacy raw transcript is unavailable." if transcript else "")
+        self.state = AppState(transcript=self.detail.transcript)
+        self.state.workspace.agents[self.detail.agent.id] = self.detail.agent
+        self.renderers = default_tool_renderers()
 
     def compose(self) -> ComposeResult:
-        agent_id = str(self.payload.get("agent_id") or self.payload.get("sub_run_id") or "subagent")
-        status = str(self.payload.get("status") or "unknown")
-        yield Static(Text(f"Agent {agent_id} · {status}", style="bold magenta"), classes="screen-title")
-        with VerticalScroll(classes="screen-body"):
-            yield Static(self._body(), classes="subagent-body")
-        yield Static("Esc close  ↑/↓ scroll", classes="screen-footer")
+        yield Static("", id="subagent-title", classes="screen-title")
+        with VerticalScroll(id="subagent-scroll", classes="screen-body"):
+            yield Static("", id="subagent-summary", classes="subagent-body")
+            for entry_id in self.detail.transcript.visible_ids():
+                if entry_is_hidden_by_group(self.state, entry_id):
+                    continue
+                yield TranscriptEntryWidget(self.state, entry_id, self.renderers)
+            yield Static("", id="subagent-result", classes="subagent-body")
+        yield Static("ctrl+x close  ↑/↓ scroll", classes="screen-footer")
+
+    def on_mount(self) -> None:
+        try:
+            self.state.theme = self.app.state.theme  # type: ignore[attr-defined]
+        except AttributeError:
+            pass
+        colors = palette_for(self.state)
+        agent = self.detail.agent
+        title = Text(f"Agent {agent.name}", style=f"bold {colors.primary}")
+        title.append(f" · {agent.phase}", style=_agent_phase_style(agent.phase, colors))
+        stats = _agent_stats(agent)
+        if stats:
+            title.append(f" · {stats}", style=colors.text_dim)
+        self.query_one("#subagent-title", Static).update(title)
+        self.query_one("#subagent-summary", Static).update(self._body())
+        self.query_one("#subagent-result", Static).update(self._result_body())
 
     def _body(self) -> Text:
+        colors = palette_for(self.state)
+        agent = self.detail.agent
         text = Text()
-        for key in ("agent_name", "task", "phase", "last_event", "waiting_for", "result_ref"):
-            value = self.payload.get(key)
+        for label, value in (
+            ("Task", agent.task),
+            ("Current", agent.active_tool or agent.latest_activity),
+            ("Transcript", agent.transcript_ref),
+            ("Result", agent.result_ref),
+        ):
             if value:
-                text.append(f"{key}: ", style="bold")
+                text.append(f"{label}: ", style=f"bold {colors.text_dim}")
                 text.append(f"{value}\n")
-        if self.transcript:
-            text.append("\nTranscript\n", style="bold cyan")
-            text.append(self.transcript)
+        if self.detail.error:
+            text.append(f"\n{self.detail.error}\n", style=colors.error)
+        if self.detail.transcript.order:
+            text.append("\nTranscript", style=f"bold {colors.primary}")
         return text
+
+    def _result_body(self) -> Text:
+        colors = palette_for(self.state)
+        result = self.detail.result
+        if not result and not self.detail.agent.result and not self.detail.agent.error:
+            return Text()
+        text = Text("\nResult\n", style=f"bold {colors.primary}")
+        headline = str(result.get("headline") or result.get("summary") or self.detail.agent.result or self.detail.agent.error)
+        text.append(headline, style=colors.error if self.detail.agent.error else colors.text)
+        for label, key in (("Findings", "findings"), ("Risks", "risks"), ("Open questions", "open_questions")):
+            values = result.get(key)
+            if isinstance(values, list) and values:
+                text.append(f"\n\n{label}\n", style=f"bold {colors.text_dim}")
+                for item in values[:8]:
+                    text.append(f"- {item}\n", style=colors.text)
+        return text
+
+
+def _agent_stats(agent: AgentViewState) -> str:
+    parts = []
+    if agent.tool_count:
+        parts.append(f"{agent.tool_count} tools")
+    if agent.duration_ms:
+        seconds = agent.duration_ms // 1000
+        parts.append(f"{seconds}s" if seconds < 60 else f"{seconds // 60}m{seconds % 60}s")
+    if agent.tokens:
+        parts.append(str(agent.tokens) if agent.tokens < 1024 else f"{agent.tokens / 1024:.1f}k tokens")
+    return " · ".join(parts)
+
+
+def _agent_phase_style(phase: str, colors) -> str:
+    if phase in {"failed", "cancelled"}:
+        return colors.error
+    if phase in {"blocked", "paused", "waiting_permission"}:
+        return colors.warning
+    if phase == "completed":
+        return colors.success
+    return colors.primary

@@ -4,10 +4,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import IntFlag, auto
+from time import monotonic
 from typing import Any
 
 from agentlab.session import SessionEvent
-from agentlab.tui.state import ActivityItem, AppState, TranscriptEntry, TranscriptKind
+from agentlab.tui.state import AgentViewState, ActivityItem, AppState, TranscriptEntry, TranscriptKind
 
 
 READ_TOOLS = {
@@ -71,7 +72,24 @@ def adapt_session_event(event: SessionEvent, *, fallback_index: int = 0) -> UiEv
                 {"run_id": run_id, "user_text": str(metadata.get("display_text") or content)},
             )
         if role == "assistant":
-            return adapt_runtime_event("assistant_message", {"run_id": run_id, "content": content})
+            return adapt_runtime_event(
+                "assistant_message",
+                {"run_id": run_id, "model_call": metadata.get("model_call", 0), "content": content},
+            )
+        if role == "tool":
+            return adapt_runtime_event(
+                "tool_finished",
+                {
+                    "run_id": run_id,
+                    "model_call": metadata.get("model_call", 0),
+                    "tool_call_id": event.payload.get("tool_call_id", metadata.get("tool_call_id", "")),
+                    "name": event.payload.get("name", metadata.get("tool_name", "tool")),
+                    "arguments": metadata.get("arguments", {}),
+                    "result": content,
+                    "status": "error" if metadata.get("is_error") else "ok",
+                    "metadata": metadata,
+                },
+            )
         return None
     if event.type == "compaction":
         return adapt_runtime_event("compaction_finished", {"run_id": str(event.payload.get("run_id") or ""), **event.payload})
@@ -101,6 +119,8 @@ def reduce_event(state: AppState, event: UiEvent) -> Region:
         state.transcript.upsert(entry)
         state.live.run_id = run_id
         state.live.visible = True
+        state.live.phase = "waiting"
+        state.live.label = "Working..."
         state.footer.busy = True
         return Region.TRANSCRIPT | Region.LIVE | Region.FOOTER
 
@@ -115,6 +135,8 @@ def reduce_event(state: AppState, event: UiEvent) -> Region:
         item.status = "running"
         item.revision += 1
         state.live.visible = True
+        state.live.phase = "waiting"
+        state.live.label = "Preparing context" if event_type == "model_context_prepared" else "Working..."
         return Region.LIVE | Region.FOOTER
 
     if event_type in {"thinking_delta", "thinking_message"}:
@@ -127,6 +149,10 @@ def reduce_event(state: AppState, event: UiEvent) -> Region:
             entry.streaming = False
         entry.title = "Thinking"
         entry.touch()
+        state.live.phase = "thinking"
+        state.live.visible = False
+        if event_type == "thinking_message":
+            _collapse_old_steps(state)
         return Region.TRANSCRIPT | Region.LIVE
 
     if event_type in {"assistant_delta", "assistant_progress", "assistant_message"}:
@@ -139,7 +165,11 @@ def reduce_event(state: AppState, event: UiEvent) -> Region:
             entry.streaming = event_type == "assistant_progress"
         entry.title = "AgentLab"
         entry.touch()
-        return Region.TRANSCRIPT
+        state.live.phase = "composing"
+        state.live.visible = entry.streaming
+        if event_type == "assistant_message":
+            _collapse_old_steps(state)
+        return Region.TRANSCRIPT | Region.LIVE
 
     if event_type == "tool_call_delta":
         entry = _tool_entry(state, event)
@@ -149,6 +179,8 @@ def reduce_event(state: AppState, event: UiEvent) -> Region:
         entry.status = "preparing"
         entry.streaming = True
         entry.touch()
+        state.live.phase = "tool"
+        state.live.visible = True
         return Region.TRANSCRIPT | Region.LIVE
 
     if event_type in {"tool_requested", "permission_requested", "tool_started", "tool_progress", "tool_finished"}:
@@ -157,6 +189,9 @@ def reduce_event(state: AppState, event: UiEvent) -> Region:
         entry.title = entry.tool_name
         entry.arguments = dict(payload.get("arguments") or entry.arguments)
         entry.metadata.update(dict(payload.get("metadata") or {}))
+        for key in ("duration_ms", "checkpoint_id", "error_type"):
+            if payload.get(key) not in {None, ""}:
+                entry.metadata[key] = payload[key]
         if event_type == "tool_progress":
             entry.metadata["progress"] = payload.get("progress")
         else:
@@ -176,6 +211,8 @@ def reduce_event(state: AppState, event: UiEvent) -> Region:
         entry.touch()
         _update_tool_activity(state, entry)
         _group_tool(state, entry)
+        state.live.phase = "tool"
+        state.live.label = "Working..."
         if event_type == "tool_finished":
             _collapse_old_steps(state)
         regions |= Region.TRANSCRIPT | Region.LIVE
@@ -235,8 +272,8 @@ def reduce_event(state: AppState, event: UiEvent) -> Region:
         return Region.WORKSPACE | Region.TRANSCRIPT | Region.FOOTER
 
     if event_type.startswith("agent_") or event_type.startswith("subagent_"):
-        _reduce_agent(state, event_type, payload)
-        return Region.WORKSPACE | Region.LIVE | Region.FOOTER
+        _reduce_agent(state, event, event_type, payload)
+        return Region.TRANSCRIPT | Region.WORKSPACE | Region.LIVE | Region.FOOTER
 
     if event_type in {"plan_proposed", "plan_reviewed", "plan_replayed", "plan_question_requested", "plan_question_answered"}:
         identity = str(payload.get("plan_id") or payload.get("question_id") or f"{run_id}:{event_type}")
@@ -276,6 +313,8 @@ def reduce_event(state: AppState, event: UiEvent) -> Region:
     if event_type in FINISHED_RUN_EVENTS:
         state.footer.busy = False
         state.live.visible = False
+        state.live.phase = "idle"
+        state.live.label = ""
         for item in state.live.items.values():
             if item.status == "running":
                 item.status = "done" if event_type == "run_finished" else event_type.removeprefix("run_")
@@ -409,25 +448,63 @@ def _group_tool(state: AppState, entry: TranscriptEntry) -> None:
     completed = sum(item.status in {"ok", "completed"} for item in siblings)
     group.content = f"{completed}/{len(siblings)} complete"
     group.status = "running" if any(item.streaming for item in siblings) else "ok"
+    group.expanded = group_name in {"read", "agent"}
     group.touch()
 
 
 def entry_is_hidden_by_group(state: AppState, entry_id: str) -> bool:
-    return any(
-        entry.kind == TranscriptKind.TOOL_GROUP and entry_id in entry.member_ids
-        for entry in state.transcript.entries.values()
-    )
+    for entry in state.transcript.entries.values():
+        if entry.kind == TranscriptKind.TOOL_GROUP and entry_id in entry.member_ids:
+            return True
+        if entry.kind == TranscriptKind.STEP_SUMMARY and not entry.expanded and entry_id in entry.member_ids:
+            return True
+    return False
 
 
 def _collapse_old_steps(state: AppState) -> None:
-    steps = [
-        entry
+    grouped_members = {
+        member_id
         for entry in state.transcript.entries.values()
-        if entry.kind in {TranscriptKind.TOOL, TranscriptKind.TOOL_GROUP} and entry.status not in {"running", "requested", "awaiting_approval"}
-    ]
-    for entry in steps[:-30]:
-        entry.expanded = False
-        entry.metadata["auto_summary"] = True
+        if entry.kind == TranscriptKind.TOOL_GROUP
+        for member_id in entry.member_ids
+    }
+    run_ids = {entry.run_id for entry in state.transcript.entries.values() if entry.run_id}
+    for run_id in run_ids:
+        steps = [
+            state.transcript.entries[entry_id]
+            for entry_id in state.transcript.order
+            if entry_id in state.transcript.entries
+            and state.transcript.entries[entry_id].run_id == run_id
+            and state.transcript.entries[entry_id].kind in {TranscriptKind.THINKING, TranscriptKind.TOOL, TranscriptKind.TOOL_GROUP}
+            and entry_id not in grouped_members
+            and state.transcript.entries[entry_id].status not in {"running", "requested", "preparing", "awaiting_approval"}
+            and not state.transcript.entries[entry_id].streaming
+        ]
+        old = steps[:-30]
+        summary_id = f"{run_id}:step-summary"
+        summary = state.transcript.entries.get(summary_id)
+        if not old:
+            continue
+        if summary is None:
+            summary = TranscriptEntry(
+                id=summary_id,
+                kind=TranscriptKind.STEP_SUMMARY,
+                run_id=run_id,
+                title="Earlier steps",
+                expanded=False,
+            )
+            first_index = min(state.transcript.order.index(item.id) for item in old)
+            state.transcript.entries[summary_id] = summary
+            state.transcript.order.insert(first_index, summary_id)
+        summary.member_ids = [item.id for item in old]
+        thinking = sum(item.kind == TranscriptKind.THINKING for item in old)
+        tools = sum(item.kind in {TranscriptKind.TOOL, TranscriptKind.TOOL_GROUP} for item in old)
+        summary.content = f"thought {thinking} times, used {tools} tools"
+        summary.metadata = {"thinking_count": thinking, "tool_count": tools}
+        summary.touch()
+        for item in old:
+            item.expanded = False
+            item.metadata["auto_summary"] = True
 
 
 def _update_tool_activity(state: AppState, entry: TranscriptEntry) -> None:
@@ -462,19 +539,110 @@ def _reduce_tasks(state: AppState, payload: dict[str, Any]) -> None:
     state.footer.active_tasks = sum(str(item.get("status") or "") in active for item in state.workspace.tasks.values())
 
 
-def _reduce_agent(state: AppState, event_type: str, payload: dict[str, Any]) -> None:
+def _reduce_agent(state: AppState, event: UiEvent, event_type: str, payload: dict[str, Any]) -> None:
     agent_id = str(payload.get("sub_run_id") or payload.get("agent_id") or payload.get("subRunId") or payload.get("agentId") or "")
     if not agent_id:
         return
     if agent_id not in state.workspace.agent_order:
         state.workspace.agent_order.append(agent_id)
-    current = state.workspace.agents.get(agent_id, {})
-    status = str(payload.get("status") or payload.get("phase") or current.get("status") or "running")
-    if event_type.endswith("finished") or event_type.endswith("completed"):
-        status = "completed"
-    state.workspace.agents[agent_id] = {**current, **payload, "status": status, "agent_id": agent_id}
+    current = state.workspace.agents.get(agent_id)
+    if current is None:
+        current = AgentViewState.from_payload({**payload, "agent_id": agent_id})
+        current.started_at = monotonic()
+        state.workspace.agents[agent_id] = current
+    current.name = str(payload.get("agent_name") or payload.get("agent") or current.name)
+    current.task = str(payload.get("task") or payload.get("description") or current.task)
+    current.parent_tool_call_id = str(payload.get("parent_tool_call_id") or current.parent_tool_call_id)
+    current.step_key = current.step_key or event.step_key
+    current.background = bool(payload.get("background", current.background))
+    current.transcript_ref = str(payload.get("transcript_ref") or current.transcript_ref)
+    current.result_ref = str(payload.get("result_ref") or payload.get("artifact_ref") or current.result_ref)
+    current.parent_agent_id = str(payload.get("parent_agent_id") or current.parent_agent_id)
+    current.depth = int(payload.get("depth") or current.depth)
+
+    usage = dict(payload.get("usage") or {})
+    current.input_tokens = max(current.input_tokens, int(usage.get("input_tokens") or payload.get("input_tokens") or 0))
+    current.output_tokens = max(current.output_tokens, int(usage.get("output_tokens") or payload.get("output_tokens") or 0))
+    current.model_calls = max(current.model_calls, int(payload.get("model_calls") or payload.get("model_call") or 0))
+    current.duration_ms = max(current.duration_ms, int(payload.get("duration_ms") or 0))
+
+    tool_call_id = str(payload.get("tool_call_id") or "")
+    tool_name = str(payload.get("name") or "")
+    if event_type.endswith("model_started"):
+        current.phase = "running"
+        current.latest_activity = "Calling model..."
+    elif event_type.endswith("assistant_message"):
+        current.phase = "running"
+        current.latest_text = str(payload.get("content") or "").strip()
+        current.latest_activity = _last_line(current.latest_text) or "Still working..."
+    elif event_type.endswith("tool_requested") or event_type.endswith("tool_started"):
+        current.phase = "running"
+        current.active_tool = tool_name
+        current.latest_activity = _agent_tool_activity(tool_name, payload)
+        if tool_call_id and tool_call_id not in current.tool_call_ids:
+            current.tool_call_ids.append(tool_call_id)
+        current.tool_count = max(current.tool_count, len(current.tool_call_ids))
+    elif event_type.endswith("tool_finished"):
+        if tool_call_id and tool_call_id not in current.tool_call_ids:
+            current.tool_call_ids.append(tool_call_id)
+        current.tool_count = max(current.tool_count, len(current.tool_call_ids))
+        current.active_tool = ""
+        current.latest_activity = f"Used {tool_name}" if tool_name else "Tool finished"
+        if str(payload.get("status") or "") in {"error", "failed", "denied"}:
+            current.error = _last_line(str(payload.get("result") or ""))
+    elif event_type.endswith("finished") or event_type.endswith("completed"):
+        result_status = str(payload.get("status") or "completed")
+        current.phase = "blocked" if result_status == "blocked" else "completed"
+        current.finished_at = monotonic()
+        current.tool_count = max(current.tool_count, int(payload.get("tool_steps") or 0))
+        result = payload.get("result")
+        if isinstance(result, dict):
+            current.result = str(result.get("headline") or result.get("summary") or current.result)
+        else:
+            current.result = str(payload.get("summary") or result or current.result)
+        current.latest_activity = current.result or "Completed"
+    elif event_type.endswith("failed"):
+        status = str(payload.get("status") or "failed")
+        current.phase = "cancelled" if status == "cancelled" else "failed"
+        current.finished_at = monotonic()
+        current.error = str(payload.get("error") or payload.get("summary") or "Agent failed")
+        current.latest_activity = _last_line(current.error)
+    else:
+        current.phase = str(payload.get("status") or payload.get("phase") or current.phase or "running")
+        current.latest_activity = str(payload.get("last_event") or current.latest_activity)
+    current.touch()
+    _link_agent_tool(state, current)
     active = {"queued", "running", "waiting_permission", "paused"}
-    state.footer.active_agents = sum(str(item.get("status") or "") in active for item in state.workspace.agents.values())
+    state.footer.active_agents = sum(item.phase in active for item in state.workspace.agents.values())
+
+
+def _link_agent_tool(state: AppState, agent: AgentViewState) -> None:
+    if not agent.parent_tool_call_id:
+        return
+    for entry in state.transcript.entries.values():
+        if entry.kind == TranscriptKind.TOOL and entry.tool_call_id == agent.parent_tool_call_id:
+            entry.metadata["agent_id"] = agent.id
+            agent.step_key = entry.step_key or agent.step_key
+            entry.touch()
+            group = state.transcript.entries.get(f"{entry.step_key}:group:agent")
+            if group is not None:
+                group.touch()
+            return
+
+
+def _agent_tool_activity(name: str, payload: dict[str, Any]) -> str:
+    arguments = dict(payload.get("arguments") or {})
+    target = ""
+    for key in ("path", "pattern", "query", "command", "url"):
+        if arguments.get(key):
+            target = str(arguments[key]).splitlines()[0]
+            break
+    return f"Using {name}{f' ({target})' if target else ''}" if name else "Using a tool"
+
+
+def _last_line(value: str) -> str:
+    lines = [line.strip() for line in value.splitlines() if line.strip()]
+    return lines[-1][:200] if lines else ""
 
 
 def _context_detail(payload: dict[str, Any]) -> str:

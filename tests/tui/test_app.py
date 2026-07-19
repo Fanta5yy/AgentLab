@@ -9,9 +9,10 @@ import pytest
 
 from agentlab.session import SessionStore
 from agentlab.tui.app import AgentLabApp
-from agentlab.tui.components import PromptEditor, TranscriptView
+from agentlab.tui.components import PromptEditor, TranscriptEntryWidget, TranscriptView
 from agentlab.tui.decisions import DecisionKind
-from agentlab.tui.state import PromptSubmission, QueueItem, TranscriptKind
+from agentlab.tui.events import Region
+from agentlab.tui.state import AgentViewState, PromptSubmission, QueueItem, TranscriptKind
 from tests.conftest import FakeProvider, FakeTurn
 
 
@@ -19,13 +20,9 @@ from tests.conftest import FakeProvider, FakeTurn
 async def test_app_mounts_kimi_ordered_shell_and_submits_prompt(tmp_path: Path) -> None:
     app = AgentLabApp(cwd=tmp_path, provider=FakeProvider([FakeTurn(content="hello")]))
     async with app.run_test(size=(80, 24)) as pilot:
-        assert [widget.id for widget in app.screen.children] == [
-            "transcript",
-            "live-activity",
-            "workspace-pane",
-            "queue-pane",
-            "composer-slot",
-            "two-line-footer",
+        assert [widget.id for widget in app.screen.children] == ["transcript", "lower-chrome"]
+        assert [widget.id for widget in app.query_one("#lower-chrome").children] == [
+            "live-activity", "workspace-pane", "queue-pane", "composer-slot", "two-line-footer"
         ]
         editor = app.query_one(PromptEditor)
         editor.load_text("say hi")
@@ -38,6 +35,93 @@ async def test_app_mounts_kimi_ordered_shell_and_submits_prompt(tmp_path: Path) 
         entries = list(app.state.transcript.entries.values())
         assert any(entry.kind == TranscriptKind.USER and entry.content == "say hi" for entry in entries)
         assert any(entry.kind == TranscriptKind.ASSISTANT and entry.content == "hello" for entry in entries)
+
+
+@pytest.mark.asyncio
+async def test_short_transcript_flows_and_long_transcript_preserves_lower_chrome(tmp_path: Path) -> None:
+    short = AgentLabApp(cwd=tmp_path, provider=FakeProvider([]))
+    async with short.run_test(size=(80, 24)) as pilot:
+        await pilot.pause()
+        transcript = short.query_one(TranscriptView)
+        lower = short.query_one("#lower-chrome")
+        assert lower.region.y == transcript.region.bottom
+        assert lower.region.bottom < 24
+
+    long = AgentLabApp(cwd=tmp_path, provider=FakeProvider([]))
+    async with long.run_test(size=(80, 24)) as pilot:
+        for index in range(40):
+            await long._on_runtime_event("run_started", {"run_id": f"run-{index}", "user_text": f"message {index}"})
+            await long._on_runtime_event("run_finished", {"run_id": f"run-{index}"})
+        await pilot.pause()
+        transcript = long.query_one(TranscriptView)
+        lower = long.query_one("#lower-chrome")
+        assert lower.region.y == transcript.region.bottom
+        assert lower.region.bottom <= 24
+        assert transcript.max_scroll_y > 0
+
+
+@pytest.mark.asyncio
+async def test_layout_reflows_decision_queue_tasks_and_resize(tmp_path: Path) -> None:
+    app = AgentLabApp(cwd=tmp_path, provider=FakeProvider([]))
+    async with app.run_test(size=(80, 24)) as pilot:
+        await app._on_runtime_event(
+            "task_listed",
+            {
+                "tasks": [
+                    {"id": "task-1", "subject": "Inspect", "status": "in_progress"},
+                    {"id": "task-2", "subject": "Verify", "status": "pending"},
+                ]
+            },
+        )
+        app.state.queue.items.extend(
+            [QueueItem(PromptSubmission("queued prompt", "queued prompt")), QueueItem(PromptSubmission("echo hi", "echo hi", shell=True))]
+        )
+        app.state.footer.busy = True
+        await app._refresh_regions(Region.WORKSPACE | Region.QUEUE | Region.FOOTER)
+        await pilot.pause()
+
+        lower = app.query_one("#lower-chrome")
+        footer = app.query_one("#two-line-footer")
+        assert lower.region.y >= 0
+        assert lower.region.bottom <= 24
+        assert footer.region.bottom <= 24
+
+        decision_task = asyncio.create_task(app.broker.request_user_input({"question": "Continue?"}))
+        await pilot.pause()
+        await pilot.resize_terminal(40, 16)
+        await pilot.pause()
+
+        assert lower.region.y >= 0
+        assert lower.region.bottom <= 16
+        assert footer.region.bottom <= 16
+        await app.broker.cancel_all()
+        await decision_task
+
+
+def test_workspace_restore_keeps_replayed_agent_metrics(tmp_path: Path) -> None:
+    app = AgentLabApp(cwd=tmp_path, provider=FakeProvider([]))
+    app.store.upsert_agent_record(
+        {"agent_id": "agent-1", "agent_name": "explore", "task": "inspect", "status": "completed"}
+    )
+    app.state.workspace.agents["agent-1"] = AgentViewState(
+        id="agent-1",
+        name="explore",
+        task="inspect",
+        phase="completed",
+        tool_count=3,
+        input_tokens=120,
+        output_tokens=30,
+        duration_ms=4200,
+    )
+    app.state.workspace.agent_order.append("agent-1")
+
+    app._restore_workspace()
+
+    restored = app.state.workspace.agents["agent-1"]
+    assert restored.tool_count == 3
+    assert restored.tokens == 150
+    assert restored.duration_ms == 4200
+    assert app.state.workspace.agent_order == ["agent-1"]
 
 
 @pytest.mark.asyncio
@@ -55,6 +139,40 @@ async def test_streaming_updates_existing_transcript_widget(tmp_path: Path) -> N
 
         assert view.widgets["run:model:1:assistant"] is widget
         assert app.state.transcript.entries["run:model:1:assistant"].content == "ab"
+
+
+@pytest.mark.asyncio
+async def test_ctrl_o_collapses_and_expands_read_group_members(tmp_path: Path) -> None:
+    app = AgentLabApp(cwd=tmp_path, provider=FakeProvider([]))
+    async with app.run_test() as pilot:
+        await app._on_runtime_event("run_started", {"run_id": "run", "user_text": "read"})
+        for index, path in enumerate(("a.py", "b.py")):
+            payload = {
+                "run_id": "run",
+                "model_call": 1,
+                "tool_call_id": f"read-{index}",
+                "name": "read_file",
+                "arguments": {"path": path},
+                "status": "ok",
+                "result": path,
+            }
+            await app._on_runtime_event("tool_requested", payload)
+            await app._on_runtime_event("tool_finished", payload)
+        await pilot.pause()
+
+        group_id = "run:model:1:group:read"
+        widget = app.query_one(TranscriptView).widgets[group_id]
+        assert isinstance(widget, TranscriptEntryWidget)
+        assert "a.py" in widget._render_entry(app.state.transcript.entries[group_id]).plain
+
+        await app.action_toggle_details()
+        await app.action_toggle_details()
+        collapsed = widget._render_entry(app.state.transcript.entries[group_id])
+        assert "ctrl+o to expand" in collapsed.plain
+        assert "a.py" not in collapsed.plain
+
+        await app.action_toggle_details()
+        assert "a.py" in widget._render_entry(app.state.transcript.entries[group_id]).plain
 
 
 @pytest.mark.asyncio

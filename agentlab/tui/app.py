@@ -15,10 +15,12 @@ from typing import Any
 from textual import events
 from textual.app import App, ComposeResult
 from textual.binding import Binding
+from textual.containers import Vertical
 from textual.css.query import NoMatches
 from textual.theme import Theme
 from textual.widgets import TextArea
 
+from agentlab import __version__
 from agentlab.config import DEFAULT_MODEL
 from agentlab.core.agent import AgentRunResult, ApprovalCallback, PlanReviewCallback, SandboxReviewCallback, UserInputCallback
 from agentlab.core.models import (
@@ -51,10 +53,12 @@ from agentlab.tui.controllers import StreamingController, SubmissionController
 from agentlab.tui.decisions import DecisionBroker, DecisionKind, DecisionRequest
 from agentlab.tui.events import Region, adapt_session_event
 from agentlab.tui.mentions import quote_mention, workspace_candidates
+from agentlab.tui.palette import DARK_PALETTE, LIGHT_PALETTE
 from agentlab.tui.runtime import AgentLabRuntime, LegacySessionError
 from agentlab.tui.screens import DiffScreen, SubagentScreen
 from agentlab.tui.state import (
     AppState,
+    AgentViewState,
     ComposerMode,
     FooterState,
     PromptSubmission,
@@ -71,31 +75,31 @@ RunCompletedCallback = Callable[[AgentRunResult], Awaitable[str | None]]
 
 DARK_THEME = Theme(
     name="agentlab-dark",
-    primary="#61AFEF",
-    secondary="#C678DD",
-    warning="#E5C07B",
-    error="#E06C75",
-    success="#98C379",
-    accent="#56B6C2",
-    foreground="#E6E8EB",
-    background="#17191D",
-    surface="#202329",
-    panel="#272B32",
+    primary=DARK_PALETTE.primary,
+    secondary=DARK_PALETTE.shell_mode,
+    warning=DARK_PALETTE.warning,
+    error=DARK_PALETTE.error,
+    success=DARK_PALETTE.success,
+    accent=DARK_PALETTE.accent,
+    foreground=DARK_PALETTE.text,
+    background=DARK_PALETTE.background,
+    surface=DARK_PALETTE.surface,
+    panel=DARK_PALETTE.border,
     dark=True,
 )
 
 LIGHT_THEME = Theme(
     name="agentlab-light",
-    primary="#1769AA",
-    secondary="#7B3FA1",
-    warning="#9A6700",
-    error="#C62828",
-    success="#2E7D32",
-    accent="#007C91",
-    foreground="#202124",
-    background="#FAFAF9",
-    surface="#F1F2F3",
-    panel="#E7E9EC",
+    primary=LIGHT_PALETTE.primary,
+    secondary=LIGHT_PALETTE.shell_mode,
+    warning=LIGHT_PALETTE.warning,
+    error=LIGHT_PALETTE.error,
+    success=LIGHT_PALETTE.success,
+    accent=LIGHT_PALETTE.accent,
+    foreground=LIGHT_PALETTE.text,
+    background=LIGHT_PALETTE.background,
+    surface=LIGHT_PALETTE.surface,
+    panel=LIGHT_PALETTE.border,
     dark=False,
 )
 
@@ -111,8 +115,8 @@ class AgentLabApp(App[None]):
     }
 
     #transcript {
-        height: 1fr;
-        padding: 1 3 0 3;
+        height: auto;
+        padding: 1 1 0 1;
         scrollbar-size-vertical: 1;
         background: $background;
     }
@@ -120,37 +124,29 @@ class AgentLabApp(App[None]):
     .transcript-entry {
         height: auto;
         min-height: 1;
-        padding: 0 1 0 2;
-        margin: 0 0 1 0;
+        padding: 0;
+        margin: 0;
         color: $text;
     }
 
-    .entry-user {
-        border-left: solid $primary;
-        background: $surface;
-        padding: 1 2;
+    .entry-user, .entry-assistant, .entry-thinking, .entry-tool, .entry-tool_group,
+    .entry-plan, .entry-compaction, .entry-step_summary {
+        margin-top: 1;
     }
 
-    .entry-assistant {
-        padding: 0 2;
-    }
-
-    .entry-thinking, .entry-tool, .entry-tool_group, .entry-status, .entry-compaction {
+    .entry-thinking, .entry-tool, .entry-tool_group, .entry-status, .entry-compaction, .entry-step_summary {
         color: $text-muted;
-        margin-bottom: 0;
     }
 
-    .entry-plan {
-        border-left: solid $secondary;
-        padding-left: 2;
+    #lower-chrome {
+        height: auto;
+        background: $background;
     }
 
     #live-activity {
         height: auto;
-        max-height: 7;
-        margin: 0 4;
-        padding: 0 1 0 2;
-        border-left: solid $primary;
+        max-height: 2;
+        padding: 0 1;
         color: $text-muted;
         display: none;
     }
@@ -158,64 +154,86 @@ class AgentLabApp(App[None]):
     #workspace-pane {
         height: auto;
         max-height: 12;
-        margin: 0 3;
-        padding: 0 2;
-        border-top: solid $panel;
+        overflow-y: hidden;
+        padding: 0 1;
         color: $text-muted;
         display: none;
     }
 
     #queue-pane {
         height: auto;
-        max-height: 6;
-        margin: 0 3;
-        padding: 0 2;
-        border-top: solid $panel;
+        max-height: 7;
+        overflow-y: hidden;
+        padding: 0 1;
         display: none;
     }
 
     #composer-slot {
         height: auto;
-        min-height: 4;
+        min-height: 3;
         max-height: 18;
-        padding: 0 3;
+        padding: 0;
         background: $background;
     }
 
     #completion-menu {
         height: auto;
         max-height: 9;
-        margin: 0 1;
+        margin: 0 1 0 1;
         padding: 0 1;
         border: round $panel;
         background: $surface;
         display: none;
     }
 
-    #prompt-editor {
+    #prompt-frame {
         height: 3;
         min-height: 3;
         max-height: 10;
         padding: 0 1;
+        border: round $panel;
+        background: $background;
+    }
+
+    #prompt-frame:focus-within {
         border: round $primary;
-        background: $surface;
+    }
+
+    #prompt-frame.shell-mode {
+        border: round $secondary;
+        border-title-color: $secondary;
+    }
+
+    #prompt-marker {
+        width: 2;
+        height: 1;
         color: $text;
     }
 
-    #prompt-editor.shell-mode {
-        border: round $warning;
+    #prompt-editor {
+        width: 1fr;
+        height: 1;
+        min-height: 1;
+        max-height: 8;
+        padding: 0;
+        border: none;
+        background: $background;
+        color: $text;
     }
 
     #decision-panel {
         height: auto;
-        max-height: 15;
-        padding: 0 1 1 2;
-        border-left: solid $warning;
-        background: $surface;
+        max-height: 18;
+        overflow-y: auto;
+        scrollbar-size-vertical: 1;
+        padding: 0 2;
+        border-top: solid $warning;
+        border-bottom: solid $warning;
+        background: $background;
         display: none;
     }
 
-    #decision-title, #decision-body {
+    #decision-title, #decision-body, #decision-options, #decision-hint {
         height: auto;
     }
 
@@ -224,34 +242,27 @@ class AgentLabApp(App[None]):
     }
 
     #decision-body {
-        max-height: 7;
+        max-height: 6;
         overflow-y: auto;
-        color: $text-muted;
+        margin-top: 1;
     }
 
     #decision-editor {
         height: 3;
         margin-top: 1;
         border: round $panel;
+        background: $background;
     }
 
-    #decision-actions {
-        height: 3;
+    #decision-options, #decision-hint {
         margin-top: 1;
-    }
-
-    #decision-actions Button {
-        width: 1fr;
-        min-width: 7;
-        height: 3;
-        margin-right: 0;
     }
 
     #two-line-footer {
         height: 2;
         min-height: 2;
-        padding: 0 2;
-        background: $surface;
+        padding: 0 1;
+        background: $background;
         color: $text-muted;
     }
 
@@ -263,15 +274,15 @@ class AgentLabApp(App[None]):
 
     .screen-title, .screen-footer {
         height: 1;
-        padding: 0 2;
-        background: $surface;
+        padding: 0 1;
+        background: $background;
         text-wrap: nowrap;
         text-overflow: ellipsis;
     }
 
     .screen-body {
         height: 1fr;
-        padding: 1 2;
+        padding: 1;
         scrollbar-size-vertical: 1;
     }
 
@@ -369,6 +380,9 @@ class AgentLabApp(App[None]):
             sandbox_review_callback=sandbox_review_callback or self.broker.review_sandbox,
             event_sink=self._on_runtime_event,
         )
+        self.state.footer.session_id = self.runtime.session_id
+        self.state.footer.version = __version__
+        self.state.footer.mcp_summary = _mcp_summary(self.runtime.mcp_manager)
         self.startup_prompt = startup_prompt.strip()
         self.run_completed_callback = run_completed_callback
         self.streaming = StreamingController(self.state, self._refresh_regions)
@@ -414,11 +428,12 @@ class AgentLabApp(App[None]):
 
     def compose(self) -> ComposeResult:
         yield TranscriptView(self.state)
-        yield ActivityPane(self.state)
-        yield WorkspacePane(self.state)
-        yield QueuePane(self.state)
-        yield ComposerSlot(self.state)
-        yield TwoLineFooter(self.state)
+        with Vertical(id="lower-chrome"):
+            yield ActivityPane(self.state)
+            yield WorkspacePane(self.state)
+            yield QueuePane(self.state)
+            yield ComposerSlot(self.state)
+            yield TwoLineFooter(self.state)
 
     async def on_mount(self) -> None:
         self.register_theme(DARK_THEME)
@@ -432,6 +447,10 @@ class AgentLabApp(App[None]):
         self.query_one(PromptEditor).focus()
         if self.startup_prompt:
             await self.submissions.submit(self.startup_prompt)
+
+    def on_resize(self, _: events.Resize) -> None:
+        self._reset_flow_limits()
+        self.call_after_refresh(self._sync_flow_layout)
 
     async def on_unmount(self) -> None:
         await self.broker.cancel_all()
@@ -483,12 +502,32 @@ class AgentLabApp(App[None]):
             payload = task.to_dict()
             task_id = task.id
             self.state.workspace.tasks[task_id] = payload
-            self.state.workspace.task_order.append(task_id)
+            if task_id not in self.state.workspace.task_order:
+                self.state.workspace.task_order.append(task_id)
         for agent in self.store.latest_agents():
             payload = agent.to_dict()
             agent_id = agent.agent_id
-            self.state.workspace.agents[agent_id] = payload
-            self.state.workspace.agent_order.append(agent_id)
+            record_state = AgentViewState.from_payload(payload)
+            current = self.state.workspace.agents.get(agent_id)
+            if current is None:
+                self.state.workspace.agents[agent_id] = record_state
+            else:
+                current.name = current.name or record_state.name
+                current.task = current.task or record_state.task
+                current.parent_tool_call_id = current.parent_tool_call_id or record_state.parent_tool_call_id
+                current.transcript_ref = current.transcript_ref or record_state.transcript_ref
+                current.result_ref = current.result_ref or record_state.result_ref
+                current.phase = current.phase if current.phase not in {"", "queued"} else record_state.phase
+                current.background = current.background or record_state.background
+                current.tool_count = max(current.tool_count, record_state.tool_count)
+                current.model_calls = max(current.model_calls, record_state.model_calls)
+                current.input_tokens = max(current.input_tokens, record_state.input_tokens)
+                current.output_tokens = max(current.output_tokens, record_state.output_tokens)
+                current.duration_ms = max(current.duration_ms, record_state.duration_ms)
+                current.result = current.result or record_state.result
+                current.error = current.error or record_state.error
+            if agent_id not in self.state.workspace.agent_order:
+                self.state.workspace.agent_order.append(agent_id)
         self._update_active_counts()
 
     def _add_welcome(self) -> None:
@@ -497,6 +536,13 @@ class AgentLabApp(App[None]):
             kind=TranscriptKind.STATUS,
             title="AgentLab",
             content="Coding agent ready. Type / for commands.",
+            metadata={
+                "cwd": str(self.cwd),
+                "session_id": self.store.session_id,
+                "model": self.model,
+                "version": __version__,
+                "mcp_summary": _mcp_summary(self.runtime.mcp_manager),
+            },
         )
         entry.touch()
         self.state.transcript.upsert(entry)
@@ -516,6 +562,61 @@ class AgentLabApp(App[None]):
             self.query_one(ComposerSlot).sync(self.broker.current)
         if regions & Region.FOOTER:
             self.query_one(TwoLineFooter).sync()
+        self._reset_flow_limits()
+        self.call_after_refresh(self._sync_flow_layout)
+
+    def _reset_flow_limits(self) -> None:
+        if not self.is_mounted:
+            return
+        self.query_one(WorkspacePane).styles.max_height = 12
+        self.query_one(QueuePane).styles.max_height = 7
+        self.query_one(ComposerSlot).styles.max_height = 18
+        self.query_one(DecisionPanel).styles.max_height = 18
+
+    def _sync_flow_layout(self) -> None:
+        if not self.is_mounted:
+            return
+        transcript = self.query_one(TranscriptView)
+        activity = self.query_one(ActivityPane)
+        workspace = self.query_one(WorkspacePane)
+        queue = self.query_one(QueuePane)
+        composer = self.query_one(ComposerSlot)
+        decision = self.query_one(DecisionPanel)
+        footer = self.query_one(TwoLineFooter)
+
+        bands = [
+            ("activity", activity, activity.outer_size.height if activity.display else 0, 1),
+            ("workspace", workspace, workspace.outer_size.height if workspace.display else 0, 1),
+            ("queue", queue, queue.outer_size.height if queue.display else 0, 2),
+            ("composer", composer, composer.outer_size.height, 3),
+        ]
+        footer_height = footer.outer_size.height or 2
+        desired_total = footer_height + sum(desired for _, _, desired, _ in bands)
+        allocated = {name: desired for name, _, desired, _ in bands}
+        if desired_total > self.size.height:
+            allocated = {
+                name: min(desired, minimum) if desired else 0
+                for name, _, desired, minimum in bands
+            }
+            remaining = max(0, self.size.height - footer_height - sum(allocated.values()))
+            composer_target = min(allocated["composer"] + remaining, min(8, bands[-1][2]))
+            remaining -= composer_target - allocated["composer"]
+            allocated["composer"] = composer_target
+            for name in ("queue", "workspace", "composer"):
+                desired = next(item[2] for item in bands if item[0] == name)
+                growth = min(max(0, desired - allocated[name]), remaining)
+                allocated[name] += growth
+                remaining -= growth
+
+        workspace.styles.max_height = max(0, allocated["workspace"])
+        queue.styles.max_height = max(0, allocated["queue"])
+        composer.styles.max_height = max(3, allocated["composer"])
+        decision.styles.max_height = max(3, allocated["composer"])
+        planned_lower_height = footer_height + sum(allocated.values())
+        available = max(0, self.size.height - planned_lower_height)
+        transcript.display = available > 0
+        transcript.styles.height = "auto"
+        transcript.styles.max_height = available
 
     async def _launch_submission(self, submission: PromptSubmission) -> None:
         if self.current_task is not None and not self.current_task.done():
@@ -585,7 +686,7 @@ class AgentLabApp(App[None]):
     async def on_prompt_editor_shell_cancelled(self, _: PromptEditor.ShellCancelled) -> None:
         self.state.composer.mode = ComposerMode.PROMPT
         self.state.composer.placeholder = "Ask AgentLab, type / for commands"
-        self.query_one(PromptEditor).remove_class("shell-mode")
+        await self._refresh_regions(Region.COMPOSER)
 
     async def on_prompt_editor_recall_requested(self, _: PromptEditor.RecallRequested) -> None:
         recalled = self.submissions.recall_latest()
@@ -848,7 +949,13 @@ class AgentLabApp(App[None]):
         expanded = not self.state.transcript.all_steps_expanded
         self.state.transcript.all_steps_expanded = expanded
         for entry in self.state.transcript.entries.values():
-            if entry.kind in {TranscriptKind.THINKING, TranscriptKind.TOOL, TranscriptKind.TOOL_GROUP, TranscriptKind.COMPACTION}:
+            if entry.kind in {
+                TranscriptKind.THINKING,
+                TranscriptKind.TOOL,
+                TranscriptKind.TOOL_GROUP,
+                TranscriptKind.COMPACTION,
+                TranscriptKind.STEP_SUMMARY,
+            }:
                 entry.expanded = expanded
                 entry.touch()
         await self._refresh_regions(Region.TRANSCRIPT)
@@ -928,22 +1035,11 @@ class AgentLabApp(App[None]):
         return None
 
     async def _open_subagent(self, agent_id: str) -> None:
-        payload = self.state.workspace.agents.get(agent_id)
-        if payload is None:
-            record = self.store.get_agent(agent_id)
-            payload = record.to_dict() if record is not None else None
-        if payload is None:
+        detail = self.runtime.load_subagent_detail(agent_id)
+        if detail is None:
             await self._add_system(f"Subagent not found: {agent_id}")
             return
-        transcript = ""
-        reference = str(payload.get("transcript_ref") or "")
-        if reference:
-            path = self.store.session_dir / reference
-            try:
-                transcript = path.read_text(encoding="utf-8")[-30_000:]
-            except OSError:
-                transcript = ""
-        self.push_screen(SubagentScreen(payload, transcript))
+        self.push_screen(SubagentScreen(detail))
 
     async def _add_system(self, text: str) -> None:
         self._system_index += 1
@@ -971,7 +1067,7 @@ class AgentLabApp(App[None]):
             for item in self.state.workspace.tasks.values()
         )
         self.state.footer.active_agents = sum(
-            str(item.get("status") or "") in {"queued", "running", "waiting_permission", "paused"}
+            item.phase in {"queued", "running", "waiting_permission", "paused"}
             for item in self.state.workspace.agents.values()
         )
 
@@ -1072,7 +1168,17 @@ class AgentLabApp(App[None]):
         except (FileNotFoundError, LegacySessionError) as exc:
             await self._add_system(str(exc))
             return
-        self.state = AppState(footer=FooterState(mode=self.permission_mode.value, model=self.model, cwd=str(self.cwd), git_branch=_git_branch(self.cwd)))
+        self.state = AppState(
+            footer=FooterState(
+                mode=self.permission_mode.value,
+                model=self.model,
+                cwd=str(self.cwd),
+                git_branch=_git_branch(self.cwd),
+                session_id=self.runtime.session_id,
+                version=__version__,
+                mcp_summary=_mcp_summary(self.runtime.mcp_manager),
+            )
+        )
         self.streaming = StreamingController(self.state, self._refresh_regions)
         self.submissions = SubmissionController(state=self.state, runtime=self.runtime, launch=self._launch_submission)
         self._rebind_components()
@@ -1277,8 +1383,12 @@ class AgentLabApp(App[None]):
         self.state.theme.configured = configured
         self.state.theme.resolved = resolved
         self.theme = "agentlab-light" if resolved == ThemeMode.LIGHT else "agentlab-dark"
+        for entry in self.state.transcript.entries.values():
+            entry.touch()
         self.state.footer.notice = f"Theme {configured.value}"
-        await self._refresh_regions(Region.FOOTER)
+        await self._refresh_regions(
+            Region.TRANSCRIPT | Region.LIVE | Region.WORKSPACE | Region.QUEUE | Region.COMPOSER | Region.FOOTER
+        )
 
     async def _cmd_editor(self, rest: str) -> None:
         if not rest:
@@ -1320,6 +1430,14 @@ def _git_branch(cwd: Path) -> str:
 
 def _safe_error(exc: Exception) -> str:
     return " ".join(str(exc).split())[:500] or exc.__class__.__name__
+
+
+def _mcp_summary(manager: McpManager) -> str:
+    statuses = manager.server_statuses()
+    if not statuses:
+        return ""
+    ready = sum(str(item.get("status") or "").lower() in {"ready", "connected", "ok"} for item in statuses)
+    return f"{ready}/{len(statuses)} ready" if ready else f"{len(statuses)} configured"
 
 
 def format_context_usage(active_tokens: int, context_window_tokens: int) -> str:
