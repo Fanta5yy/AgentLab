@@ -178,6 +178,7 @@ class CodingAgent:
             is_cancelled=self._is_cancelled,
             request_user_input=self._request_user_input,
             review_plan=self._review_plan,
+            review_sandbox=self.review_sandbox,
             provider=provider,
             model=model,
             agent_supervisor=self.agent_supervisor,
@@ -569,7 +570,17 @@ class CodingAgent:
                         continue
                     if decision == PermissionDecision.ASK:
                         if self.permission_mode == PermissionMode.AUTO:
-                            review = self.executor.auto_review(tool_call, outcome)
+                            review, classifier_audit = await self.executor.auto_review(tool_call, outcome)
+                            if classifier_audit is not None:
+                                step.metadata.update(
+                                    {
+                                        "auto_classifier_action": classifier_audit.action.value,
+                                        "auto_classifier_reason": classifier_audit.reason,
+                                        "auto_classifier_model": classifier_audit.model,
+                                        "auto_classifier_duration_ms": classifier_audit.duration_ms,
+                                        "auto_classifier_fallback": classifier_audit.fallback,
+                                    }
+                                )
                             if review.action == AutoReviewAction.APPROVE:
                                 decision = PermissionDecision.ALLOW
                                 step.permission_decision = decision.value
@@ -591,7 +602,12 @@ class CodingAgent:
                             step.metadata.update({"auto_review_action": review.action.value, "auto_review_reason": review.reason})
                             payload["metadata"] = step.metadata
                         await self._emit_event("permission_requested", run_state, payload)
-                        approval = await self.approve(tool_call, decision)
+                        approval_call = ToolCall(
+                            id=tool_call.id,
+                            name=tool_call.name,
+                            arguments={**tool_call.arguments, "_agentlab_permission": dict(step.metadata)},
+                        )
+                        approval = await self.approve(approval_call, decision)
                         if isinstance(approval, bool):
                             approval = ApprovalDecision.approve() if approval else ApprovalDecision.deny()
                         self.executor.remember_approval(tool_call, approval)
@@ -1627,6 +1643,7 @@ class CodingAgent:
         transient_events = {
             "agent_model_started",
             "agent_assistant_message",
+            "agent_user_message",
             "agent_tool_started",
             "agent_tool_finished",
             "subagent_model_started",

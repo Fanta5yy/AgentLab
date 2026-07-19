@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from dataclasses import replace
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
@@ -22,14 +23,14 @@ from agentlab.core.shell_service import DirectShellResult, DirectShellService
 from agentlab.core.subagent import SubagentRunner, effective_subagent_permission, load_subagent_registry
 from agentlab.env import load_agentlab_env
 from agentlab.mcp import McpManager
-from agentlab.permissions import PermissionMode
+from agentlab.permission_settings import load_permission_settings
+from agentlab.permissions import PermissionContext, PermissionMode
 from agentlab.providers import DeepSeekProvider, LLMProvider
 from agentlab.session import SESSION_SCHEMA_VERSION, SessionEvent, SessionStore, SessionSummary
 from agentlab.shell_config import (
     ShellNetworkPolicy,
     ShellSandboxBackend,
     apply_shell_config_overrides,
-    load_shell_config,
     validate_shell_config,
 )
 from agentlab.tools import create_default_registry
@@ -77,6 +78,7 @@ class AgentLabRuntime:
         shell_sandbox_backend: ShellSandboxBackend | None = None,
         shell_network_policy: ShellNetworkPolicy | None = None,
         shell_auto_allow_sandboxed: bool | None = None,
+        dangerously_skip_permissions: bool = False,
         run_config: AgentRunConfig | None = None,
         approve_callback: ApprovalCallback | None = None,
         user_input_callback: UserInputCallback | None = None,
@@ -88,6 +90,7 @@ class AgentLabRuntime:
         load_agentlab_env(self.cwd)
         self.model = model
         self.permission_mode = PermissionMode.normalize(permission_mode)
+        self.dangerously_skip_permissions = dangerously_skip_permissions
         self.debug = debug
         self.provider = provider
         self.mcp_manager = mcp_manager or McpManager(self.cwd)
@@ -101,6 +104,19 @@ class AgentLabRuntime:
             shell_network_policy,
             shell_auto_allow_sandboxed,
         )
+        context = self.run_config.permission_context
+        if isinstance(context, PermissionContext):
+            configured_mode = context.mode if self.permission_mode == PermissionMode.DEFAULT else self.permission_mode
+            if configured_mode == PermissionMode.BYPASS_PERMISSIONS and not dangerously_skip_permissions:
+                configured_mode = PermissionMode.DEFAULT
+            if configured_mode == PermissionMode.AUTO and context.disable_auto_mode:
+                configured_mode = PermissionMode.DEFAULT
+            self.permission_mode = configured_mode
+            self.run_config.permission_context = replace(
+                context,
+                mode=configured_mode,
+                bypass_authorized=dangerously_skip_permissions,
+            )
         self.store = SessionStore(self.cwd, resume_session)
         if resume_session and self.store.is_legacy:
             raise LegacySessionError(self.store)
@@ -200,12 +216,32 @@ class AgentLabRuntime:
         if isinstance(mode, str) and mode not in {item.value for item in PermissionMode}:
             raise ValueError(f"Unknown permission mode: {mode}")
         self.permission_mode = PermissionMode.normalize(mode)
+        context = self.run_config.permission_context
+        if isinstance(context, PermissionContext):
+            if self.permission_mode == PermissionMode.BYPASS_PERMISSIONS and (
+                not self.dangerously_skip_permissions or context.disable_bypass_permissions_mode
+            ):
+                raise ValueError("bypassPermissions requires --dangerously-skip-permissions and must not be disabled by settings")
+            if self.permission_mode == PermissionMode.AUTO and context.disable_auto_mode:
+                raise ValueError("auto mode is disabled by AgentLab settings")
+            self.run_config.permission_context = replace(context, mode=self.permission_mode)
         if self.agent is not None:
             self.agent.set_permission_mode(self.permission_mode)
         return self.permission_mode
 
     def cycle_permission_mode(self) -> PermissionMode:
-        return self.set_permission_mode(self.permission_mode.next_interactive())
+        context = self.run_config.permission_context
+        bypass_available = self.dangerously_skip_permissions and not (
+            isinstance(context, PermissionContext) and context.disable_bypass_permissions_mode
+        )
+        auto_available = not (
+            isinstance(context, PermissionContext) and context.disable_auto_mode
+        )
+        next_mode = self.permission_mode.next_interactive(
+            bypass_available=bypass_available,
+            auto_available=auto_available,
+        )
+        return self.set_permission_mode(next_mode)
 
     def list_sessions(self) -> list[SessionSummary]:
         return SessionStore.list_session_summaries(self.cwd)
@@ -256,7 +292,7 @@ class AgentLabRuntime:
         """Project a child session into pure TUI data without exposing SessionStore."""
 
         from agentlab.tui.events import adapt_session_event, reduce_event
-        from agentlab.tui.state import AgentViewState, AppState, SubagentDetail
+        from agentlab.tui.state import AgentViewState, AppState, SubagentDetail, TranscriptEntry, TranscriptKind
 
         record = self.store.get_agent(agent_id)
         if record is None:
@@ -269,6 +305,7 @@ class AgentLabRuntime:
         else:
             state = AppState()
             model_call = 0
+            user_messages = 0
             try:
                 for index, line in enumerate(transcript_path.read_text(encoding="utf-8").splitlines()):
                     if not line.strip():
@@ -277,6 +314,21 @@ class AgentLabRuntime:
                     payload = dict(raw.get("payload") or {})
                     if raw.get("type") == "message":
                         metadata = dict(payload.get("metadata") or {})
+                        if payload.get("role") == "user":
+                            user_messages += 1
+                            if user_messages > 1:
+                                entry = state.transcript.upsert(
+                                    TranscriptEntry(
+                                        id=f"{agent_id}:user:{user_messages - 1}",
+                                        kind=TranscriptKind.USER,
+                                        run_id=agent_id,
+                                        title="You",
+                                        content=str(payload.get("content") or ""),
+                                        status="ok",
+                                    )
+                                )
+                                entry.touch()
+                                continue
                         metadata["run_id"] = agent_id
                         if payload.get("role") == "assistant":
                             model_call += 1
@@ -343,9 +395,20 @@ class AgentLabRuntime:
         profile = registry.get(agent_name)
         if profile is None:
             raise ValueError(f"Unknown subagent: {agent_name}")
-        if profile.permission_mode != PermissionMode.PLAN or profile.isolation.value != "readonly":
-            raise ValueError(f"Subagent {profile.name} is reserved for a later write-capable phase.")
         agent = self.ensure_agent()
+
+        async def emit_progress(payload: dict[str, Any]) -> None:
+            event = str(payload.get("event") or "")
+            if not event:
+                return
+            await self.event_sink(
+                event,
+                {
+                    "run_id": "local",
+                    **{key: value for key, value in payload.items() if key != "event"},
+                },
+            )
+
         runner = SubagentRunner(
             self.cwd,
             profile=profile,
@@ -361,6 +424,7 @@ class AgentLabRuntime:
             parent_run_id="local",
             run_mode=AgentWorkerMode.BACKGROUND,
             sub_run_id=resume_agent_id or None,
+            emit_progress=emit_progress,
         )
         record = agent.agent_supervisor.start(runner, task=task, focus=focus, parent_run_id="local")
         await agent._emit_event(
@@ -386,6 +450,11 @@ class AgentLabRuntime:
             return True
         return await agent.agent_supervisor.stop(agent_id)
 
+    async def send_subagent_message(self, agent_id: str, message: str) -> bool:
+        """Send direct user guidance to one active background subagent."""
+
+        return await self.ensure_agent().agent_supervisor.send_message(agent_id, message)
+
     def context_usage(self) -> tuple[int, int]:
         status = self.ensure_agent().context.window_status()
         return status.active_tokens, status.context_window_tokens
@@ -404,8 +473,9 @@ class AgentLabRuntime:
         network_policy: ShellNetworkPolicy | None,
         auto_allow_sandboxed: bool | None,
     ) -> AgentRunConfig:
+        loaded = load_permission_settings(self.cwd)
         shell = apply_shell_config_overrides(
-            load_shell_config(self.cwd),
+            _shell_config_from_permission_settings(loaded),
             sandbox_backend=sandbox_backend,
             network_policy=network_policy,
             auto_allow_sandboxed=auto_allow_sandboxed,
@@ -416,8 +486,38 @@ class AgentLabRuntime:
             shell_network_policy=shell.network_policy,
             shell_auto_allow_sandboxed=shell.auto_allow_sandboxed,
             shell_rules=shell.rules,
+            permission_rules=loaded.rules,
+            permission_context=PermissionContext(
+                mode=loaded.default_mode or self.permission_mode,
+                rules=loaded.rules,
+                additional_read_directories=loaded.additional_directories,
+                settings_sources=tuple(item.scope for item in loaded.sources),
+                diagnostics=loaded.diagnostics,
+                disable_bypass_permissions_mode=loaded.disable_bypass_permissions_mode,
+                disable_auto_mode=loaded.disable_auto_mode,
+                auto_review_model=loaded.auto_review_model,
+            ),
+            auto_review_model=loaded.auto_review_model,
             web_config=load_web_config(self.cwd),
         )
+
+
+def _shell_config_from_permission_settings(settings):
+    """Map the AgentLab JSON sandbox subset onto the existing shell runner."""
+
+    from agentlab.shell_config import ShellConfig
+
+    backend = settings.sandbox_backend if settings.sandbox_backend in {"auto", "seatbelt"} else "auto"
+    network = settings.sandbox_network_policy if settings.sandbox_network_policy in {"deny", "ask", "allow"} else "ask"
+    return ShellConfig(
+        sandbox_backend=backend,
+        network_policy=network,
+        auto_allow_sandboxed=(
+            settings.sandbox_auto_allow_bash_if_sandboxed
+            if settings.sandbox_auto_allow_bash_if_sandboxed is not None
+            else True
+        ),
+    )
 
 
 def session_schema_version() -> int:

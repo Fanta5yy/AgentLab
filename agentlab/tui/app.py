@@ -38,6 +38,7 @@ from agentlab.shell_config import ShellNetworkPolicy, ShellSandboxBackend
 from agentlab.tui.clipboard import copy_to_system_clipboard
 from agentlab.tui.commands import SlashCommandRegistry
 from agentlab.tui.components import (
+    AgentPanel,
     ActivityPane,
     CompletionMenu,
     ComposerSlot,
@@ -177,6 +178,15 @@ class AgentLabApp(App[None]):
         max-height: 18;
         padding: 0;
         background: $background;
+    }
+
+    #agent-panel {
+        height: auto;
+        max-height: 8;
+        overflow-y: hidden;
+        padding: 0 1;
+        color: $text-muted;
+        display: none;
     }
 
     #completion-menu {
@@ -343,6 +353,7 @@ class AgentLabApp(App[None]):
         shell_sandbox_backend: ShellSandboxBackend | None = None,
         shell_network_policy: ShellNetworkPolicy | None = None,
         shell_auto_allow_sandboxed: bool | None = None,
+        dangerously_skip_permissions: bool = False,
         run_config: AgentRunConfig | None = None,
         startup_prompt: str = "",
         approve_callback: ApprovalCallback | None = None,
@@ -375,6 +386,7 @@ class AgentLabApp(App[None]):
             shell_sandbox_backend=shell_sandbox_backend,
             shell_network_policy=shell_network_policy,
             shell_auto_allow_sandboxed=shell_auto_allow_sandboxed,
+            dangerously_skip_permissions=dangerously_skip_permissions,
             run_config=run_config,
             approve_callback=approve_callback or self.broker.approve_tool,
             user_input_callback=user_input_callback or self.broker.request_user_input,
@@ -382,6 +394,9 @@ class AgentLabApp(App[None]):
             sandbox_review_callback=sandbox_review_callback or self.broker.review_sandbox,
             event_sink=self._on_runtime_event,
         )
+        # Settings can select an initial mode, so the footer follows the
+        # runtime's resolved permission context rather than only the CLI value.
+        self.state.footer.mode = self.runtime.permission_mode.value
         self.state.footer.session_id = self.runtime.session_id
         self.state.footer.version = __version__
         self.state.footer.mcp_summary = _mcp_summary(self.runtime.mcp_manager)
@@ -435,6 +450,7 @@ class AgentLabApp(App[None]):
             yield WorkspacePane(self.state)
             yield QueuePane(self.state)
             yield ComposerSlot(self.state)
+            yield AgentPanel(self.state)
             yield TwoLineFooter(self.state)
         yield CompletionMenu(self.state)
 
@@ -446,7 +462,7 @@ class AgentLabApp(App[None]):
         await self._restore_session()
         self._restore_workspace()
         self._refresh_context()
-        await self._refresh_regions(Region.TRANSCRIPT | Region.LIVE | Region.WORKSPACE | Region.QUEUE | Region.COMPOSER | Region.FOOTER)
+        await self._refresh_regions(Region.TRANSCRIPT | Region.LIVE | Region.WORKSPACE | Region.QUEUE | Region.COMPOSER | Region.FOOTER | Region.AGENT_PANEL)
         self.query_one(PromptEditor).focus()
         if self.startup_prompt:
             await self.submissions.submit(self.startup_prompt)
@@ -555,10 +571,13 @@ class AgentLabApp(App[None]):
             return
         if regions & Region.TRANSCRIPT:
             await self.query_one(TranscriptView).sync()
-        if regions & Region.LIVE:
+        if regions & (Region.LIVE | Region.COMPOSER):
             self.query_one(ActivityPane).sync()
         if regions & Region.WORKSPACE:
             self.query_one(WorkspacePane).sync()
+        if regions & Region.AGENT_PANEL:
+            self._sync_agent_panel()
+            self.query_one(ComposerSlot).sync(self.broker.current)
         if regions & Region.QUEUE:
             self.query_one(QueuePane).sync()
         if regions & Region.COMPOSER:
@@ -574,6 +593,7 @@ class AgentLabApp(App[None]):
         self.query_one(WorkspacePane).styles.max_height = 12
         self.query_one(QueuePane).styles.max_height = 7
         self.query_one(ComposerSlot).styles.max_height = 18
+        self.query_one(AgentPanel).styles.max_height = 8
         self.query_one(DecisionPanel).styles.max_height = 18
 
     def _sync_flow_layout(self) -> None:
@@ -585,15 +605,47 @@ class AgentLabApp(App[None]):
         workspace = self.query_one(WorkspacePane)
         queue = self.query_one(QueuePane)
         composer = self.query_one(ComposerSlot)
+        agent_panel = self.query_one(AgentPanel)
         decision = self.query_one(DecisionPanel)
         footer = self.query_one(TwoLineFooter)
 
-        composer_height = max(3, composer.outer_size.height)
+        # ``outer_size`` may still reflect the previous prompt frame when a
+        # decision panel has just been populated. Ask the container for its
+        # current content height so the lower chrome reserves space before it
+        # is laid out, especially on short terminals.
+        declared_composer_height = composer.styles.height
+        declared_height_value = getattr(declared_composer_height, "value", None)
+        composer_height = (
+            max(3, int(declared_height_value))
+            if declared_height_value is not None
+            else max(3, composer.get_content_height(self.size, self.size, self.size.width))
+        )
+        activity_height = (
+            min(2, activity.get_content_height(self.size, self.size, self.size.width))
+            if activity.display
+            else 0
+        )
+        workspace_height = (
+            min(12, workspace.get_content_height(self.size, self.size, self.size.width))
+            if workspace.display
+            else 0
+        )
+        queue_height = (
+            min(7, queue.get_content_height(self.size, self.size, self.size.width))
+            if queue.display
+            else 0
+        )
+        agent_panel_height = (
+            min(8, agent_panel.get_content_height(self.size, self.size, self.size.width))
+            if agent_panel.display
+            else 0
+        )
         bands = [
-            ("activity", activity, activity.outer_size.height if activity.display else 0, 1),
-            ("workspace", workspace, workspace.outer_size.height if workspace.display else 0, 1),
-            ("queue", queue, queue.outer_size.height if queue.display else 0, 2),
+            ("activity", activity, activity_height, 1),
+            ("workspace", workspace, workspace_height, 1),
+            ("queue", queue, queue_height, 2),
             ("composer", composer, composer_height, 3),
+            ("agent_panel", agent_panel, agent_panel_height, 1),
         ]
         footer_height = footer.outer_size.height or 2
         desired_total = footer_height + sum(desired for _, _, desired, _ in bands)
@@ -604,18 +656,27 @@ class AgentLabApp(App[None]):
                 for name, _, desired, minimum in bands
             }
             remaining = max(0, self.size.height - footer_height - sum(allocated.values()))
-            composer_target = min(allocated["composer"] + remaining, min(8, bands[-1][2]))
+            composer_desired = next(item[2] for item in bands if item[0] == "composer")
+            composer_target = min(allocated["composer"] + remaining, min(8, composer_desired))
             remaining -= composer_target - allocated["composer"]
             allocated["composer"] = composer_target
-            for name in ("queue", "workspace", "composer"):
+            for name in ("agent_panel", "queue", "workspace", "composer"):
                 desired = next(item[2] for item in bands if item[0] == name)
                 growth = min(max(0, desired - allocated[name]), remaining)
                 allocated[name] += growth
                 remaining -= growth
 
+        activity.styles.height = max(0, allocated["activity"])
+        activity.styles.max_height = max(0, allocated["activity"])
+        workspace.styles.height = max(0, allocated["workspace"])
         workspace.styles.max_height = max(0, allocated["workspace"])
+        queue.styles.height = max(0, allocated["queue"])
         queue.styles.max_height = max(0, allocated["queue"])
+        composer.styles.height = max(3, allocated["composer"])
         composer.styles.max_height = max(3, allocated["composer"])
+        agent_panel.styles.height = max(0, allocated["agent_panel"])
+        agent_panel.styles.max_height = max(0, allocated["agent_panel"])
+        decision.styles.height = max(3, allocated["composer"])
         decision.styles.max_height = max(3, allocated["composer"])
         planned_lower_height = footer_height + sum(allocated.values())
         available = max(0, self.size.height - planned_lower_height)
@@ -675,6 +736,9 @@ class AgentLabApp(App[None]):
             return
         text = message.text.strip()
         editor = self.query_one(PromptEditor)
+        if self.state.navigation.agent_panel_active and not text:
+            await self._open_selected_agent_view()
+            return
         if not text:
             return
         editor.load_text("")
@@ -683,6 +747,12 @@ class AgentLabApp(App[None]):
         if text.startswith("/"):
             if not await self.commands.execute(text):
                 await self._add_system(f"Unknown command: {text.split()[0]}")
+            return
+        if self.state.navigation.view == "agent":
+            agent_id = self.state.navigation.viewed_subagent_id
+            accepted = await self.runtime.send_subagent_message(agent_id, text)
+            self.state.footer.notice = "Sent direction to subagent" if accepted else "Subagent already finished; return to main to continue"
+            await self._refresh_regions(Region.TRANSCRIPT | Region.AGENT_PANEL | Region.COMPOSER | Region.FOOTER)
             return
         result = await self.submissions.submit(text)
         if result == "queued":
@@ -721,8 +791,76 @@ class AgentLabApp(App[None]):
         self.state.footer.notice = "Recalled queued message"
         await self._refresh_regions(Region.QUEUE | Region.COMPOSER | Region.FOOTER)
 
+    async def on_prompt_editor_agent_navigation_requested(self, message: PromptEditor.AgentNavigationRequested) -> None:
+        active = self.state.active_background_agent_ids()
+        if not active:
+            return
+        navigation = self.state.navigation
+        if not navigation.agent_panel_active:
+            if message.direction == "down":
+                navigation.agent_panel_active = True
+                navigation.selected_subagent_id = ""
+                await self._refresh_regions(Region.AGENT_PANEL)
+            return
+        rows = ["", *active]
+        try:
+            index = rows.index(navigation.selected_subagent_id)
+        except ValueError:
+            index = 0
+        target = index + (-1 if message.direction == "up" else 1)
+        if target < 0:
+            navigation.agent_panel_active = False
+            navigation.selected_subagent_id = ""
+        elif target < len(rows):
+            navigation.selected_subagent_id = rows[target]
+        await self._refresh_regions(Region.AGENT_PANEL)
+
+    async def on_prompt_editor_stop_selected_agent_requested(self, _: PromptEditor.StopSelectedAgentRequested) -> None:
+        agent_id = self.state.navigation.selected_subagent_id
+        if not agent_id:
+            return
+        stopped = await self.runtime.stop_subagent(agent_id)
+        self.state.footer.notice = "Stopping subagent" if stopped else "Subagent is no longer running"
+        await self._refresh_regions(Region.AGENT_PANEL | Region.FOOTER)
+
+    async def _open_selected_agent_view(self) -> None:
+        navigation = self.state.navigation
+        agent_id = navigation.selected_subagent_id
+        navigation.agent_panel_active = False
+        if not agent_id:
+            await self._show_main_transcript()
+            return
+        detail = self.runtime.load_subagent_detail(agent_id)
+        if detail is None:
+            self.state.footer.notice = "Subagent transcript is unavailable"
+            await self._refresh_regions(Region.AGENT_PANEL | Region.FOOTER)
+            return
+        self.state.workspace.agent_transcripts[agent_id] = detail.transcript
+        existing = self.state.workspace.agents.get(agent_id)
+        if existing is not None:
+            existing.result = existing.result or detail.agent.result
+            existing.error = existing.error or detail.agent.error
+        navigation.view = "agent"
+        navigation.viewed_subagent_id = agent_id
+        editor = self.query_one(PromptEditor)
+        editor.placeholder = f"Message {detail.agent.name}; / commands stay in main"
+        editor.focus()
+        await self._refresh_regions(Region.TRANSCRIPT | Region.AGENT_PANEL | Region.COMPOSER | Region.FOOTER)
+
+    async def _show_main_transcript(self) -> None:
+        navigation = self.state.navigation
+        navigation.view = "main"
+        navigation.viewed_subagent_id = ""
+        navigation.selected_subagent_id = ""
+        navigation.agent_panel_active = False
+        editor = self.query_one(PromptEditor)
+        editor.placeholder = "Ask AgentLab, type / for commands"
+        editor.focus()
+        await self._refresh_regions(Region.TRANSCRIPT | Region.AGENT_PANEL | Region.COMPOSER | Region.FOOTER)
+
     async def on_transcript_entry_widget_toggled(self, message: TranscriptEntryWidget.Toggled) -> None:
-        entry = self.state.transcript.entries.get(message.entry_id)
+        transcript = self.state.displayed_transcript()
+        entry = transcript.entries.get(message.entry_id)
         if entry is None:
             return
         entry.expanded = not entry.expanded
@@ -730,7 +868,7 @@ class AgentLabApp(App[None]):
         await self._refresh_regions(Region.TRANSCRIPT)
 
     async def on_transcript_view_load_older(self, _: TranscriptView.LoadOlder) -> None:
-        if self.state.transcript.load_older():
+        if self.state.displayed_transcript().load_older():
             await self._refresh_regions(Region.TRANSCRIPT)
 
     async def on_decision_panel_resolved(self, message: DecisionPanel.Resolved) -> None:
@@ -742,6 +880,13 @@ class AgentLabApp(App[None]):
                 result = ApprovalDecision.guidance(message.text or "Do not run this tool; continue with a safer approach.")
             elif message.action == "approve_session":
                 result = ApprovalDecision.approve(remember="session")
+            elif message.action in {"approve_user", "approve_project", "approve_local"}:
+                remember = {
+                    "approve_user": "user_permission",
+                    "approve_project": "project_permission",
+                    "approve_local": "local_permission",
+                }[message.action]
+                result = ApprovalDecision.approve(remember=remember)  # type: ignore[arg-type]
             else:
                 result = ApprovalDecision.approve() if message.action == "approve" else ApprovalDecision.deny()
         elif request.kind == DecisionKind.QUESTION:
@@ -833,6 +978,14 @@ class AgentLabApp(App[None]):
                 await self.broker.resolve(request.id, PlanReviewResult(PlanDecision.CANCEL, next_permission_mode=self.permission_mode.value))
             else:
                 await self.broker.resolve(request.id, SandboxReviewDecision(False))
+            return
+        if self.state.navigation.agent_panel_active:
+            self.state.navigation.agent_panel_active = False
+            self.state.navigation.selected_subagent_id = ""
+            await self._refresh_regions(Region.AGENT_PANEL)
+            return
+        if self.state.navigation.view == "agent":
+            await self._show_main_transcript()
             return
         if self.state.composer.mode == ComposerMode.SHELL and not self.query_one(PromptEditor).text:
             self.state.composer.mode = ComposerMode.PROMPT
@@ -931,7 +1084,7 @@ class AgentLabApp(App[None]):
     async def action_cycle_mode(self) -> None:
         mode = self.runtime.cycle_permission_mode()
         self.state.footer.mode = mode.value
-        self.state.footer.notice = f"Mode {mode.value}"
+        self.state.footer.notice = ""
         await self._refresh_regions(Region.FOOTER)
 
     async def action_external_editor(self) -> None:
@@ -970,10 +1123,11 @@ class AgentLabApp(App[None]):
         await self._refresh_regions(Region.COMPOSER | Region.FOOTER)
 
     async def action_toggle_details(self) -> None:
-        expanded = not self.state.transcript.all_steps_expanded
-        self.state.transcript.all_steps_expanded = expanded
-        for entry_id in self.state.transcript.visible_ids():
-            entry = self.state.transcript.entries[entry_id]
+        transcript = self.state.displayed_transcript()
+        expanded = not transcript.all_steps_expanded
+        transcript.all_steps_expanded = expanded
+        for entry_id in transcript.visible_ids():
+            entry = transcript.entries[entry_id]
             if entry.kind in {
                 TranscriptKind.THINKING,
                 TranscriptKind.TOOL,
@@ -1096,6 +1250,14 @@ class AgentLabApp(App[None]):
             for item in self.state.workspace.agents.values()
         )
 
+    def _sync_agent_panel(self) -> None:
+        active = self.state.active_background_agent_ids()
+        navigation = self.state.navigation
+        if navigation.selected_subagent_id and navigation.selected_subagent_id not in active:
+            navigation.selected_subagent_id = ""
+            navigation.agent_panel_active = bool(active)
+        self.query_one(AgentPanel).sync()
+
     def _register_commands(self) -> None:
         register = self.commands.register
         register("help", "Show available commands", self._cmd_help)
@@ -1210,10 +1372,10 @@ class AgentLabApp(App[None]):
         await self._restore_session()
         self._restore_workspace()
         self._refresh_context()
-        await self._refresh_regions(Region.TRANSCRIPT | Region.WORKSPACE | Region.QUEUE | Region.COMPOSER | Region.FOOTER)
+        await self._refresh_regions(Region.TRANSCRIPT | Region.WORKSPACE | Region.QUEUE | Region.COMPOSER | Region.FOOTER | Region.AGENT_PANEL)
 
     def _rebind_components(self) -> None:
-        for widget_type in (TranscriptView, ActivityPane, WorkspacePane, QueuePane, ComposerSlot, CompletionMenu, TwoLineFooter):
+        for widget_type in (TranscriptView, ActivityPane, WorkspacePane, QueuePane, ComposerSlot, AgentPanel, CompletionMenu, TwoLineFooter):
             widget = self.query_one(widget_type)
             widget.state = self.state
 

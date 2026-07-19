@@ -7,12 +7,14 @@ from typing import Any
 import pytest
 
 from agentlab.core.models import AgentRunConfig
+from agentlab.core.models import SandboxReviewDecision
 from agentlab.core.subagent import AgentWorkerSupervisor
 from agentlab.providers import ProviderResponse, ToolCall
 from agentlab.session import SessionStore
 from agentlab.tools import ToolStatus, create_default_registry
 from agentlab.tools.base import ToolExecutionContext
 from tests.conftest import FakeProvider, FakeTurn
+from tests.conftest import init_git_repo
 
 
 class HangingProvider(FakeProvider):
@@ -102,7 +104,7 @@ async def test_send_message_timeout_returns_status_snapshot(tmp_path: Path) -> N
 
 
 @pytest.mark.asyncio
-async def test_send_message_new_message_is_reserved(tmp_path: Path) -> None:
+async def test_send_message_rejects_message_for_unmanaged_terminal_record(tmp_path: Path) -> None:
     registry = create_default_registry(tmp_path)
     session = SessionStore(tmp_path)
     session.upsert_agent_record({"agent_id": "agent-1", "agent_name": "explore", "task": "inspect", "status": "running"})
@@ -114,7 +116,44 @@ async def test_send_message_new_message_is_reserved(tmp_path: Path) -> None:
     )
 
     assert result.status == ToolStatus.ERROR
-    assert result.metadata["error_type"] == "agent_resume_not_implemented"
+    assert result.metadata["error_type"] == "agent_not_running"
+
+
+@pytest.mark.asyncio
+async def test_send_message_delivers_direction_to_running_background_agent(tmp_path: Path) -> None:
+    registry = create_default_registry(tmp_path)
+    session = SessionStore(tmp_path)
+    supervisor = AgentWorkerSupervisor(session)
+    progress: list[dict] = []
+
+    async def capture(payload: dict) -> None:
+        progress.append(payload)
+
+    started = await registry.run_validated(
+        "Agent",
+        {"task": "inspect slowly", "background": True},
+        ToolExecutionContext(
+            session=session,
+            provider=HangingProvider([]),
+            model="fake-model",
+            emit_progress=capture,
+            agent_supervisor=supervisor,
+        ),
+    )
+    agent_id = started.metadata["agent_id"]
+    await asyncio.sleep(0)
+
+    delivered = await registry.run_validated(
+        "SendMessage",
+        {"agent_id": agent_id, "message": "Prioritize README.md", "wait": False},
+        ToolExecutionContext(session=session, agent_supervisor=supervisor),
+    )
+
+    assert delivered.status == ToolStatus.OK
+    transcript = (session.agents_dir / agent_id / "transcript.jsonl").read_text(encoding="utf-8")
+    assert "Prioritize README.md" in transcript
+    assert any(item.get("event") == "agent_user_message" for item in progress)
+    await supervisor.stop_all()
 
 
 @pytest.mark.asyncio
@@ -131,6 +170,43 @@ async def test_agent_blocks_disallowed_write_tool_without_parent_approval(tmp_pa
     assert result.status == ToolStatus.OK
     assert result.metadata["status"] == "blocked"
     assert "cannot use tool: write_file" in result.content
+
+
+@pytest.mark.asyncio
+async def test_write_subagent_returns_worktree_candidate_without_applying_workspace(tmp_path: Path) -> None:
+    init_git_repo(tmp_path)
+    registry = create_default_registry(tmp_path)
+    session = SessionStore(tmp_path)
+    provider = FakeProvider(
+        [
+            FakeTurn(tool_calls=[ToolCall("write-1", "write_file", {"path": "child.py", "content": "x = 1\n"})]),
+            FakeTurn(content='{"status":"ok","headline":"candidate ready"}'),
+        ]
+    )
+
+    result = await registry.run_validated(
+        "Agent",
+        {"task": "implement a small child change", "agent": "general-purpose"},
+        ToolExecutionContext(session=session, provider=provider, model="fake-model", run_config=AgentRunConfig(), permission_mode="auto"),
+    )
+
+    assert result.status == ToolStatus.OK
+    candidate_ref = result.metadata["sandbox_candidate_ref"]
+    assert candidate_ref.endswith("sandbox-candidate.json")
+    assert (session.session_dir / candidate_ref).exists()
+    assert not (tmp_path / "child.py").exists()
+
+    async def approve_candidate(_: dict) -> SandboxReviewDecision:
+        return SandboxReviewDecision(approved=True)
+
+    applied = await registry.run_validated(
+        "apply_agent_candidate",
+        {"agent_id": result.metadata["agent_id"]},
+        ToolExecutionContext(session=session, run_config=AgentRunConfig(), permission_mode="default", review_sandbox=approve_candidate),
+    )
+
+    assert applied.status == ToolStatus.OK
+    assert (tmp_path / "child.py").read_text(encoding="utf-8") == "x = 1\n"
 
 
 @pytest.mark.asyncio

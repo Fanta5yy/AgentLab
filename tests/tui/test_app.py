@@ -2,14 +2,17 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import nullcontext
+from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from rich.console import Console
+from textual.widgets import Static
 
 from agentlab.session import SessionStore
 from agentlab.tui.app import AgentLabApp
-from agentlab.tui.components import ActivityPane, CompletionMenu, PromptEditor, PromptFrame, TranscriptEntryWidget, TranscriptView, TwoLineFooter, WorkspacePane
+from agentlab.tui.components import AgentPanel, ActivityPane, CompletionMenu, PromptEditor, PromptFrame, TranscriptEntryWidget, TranscriptView, TwoLineFooter, WorkspacePane
 from agentlab.tui.decisions import DecisionKind
 from agentlab.tui.events import Region
 from agentlab.tui.state import AgentViewState, PromptSubmission, QueueItem, TranscriptKind
@@ -22,7 +25,7 @@ async def test_app_mounts_kimi_ordered_shell_and_submits_prompt(tmp_path: Path) 
     async with app.run_test(size=(80, 24)) as pilot:
         assert [widget.id for widget in app.screen.children] == ["transcript", "lower-chrome", "completion-menu"]
         assert [widget.id for widget in app.query_one("#lower-chrome").children] == [
-            "live-activity", "workspace-pane", "queue-pane", "composer-slot", "two-line-footer"
+            "live-activity", "workspace-pane", "queue-pane", "composer-slot", "agent-panel", "two-line-footer"
         ]
         editor = app.query_one(PromptEditor)
         editor.load_text("say hi")
@@ -35,6 +38,50 @@ async def test_app_mounts_kimi_ordered_shell_and_submits_prompt(tmp_path: Path) 
         entries = list(app.state.transcript.entries.values())
         assert any(entry.kind == TranscriptKind.USER and entry.content == "say hi" for entry in entries)
         assert any(entry.kind == TranscriptKind.ASSISTANT and entry.content == "hello" for entry in entries)
+
+
+@pytest.mark.asyncio
+async def test_fresh_session_renders_two_column_welcome_panel(tmp_path: Path) -> None:
+    app = AgentLabApp(cwd=tmp_path, model="test-model", provider=FakeProvider([]))
+    async with app.run_test(size=(100, 30)) as pilot:
+        await pilot.pause()
+
+        console = Console(width=100, record=True, file=StringIO())
+        console.print(app.query_one("#entry-welcome", TranscriptEntryWidget).render()._renderable)
+        welcome = console.export_text()
+
+        assert "Welcome back!" in welcome
+        assert "█ ●  ● █" in welcome
+        assert "Tips for getting started" in welcome
+        assert "Run /init" in welcome
+        assert "More controls" in welcome
+        assert "Shift+Tab changes permission mode." in welcome
+        assert "test-model" in welcome
+        assert "default mode" in welcome
+
+
+@pytest.mark.asyncio
+async def test_shift_tab_uses_claude_code_mode_labels_and_colors(tmp_path: Path) -> None:
+    app = AgentLabApp(cwd=tmp_path, model="test-model", provider=FakeProvider([]))
+    async with app.run_test(size=(100, 30)) as pilot:
+        footer = app.query_one(TwoLineFooter)
+        primary = footer.query_one("#footer-primary", Static)
+
+        assert "default" not in primary.render().plain
+        await pilot.press("shift+tab")
+        assert app.state.footer.mode == "acceptEdits"
+        assert "⏵⏵ accept edits on" in primary.render().plain
+        assert "Color(175, 135, 255)" in str(primary.render().spans)
+
+        await pilot.press("shift+tab")
+        assert app.state.footer.mode == "plan"
+        assert "⏸ plan mode on" in primary.render().plain
+        assert "Color(72, 150, 140)" in str(primary.render().spans)
+
+        await pilot.press("shift+tab")
+        assert app.state.footer.mode == "auto"
+        assert "⏵⏵ auto mode on" in primary.render().plain
+        assert "Color(232, 168, 56)" in str(primary.render().spans)
 
 
 @pytest.mark.asyncio
@@ -61,6 +108,63 @@ async def test_live_and_agent_panes_render_semantic_activity_within_terminal_wid
         workspace = app.query_one(WorkspacePane)
         workspace.sync()
         assert "Reading README.md..." in workspace.render().plain
+
+
+@pytest.mark.asyncio
+async def test_agent_panel_navigates_routes_child_input_and_hides_terminal_worker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = AgentLabApp(cwd=tmp_path, provider=FakeProvider([]))
+    sent: list[tuple[str, str]] = []
+
+    async def send(agent_id: str, text: str) -> bool:
+        sent.append((agent_id, text))
+        return True
+
+    monkeypatch.setattr(app.runtime, "send_subagent_message", send)
+    app.store.upsert_agent_record(
+        {
+            "agent_id": "agent-1",
+            "agent_name": "explore",
+            "task": "Inspect event flow",
+            "status": "running",
+            "mode": "background",
+            "transcript_ref": "agents/agent-1/transcript.jsonl",
+        }
+    )
+    base = {
+        "run_id": "run",
+        "agent_id": "agent-1",
+        "agent_name": "explore",
+        "task": "Inspect event flow",
+        "background": True,
+    }
+
+    async with app.run_test(size=(100, 30)) as pilot:
+        await app._on_runtime_event("agent_started", base)
+        panel = app.query_one(AgentPanel)
+        assert panel.display
+        assert "↓ to manage" in panel.render().plain
+
+        await pilot.press("down")
+        assert app.state.navigation.agent_panel_active
+        assert app.state.navigation.selected_subagent_id == ""
+        await pilot.press("down")
+        assert app.state.navigation.selected_subagent_id == "agent-1"
+        await pilot.press("enter")
+        assert app.state.navigation.view == "agent"
+        assert app.state.navigation.viewed_subagent_id == "agent-1"
+
+        editor = app.query_one(PromptEditor)
+        editor.load_text("Prioritize README.md")
+        await pilot.press("enter")
+        assert sent == [("agent-1", "Prioritize README.md")]
+
+        await app._on_runtime_event("agent_finished", {**base, "status": "ok", "summary": "Done"})
+        assert not panel.display
+        assert app.state.navigation.view == "agent"
+        await pilot.press("escape")
+        assert app.state.navigation.view == "main"
 
 
 @pytest.mark.asyncio
@@ -340,7 +444,7 @@ async def test_external_editor_failure_preserves_draft(tmp_path: Path, monkeypat
 
 
 @pytest.mark.asyncio
-async def test_empty_up_recalls_latest_queued_message(tmp_path: Path) -> None:
+async def test_empty_ctrl_up_recalls_latest_queued_message(tmp_path: Path) -> None:
     app = AgentLabApp(cwd=tmp_path, provider=FakeProvider([]))
     async with app.run_test() as pilot:
         app.state.queue.items.extend(
@@ -351,7 +455,7 @@ async def test_empty_up_recalls_latest_queued_message(tmp_path: Path) -> None:
         )
         editor = app.query_one(PromptEditor)
         editor.focus()
-        await pilot.press("up")
+        await pilot.press("ctrl+up")
         await pilot.pause()
 
         assert editor.text == "second"

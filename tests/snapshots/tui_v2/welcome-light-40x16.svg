@@ -1,7 +1,6 @@
 <svg class="rich-terminal" viewBox="0 0 506 440.4" xmlns="http://www.w3.org/2000/svg">
     <!-- Generated with Rich https://www.textualize.io -->
     <style>
-
     @font-face {
         font-family: "Fira Code";
         src: local("FiraCode-Regular"),
@@ -18,33 +17,18 @@
         font-style: bold;
         font-weight: 700;
     }
-
     .terminal-stable-matrix {
         font-family: Fira Code, monospace;
         font-size: 20px;
         line-height: 24.4px;
         font-variant-east-asian: full-width;
     }
-
     .terminal-stable-title {
         font-size: 18px;
         font-weight: bold;
         font-family: arial;
     }
-
-    .terminal-stable-r1 { fill: #c5c8c6 }
-.terminal-stable-r2 { fill: #5b5b5b;font-weight: bold }
-.terminal-stable-r3 { fill: #454545;font-weight: bold }
-.terminal-stable-r4 { fill: #5b5b5b }
-.terminal-stable-r5 { fill: #202020 }
-.terminal-stable-r6 { fill: #eeeeee }
-.terminal-stable-r7 { fill: #969696 }
-.terminal-stable-r8 { fill: #1a1a1a;font-weight: bold }
-.terminal-stable-r9 { fill: #646464 }
-.terminal-stable-r10 { fill: #454545 }
-.terminal-stable-r11 { fill: #1a1a1a }
     </style>
-
     <defs>
     <clipPath id="terminal-stable-clip-terminal">
       <rect x="0" y="0" width="487.0" height="389.4" />
@@ -95,33 +79,16 @@
     <rect x="0" y="343.1" width="488" height="24.65"/>
             </clipPath>
     </defs>
-
     <rect fill="#292929" stroke="rgba(255,255,255,0.35)" stroke-width="1" x="1" y="1" width="504" height="438.4" rx="8"/><text class="terminal-stable-title" fill="#c5c8c6" text-anchor="middle" x="252" y="27">AgentLab&#160;welcome</text>
             <g transform="translate(26,22)">
             <circle cx="0" cy="0" r="7" fill="#ff5f57"/>
             <circle cx="22" cy="0" r="7" fill="#febc2e"/>
             <circle cx="44" cy="0" r="7" fill="#28c840"/>
             </g>
-
     <g transform="translate(9, 41)" clip-path="url(#terminal-stable-clip-terminal)">
-    <rect fill="#fafafa" x="0" y="1.5" width="488" height="24.65" shape-rendering="crispEdges"/><rect fill="#fafafa" x="0" y="25.9" width="12.2" height="24.65" shape-rendering="crispEdges"/><rect fill="#fafafa" x="12.2" y="25.9" width="244" height="24.65" shape-rendering="crispEdges"/><rect fill="#fafafa" x="256.2" y="25.9" width="231.8" height="24.65" shape-rendering="crispEdges"/><rect fill="#fafafa" x="0" y="50.3" width="12.2" height="24.65" shape-rendering="crispEdges"/><rect fill="#fafafa" x="12.2" y="50.3" width="244" height="24.65" shape-rendering="crispEdges"/><rect fill="#fafafa" x="256.2" y="50.3" width="231.8" height="24.65" shape-rendering="crispEdges"/><rect fill="#fafafa" x="0" y="74.7" width="12.2" height="24.65" shape-rendering="crispEdges"/><rect fill="#fafafa" x="12.2" y="74.7" width="219.6" height="24.65" shape-rendering="crispEdges"/><rect fill="#fafafa" x="231.8" y="74.7" width="256.2" height="24.65" shape-rendering="crispEdges"/><rect fill="#fafafa" x="0" y="99.1" width="12.2" height="24.65" shape-rendering="crispEdges"/><rect fill="#fafafa" x="12.2" y="99.1" width="366" height="24.65" shape-rendering="crispEdges"/><rect fill="#fafafa" x="378.2" y="99.1" width="109.8" height="24.65" shape-rendering="crispEdges"/><rect fill="#fafafa" x="0" y="123.5" width="488" height="24.65" shape-rendering="crispEdges"/><rect fill="#fafafa" x="0" y="147.9" width="488" height="24.65" shape-rendering="crispEdges"/><rect fill="#fafafa" x="0" y="172.3" width="488" height="24.65" shape-rendering="crispEdges"/><rect fill="#fafafa" x="0" y="196.7" width="488" height="24.65" shape-rendering="crispEdges"/><rect fill="#fafafa" x="0" y="221.1" width="488" height="24.65" shape-rendering="crispEdges"/><rect fill="#fafafa" x="0" y="245.5" width="488" height="24.65" shape-rendering="crispEdges"/><rect fill="#fafafa" x="0" y="269.9" width="488" height="24.65" shape-rendering="crispEdges"/><rect fill="#fafafa" x="0" y="294.3" width="12.2" height="24.65" shape-rendering="crispEdges"/><rect fill="#fafafa" x="12.2" y="294.3" width="12.2" height="24.65" shape-rendering="crispEdges"/><rect fill="#fafafa" x="24.4" y="294.3" width="12.2" height="24.65" shape-rendering="crispEdges"/><rect fill="#fafafa" x="36.6" y="294.3" width="12.2" height="24.65" shape-rendering="crispEdges"/><rect fill="#5d5d5d" x="48.8" y="294.3" width="12.2" height="24.65" shape-rendering="crispEdges"/><rect fill="#fafafa" x="61" y="294.3" width="390.4" height="24.65" shape-rendering="crispEdges"/><rect fill="#fafafa" x="451.4" y="294.3" width="24.4" height="24.65" shape-rendering="crispEdges"/><rect fill="#fafafa" x="475.8" y="294.3" width="12.2" height="24.65" shape-rendering="crispEdges"/><rect fill="#fafafa" x="0" y="318.7" width="488" height="24.65" shape-rendering="crispEdges"/><rect fill="#fafafa" x="0" y="343.1" width="12.2" height="24.65" shape-rendering="crispEdges"/><rect fill="#fafafa" x="12.2" y="343.1" width="134.2" height="24.65" shape-rendering="crispEdges"/><rect fill="#fafafa" x="146.4" y="343.1" width="24.4" height="24.65" shape-rendering="crispEdges"/><rect fill="#fafafa" x="170.8" y="343.1" width="231.8" height="24.65" shape-rendering="crispEdges"/><rect fill="#fafafa" x="402.6" y="343.1" width="24.4" height="24.65" shape-rendering="crispEdges"/><rect fill="#fafafa" x="427" y="343.1" width="48.8" height="24.65" shape-rendering="crispEdges"/><rect fill="#fafafa" x="475.8" y="343.1" width="12.2" height="24.65" shape-rendering="crispEdges"/><rect fill="#fafafa" x="0" y="367.5" width="12.2" height="24.65" shape-rendering="crispEdges"/><rect fill="#fafafa" x="12.2" y="367.5" width="134.2" height="24.65" shape-rendering="crispEdges"/><rect fill="#fafafa" x="146.4" y="367.5" width="329.4" height="24.65" shape-rendering="crispEdges"/><rect fill="#fafafa" x="475.8" y="367.5" width="12.2" height="24.65" shape-rendering="crispEdges"/>
+    <rect fill="#fafafa" x="0" y="1.5" width="488" height="24.65" shape-rendering="crispEdges"/><rect fill="#fafafa" x="0" y="25.9" width="488" height="24.65" shape-rendering="crispEdges"/><rect fill="#fafafa" x="0" y="50.3" width="488" height="24.65" shape-rendering="crispEdges"/><rect fill="#fafafa" x="0" y="74.7" width="488" height="24.65" shape-rendering="crispEdges"/><rect fill="#fafafa" x="0" y="99.1" width="488" height="24.65" shape-rendering="crispEdges"/><rect fill="#fafafa" x="0" y="123.5" width="488" height="24.65" shape-rendering="crispEdges"/><rect fill="#fafafa" x="0" y="147.9" width="488" height="24.65" shape-rendering="crispEdges"/><rect fill="#fafafa" x="0" y="172.3" width="488" height="24.65" shape-rendering="crispEdges"/><rect fill="#fafafa" x="0" y="196.7" width="488" height="24.65" shape-rendering="crispEdges"/><rect fill="#fafafa" x="0" y="221.1" width="488" height="24.65" shape-rendering="crispEdges"/><rect fill="#fafafa" x="0" y="245.5" width="488" height="24.65" shape-rendering="crispEdges"/><rect fill="#fafafa" x="0" y="269.9" width="488" height="24.65" shape-rendering="crispEdges"/><rect fill="#fafafa" x="0" y="294.3" width="48.8" height="24.65" shape-rendering="crispEdges"/><rect fill="#5d5d5d" x="48.8" y="294.3" width="12.2" height="24.65" shape-rendering="crispEdges"/><rect fill="#fafafa" x="61" y="294.3" width="427" height="24.65" shape-rendering="crispEdges"/><rect fill="#fafafa" x="0" y="318.7" width="488" height="24.65" shape-rendering="crispEdges"/><rect fill="#fafafa" x="0" y="343.1" width="488" height="24.65" shape-rendering="crispEdges"/><rect fill="#fafafa" x="0" y="367.5" width="488" height="24.65" shape-rendering="crispEdges"/>
     <g class="terminal-stable-matrix">
-    <text class="terminal-stable-r1" x="488" y="20" textLength="12.2" clip-path="url(#terminal-stable-line-0)">
-</text><text class="terminal-stable-r2" x="12.2" y="44.4" textLength="244" clip-path="url(#terminal-stable-line-1)">Welcome&#160;to&#160;AgentLab!</text><text class="terminal-stable-r1" x="488" y="44.4" textLength="12.2" clip-path="url(#terminal-stable-line-1)">
-</text><text class="terminal-stable-r3" x="12.2" y="68.8" textLength="244" clip-path="url(#terminal-stable-line-2)">Type&#160;/help&#160;for&#160;help.</text><text class="terminal-stable-r1" x="488" y="68.8" textLength="12.2" clip-path="url(#terminal-stable-line-2)">
-</text><text class="terminal-stable-r2" x="12.2" y="93.2" textLength="219.6" clip-path="url(#terminal-stable-line-3)">Model:&#160;deepseek-v4</text><text class="terminal-stable-r1" x="488" y="93.2" textLength="12.2" clip-path="url(#terminal-stable-line-3)">
-</text><text class="terminal-stable-r3" x="12.2" y="117.6" textLength="366" clip-path="url(#terminal-stable-line-4)">Directory:&#160;/workspace/AgentLab</text><text class="terminal-stable-r1" x="488" y="117.6" textLength="12.2" clip-path="url(#terminal-stable-line-4)">
-</text><text class="terminal-stable-r1" x="488" y="142" textLength="12.2" clip-path="url(#terminal-stable-line-5)">
-</text><text class="terminal-stable-r1" x="488" y="166.4" textLength="12.2" clip-path="url(#terminal-stable-line-6)">
-</text><text class="terminal-stable-r1" x="488" y="190.8" textLength="12.2" clip-path="url(#terminal-stable-line-7)">
-</text><text class="terminal-stable-r1" x="488" y="215.2" textLength="12.2" clip-path="url(#terminal-stable-line-8)">
-</text><text class="terminal-stable-r1" x="488" y="239.6" textLength="12.2" clip-path="url(#terminal-stable-line-9)">
-</text><text class="terminal-stable-r1" x="488" y="264" textLength="12.2" clip-path="url(#terminal-stable-line-10)">
-</text><text class="terminal-stable-r4" x="0" y="288.4" textLength="488" clip-path="url(#terminal-stable-line-11)">╭──────────────────────────────────────╮</text><text class="terminal-stable-r1" x="488" y="288.4" textLength="12.2" clip-path="url(#terminal-stable-line-11)">
-</text><text class="terminal-stable-r4" x="0" y="312.8" textLength="12.2" clip-path="url(#terminal-stable-line-12)">│</text><text class="terminal-stable-r5" x="24.4" y="312.8" textLength="12.2" clip-path="url(#terminal-stable-line-12)">&gt;</text><text class="terminal-stable-r6" x="48.8" y="312.8" textLength="12.2" clip-path="url(#terminal-stable-line-12)">A</text><text class="terminal-stable-r7" x="61" y="312.8" textLength="390.4" clip-path="url(#terminal-stable-line-12)">sk&#160;AgentLab,&#160;type&#160;/&#160;for&#160;commands</text><text class="terminal-stable-r4" x="475.8" y="312.8" textLength="12.2" clip-path="url(#terminal-stable-line-12)">│</text><text class="terminal-stable-r1" x="488" y="312.8" textLength="12.2" clip-path="url(#terminal-stable-line-12)">
-</text><text class="terminal-stable-r4" x="0" y="337.2" textLength="488" clip-path="url(#terminal-stable-line-13)">╰──────────────────────────────────────╯</text><text class="terminal-stable-r1" x="488" y="337.2" textLength="12.2" clip-path="url(#terminal-stable-line-13)">
-</text><text class="terminal-stable-r8" x="12.2" y="361.6" textLength="134.2" clip-path="url(#terminal-stable-line-14)">deepseek-v4</text><text class="terminal-stable-r10" x="170.8" y="361.6" textLength="231.8" clip-path="url(#terminal-stable-line-14)">/workspace/AgentLab</text><text class="terminal-stable-r10" x="427" y="361.6" textLength="48.8" clip-path="url(#terminal-stable-line-14)">main</text><text class="terminal-stable-r1" x="488" y="361.6" textLength="12.2" clip-path="url(#terminal-stable-line-14)">
-</text><text class="terminal-stable-r11" x="146.4" y="386" textLength="329.4" clip-path="url(#terminal-stable-line-15)">context:&#160;12%&#160;(23.4k/195.3k)</text>
+    <text class="terminal-empty" x="488" y="20" textLength="12.2" clip-path="url(#terminal-stable-line-0)"></text><text class="terminal-stable-style-6" x="12.2" y="44.4" textLength="244" clip-path="url(#terminal-stable-line-1)">Welcome&#160;to&#160;AgentLab!</text><text class="terminal-empty" x="488" y="44.4" textLength="12.2" clip-path="url(#terminal-stable-line-1)"></text><text class="terminal-stable-style-4" x="12.2" y="68.8" textLength="244" clip-path="url(#terminal-stable-line-2)">Type&#160;/help&#160;for&#160;help.</text><text class="terminal-empty" x="488" y="68.8" textLength="12.2" clip-path="url(#terminal-stable-line-2)"></text><text class="terminal-stable-style-6" x="12.2" y="93.2" textLength="219.6" clip-path="url(#terminal-stable-line-3)">Model:&#160;deepseek-v4</text><text class="terminal-empty" x="488" y="93.2" textLength="12.2" clip-path="url(#terminal-stable-line-3)"></text><text class="terminal-stable-style-4" x="12.2" y="117.6" textLength="366" clip-path="url(#terminal-stable-line-4)">Directory:&#160;/workspace/AgentLab</text><text class="terminal-empty" x="488" y="117.6" textLength="12.2" clip-path="url(#terminal-stable-line-4)"></text><text class="terminal-empty" x="488" y="142" textLength="12.2" clip-path="url(#terminal-stable-line-5)"></text><text class="terminal-empty" x="488" y="166.4" textLength="12.2" clip-path="url(#terminal-stable-line-6)"></text><text class="terminal-empty" x="488" y="190.8" textLength="12.2" clip-path="url(#terminal-stable-line-7)"></text><text class="terminal-empty" x="488" y="215.2" textLength="12.2" clip-path="url(#terminal-stable-line-8)"></text><text class="terminal-empty" x="488" y="239.6" textLength="12.2" clip-path="url(#terminal-stable-line-9)"></text><text class="terminal-empty" x="488" y="264" textLength="12.2" clip-path="url(#terminal-stable-line-10)"></text><text class="terminal-stable-style-5" x="0" y="288.4" textLength="488" clip-path="url(#terminal-stable-line-11)">╭──────────────────────────────────────╮</text><text class="terminal-empty" x="488" y="288.4" textLength="12.2" clip-path="url(#terminal-stable-line-11)"></text><text class="terminal-stable-style-5" x="0" y="312.8" textLength="12.2" clip-path="url(#terminal-stable-line-12)">│</text><text class="terminal-stable-style-2" x="24.4" y="312.8" textLength="12.2" clip-path="url(#terminal-stable-line-12)">&gt;</text><text class="terminal-stable-style-8" x="48.8" y="312.8" textLength="12.2" clip-path="url(#terminal-stable-line-12)">A</text><text class="terminal-stable-style-7" x="61" y="312.8" textLength="390.4" clip-path="url(#terminal-stable-line-12)">sk&#160;AgentLab,&#160;type&#160;/&#160;for&#160;commands</text><text class="terminal-stable-style-5" x="475.8" y="312.8" textLength="12.2" clip-path="url(#terminal-stable-line-12)">│</text><text class="terminal-empty" x="488" y="312.8" textLength="12.2" clip-path="url(#terminal-stable-line-12)"></text><text class="terminal-stable-style-5" x="0" y="337.2" textLength="488" clip-path="url(#terminal-stable-line-13)">╰──────────────────────────────────────╯</text><text class="terminal-empty" x="488" y="337.2" textLength="12.2" clip-path="url(#terminal-stable-line-13)"></text><text class="terminal-stable-style-1" x="12.2" y="361.6" textLength="134.2" clip-path="url(#terminal-stable-line-14)">deepseek-v4</text><text class="terminal-stable-style-3" x="170.8" y="361.6" textLength="231.8" clip-path="url(#terminal-stable-line-14)">/workspace/AgentLab</text><text class="terminal-stable-style-3" x="427" y="361.6" textLength="48.8" clip-path="url(#terminal-stable-line-14)">main</text><text class="terminal-empty" x="488" y="361.6" textLength="12.2" clip-path="url(#terminal-stable-line-14)"></text><text class="terminal-stable-style-0" x="146.4" y="386" textLength="329.4" clip-path="url(#terminal-stable-line-15)">context:&#160;12%&#160;(23.4k/195.3k)</text>
     </g>
     </g>
 </svg>

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 
-from agentlab.tui.renderers import PREVIEW_LINE_CHARS, render_fallback, render_task, tool_activity_summary
+from agentlab.tui.renderers import PREVIEW_LINE_CHARS, render_fallback, render_shell, render_task, tool_activity_summary
 from agentlab.tui.state import TranscriptEntry, TranscriptKind
 
 
@@ -83,6 +83,20 @@ def test_error_preview_is_bounded_even_for_one_line_json() -> None:
     assert presentation.preview_lines
     assert all(len(line) <= PREVIEW_LINE_CHARS for line in presentation.preview_lines)
     assert "..." in presentation.preview_lines[0]
+
+
+def test_streaming_shell_chunk_is_rendered_without_hashing_progress_dict() -> None:
+    entry = _entry(
+        "run_shell",
+        arguments={"command": "ls -la"},
+        metadata={"progress": {"channel": "stdout", "chunk": "total 16"}},
+        status="running",
+    )
+    entry.streaming = True
+
+    presentation = render_shell(entry)
+
+    assert presentation.preview_lines == ("total 16",)
 
 
 def test_live_tool_activity_uses_renderer_targets_and_semantic_verbs() -> None:

@@ -9,7 +9,7 @@ from typing import Any
 
 from agentlab.session import SessionEvent
 from agentlab.tui.renderers import tool_activity_summary
-from agentlab.tui.state import AgentViewState, ActivityItem, AppState, TranscriptEntry, TranscriptKind
+from agentlab.tui.state import AgentViewState, ActivityItem, AppState, TranscriptEntry, TranscriptKind, TranscriptState
 
 
 READ_TOOLS = {
@@ -34,6 +34,7 @@ class Region(IntFlag):
     COMPOSER = auto()
     QUEUE = auto()
     FOOTER = auto()
+    AGENT_PANEL = auto()
 
 
 @dataclass(frozen=True, slots=True)
@@ -279,7 +280,7 @@ def reduce_event(state: AppState, event: UiEvent) -> Region:
 
     if event_type.startswith("agent_") or event_type.startswith("subagent_"):
         _reduce_agent(state, event, event_type, payload)
-        return Region.TRANSCRIPT | Region.WORKSPACE | Region.LIVE | Region.FOOTER
+        return Region.TRANSCRIPT | Region.WORKSPACE | Region.LIVE | Region.FOOTER | Region.AGENT_PANEL
 
     if event_type in {"plan_proposed", "plan_reviewed", "plan_replayed", "plan_question_requested", "plan_question_answered"}:
         identity = str(payload.get("plan_id") or payload.get("question_id") or f"{run_id}:{event_type}")
@@ -458,8 +459,14 @@ def _group_tool(state: AppState, entry: TranscriptEntry) -> None:
     group.touch()
 
 
-def entry_is_hidden_by_group(state: AppState, entry_id: str) -> bool:
-    for entry in state.transcript.entries.values():
+def entry_is_hidden_by_group(
+    state: AppState,
+    entry_id: str,
+    *,
+    transcript: TranscriptState | None = None,
+) -> bool:
+    source = transcript or state.transcript
+    for entry in source.entries.values():
         if entry.kind == TranscriptKind.TOOL_GROUP and entry_id in entry.member_ids:
             return True
         if entry.kind == TranscriptKind.STEP_SUMMARY and not entry.expanded and entry_id in entry.member_ids:
@@ -594,9 +601,12 @@ def _reduce_agent(state: AppState, event: UiEvent, event_type: str, payload: dic
         current.latest_text = str(payload.get("content") or "").strip()
         current.latest_activity = "Response ready"
     elif event_type.endswith("tool_requested") or event_type.endswith("tool_started"):
-        current.phase = "running"
+        waiting_for_permission = event_type.endswith("tool_requested") and str(payload.get("decision") or "") == "ask"
+        current.phase = "waiting_permission" if waiting_for_permission else "running"
         current.active_tool = tool_name
-        current.latest_activity = _agent_tool_activity(tool_name, payload)
+        current.latest_activity = (
+            f"Waiting for permission: {tool_name}" if waiting_for_permission else _agent_tool_activity(tool_name, payload)
+        )
         if tool_call_id and tool_call_id not in current.tool_call_ids:
             current.tool_call_ids.append(tool_call_id)
         current.tool_count = max(current.tool_count, len(current.tool_call_ids))
@@ -630,8 +640,116 @@ def _reduce_agent(state: AppState, event: UiEvent, event_type: str, payload: dic
         current.latest_activity = str(payload.get("last_event") or current.latest_activity)
     current.touch()
     _link_agent_tool(state, current)
+    _reduce_agent_timeline(state, current, event_type, payload)
     active = {"queued", "running", "waiting_permission", "paused"}
     state.footer.active_agents = sum(item.phase in active for item in state.workspace.agents.values())
+
+
+def _reduce_agent_timeline(
+    state: AppState,
+    agent: AgentViewState,
+    event_type: str,
+    payload: dict[str, Any],
+) -> None:
+    """Project live child events without writing their detail into main transcript."""
+
+    transcript = state.workspace.agent_transcripts.setdefault(agent.id, TranscriptState())
+    model_call = int(payload.get("model_call") or payload.get("modelCall") or agent.model_calls or 0)
+    if event_type.endswith("started") and event_type in {"agent_started", "subagent_started"}:
+        entry = transcript.upsert(
+            TranscriptEntry(
+                id=f"{agent.id}:user",
+                kind=TranscriptKind.USER,
+                run_id=agent.id,
+                title="Delegated task",
+                content=agent.task,
+                status="running",
+            )
+        )
+        entry.content = agent.task or entry.content
+        entry.status = "running"
+        entry.touch()
+        return
+    if event_type.endswith("user_message"):
+        sequence = sum(1 for item in transcript.entries.values() if item.kind == TranscriptKind.USER)
+        entry = transcript.upsert(
+            TranscriptEntry(
+                id=f"{agent.id}:user:{sequence}",
+                kind=TranscriptKind.USER,
+                run_id=agent.id,
+                title="You",
+                content=str(payload.get("content") or ""),
+                status="ok",
+            )
+        )
+        entry.content = str(payload.get("content") or entry.content)
+        entry.touch()
+        return
+    if event_type.endswith("model_started"):
+        entry = transcript.upsert(
+            TranscriptEntry(
+                id=f"{agent.id}:model:{model_call}:thinking",
+                kind=TranscriptKind.THINKING,
+                run_id=agent.id,
+                model_call=model_call,
+                title="Thinking",
+                content="",
+                status="running",
+                streaming=True,
+            )
+        )
+        entry.status = "running"
+        entry.streaming = True
+        entry.touch()
+        return
+    if event_type.endswith("assistant_message"):
+        thinking = transcript.entries.get(f"{agent.id}:model:{model_call}:thinking")
+        if thinking is not None:
+            thinking.streaming = False
+            thinking.status = "ok"
+            thinking.touch()
+        entry = transcript.upsert(
+            TranscriptEntry(
+                id=f"{agent.id}:model:{model_call}:assistant",
+                kind=TranscriptKind.ASSISTANT,
+                run_id=agent.id,
+                model_call=model_call,
+                title=agent.name,
+            )
+        )
+        entry.content = str(payload.get("content") or entry.content)
+        entry.status = "ok"
+        entry.streaming = False
+        entry.touch()
+        return
+    if event_type.endswith(("tool_requested", "tool_started", "tool_finished")):
+        tool_call_id = str(payload.get("tool_call_id") or payload.get("toolCallId") or "tool")
+        entry = transcript.upsert(
+            TranscriptEntry(
+                id=f"{agent.id}:model:{model_call}:tool:{tool_call_id}",
+                kind=TranscriptKind.TOOL,
+                run_id=agent.id,
+                model_call=model_call,
+                step_key=f"{agent.id}:model:{model_call}",
+                tool_call_id=tool_call_id,
+                tool_name=str(payload.get("name") or "tool"),
+                title=str(payload.get("name") or "tool"),
+            )
+        )
+        entry.tool_name = str(payload.get("name") or entry.tool_name)
+        entry.title = entry.tool_name
+        entry.arguments = dict(payload.get("arguments") or entry.arguments)
+        entry.metadata.update(dict(payload.get("metadata") or {}))
+        if "result" in payload:
+            entry.content = str(payload.get("result") or "")
+        entry.status = {
+            "agent_tool_requested": "requested",
+            "subagent_tool_requested": "requested",
+            "agent_tool_started": "running",
+            "subagent_tool_started": "running",
+        }.get(event_type, str(payload.get("status") or "ok"))
+        entry.streaming = event_type.endswith(("tool_requested", "tool_started"))
+        entry.touch()
 
 
 def _link_agent_tool(state: AppState, agent: AgentViewState) -> None:

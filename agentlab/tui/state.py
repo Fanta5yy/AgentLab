@@ -223,6 +223,7 @@ class WorkspaceState:
     task_order: list[str] = field(default_factory=list)
     agents: dict[str, AgentViewState] = field(default_factory=dict)
     agent_order: list[str] = field(default_factory=list)
+    agent_transcripts: dict[str, TranscriptState] = field(default_factory=dict)
     pane_visible: bool = True
     tasks_expanded: bool = True
     agents_expanded: bool = True
@@ -232,6 +233,8 @@ class WorkspaceState:
 class NavigationState:
     view: str = "main"
     selected_subagent_id: str = ""
+    viewed_subagent_id: str = ""
+    agent_panel_active: bool = False
     selected_diff: dict[str, Any] = field(default_factory=dict)
     interrupt_armed_at: float = 0.0
 
@@ -278,6 +281,22 @@ class AppState:
     navigation: NavigationState = field(default_factory=NavigationState)
     footer: FooterState = field(default_factory=FooterState)
     theme: ThemeState = field(default_factory=ThemeState)
+
+    def active_background_agent_ids(self) -> list[str]:
+        active = {"queued", "running", "waiting_permission"}
+        return [
+            agent_id
+            for agent_id in self.workspace.agent_order
+            if (agent := self.workspace.agents.get(agent_id)) is not None
+            and agent.background
+            and agent.phase in active
+        ]
+
+    def displayed_transcript(self) -> TranscriptState:
+        navigation = self.navigation
+        if navigation.view == "agent" and navigation.viewed_subagent_id:
+            return self.workspace.agent_transcripts.get(navigation.viewed_subagent_id, self.transcript)
+        return self.transcript
 
     def assert_pure_data(self) -> None:
         """Fail fast if a widget or Future is accidentally stored in state."""

@@ -212,6 +212,34 @@ def test_agent_progress_projects_once_and_links_parent_tool() -> None:
     assert tool.metadata["agent_id"] == "agent-1"
 
 
+def test_background_agent_events_build_child_timeline_and_hide_after_completion() -> None:
+    state = AppState()
+    base = {
+        "run_id": "run",
+        "agent_id": "agent-1",
+        "agent_name": "explore",
+        "task": "Inspect event flow",
+        "background": True,
+    }
+
+    reduce_event(state, adapt_runtime_event("agent_started", base))
+    reduce_event(
+        state,
+        adapt_runtime_event(
+            "agent_tool_started",
+            {**base, "model_call": 1, "tool_call_id": "read-1", "name": "read_file", "arguments": {"path": "README.md"}},
+        ),
+    )
+    reduce_event(state, adapt_runtime_event("agent_user_message", {**base, "content": "Prioritize README.md"}))
+    reduce_event(state, adapt_runtime_event("agent_finished", {**base, "status": "ok", "summary": "Done"}))
+
+    timeline = state.workspace.agent_transcripts["agent-1"]
+    assert timeline.entries["agent-1:user"].content == "Inspect event flow"
+    assert any(entry.kind == TranscriptKind.TOOL and entry.tool_name == "read_file" for entry in timeline.entries.values())
+    assert any(entry.kind == TranscriptKind.USER and entry.content == "Prioritize README.md" for entry in timeline.entries.values())
+    assert state.active_background_agent_ids() == []
+
+
 def test_app_state_rejects_future_or_widget_references() -> None:
     state = AppState()
     state.assert_pure_data()

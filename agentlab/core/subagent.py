@@ -15,6 +15,7 @@ from uuid import uuid4
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from agentlab.core.context import ContextManager
+from agentlab.core.auto_reviewer import AutoReviewAction
 from agentlab.core.models import (
     AgentIsolation,
     AgentRunConfig,
@@ -29,7 +30,7 @@ from agentlab.core.models import (
 )
 from agentlab.core.sandbox import GitWorktreeSandbox, SandboxError
 from agentlab.core.tool_executor import PlannedToolCall, ToolExecutor
-from agentlab.permissions import PermissionDecision, PermissionMode
+from agentlab.permissions import PermissionDecision, PermissionMode, permission_context_from_run_config
 from agentlab.providers.base import LLMProvider, ToolCall
 from agentlab.session import SessionStore, now_iso
 from agentlab.tools import ToolResult, ToolStatus, create_default_registry
@@ -45,6 +46,7 @@ READ_ONLY_TOOLS = {"read_file", "read_tool_result", "read_artifact", "list_dir",
 READ_ONLY_MCP_TOOLS = {"mcp_list_servers", "mcp_list_tools", "mcp_call_tool"}
 RESULT_FILE = "result.json"
 HANDOFF_FILE = RESULT_FILE
+CANDIDATE_FILE = "sandbox-candidate.json"
 TERMINAL_SUBAGENT_STATUSES = {
     AgentWorkerStatus.COMPLETED,
     AgentWorkerStatus.BLOCKED,
@@ -80,6 +82,7 @@ PERMISSION_RANK = {
     PermissionMode.DEFAULT: 2,
     PermissionMode.ACCEPT_EDITS: 3,
     PermissionMode.AUTO: 4,
+    PermissionMode.BYPASS_PERMISSIONS: 5,
     PermissionMode.ASK: 2,
 }
 
@@ -298,6 +301,7 @@ class SubagentResult:
     handoff: SubagentHandoff | None = None
     usage: UsageInfo = field(default_factory=UsageInfo)
     duration_ms: int = 0
+    sandbox_candidate_ref: str = ""
 
     def to_metadata(self) -> dict[str, Any]:
         metadata = {
@@ -315,6 +319,7 @@ class SubagentResult:
             "status": self.status,
             "usage": self.usage.to_dict(),
             "duration_ms": self.duration_ms,
+            "sandbox_candidate_ref": self.sandbox_candidate_ref,
         }
         if self.handoff is not None:
             metadata.update(
@@ -339,6 +344,7 @@ class AgentWorkerSupervisor:
     def __init__(self, session: SessionStore | None) -> None:
         self.session = session
         self._tasks: dict[str, asyncio.Task[AgentResult]] = {}
+        self._runners: dict[str, SubagentRunner] = {}
 
     def active_ids(self) -> list[str]:
         return [sub_run_id for sub_run_id, task in self._tasks.items() if not task.done()]
@@ -379,7 +385,22 @@ class AgentWorkerSupervisor:
         self.session.upsert_agent_record(record)
         background_task = asyncio.create_task(self._run_background(runner, task=task, focus=focus), name=f"agentlab-agent-{runner.sub_run_id}")
         self._tasks[runner.sub_run_id] = background_task
+        self._runners[runner.sub_run_id] = runner
         return record
+
+    async def send_message(self, agent_id: str, message: str) -> bool:
+        """Queue user direction for an active background worker.
+
+        The runner appends the message to its own child session immediately and
+        consumes it before it finalizes the next model boundary. Finished
+        workers intentionally do not auto-resume through this path.
+        """
+
+        task = self._tasks.get(agent_id)
+        runner = self._runners.get(agent_id)
+        if task is None or task.done() or runner is None:
+            return False
+        return await runner.enqueue_user_message(message)
 
     async def stop(self, sub_run_id: str) -> bool:
         task = self._tasks.get(sub_run_id)
@@ -456,6 +477,7 @@ class AgentWorkerSupervisor:
             raise
         finally:
             self._tasks.pop(runner.sub_run_id, None)
+            self._runners.pop(runner.sub_run_id, None)
         return result
 
 
@@ -609,6 +631,8 @@ class SubagentRunner:
             worktree_base=self.run_config.sandbox_worktree_base,
         )
         self._owns_sandbox = parent_sandbox is None
+        self.sandbox_candidate_ref = ""
+        self._queued_user_messages = 0
 
     async def run(self, task: str, focus: str = "") -> SubagentResult:
         self._started_at = monotonic()
@@ -670,6 +694,23 @@ class SubagentRunner:
         await self._record_finished(result)
         return result
 
+    async def enqueue_user_message(self, message: str) -> bool:
+        """Persist direct user guidance so the next model turn receives it."""
+
+        content = message.strip()
+        if not content:
+            return False
+        self.session.append_message(
+            {
+                "role": "user",
+                "content": content,
+                "metadata": {"agent_user_message": True},
+            }
+        )
+        self._queued_user_messages += 1
+        await self._emit_progress("agent_user_message", {"content": content})
+        return True
+
     async def _run_model_loop(self) -> SubagentResult:
         model_calls = 0
         final_text = ""
@@ -710,6 +751,9 @@ class SubagentRunner:
                     },
                 )
             if not response.tool_calls:
+                if self._queued_user_messages:
+                    self._queued_user_messages = 0
+                    continue
                 final_text = response.content
                 break
             for tool_call in response.tool_calls:
@@ -833,49 +877,60 @@ class SubagentRunner:
         }
         await self._emit_progress("agent_tool_requested", base_payload)
         if decision == PermissionDecision.ASK:
-            if outcome.metadata.get("web_domain_approval") and self.approve is not None:
-                self._update_run_record(AgentWorkerStatus.WAITING_PERMISSION, last_event=f"waiting for hostname approval: {tool_call.name}", waiting_for=tool_call.name)
-                approval = await self.approve(tool_call, decision)
-                executor.remember_approval(tool_call, approval)
-                if approval.approved:
-                    step, decision, outcome = executor.plan(self.sub_run_id, tool_call)
-                    base_payload["decision"] = decision.value
-                    base_payload["metadata"] = step.metadata
-                else:
+            context = permission_context_from_run_config(self.run_config, mode=self.permission_mode)
+            if self.permission_mode == PermissionMode.AUTO:
+                review, audit = await executor.auto_review(tool_call, outcome)
+                if audit is not None:
+                    base_payload["metadata"].update(
+                        {
+                            "auto_classifier_action": audit.action.value,
+                            "auto_classifier_reason": audit.reason,
+                            "auto_classifier_model": audit.model,
+                            "auto_classifier_duration_ms": audit.duration_ms,
+                            "auto_classifier_fallback": audit.fallback,
+                        }
+                    )
+                if review.action == AutoReviewAction.APPROVE:
+                    decision = PermissionDecision.ALLOW
+                elif review.action == AutoReviewAction.REJECT_WITH_GUIDANCE:
                     result = ToolResult(
                         ToolStatus.DENIED,
-                        f"Permission denied for {tool_call.name}: hostname approval was declined.",
-                        {"error_type": "web_host_denied", "agent_blocked": True, **outcome.metadata_dict()},
+                        f"Auto review blocked {tool_call.name}: {review.reason}",
+                        {"error_type": "auto_review_guidance", "agent_blocked": True, **outcome.metadata_dict()},
                     )
                     await self._emit_progress("agent_tool_finished", {**base_payload, "status": result.status.value, "result": result.content, "metadata": result.metadata})
                     return result
-            if decision == PermissionDecision.ASK:
-                self._update_run_record(AgentWorkerStatus.BLOCKED, last_event=f"parent permission required: {tool_call.name}", waiting_for="")
-                content = "\n\n".join(
-                    part
-                    for part in (
-                        f"Agent {self.profile.name} needs parent permission for {tool_call.name}.",
-                        f"Reason: {outcome.reason}",
-                        f"Agent instruction: {outcome.agent_instruction}" if outcome.agent_instruction else "",
-                        f"Safer alternative: {outcome.safer_alternative}" if outcome.safer_alternative else "",
-                        "Parent agent should decide whether to run this tool itself, change permission mode, or re-dispatch the subagent with narrower read-only scope.",
-                    )
-                    if part
-                )
+            if decision == PermissionDecision.ASK and context.should_avoid_permission_prompts:
                 result = ToolResult(
                     ToolStatus.DENIED,
-                    content,
-                    {
-                        "error_type": "agent_parent_permission_required",
-                        "agent_blocked": True,
-                        "subagent_blocked": True,
-                        "requested_tool": tool_call.name,
-                        "requested_arguments": tool_call.arguments,
-                        **outcome.metadata_dict(),
-                    },
+                    f"Background subagent cannot wait for permission to run {tool_call.name}.",
+                    {"error_type": "background_permission_denied", "agent_blocked": True, "subagent_blocked": True, **outcome.metadata_dict()},
                 )
                 await self._emit_progress("agent_tool_finished", {**base_payload, "status": result.status.value, "result": result.content, "metadata": result.metadata})
                 return result
+            if decision == PermissionDecision.ASK:
+                self._update_run_record(AgentWorkerStatus.WAITING_PERMISSION, last_event=f"waiting for parent approval: {tool_call.name}", waiting_for=tool_call.name)
+                approval_call = ToolCall(
+                    id=tool_call.id,
+                    name=tool_call.name,
+                    arguments={
+                        **tool_call.arguments,
+                        "_agentlab_subagent": {"agent_id": self.sub_run_id, "agent_name": self.profile.name, "isolation": self.profile.isolation.value},
+                        "_agentlab_permission": dict(step.metadata),
+                    },
+                )
+                approval = await self.approve(approval_call, decision)
+                executor.remember_approval(tool_call, approval)
+                if not approval.approved:
+                    result = ToolResult(
+                        ToolStatus.DENIED,
+                        f"Parent denied {tool_call.name} for subagent {self.profile.name}.",
+                        {"error_type": "parent_permission_denied", "agent_blocked": True, "subagent_blocked": True, **outcome.metadata_dict()},
+                    )
+                    await self._emit_progress("agent_tool_finished", {**base_payload, "status": result.status.value, "result": result.content, "metadata": result.metadata})
+                    return result
+                decision = PermissionDecision.ALLOW
+                base_payload["decision"] = decision.value
         if decision == PermissionDecision.DENY:
             content = "\n\n".join(
                 part
@@ -929,29 +984,25 @@ class SubagentRunner:
         if diff is None or not diff.changed_files:
             await self.sandbox.discard()
             return result
-        if self.apply_permission_mode != PermissionMode.AUTO:
-            self.risks.append("Agent sandbox changes were discarded because permission mode does not auto-apply.")
-            await self.sandbox.discard()
-            return result
-        try:
-            applied = await self.sandbox.apply(f"agent:{self.profile.name}:{self.sub_run_id}")
-        except SandboxError as exc:
-            await self.sandbox.discard()
-            self.risks.append(str(exc))
-            return SubagentResult(
-                summary=result.summary,
-                agent=result.agent,
-                sub_run_id=result.sub_run_id,
-                model_calls=result.model_calls,
-                tool_steps=result.tool_steps,
-                files_read=result.files_read,
-                files_modified=result.files_modified,
-                risks=[*result.risks, str(exc)],
-                open_questions=result.open_questions,
-                status="error",
-            )
-        await self.sandbox.discard()
-        result.files_modified.extend(file for file in applied.changed_files if file not in result.files_modified)
+        # Child worktrees are candidates, never a direct path into the parent's
+        # workspace. Keep the worktree available for a parent review/apply step.
+        candidate = {
+            "schema_version": 1,
+            "agent_id": self.sub_run_id,
+            "agent_name": self.profile.name,
+            "sandbox_id": diff.sandbox_id,
+            "sandbox_path": diff.sandbox_path,
+            "changed_files": diff.changed_files,
+            "binary_files": diff.binary_files,
+            "diff": diff.diff,
+            "diff_review": diff.review.to_payload() if diff.review else {},
+        }
+        candidate_path = self.session.session_dir / CANDIDATE_FILE
+        candidate_path.write_text(json.dumps(candidate, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        self.sandbox_candidate_ref = self._subagent_relative_path(CANDIDATE_FILE)
+        result.sandbox_candidate_ref = self.sandbox_candidate_ref
+        result.files_modified.extend(file for file in diff.changed_files if file not in result.files_modified)
+        result.risks.append("Subagent changes are pending parent review and have not been applied to the workspace.")
         return result
 
     def _schemas(self) -> list[dict[str, Any]]:
@@ -1173,6 +1224,10 @@ class SubagentRunner:
             evidence_refs.extend(f"file:{path}" for path in files_read if f"file:{path}" not in evidence_refs)
         if files_modified:
             evidence_refs.extend(f"modified:{path}" for path in files_modified if f"modified:{path}" not in evidence_refs)
+        if result.sandbox_candidate_ref and result.sandbox_candidate_ref not in evidence_refs:
+            evidence_refs.append(result.sandbox_candidate_ref)
+            if not recommended_next_action:
+                recommended_next_action = "Review the isolated sandbox candidate in the parent session before applying it."
         if status == "blocked" and not open_questions:
             open_questions = [headline]
         transcript_ref = self._subagent_relative_path("transcript.jsonl")

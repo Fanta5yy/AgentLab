@@ -20,7 +20,7 @@ from agentlab.tui.decisions import DecisionKind, DecisionRequest
 from agentlab.tui.events import entry_is_hidden_by_group
 from agentlab.tui.palette import palette_for
 from agentlab.tui.renderers import ToolPresentation, ToolRendererRegistry, default_tool_renderers
-from agentlab.tui.state import AgentViewState, AppState, ComposerMode, TranscriptEntry, TranscriptKind
+from agentlab.tui.state import AgentViewState, AppState, ComposerMode, TranscriptEntry, TranscriptKind, TranscriptState
 
 
 BRAILLE_FRAMES = ("⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏")
@@ -41,9 +41,18 @@ class TranscriptEntryWidget(Static):
             super().__init__()
             self.entry_id = entry_id
 
-    def __init__(self, state: AppState, entry_id: str, renderers: ToolRendererRegistry, **kwargs: Any) -> None:
+    def __init__(
+        self,
+        state: AppState,
+        entry_id: str,
+        renderers: ToolRendererRegistry,
+        *,
+        transcript: TranscriptState | None = None,
+        **kwargs: Any,
+    ) -> None:
         super().__init__("", id=_widget_id(entry_id), classes="transcript-entry", **kwargs)
         self.state = state
+        self.transcript = transcript or state.transcript
         self.entry_id = entry_id
         self.renderers = renderers
         self.rendered_revision = -1
@@ -53,12 +62,12 @@ class TranscriptEntryWidget(Static):
         self.set_interval(0.08, self._animate)
 
     def on_resize(self, _: events.Resize) -> None:
-        entry = self.state.transcript.entries.get(self.entry_id)
+        entry = self.transcript.entries.get(self.entry_id)
         if entry is not None and entry.id == "welcome":
             self.refresh_entry(force=True)
 
     def _animate(self) -> None:
-        entry = self.state.transcript.entries.get(self.entry_id)
+        entry = self.transcript.entries.get(self.entry_id)
         if entry is None:
             return
         agent_active = False
@@ -70,7 +79,7 @@ class TranscriptEntryWidget(Static):
             self.refresh_entry(force=True)
 
     async def on_click(self) -> None:
-        entry = self.state.transcript.entries[self.entry_id]
+        entry = self.transcript.entries[self.entry_id]
         if entry.kind in {
             TranscriptKind.TOOL,
             TranscriptKind.TOOL_GROUP,
@@ -81,7 +90,7 @@ class TranscriptEntryWidget(Static):
             self.post_message(self.Toggled(self.entry_id))
 
     def refresh_entry(self, *, force: bool = False) -> None:
-        entry = self.state.transcript.entries[self.entry_id]
+        entry = self.transcript.entries[self.entry_id]
         if not force and self.rendered_revision == entry.revision:
             return
         self.rendered_revision = entry.revision
@@ -124,41 +133,63 @@ class TranscriptEntryWidget(Static):
     def _render_welcome(self, entry: TranscriptEntry):
         colors = palette_for(self.state)
         meta = entry.metadata
-        # The compact welcome keeps the lower chrome usable on short terminals
-        # where the full metadata panel would consume the whole viewport.
-        if self.size.width and (self.size.width < 48 or self.size.height < 18):
+        # Small terminals keep the lower chrome usable instead of showing the
+        # full two-column launch panel.
+        viewport = self.app.size
+        if viewport.width < 48 or viewport.height < 18:
             text = Text("Welcome to AgentLab!\n", style=f"bold {colors.primary}")
             text.append("Type /help for help.\n", style=colors.text_dim)
             text.append(f"Model: {meta.get('model') or self.state.footer.model}\n")
             text.append(f"Directory: {meta.get('cwd') or self.state.footer.cwd}", style=colors.text_dim)
             return text
-        header = Table.grid(padding=(0, 2), expand=True)
-        header.add_column(width=4, no_wrap=True)
-        header.add_column(ratio=1)
-        monogram = Text("A\nL", style=f"bold {colors.primary}", justify="center")
-        welcome = Text("Welcome to AgentLab!\n", style=f"bold {colors.primary}")
-        welcome.append("Type /help for help information.", style=colors.text_dim)
-        header.add_row(monogram, welcome)
-        details = Text()
-        rows = [
-            ("Directory", str(meta.get("cwd") or self.state.footer.cwd)),
-            ("Session", str(meta.get("session_id") or self.state.footer.session_id)),
-            ("Model", str(meta.get("model") or self.state.footer.model)),
-            ("Version", str(meta.get("version") or self.state.footer.version)),
-        ]
+        model = str(meta.get("model") or self.state.footer.model or "-")
+        cwd = str(meta.get("cwd") or self.state.footer.cwd or "-")
+        session_id = str(meta.get("session_id") or self.state.footer.session_id or "-")
+        version = str(meta.get("version") or self.state.footer.version or "-")
+        mode = self.state.footer.mode or "default"
         mcp = str(meta.get("mcp_summary") or self.state.footer.mcp_summary)
+        left_width = min(32, max(24, viewport.width // 3))
+
+        left = Text(justify="center")
+        left.append("Welcome back!\n\n", style=f"bold {colors.text}")
+        mascot = (
+            "   ▄████▄   \n"
+            "  █ ●  ● █  \n"
+            "  █   ▾  █  \n"
+            "  ████████  \n"
+            "   ▀█  █▀   \n"
+            "   ▄█  █▄   \n\n"
+        )
+        left.append(mascot, style=f"bold {colors.primary}")
+        left.append(f"{model}\n", style=colors.text_dim)
+        left.append(f"{mode} mode\n", style=colors.text_dim)
+        left.append(f"{_one_line(cwd, left_width - 2)}\n", style=colors.text_dim)
+        left.append(f"session {session_id[:12]}  v{version}", style=colors.text_muted)
         if mcp:
-            rows.append(("MCP", mcp))
-        for index, (label, value) in enumerate(rows):
-            if index:
-                details.append("\n")
-            details.append(f"{label + ':':<11}", style=f"bold {colors.text_dim}")
-            details.append(value or "-")
-        body = Table.grid(expand=True)
-        body.add_row(header)
-        body.add_row("")
-        body.add_row(details)
-        return Panel(body, box=box.ROUNDED, border_style=colors.primary, padding=(1, 2), expand=True)
+            left.append(f"\nMCP: {_one_line(mcp, left_width - 5)}", style=colors.text_muted)
+
+        right = Text()
+        right.append("Tips for getting started\n", style=f"bold {colors.primary}")
+        right.append("Run /init to create project instructions.\n", style=colors.text)
+        right.append("Use @path to add workspace files.\n", style=colors.text)
+        right.append("Use /plan before requesting edits.\n", style=colors.text)
+        right.append("\nMore controls\n", style=f"bold {colors.primary}")
+        right.append("! runs a shell command.\n", style=colors.text)
+        right.append("Shift+Tab changes permission mode.\n", style=colors.text)
+        right.append("Ctrl+O details; Ctrl+E diff.\n", style=colors.text)
+        right.append("/tasks and /agents show work.\n", style=colors.text)
+        right.append("/compact summarizes context.\n", style=colors.text)
+        right.append("Ready\n", style=f"bold {colors.primary}")
+        right.append("Describe a task, or type / for commands.", style=colors.text_dim)
+
+        body = Table.grid(expand=True, padding=(0, 1))
+        body.add_column(width=left_width, justify="center", no_wrap=True)
+        body.add_column(width=1, justify="center", no_wrap=True)
+        body.add_column(ratio=1)
+        body.add_row(left, Text("│", style=colors.border), right)
+        title = Text(" AgentLab ", style=f"bold {colors.primary}")
+        title.append(f"v{version}", style=colors.text_muted)
+        return Panel(body, box=box.ROUNDED, border_style=colors.primary, title=title, title_align="left", padding=(1, 1), expand=True)
 
     def _render_thinking(self, entry: TranscriptEntry) -> Text:
         colors = palette_for(self.state)
@@ -206,7 +237,7 @@ class TranscriptEntryWidget(Static):
 
     def _render_read_group(self, entry: TranscriptEntry) -> Text:
         colors = palette_for(self.state)
-        members = [self.state.transcript.entries[item] for item in entry.member_ids if item in self.state.transcript.entries]
+        members = [self.transcript.entries[item] for item in entry.member_ids if item in self.transcript.entries]
         pending = sum(item.streaming for item in members)
         failed = sum(item.status in {"error", "failed", "denied"} for item in members)
         line_count = sum(len(item.content.splitlines()) for item in members if item.content)
@@ -233,7 +264,7 @@ class TranscriptEntryWidget(Static):
         colors = palette_for(self.state)
         pairs: list[tuple[TranscriptEntry, AgentViewState | None]] = []
         for member_id in entry.member_ids:
-            member = self.state.transcript.entries.get(member_id)
+            member = self.transcript.entries.get(member_id)
             if member is None:
                 continue
             agent_id = str(member.metadata.get("agent_id") or "")
@@ -241,9 +272,13 @@ class TranscriptEntryWidget(Static):
         phases = [agent.phase if agent is not None else ("running" if member.streaming else "completed") for member, agent in pairs]
         terminal = {"completed", "blocked", "failed", "cancelled"}
         all_done = bool(phases) and all(phase in terminal for phase in phases)
+        background_count = sum(agent is not None and agent.background for _, agent in pairs)
         text = Text("● ", style=colors.success if all_done else colors.text)
         if all_done:
             text.append(f"{len(pairs)} agents finished", style=f"bold {colors.primary}")
+        elif background_count:
+            text.append(f"{background_count} background agents launched", style=f"bold {colors.primary}")
+            text.append(" · ↓ to manage", style=colors.text_muted)
         else:
             counts = [(name, phases.count(name)) for name in ("completed", "running", "queued", "failed") if phases.count(name)]
             breakdown = ", ".join(f"{count} {'done' if name == 'completed' else name}" for name, count in counts)
@@ -280,12 +315,20 @@ class TranscriptView(VerticalScroll):
         self.renderers = renderers or default_tool_renderers()
         self.widgets: dict[str, TranscriptEntryWidget] = {}
         self._visible_order: list[str] = []
+        self._transcript: TranscriptState | None = None
 
     async def sync(self, *, follow: bool | None = None) -> None:
+        transcript = self.state.displayed_transcript()
+        if transcript is not self._transcript:
+            for widget in self.widgets.values():
+                await widget.remove()
+            self.widgets.clear()
+            self._visible_order.clear()
+            self._transcript = transcript
         desired = [
             entry_id
-            for entry_id in self.state.transcript.visible_ids()
-            if not entry_is_hidden_by_group(self.state, entry_id)
+            for entry_id in transcript.visible_ids()
+            if not entry_is_hidden_by_group(self.state, entry_id, transcript=transcript)
         ]
         desired_set = set(desired)
         for entry_id in list(self.widgets):
@@ -294,11 +337,12 @@ class TranscriptView(VerticalScroll):
         for index, entry_id in enumerate(desired):
             widget = self.widgets.get(entry_id)
             if widget is None:
-                widget = TranscriptEntryWidget(self.state, entry_id, self.renderers)
+                widget = TranscriptEntryWidget(self.state, entry_id, self.renderers, transcript=transcript)
                 self.widgets[entry_id] = widget
                 before = next((self.widgets[item] for item in desired[index + 1 :] if item in self.widgets), None)
                 await self.mount(widget, before=before)
             widget.state = self.state
+            widget.transcript = transcript
             widget.refresh_entry()
         if desired != self._visible_order:
             for index, entry_id in enumerate(desired):
@@ -306,18 +350,20 @@ class TranscriptView(VerticalScroll):
                 if index < len(self.children) and self.children[index] is not widget:
                     self.move_child(widget, before=index)
             self._visible_order = desired
-        should_follow = self.state.transcript.follow if follow is None else follow
+        should_follow = transcript.follow if follow is None else follow
         if should_follow:
             self.call_after_refresh(self.scroll_end, animate=False)
 
     async def on_mouse_scroll_up(self, _: events.MouseScrollUp) -> None:
         if self.scroll_y <= 0:
             self.post_message(self.LoadOlder())
-        self.state.transcript.follow = False
+        if self._transcript is not None:
+            self._transcript.follow = False
 
     async def on_mouse_scroll_down(self, _: events.MouseScrollDown) -> None:
         if self.scroll_y >= self.max_scroll_y - 1:
-            self.state.transcript.follow = True
+            if self._transcript is not None:
+                self._transcript.follow = True
 
 
 class ActivityPane(Static):
@@ -341,7 +387,8 @@ class ActivityPane(Static):
         colors = palette_for(self.state)
         frames = BRAILLE_FRAMES if live.phase == "composing" else WORK_FRAMES
         frame = frames[int(monotonic() / 0.08) % len(frames)]
-        label = _one_line(live.label or "Running...", max(8, self.size.width - 3))
+        width = self.size.width or self.app.size.width
+        label = _one_line(live.label or "Running...", max(8, width - 3))
         self.update(Text(f"{frame} {label}", style=colors.primary))
 
 
@@ -363,7 +410,7 @@ class WorkspacePane(Static):
             self.update("")
             return
         colors = palette_for(self.state)
-        width = max(1, self.size.width)
+        width = max(1, self.size.width or self.app.size.width)
         text = Text("─" * width, style=colors.border)
         if tasks:
             text.append("\n  Todo", style=f"bold {colors.primary}")
@@ -397,7 +444,7 @@ class QueuePane(Static):
             self.update("")
             return
         colors = palette_for(self.state)
-        text = Text("─" * max(1, self.size.width), style=colors.border)
+        text = Text("─" * max(1, self.size.width or self.app.size.width), style=colors.border)
         for item in items[:4]:
             if item.submission.shell:
                 text.append(f"\n  ❯ $ {_one_line(item.submission.display_text, 140)}", style=colors.shell_mode)
@@ -448,6 +495,50 @@ class CompletionMenu(Static):
         self.update(text)
 
 
+class AgentPanel(Static):
+    """Compact in-process navigator for active background subagents."""
+
+    def __init__(self, state: AppState, **kwargs: Any) -> None:
+        super().__init__("", id="agent-panel", **kwargs)
+        self.state = state
+
+    def sync(self) -> None:
+        agent_ids = self.state.active_background_agent_ids()
+        self.display = bool(agent_ids)
+        if not self.display:
+            self.update("")
+            return
+        colors = palette_for(self.state)
+        navigation = self.state.navigation
+        selected = navigation.selected_subagent_id
+        text = Text()
+        hint = "Enter view · x stop · ↑/↓ navigate" if navigation.agent_panel_active else "↓ to manage"
+        text.append(hint, style=colors.text_dim)
+        rows: list[tuple[str, str, str]] = [("", "main", "")]
+        rows.extend(
+            (
+                agent_id,
+                self.state.workspace.agents[agent_id].name,
+                self.state.workspace.agents[agent_id].task,
+            )
+            for agent_id in agent_ids
+        )
+        for agent_id, name, task in rows:
+            active = navigation.agent_panel_active and agent_id == selected
+            marker = "›" if active else "○"
+            style = f"bold {colors.primary}" if active else colors.text_dim
+            text.append(f"\n{marker} {name}", style=style)
+            if not agent_id:
+                continue
+            agent = self.state.workspace.agents[agent_id]
+            detail = agent.latest_activity or task
+            text.append(f"  {_one_line(detail, 100)}", style=colors.text_dim)
+            stats = _agent_stats(agent).removeprefix(" · ")
+            if stats:
+                text.append(f"  {stats}", style=colors.text_muted)
+        self.update(text)
+
+
 class PromptEditor(TextArea):
     class LayoutChanged(Message):
         pass
@@ -461,6 +552,14 @@ class PromptEditor(TextArea):
         pass
 
     class RecallRequested(Message):
+        pass
+
+    class AgentNavigationRequested(Message):
+        def __init__(self, direction: str) -> None:
+            super().__init__()
+            self.direction = direction
+
+    class StopSelectedAgentRequested(Message):
         pass
 
     def __init__(self, **kwargs: Any) -> None:
@@ -482,10 +581,20 @@ class PromptEditor(TextArea):
             event.prevent_default()
             self.post_message(self.ShellCancelled())
             return
-        if event.key == "up" and not self.text:
+        if event.key == "ctrl+up" and not self.text:
             event.stop()
             event.prevent_default()
             self.post_message(self.RecallRequested())
+            return
+        if event.key in {"up", "down"} and not self.text:
+            event.stop()
+            event.prevent_default()
+            self.post_message(self.AgentNavigationRequested(event.key))
+            return
+        if event.key == "x" and not self.text and self.has_class("agent-panel-active"):
+            event.stop()
+            event.prevent_default()
+            self.post_message(self.StopSelectedAgentRequested())
 
     def on_text_area_changed(self, _: TextArea.Changed) -> None:
         lines = max(1, self.text.count("\n") + 1)
@@ -544,6 +653,16 @@ class DecisionPanel(Vertical):
             self.state.composer.decision_feedback = False
             self.query_one("#decision-editor", TextArea).load_text("")
         title, body, self._actions = _decision_content(request)
+        # Short terminals retain the established four-action approval layout;
+        # persistent scope choices remain available once there is room to show
+        # their intent without pushing the composer off-screen.
+        if request.kind == DecisionKind.APPROVAL and self.app.size.height < 22:
+            self._actions = [
+                ("Yes", "approve"),
+                ("Trust for this session", "approve_session"),
+                ("No", "deny"),
+                ("Guide", "guidance"),
+            ]
         colors = palette_for(self.state)
         self.query_one("#decision-title", Static).update(Text(f"▶ {title}", style=f"bold {colors.warning}"))
         self.query_one("#decision-body", Static).update(Text(body, style=colors.text) if isinstance(body, str) else body)
@@ -642,10 +761,25 @@ class ComposerSlot(Vertical):
         frame.display = prompt_visible
         editor.display = prompt_visible
         editor.set_class(self.state.composer.mode == ComposerMode.SHELL, "shell-mode")
+        editor.set_class(self.state.navigation.agent_panel_active, "agent-panel-active")
         editor.placeholder = self.state.composer.placeholder
         frame.sync(self.state)
         decision.state = self.state
         decision.sync(request)
+        if decision.display:
+            # A fixed composer height from the preceding prompt must not cap
+            # the decision panel's intrinsic measurement.
+            # Reserve the panel's final row as well as its content so a
+            # short approval prompt does not grow a distracting scrollbar.
+            desired_height = 2 + decision.get_content_height(self.app.size, self.app.size, self.app.size.width)
+        else:
+            desired_height = self.get_content_height(self.app.size, self.app.size, self.app.size.width)
+        desired_height = max(3, min(18, desired_height))
+        self.styles.height = desired_height
+        # The parent lower-chrome has an explicit height budget. Recompute it
+        # now instead of waiting for a later Textual layout message.
+        if self.is_mounted:
+            self.app._sync_flow_layout()
 
 
 class TwoLineFooter(Vertical):
@@ -663,11 +797,11 @@ class TwoLineFooter(Vertical):
     def sync(self) -> None:
         footer = self.state.footer
         colors = palette_for(self.state)
-        width = max(1, self.size.width)
+        width = max(1, self.size.width or self.app.size.width)
         first = Text()
-        mode = _mode_label(footer.mode)
-        if mode:
-            first.append(mode, style=f"bold {colors.warning if footer.mode in {'auto', 'dontAsk'} else colors.primary}")
+        mode_label, mode_style = _mode_indicator(footer.mode, colors)
+        if mode_label:
+            first.append(mode_label, style=mode_style)
         model = footer.model + (f" thinking: {footer.thinking}" if footer.thinking else "")
         _append_segment(first, model, f"bold {colors.text}")
         if footer.active_tasks:
@@ -678,7 +812,7 @@ class TwoLineFooter(Vertical):
         if footer.git_branch not in {"", "no-git"}:
             _append_segment(first, footer.git_branch, colors.text_dim)
         tip_index = int(monotonic() // 10) % len(FOOTER_TIPS)
-        primary_tip = FOOTER_TIPS[tip_index]
+        primary_tip = "(shift+tab to cycle)" if mode_label else FOOTER_TIPS[tip_index]
         pair = primary_tip + " | " + FOOTER_TIPS[(tip_index + 1) % len(FOOTER_TIPS)]
         tip = pair if first.cell_len + len(pair) + 2 <= width else primary_tip
         if first.cell_len + len(tip) + 2 <= width:
@@ -716,8 +850,16 @@ def _decision_content(request: DecisionRequest) -> tuple[str, str, list[tuple[st
             )
         return (
             f"Approve {tool}?",
-            _compact_mapping(payload.get("arguments") or {}),
-            [("Yes", "approve"), ("Trust for this session", "approve_session"), ("No", "deny"), ("Guide", "guidance")],
+            _approval_body(payload),
+            [
+                ("Yes", "approve"),
+                ("Trust for this session", "approve_session"),
+                ("Always allow for AgentLab user", "approve_user"),
+                ("Always allow for this project", "approve_project"),
+                ("Always allow locally", "approve_local"),
+                ("No", "deny"),
+                ("Guide", "guidance"),
+            ],
         )
     if request.kind == DecisionKind.QUESTION:
         options = [str(item) for item in payload.get("options", [])]
@@ -739,6 +881,24 @@ def _compact_mapping(value: Any) -> str:
     if not isinstance(value, dict):
         return str(value)
     return "\n".join(f"{key}: {str(item)[:240]}" for key, item in list(value.items())[:8])
+
+
+def _approval_body(payload: dict[str, Any]) -> str:
+    lines = [_compact_mapping(payload.get("arguments") or {})]
+    for label, key in (
+        ("Reason", "permission_reason"),
+        ("Rule", "matched_rule"),
+        ("Mode", "matched_mode"),
+        ("Risk", "permission_risk"),
+        ("Sandbox", "shell_sandbox_backend"),
+    ):
+        value = payload.get(key)
+        if value:
+            lines.append(f"{label}: {value}")
+    subagent = payload.get("subagent") or {}
+    if isinstance(subagent, dict) and subagent:
+        lines.append(f"Agent: {subagent.get('agent_name') or subagent.get('agent') or subagent.get('agent_id') or 'subagent'}")
+    return "\n".join(line for line in lines if line)
 
 
 def _role_grid(marker: str, content: Any, marker_style: str = "") -> Table:
@@ -803,8 +963,17 @@ def _phase_label(phase: str) -> str:
     return {"completed": "✓ Completed", "failed": "✗ Failed", "cancelled": "⊘ Cancelled", "blocked": "Blocked", "paused": "Paused", "queued": "Waiting"}.get(phase, "Running")
 
 
-def _mode_label(mode: str) -> str:
-    return {"acceptEdits": "edits", "plan": "plan", "auto": "auto", "dontAsk": "dontAsk"}.get(mode, "")
+def _mode_indicator(mode: str, colors) -> tuple[str, str]:
+    """Keep the visible permission-mode treatment aligned with Claude Code."""
+
+    indicators = {
+        "acceptEdits": ("⏵⏵ accept edits on", f"bold {colors.mode_accept_edits}"),
+        "plan": ("⏸ plan mode on", f"bold {colors.mode_plan}"),
+        "auto": ("⏵⏵ auto mode on", f"bold {colors.warning}"),
+        "bypassPermissions": ("⏵⏵ bypass permissions on", f"bold {colors.error}"),
+        "dontAsk": ("⏵⏵ don't ask on", f"bold {colors.error}"),
+    }
+    return indicators.get(mode, ("", ""))
 
 
 def _shorten_cwd(path: str) -> str:

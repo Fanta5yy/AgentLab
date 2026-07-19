@@ -338,10 +338,11 @@ def _is_expandable(entry: TranscriptEntry, *, result: str) -> bool:
 def _progress_text(entry: TranscriptEntry) -> str:
     progress = entry.metadata.get("progress")
     if isinstance(progress, dict):
-        for key in ("message", "line", "status", "phase", "output"):
+        for key in ("message", "line", "status", "phase", "output", "chunk"):
             if progress.get(key):
                 return str(progress[key])
-    if progress not in {None, ""}:
+        return ""
+    if progress is not None and progress != "":
         return str(progress)
     return ""
 

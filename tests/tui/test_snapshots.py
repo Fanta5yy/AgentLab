@@ -8,7 +8,7 @@ import pytest
 from textual.containers import VerticalScroll
 
 from agentlab.tui.app import AgentLabApp
-from agentlab.tui.components import ComposerSlot, PromptEditor, WorkspacePane
+from agentlab.tui.components import ActivityPane, ComposerSlot, PromptEditor, WorkspacePane
 from agentlab.tui.decisions import DecisionKind, DecisionRequest
 from agentlab.tui.events import Region
 from agentlab.tui.screens import SubagentScreen
@@ -37,6 +37,8 @@ SNAPSHOT_CASES = [
     ("queue-tasks-dark-80x24", (80, 24), "agentlab-dark", "queue_tasks"),
     ("single-agent-dark-80x24", (80, 24), "agentlab-dark", "single_agent"),
     ("agent-group-light-120x40", (120, 40), "agentlab-light", "agent_group"),
+    ("agent-panel-dark-80x24", (80, 24), "agentlab-dark", "agent_panel"),
+    ("agent-panel-light-40x16", (40, 16), "agentlab-light", "agent_panel"),
     ("subagent-detail-light-120x40", (120, 40), "agentlab-light", "subagent_detail"),
 ]
 
@@ -100,7 +102,89 @@ def _normalize_svg(svg: str) -> str:
     """Keep snapshots stable across whitespace and Textual's process-specific IDs."""
 
     svg = re.sub(r"terminal-\d+", "terminal-stable", svg)
-    return "\n".join(line.rstrip() for line in svg.splitlines()) + "\n"
+    # Rich adds a styled newline cell to every terminal row. Its style is not
+    # visible, but comes from the process-global console cache.
+    svg = re.sub(
+        r'<text class="terminal-stable-(?:r|style-)\d+"([^>]*)>\s*</text>',
+        r'<text class="terminal-empty"\1></text>',
+        svg,
+    )
+    # Rich allocates rN CSS classes in first-use order. Different prior
+    # snapshots can change that allocation without changing any visible style.
+    # Canonicalize the class names by their declarations before comparison.
+    pattern = r"\.(terminal-stable-(?:r|style-)\d+) \{ ([^}]*) \}"
+    declarations = {match.group(1): match.group(2) for match in re.finditer(pattern, svg)}
+    # Rich's shared console can retain styles from a previous screenshot. They
+    # are emitted in CSS even when no element references them, so omit them
+    # before deriving the stable names.
+    used_names = {
+        name
+        for classes in re.findall(r'class="([^"]+)"', svg)
+        for name in classes.split()
+        if name in declarations
+    }
+    used_declarations = {name: declarations[name] for name in used_names}
+    styles = {
+        style: f"terminal-stable-style-{index}"
+        for index, style in enumerate(sorted(set(used_declarations.values())))
+    }
+    names = {name: styles[style] for name, style in used_declarations.items()}
+
+    svg = re.sub(
+        pattern,
+        lambda match: match.group(0) if match.group(1) in used_names else "",
+        svg,
+    )
+    svg = re.sub(
+        r"terminal-stable-(?:r|style-)\d+",
+        lambda match: names.get(match.group(0), match.group(0)),
+        svg,
+    )
+    # Class references above now encode the visible style deterministically;
+    # the declaration ordering itself is a Rich implementation detail.
+    svg = re.sub(r"\.terminal-stable-style-\d+ \{ [^}]* \}\n?", "", svg)
+    svg = _merge_terminal_background_rects(svg)
+    return "\n".join(line.rstrip() for line in svg.splitlines() if line.strip()) + "\n"
+
+
+_BACKGROUND_RECT = re.compile(
+    r'<rect fill="([^"]+)" x="([^"]+)" y="([^"]+)" '
+    r'width="([^"]+)" height="([^"]+)" shape-rendering="crispEdges"/>'
+)
+
+
+def _merge_terminal_background_rects(svg: str) -> str:
+    """Canonicalize equivalent Rich background runs split at text boundaries."""
+
+    def merge_run(match: re.Match[str]) -> str:
+        rects = [
+            (fill, float(x), float(y), float(width), float(height))
+            for fill, x, y, width, height in _BACKGROUND_RECT.findall(match.group(0))
+        ]
+        merged: list[list[float | str]] = []
+        for fill, x, y, width, height in rects:
+            if merged:
+                previous = merged[-1]
+                if previous[0] == fill and previous[2] == y and previous[4] == height and abs(float(previous[1]) + float(previous[3]) - x) < 0.001:
+                    previous[3] = float(previous[3]) + width
+                    continue
+            merged.append([fill, x, y, width, height])
+        return "".join(
+            '<rect fill="{}" x="{}" y="{}" width="{}" height="{}" shape-rendering="crispEdges"/>'.format(
+                fill,
+                _format_svg_number(float(x)),
+                _format_svg_number(float(y)),
+                _format_svg_number(float(width)),
+                _format_svg_number(float(height)),
+            )
+            for fill, x, y, width, height in merged
+        )
+
+    return re.sub(r"(?:" + _BACKGROUND_RECT.pattern + r")+", merge_run, svg)
+
+
+def _format_svg_number(value: float) -> str:
+    return f"{value:.4f}".rstrip("0").rstrip(".")
 
 
 async def _populate(app: AgentLabApp, scenario: str) -> None:
@@ -168,6 +252,7 @@ async def _populate(app: AgentLabApp, scenario: str) -> None:
             {"tool_name": "run_shell", "arguments": {"command": "uv run pytest -q", "purpose": "Run tests"}},
         )
         app.state.composer.mode = ComposerMode.APPROVAL
+        app.query_one(ActivityPane).sync()
         app.query_one(ComposerSlot).sync(request)
         return
     if scenario == "plan":
@@ -182,6 +267,7 @@ async def _populate(app: AgentLabApp, scenario: str) -> None:
             {"plan_id": "plan-fixed", "title": "TUI V2", "markdown": "Runtime, reducer, components, verification"},
         )
         app.state.composer.mode = ComposerMode.PLAN_REVIEW
+        app.query_one(ActivityPane).sync()
         app.query_one(ComposerSlot).sync(request)
         return
     if scenario == "queue_tasks":
@@ -242,6 +328,30 @@ async def _populate(app: AgentLabApp, scenario: str) -> None:
                     "agent_finished",
                     {**base, "status": "ok", "summary": "Module is stable", "tool_steps": 1, "duration_ms": 3200},
                 )
+        return
+    if scenario == "agent_panel":
+        await app._on_runtime_event("run_started", {"run_id": "run-panel", "user_text": "Delegate the investigation"})
+        payload = {
+            "run_id": "run-panel",
+            "model_call": 1,
+            "tool_call_id": "agent-panel-call",
+            "name": "Agent",
+            "arguments": {"agent": "explore", "task": "Inspect the event reducer"},
+        }
+        await app._on_runtime_event("tool_requested", payload)
+        base = {
+            "run_id": "run-panel",
+            "parent_tool_call_id": "agent-panel-call",
+            "agent_id": "agent-panel",
+            "agent_name": "explore",
+            "task": "Inspect the event reducer",
+            "background": True,
+        }
+        await app._on_runtime_event("agent_started", base)
+        await app._on_runtime_event(
+            "agent_tool_started",
+            {**base, "model_call": 1, "tool_call_id": "read-panel", "name": "read_file", "arguments": {"path": "agentlab/tui/events.py"}},
+        )
         return
     if scenario == "subagent_detail":
         transcript = TranscriptState()

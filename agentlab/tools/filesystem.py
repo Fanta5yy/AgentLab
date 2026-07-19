@@ -12,7 +12,7 @@ from uuid import uuid4
 
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator
 
-from agentlab.permissions import PermissionDecision, PermissionMode, ToolCapability, resolve_workspace_path, shell_policy_report
+from agentlab.permissions import PermissionDecision, PermissionMode, ToolCapability, permission_context_from_run_config, resolve_workspace_path, shell_policy_report
 from agentlab.shell_errors import shell_unavailable_message, shell_unavailable_metadata
 from agentlab.shell_runner import ShellRunRequest, ShellRunner
 from agentlab.tools.base import Tool, ToolAnnotations, ToolExecutionContext, ToolResult, ToolStatus
@@ -47,6 +47,16 @@ class WorkspaceTool(Tool):
         try:
             return self.resolve_for_context(path, ctx), None
         except ValueError as exc:
+            context = permission_context_from_run_config(getattr(ctx, "run_config", None), mode=getattr(ctx, "permission_mode", PermissionMode.DEFAULT))
+            candidate = Path(path).expanduser()
+            if candidate.is_absolute():
+                resolved = candidate.resolve()
+                for root in context.additional_read_directories:
+                    try:
+                        resolved.relative_to(root.resolve())
+                        return resolved, None
+                    except ValueError:
+                        continue
             return None, ToolResult(
                 ToolStatus.ERROR,
                 str(exc),
@@ -55,6 +65,12 @@ class WorkspaceTool(Tool):
                     "model_content": f"{exc}. Use a workspace-relative path. Session artifacts are not workspace files; use read_artifact only with an exact artifact_ref/result_ref/transcript_ref returned by a tool.",
                 },
             )
+
+    def display_path(self, path: Path, cwd: Path) -> str:
+        try:
+            return path.relative_to(cwd).as_posix()
+        except ValueError:
+            return path.as_posix()
 
 
 class ReadFileArgs(BaseModel):
@@ -88,7 +104,7 @@ class ReadFileTool(WorkspaceTool):
         binary_error = _binary_file_error(path, args.path)
         if binary_error is not None:
             return binary_error
-        rel = str(path.relative_to(cwd))
+        rel = self.display_path(path, cwd)
         if args.max_bytes is not None:
             data = path.read_bytes()[: args.max_bytes]
             text = data.decode("utf-8", errors="ignore")
@@ -374,7 +390,7 @@ class ListDirTool(WorkspaceTool):
         rows = []
         for child in selected:
             kind = "symlink" if child.is_symlink() else "directory" if child.is_dir() else "file"
-            rel = str(child.relative_to(cwd))
+            rel = self.display_path(child, cwd)
             entry = {"path": rel, "name": child.name, "type": kind}
             if args.include_metadata:
                 stat = child.lstat()
@@ -439,7 +455,7 @@ class SearchTextTool(WorkspaceTool):
             data = event.get("data") or {}
             file_path = str((data.get("path") or {}).get("text") or "")
             try:
-                file_path = Path(file_path).resolve().relative_to(cwd).as_posix()
+                file_path = self.display_path(Path(file_path).resolve(), cwd)
             except ValueError:
                 file_path = Path(file_path).as_posix()
             text = str((data.get("lines") or {}).get("text") or "").rstrip("\n")
@@ -456,7 +472,7 @@ class SearchTextTool(WorkspaceTool):
         content = "\n".join(f"{item['path']}:{item['line']}:{item['column']}:{item['text']}" for item in matches) or "[no matches]"
         limit = min(MAX_OUTPUT_BYTES, ctx.output_limit)
         clipped = len(content) > limit
-        return ToolResult(ToolStatus.OK, content[:limit], {"matches": matches, "match_count": len(matches), "returncode": process.returncode, "truncated": truncated or clipped, "path": str(path.relative_to(cwd))})
+        return ToolResult(ToolStatus.OK, content[:limit], {"matches": matches, "match_count": len(matches), "returncode": process.returncode, "truncated": truncated or clipped, "path": self.display_path(path, cwd)})
 
 
 class WriteFileArgs(BaseModel):
@@ -635,7 +651,7 @@ class GlobFilesTool(WorkspaceTool):
         if process.returncode not in {0, 1, -15, -2}:
             return ToolResult(ToolStatus.ERROR, stderr.decode("utf-8", errors="replace"), {"error_type": "tool_error"})
         rows = rows[: args.max_results]
-        return ToolResult(ToolStatus.OK, "\n".join(rows) or "[no matches]", {"path": str(path.relative_to(cwd)), "matches": rows, "match_count": len(rows), "truncated": truncated, "next_hint": "Use a narrower pattern or path." if truncated else ""})
+        return ToolResult(ToolStatus.OK, "\n".join(rows) or "[no matches]", {"path": self.display_path(path, cwd), "matches": rows, "match_count": len(rows), "truncated": truncated, "next_hint": "Use a narrower pattern or path." if truncated else ""})
 
 
 class AgentToolArgs(BaseModel):
@@ -661,6 +677,10 @@ class SendMessageArgs(BaseModel):
     timeout_seconds: int = Field(default=0, ge=0, le=600, validation_alias=AliasChoices("timeout_seconds", "timeoutSeconds"))
 
 
+class ApplyAgentCandidateArgs(BaseModel):
+    agent_id: str = Field(min_length=1, validation_alias=AliasChoices("agent_id", "agentId"))
+
+
 class AgentTool(WorkspaceTool):
     name = "Agent"
     description = "Start a Claude Code-style subagent. Use read-only subagents such as explore or plan for isolated research. Use background=true for work that should be joined later with SendMessage."
@@ -673,7 +693,7 @@ class AgentTool(WorkspaceTool):
     )
 
     async def run(self, args: AgentToolArgs, ctx: ToolExecutionContext) -> ToolResult:
-        from agentlab.core.models import AgentIsolation, AgentWorkerMode
+        from agentlab.core.models import AgentIsolation, AgentRunConfig, AgentWorkerMode
         from agentlab.core.subagent import RESULT_FILE, AgentInvocation, AgentWorkerSupervisor, SubagentRunner, choose_subagent_profile, effective_subagent_permission, load_subagent_registry
         from agentlab.permissions import PermissionMode
 
@@ -698,20 +718,28 @@ class AgentTool(WorkspaceTool):
             )
         except ValueError as exc:
             return ToolResult(ToolStatus.ERROR, str(exc), {"error_type": "tool_error", "agent_errors": registry.errors})
-        readonly_tools = {"read_file", "read_tool_result", "read_artifact", "list_dir", "search_text", "glob_files", "web_search", "web_fetch", "task_list", "task_get", "ask_user_question", "propose_plan"}
         requested_tools = set(args.allowed_tools) if args.allowed_tools else set(profile.tools)
-        if (
-            profile.isolation != AgentIsolation.READONLY
-            or profile.permission_mode != PermissionMode.PLAN
-            or not requested_tools.issubset(readonly_tools | {"mcp_list_servers", "mcp_list_tools", "mcp_call_tool"})
-        ):
+        if not requested_tools.issubset(profile.tools):
             return ToolResult(
                 ToolStatus.ERROR,
-                f"Subagent {profile.name} is reserved for a later write-capable phase. v1 only runs readonly subagents.",
-                {"error_type": "agent_reserved", "agent": profile.name, "isolation": profile.isolation.value, "tools": sorted(requested_tools)},
+                f"Subagent {profile.name} cannot be granted tools outside its profile.",
+                {"error_type": "agent_tool_escalation", "agent": profile.name, "isolation": profile.isolation.value, "tools": sorted(requested_tools)},
             )
         effective_mode = effective_subagent_permission(parent_mode, profile.permission_mode)
         agent_id = f"agent-{uuid4().hex[:10]}"
+        from dataclasses import replace
+        from agentlab.permissions import permission_context_from_run_config
+
+        base_run_config = ctx.run_config or AgentRunConfig()
+        parent_context = permission_context_from_run_config(base_run_config, mode=parent_mode)
+        child_config = replace(
+            base_run_config,
+            permission_context=parent_context.for_subagent(
+                caller_id=agent_id,
+                background=args.background,
+                mode=effective_mode,
+            ),
+        )
         description = args.description or args.focus
         invocation = AgentInvocation(
             task=args.task,
@@ -732,7 +760,7 @@ class AgentTool(WorkspaceTool):
             provider=ctx.provider,
             model=ctx.model,
             parent_session=ctx.session,
-            run_config=ctx.run_config,
+            run_config=child_config,
             allowed_tools=set(args.allowed_tools) if args.allowed_tools else None,
             permission_mode=effective_mode,
             apply_permission_mode=parent_mode,
@@ -749,7 +777,7 @@ class AgentTool(WorkspaceTool):
             parent_run_id=invocation.parent_run_id,
             run_mode=invocation.mode,
             record_lifecycle_events=False,
-            parent_sandbox=ctx.sandbox,
+            parent_sandbox=ctx.sandbox if profile.isolation == AgentIsolation.READONLY else None,
             emit_progress=ctx.emit_progress,
         )
         if args.background:
@@ -787,6 +815,7 @@ class AgentTool(WorkspaceTool):
                 "handoff_ref": record.result_ref,
                 "transcript_ref": record.transcript_ref,
                 "agent_errors": registry.errors,
+                "isolation": profile.isolation.value,
             }
             content = "\n".join(
                 [
@@ -816,6 +845,7 @@ class AgentTool(WorkspaceTool):
         )
         result = await runner.run(task=invocation.task, focus=invocation.description)
         metadata = result.to_metadata()
+        metadata["isolation"] = profile.isolation.value
         metadata["agent_errors"] = registry.errors
         metadata["background"] = False
         await ctx.emit_progress({"event": "agent_failed" if result.status == "error" else "agent_finished", **metadata})
@@ -828,7 +858,7 @@ class AgentTool(WorkspaceTool):
 
 class SendMessageTool(WorkspaceTool):
     name = "SendMessage"
-    description = "Send a message to an existing background subagent, wait for it to finish, or read its terminal result."
+    description = "Send direction to an active background subagent, wait for it to finish, or read its terminal result."
     args_model = SendMessageArgs
     annotations = ToolAnnotations(
         read_only=False,
@@ -844,13 +874,16 @@ class SendMessageTool(WorkspaceTool):
         record = session.get_agent(args.agent_id)
         if record is None:
             return ToolResult(ToolStatus.ERROR, f"Subagent not found: {args.agent_id}", {"error_type": "agent_not_found", "agent_id": args.agent_id})
-        if args.message.strip():
-            return ToolResult(
-                ToolStatus.ERROR,
-                "Continuing a subagent with a new message is reserved for a later phase; v1 supports wait/join and terminal result reads.",
-                {"error_type": "agent_resume_not_implemented", "agent_id": args.agent_id},
-            )
         supervisor = ctx.agent_supervisor or ctx.subagent_supervisor
+        if args.message.strip():
+            send = getattr(supervisor, "send_message", None) if supervisor is not None else None
+            accepted = await send(args.agent_id, args.message) if send is not None else False
+            if not accepted:
+                return ToolResult(
+                    ToolStatus.ERROR,
+                    f"Subagent is not running and cannot receive a new message: {args.agent_id}",
+                    {"error_type": "agent_not_running", "agent_id": args.agent_id},
+                )
         timeout = args.timeout_seconds or 0
         if args.wait and supervisor is not None:
             join = getattr(supervisor, "join", None)
@@ -872,6 +905,86 @@ class SendMessageTool(WorkspaceTool):
                     pass
                 return ToolResult(ToolStatus.OK, text, metadata)
         return ToolResult(ToolStatus.OK, _agent_status_content(record), {"source": "agent", "agent_id": args.agent_id, "status": record.status.value, "result_ref": record.result_ref, "transcript_ref": record.transcript_ref})
+
+
+class ApplyAgentCandidateTool(WorkspaceTool):
+    """Apply a finished child worktree only through the parent review flow."""
+
+    name = "apply_agent_candidate"
+    description = "Review and apply a completed write-capable subagent's isolated sandbox candidate."
+    args_model = ApplyAgentCandidateArgs
+    annotations = ToolAnnotations(
+        read_only=False,
+        side_effects=True,
+        capabilities=(ToolCapability.SESSION_MUTATION,),
+        permission_subject="AgentCandidate",
+        session_mutation=True,
+    )
+
+    async def run(self, args: ApplyAgentCandidateArgs, ctx: ToolExecutionContext) -> ToolResult:
+        from agentlab.core.models import SandboxReviewDecision
+        from agentlab.core.sandbox import GitWorktreeSandbox, SandboxError
+        from agentlab.core.subagent import CANDIDATE_FILE
+        from agentlab.permissions import PermissionMode, is_sensitive_path
+
+        if ctx.session is None:
+            return ToolResult(ToolStatus.ERROR, "Applying a subagent candidate requires an active parent session.", {"error_type": "tool_error"})
+        candidate_path = ctx.session.session_dir / "agents" / args.agent_id / CANDIDATE_FILE
+        try:
+            candidate = json.loads(candidate_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            return ToolResult(ToolStatus.ERROR, f"Subagent sandbox candidate is unavailable: {exc}", {"error_type": "agent_candidate_missing", "agent_id": args.agent_id})
+        sandbox = GitWorktreeSandbox(cwd=self.cwd, session=ctx.session, run_id=args.agent_id)
+        if str(candidate.get("sandbox_path") or "") != str(sandbox.path) or not sandbox.path.exists():
+            return ToolResult(ToolStatus.ERROR, "Subagent sandbox candidate is stale or no longer available.", {"error_type": "agent_candidate_stale", "agent_id": args.agent_id})
+        sandbox.active = True
+        try:
+            diff = await sandbox.diff()
+            if diff is None or not diff.changed_files:
+                await sandbox.discard()
+                return ToolResult(ToolStatus.ERROR, "Subagent sandbox candidate has no remaining changes.", {"error_type": "agent_candidate_empty", "agent_id": args.agent_id})
+            if diff.binary_files:
+                await sandbox.discard()
+                return ToolResult(ToolStatus.ERROR, "Subagent sandbox candidate contains unsupported binary files.", {"error_type": "agent_candidate_binary", "agent_id": args.agent_id})
+            protected = [path for path in diff.changed_files if is_sensitive_path(self.cwd / path, self.cwd)]
+            if protected:
+                await sandbox.discard()
+                return ToolResult(ToolStatus.DENIED, "Subagent candidate touches protected paths: " + ", ".join(protected), {"error_type": "agent_candidate_protected_path", "agent_id": args.agent_id, "changed_files": diff.changed_files})
+            payload = {
+                "sandbox_id": diff.sandbox_id,
+                "sandbox_path": diff.sandbox_path,
+                "diff": diff.diff,
+                "diff_review": diff.review.to_payload() if diff.review else {},
+                "changed_files": diff.changed_files,
+                "binary_files": diff.binary_files,
+                "agent_id": args.agent_id,
+                "agent_name": str(candidate.get("agent_name") or "subagent"),
+                "source": "subagent_candidate",
+            }
+            approved = PermissionMode.normalize(ctx.permission_mode) == PermissionMode.AUTO
+            if approved and getattr(ctx.run_config, "sandbox_verify_commands", ()):
+                try:
+                    await sandbox.verify(tuple(ctx.run_config.sandbox_verify_commands), run_config=ctx.run_config, permission_mode=ctx.permission_mode)
+                except SandboxError:
+                    approved = False
+            if not approved:
+                decision = await ctx.review_sandbox(payload)
+                if isinstance(decision, bool):
+                    decision = SandboxReviewDecision(approved=decision)
+                approved = decision.approved
+            if not approved:
+                await sandbox.discard()
+                return ToolResult(ToolStatus.DENIED, "Subagent sandbox candidate was discarded by parent review.", {"error_type": "agent_candidate_discarded", **payload})
+            applied = await sandbox.apply(f"agent-candidate:{args.agent_id}")
+            await sandbox.discard()
+            return ToolResult(
+                ToolStatus.OK,
+                f"Applied subagent candidate {args.agent_id}: " + ", ".join(applied.changed_files),
+                {"agent_id": args.agent_id, "agent_name": payload["agent_name"], "changed_files": applied.changed_files, "applied_transaction_id": applied.transaction_id, **payload},
+            )
+        except SandboxError as exc:
+            await sandbox.discard()
+            return ToolResult(ToolStatus.ERROR, str(exc), {"error_type": "agent_candidate_apply_failed", "agent_id": args.agent_id})
 
 
 def _agent_status_content(record) -> str:
