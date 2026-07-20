@@ -11,7 +11,7 @@ from agentlab.permissions import PermissionMode
 from agentlab.session import SessionStore
 from agentlab.tools import create_default_registry
 from agentlab.tools.base import ToolExecutionContext, ToolStatus
-from agentlab.web.config import WebConfig, WebDomainPolicy
+from agentlab.web.config import WebConfig, WebDomainPolicy, load_web_config
 from agentlab.web.fetch import FetchResponse, WebFetchError
 from tests.conftest import FakeMcpManager
 
@@ -20,6 +20,13 @@ def tavily_tool(input_schema: dict | None = None) -> McpToolInfo:
     return McpToolInfo(
         server="tavily", name="tavily_search", direct_name="mcp__tavily__tavily_search",
         description="search", input_schema=input_schema or {"type": "object", "properties": {"query": {"type": "string"}}}, read_only=True, plan_safe=True,
+    )
+
+
+def exa_tool(input_schema: dict | None = None) -> McpToolInfo:
+    return McpToolInfo(
+        server="exa", name="web_search_exa", direct_name="mcp__exa__web_search_exa",
+        description="search", input_schema=input_schema or {"type": "object", "properties": {"query": {}, "num_results": {}}}, read_only=True, plan_safe=True,
     )
 
 
@@ -61,6 +68,63 @@ async def test_search_classifies_provider_quota(tmp_path: Path) -> None:
     assert result.status == ToolStatus.ERROR
     assert result.metadata["error_type"] == "web_provider_quota"
     assert result.metadata["quota_error"] is True
+
+
+@pytest.mark.asyncio
+async def test_search_falls_back_from_tavily_to_exa_and_records_attempts(tmp_path: Path) -> None:
+    class FallbackManager(FakeMcpManager):
+        async def call_tool(self, server: str, name: str, arguments: dict | None = None) -> dict:
+            self.call_tool_calls.append((server, name, dict(arguments or {})))
+            if server == "tavily":
+                return {"structuredContent": {"error": "usage limit", "status": 429}, "isError": False}
+            return {
+                "structuredContent": {"results": [{"title": "Exa source", "url": "https://example.com/exa", "content": "evidence"}]},
+                "isError": False,
+            }
+
+    manager = FallbackManager([tavily_tool(), exa_tool()])
+    config = WebConfig(search_providers=["tavily", "exa"])
+    result = await create_default_registry(tmp_path, mcp_manager=manager, web_config=config).run_validated(
+        "web_search", {"query": "current topic"}, ToolExecutionContext(mcp_manager=manager)
+    )
+
+    assert result.status == ToolStatus.OK
+    assert result.metadata["provider"] == "exa"
+    assert [item[0] for item in manager.call_tool_calls] == ["tavily", "exa"]
+    assert [item["provider"] for item in result.metadata["provider_attempts"]] == ["tavily", "exa"]
+    assert result.metadata["provider_attempts"][0]["error_type"] == "web_provider_quota"
+
+
+@pytest.mark.asyncio
+async def test_search_reports_all_provider_attempts_when_every_provider_fails(tmp_path: Path) -> None:
+    class FailingManager(FakeMcpManager):
+        async def call_tool(self, server: str, name: str, arguments: dict | None = None) -> dict:
+            self.call_tool_calls.append((server, name, dict(arguments or {})))
+            return {"structuredContent": {"error": f"{server} unavailable", "status": 503}, "isError": False}
+
+    manager = FailingManager([tavily_tool(), exa_tool()])
+    config = WebConfig(search_providers=["tavily", "exa"])
+    result = await create_default_registry(tmp_path, mcp_manager=manager, web_config=config).run_validated(
+        "web_search", {"query": "current topic"}, ToolExecutionContext(mcp_manager=manager)
+    )
+
+    assert result.status == ToolStatus.ERROR
+    assert [item["provider"] for item in result.metadata["provider_attempts"]] == ["tavily", "exa"]
+    assert all(item["error_type"] == "web_provider_error" for item in result.metadata["provider_attempts"])
+    assert "tavily: web_provider_error" in result.content
+    assert "exa: web_provider_error" in result.content
+
+
+def test_legacy_single_provider_config_is_loaded_with_migration_diagnostic(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    config_path = home / ".agentlab" / "config.toml"
+    config_path.parent.mkdir(parents=True)
+    config_path.write_text("[web.search]\nprovider = \"tavily\"\n", encoding="utf-8")
+
+    config = load_web_config(tmp_path / "workspace", home=home)
+
+    assert config.search_providers == ["tavily"]
+    assert config.diagnostics and "deprecated" in config.diagnostics[0]
 
 
 @pytest.mark.asyncio

@@ -310,6 +310,32 @@ def test_background_agent_events_build_child_timeline_and_hide_after_completion(
     assert state.active_background_agent_ids() == []
 
 
+def test_paused_and_partial_agent_events_keep_their_distinct_tui_semantics() -> None:
+    state = AppState()
+    base = {"run_id": "run", "agent_id": "agent-1", "agent_name": "research", "task": "Research providers", "background": True}
+
+    reduce_event(state, adapt_runtime_event("agent_started", base))
+    reduce_event(
+        state,
+        adapt_runtime_event(
+            "agent_paused",
+            {**base, "status": "paused", "summary": "Paused before handoff", "termination_reason": "shutdown"},
+        ),
+    )
+    paused = state.workspace.agents["agent-1"]
+    assert paused.phase == "paused"
+    assert paused.outcome == "paused"
+    assert paused.termination_reason == "shutdown"
+
+    reduce_event(
+        state,
+        adapt_runtime_event("agent_finished", {**base, "status": "partial", "summary": "Evidence gap recorded"}),
+    )
+    completed = state.workspace.agents["agent-1"]
+    assert completed.phase == "completed"
+    assert completed.outcome == "partial"
+
+
 def test_app_state_rejects_future_or_widget_references() -> None:
     state = AppState()
     state.assert_pure_data()

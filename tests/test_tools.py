@@ -567,7 +567,7 @@ You are a reviewer.
 
 
 @pytest.mark.asyncio
-async def test_agent_rejects_reserved_general_purpose_for_read_only_research(tmp_path: Path) -> None:
+async def test_agent_allows_general_purpose_for_independent_research(tmp_path: Path) -> None:
     registry = create_default_registry(tmp_path)
 
     result = await registry.run_validated(
@@ -576,8 +576,9 @@ async def test_agent_rejects_reserved_general_purpose_for_read_only_research(tmp
         ToolExecutionContext(provider=FakeProvider([]), model="fake-model"),
     )
 
-    assert result.status == ToolStatus.ERROR
-    assert result.metadata["error_type"] in {"agent_reserved", "validation_error"}
+    assert result.status == ToolStatus.OK
+    assert result.metadata["agent"] == "general-purpose"
+    assert result.metadata["isolation"] == "worktree"
 
 
 @pytest.mark.asyncio
@@ -614,7 +615,8 @@ async def test_write_capable_agent_times_out_hanging_non_mcp_tool_call(tmp_path:
     )
 
     assert result.status == ToolStatus.OK
-    assert result.metadata["status"] == "blocked"
+    assert result.metadata["status"] == "partial"
+    assert result.metadata["termination_reason"] == "max_turns"
     assert "Budget Reached" in result.content
 
 

@@ -301,7 +301,8 @@ class TranscriptEntryWidget(Static):
             task = agent.task if agent is not None else str(member.arguments.get("task") or member.arguments.get("description") or "")
             phase = agent.phase if agent is not None else "launching"
             stats = _agent_stats(agent)
-            text.append(f"\n  {branch} {name} · {_one_line(task, 100)}{stats} · {_phase_label(phase)}", style=colors.text_dim)
+            label = _agent_phase_label(agent) if agent is not None else _phase_label(phase)
+            text.append(f"\n  {branch} {name} · {_one_line(task, 100)}{stats} · {label}", style=colors.text_dim)
             if agent is not None and phase not in terminal:
                 continuation = "   " if index == len(pairs) - 1 else "│  "
                 text.append(f"\n  {continuation}    {agent.latest_activity or 'Still working...'}", style=colors.text_muted)
@@ -973,6 +974,16 @@ def _agent_stats(agent: AgentViewState | None) -> str:
 
 def _phase_label(phase: str) -> str:
     return {"completed": "✓ Completed", "failed": "✗ Failed", "cancelled": "⊘ Cancelled", "blocked": "Blocked", "paused": "Paused", "queued": "Waiting", "launching": "Launching"}.get(phase, "Running")
+
+
+def _agent_phase_label(agent: AgentViewState) -> str:
+    if agent.phase == "completed" and agent.outcome == "partial":
+        return "✓ Completed (partial)"
+    if agent.phase == "paused":
+        return "Paused (resumable)"
+    if agent.phase == "blocked":
+        return "Blocked (action required)"
+    return _phase_label(agent.phase)
 
 
 def _mode_indicator(mode: str, colors) -> tuple[str, str]:

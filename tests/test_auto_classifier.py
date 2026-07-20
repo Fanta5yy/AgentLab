@@ -45,7 +45,7 @@ async def test_auto_classifier_uses_provider_json_decision(tmp_path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_auto_classifier_fails_closed_for_background_agents(tmp_path) -> None:
+async def test_auto_classifier_escalates_background_uncertainty_to_parent(tmp_path) -> None:
     executor = _executor(
         tmp_path,
         provider=FakeProvider([FakeTurn(content="not-json")]),
@@ -55,6 +55,6 @@ async def test_auto_classifier_fails_closed_for_background_agents(tmp_path) -> N
 
     review, audit = await executor.auto_review(ToolCall("call-1", "run_shell", {"command": "custom-tool"}), outcome)
 
-    assert review.action.value == "reject_with_guidance"
+    assert review.action.value == "escalate_to_user"
     assert audit is not None
     assert audit.fallback == "error:JSONDecodeError"

@@ -29,6 +29,7 @@ from agentlab.core.models import (
     UsageInfo,
 )
 from agentlab.core.sandbox import GitWorktreeSandbox, SandboxError
+from agentlab.core.tool_failures import RepeatedToolFailureGuard
 from agentlab.core.tool_executor import PlannedToolCall, ToolExecutor
 from agentlab.permissions import PermissionDecision, PermissionMode, permission_context_from_run_config
 from agentlab.providers.base import LLMProvider, ToolCall
@@ -42,7 +43,9 @@ SubagentProgressCallback = AgentProgressCallback
 async def _noop_subagent_progress(_: dict[str, Any]) -> None:
     return None
 
-READ_ONLY_TOOLS = {"read_file", "read_tool_result", "read_artifact", "list_dir", "search_text", "glob_files", "web_search", "web_fetch", "task_list", "task_get"}
+WORKSPACE_READ_TOOLS = {"read_file", "read_tool_result", "read_artifact", "list_dir", "search_text", "glob_files", "task_list", "task_get"}
+RESEARCH_TOOLS = {"web_search", "web_fetch", "read_tool_result", "read_artifact"}
+READ_ONLY_TOOLS = WORKSPACE_READ_TOOLS | {"web_search", "web_fetch"}
 READ_ONLY_MCP_TOOLS = {"mcp_list_servers", "mcp_list_tools", "mcp_call_tool"}
 RESULT_FILE = "result.json"
 HANDOFF_FILE = RESULT_FILE
@@ -60,22 +63,7 @@ COMPACT_RISK_LIMIT = 3
 COMPACT_OPEN_QUESTION_LIMIT = 3
 COMPACT_ITEM_CHAR_LIMIT = 300
 PLAN_TOOLS = READ_ONLY_TOOLS | {"ask_user_question", "propose_plan"}
-GENERAL_PURPOSE_TOOLS = {
-    "read_file",
-    "read_tool_result",
-    "read_artifact",
-    "list_dir",
-    "search_text",
-    "glob_files",
-    "edit_file",
-    "apply_patch",
-    "write_file",
-    "run_shell",
-    "task_create",
-    "task_update",
-    "task_list",
-    "task_get",
-}
+GENERAL_PURPOSE_TOOLS = {"*"}
 PERMISSION_RANK = {
     PermissionMode.PLAN: 0,
     PermissionMode.DONT_ASK: 1,
@@ -88,7 +76,7 @@ PERMISSION_RANK = {
 
 HANDOFF_INSTRUCTIONS = """Return your final answer as JSON only. Use this schema:
 {
-  "status": "ok|partial|blocked|error",
+  "status": "ok|partial|blocked|error|paused",
   "headline": "one short sentence",
   "findings": ["concise finding for the parent agent"],
   "evidence_refs": ["file path, command summary, source URL, or tool-result ref"],
@@ -96,16 +84,17 @@ HANDOFF_INSTRUCTIONS = """Return your final answer as JSON only. Use this schema
   "files_modified": ["path"],
   "commands_run": ["command -> short outcome"],
   "risks": ["risk or caveat"],
-  "open_questions": ["question that blocks or materially affects the parent task"],
+  "open_questions": ["unresolved question or evidence gap; questions alone do not make the task blocked"],
   "recommended_next_action": "what the parent agent should do next",
   "attempts": ["source or approach attempted"],
-  "failed_sources": ["source URL or host that failed"]
+  "failed_sources": ["source URL, host, or provider that failed"],
+  "termination_reason": "empty unless runtime paused, blocked, or ended on an explicit budget"
 }
 Do not paste full logs, full files, or long raw tool output. Refer to files, commands, URLs, or tool-result paths instead."""
 
 EXPLORE_PROMPT = f"""You are AgentLab Explore, a read-only codebase research subagent.
 Investigate the delegated task in your own context window. Use only read-only tools.
-Prefer local workspace tools for codebase research. For external web/latest/news research, use web_search/web_fetch only when needed and keep the search narrow.
+Prefer local workspace tools for codebase research. Do not use external web tools; delegate external/current-information research to the research or general-purpose agent.
 Do not crawl or run deep research unless the task explicitly asks for comprehensive/deep research.
 Return concise key findings, relevant files or source titles/URLs, and open risks. Do not modify files or run shell commands.
 
@@ -140,8 +129,8 @@ class SubagentProfile:
     tools: set[str]
     permission_mode: PermissionMode
     model: str = ""
-    max_turns: int = 3
-    max_tool_steps: int = 8
+    max_turns: int | None = None
+    max_tool_steps: int | None = None
     source: str = "builtin"
     disallowed_tools: set[str] = field(default_factory=set)
     background: bool = False
@@ -187,8 +176,8 @@ class AgentInvocation:
     description: str = ""
     focus: str = ""
     allowed_tools: set[str] = field(default_factory=set)
-    max_turns: int = 0
-    max_tool_steps: int = 0
+    max_turns: int | None = None
+    max_tool_steps: int | None = None
     mode: AgentWorkerMode = AgentWorkerMode.FOREGROUND
     parent_run_id: str = ""
     parent_agent_id: str = ""
@@ -246,6 +235,8 @@ class SubagentHandoff:
     duration_ms: int = 0
     attempts: list[str] = field(default_factory=list)
     failed_sources: list[str] = field(default_factory=list)
+    provider_attempts: list[dict[str, Any]] = field(default_factory=list)
+    termination_reason: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -270,6 +261,8 @@ class SubagentHandoff:
             "duration_ms": self.duration_ms,
             "attempts": list(self.attempts),
             "failed_sources": list(self.failed_sources),
+            "provider_attempts": [dict(item) for item in self.provider_attempts],
+            "termination_reason": self.termination_reason,
         }
 
     def compact_dict(self) -> dict[str, Any]:
@@ -288,6 +281,8 @@ class SubagentHandoff:
             "handoff_ref": self.handoff_ref or self.result_ref,
             "attempts": list(self.attempts[:COMPACT_FINDING_LIMIT]),
             "failed_sources": list(self.failed_sources[:COMPACT_EVIDENCE_LIMIT]),
+            "provider_attempts": [dict(item) for item in self.provider_attempts[:COMPACT_EVIDENCE_LIMIT]],
+            "termination_reason": self.termination_reason,
         }
 
 
@@ -310,6 +305,7 @@ class SubagentResult:
     usage: UsageInfo = field(default_factory=UsageInfo)
     duration_ms: int = 0
     sandbox_candidate_ref: str = ""
+    termination_reason: str = ""
 
     def to_metadata(self) -> dict[str, Any]:
         metadata = {
@@ -328,6 +324,7 @@ class SubagentResult:
             "usage": self.usage.to_dict(),
             "duration_ms": self.duration_ms,
             "sandbox_candidate_ref": self.sandbox_candidate_ref,
+            "termination_reason": self.termination_reason,
         }
         if self.handoff is not None:
             metadata.update(
@@ -394,6 +391,9 @@ class AgentWorkerSupervisor:
         self.session = session
         self._tasks: dict[str, asyncio.Task[AgentResult]] = {}
         self._runners: dict[str, SubagentRunner] = {}
+        # shutdown uses cancellation too; retain its requested lifecycle state
+        # instead of collapsing a resumable pause into a generic cancellation.
+        self._cancellation_status: dict[str, tuple[AgentWorkerStatus, str]] = {}
         self._groups: dict[str, AgentJoinGroup] = {}
         self._parent_members: dict[str, list[str]] = {}
         self._hydrate_groups()
@@ -629,12 +629,12 @@ class AgentWorkerSupervisor:
             return await runner.enqueue_user_message(message)
         if self.session is not None:
             record = self.session.get_agent(agent_id)
-            if record is None or record.status in {AgentWorkerStatus.CANCELLED, AgentWorkerStatus.PAUSED}:
+            if record is None or record.status == AgentWorkerStatus.CANCELLED:
                 return False
         accepted = await runner.enqueue_user_message(message)
         if not accepted:
             return False
-        # A completed/failed worker keeps its child context and can be resumed
+        # Terminal workers keep their child context and can be resumed
         # by a direct follow-up, matching Claude Code's retained agent view.
         runner._queued_user_messages = 0
         self._tasks[agent_id] = asyncio.create_task(
@@ -647,17 +647,20 @@ class AgentWorkerSupervisor:
         task = self._tasks.get(sub_run_id)
         if task is None or task.done():
             return False
+        self._cancellation_status[sub_run_id] = (AgentWorkerStatus.CANCELLED, "cancelled")
         task.cancel()
         with suppress(asyncio.CancelledError):
             await task
         return True
 
     async def stop_all(self, *, status: AgentWorkerStatus = AgentWorkerStatus.CANCELLED, reason: str = "cancelled") -> None:
-        running = [task for task in self._tasks.values() if not task.done()]
-        for task in running:
+        running = [(agent_id, task) for agent_id, task in self._tasks.items() if not task.done()]
+        for agent_id, _ in running:
+            self._cancellation_status[agent_id] = (status, reason)
+        for _, task in running:
             task.cancel()
         if running:
-            await asyncio.gather(*running, return_exceptions=True)
+            await asyncio.gather(*(task for _, task in running), return_exceptions=True)
         if self.session is not None:
             for record in self.session.latest_agents():
                 if record.status in {AgentWorkerStatus.QUEUED, AgentWorkerStatus.RUNNING, AgentWorkerStatus.WAITING_PERMISSION, AgentWorkerStatus.IDLE}:
@@ -672,25 +675,30 @@ class AgentWorkerSupervisor:
             self._record_group_terminal(runner.sub_run_id)
             await runner.emit_progress(
                 {
-                    "event": "agent_failed" if result.status in {"error", "blocked"} else "agent_finished",
+                    "event": {"error": "agent_failed", "blocked": "agent_blocked", "paused": "agent_paused"}.get(result.status, "agent_finished"),
                     **result.to_metadata(),
                     "background": True,
                 }
             )
         except asyncio.CancelledError:
+            status, reason = self._cancellation_status.pop(
+                runner.sub_run_id,
+                (AgentWorkerStatus.CANCELLED, "cancelled"),
+            )
             if self.session is not None:
-                self.session.update_agent_record(runner.sub_run_id, status=AgentWorkerStatus.CANCELLED.value, last_event="cancelled", waiting_for="")
+                self.session.update_agent_record(runner.sub_run_id, status=status.value, last_event=reason, waiting_for="")
             self._record_group_terminal(runner.sub_run_id)
             await runner.emit_progress(
                 {
-                    "event": "agent_failed",
+                    "event": "agent_paused" if status == AgentWorkerStatus.PAUSED else "agent_failed",
                     "agent": runner.profile.name,
                     "agent_name": runner.profile.name,
                     "sub_run_id": runner.sub_run_id,
                     "agent_id": runner.sub_run_id,
-                    "status": "cancelled",
+                    "status": status.value,
                     "background": True,
-                    "summary": "Background subagent was cancelled.",
+                    "summary": "Background subagent was paused and can be resumed." if status == AgentWorkerStatus.PAUSED else "Background subagent was cancelled.",
+                    "termination_reason": reason,
                 }
             )
             raise
@@ -734,8 +742,8 @@ class CustomAgentConfig(BaseModel):
     tools: list[str] | str = Field(default_factory=list)
     model: str = ""
     permission_mode: PermissionMode = PermissionMode.PLAN
-    max_turns: int = Field(default=3, ge=1, le=12)
-    max_tool_steps: int = Field(default=8, ge=1, le=60)
+    max_turns: int | None = Field(default=None, ge=1)
+    max_tool_steps: int | None = Field(default=None, ge=1)
 
     @field_validator("tools")
     @classmethod
@@ -834,8 +842,8 @@ class SubagentRunner:
         self.provider = provider
         self.model = profile.model or model
         self.run_config = run_config or AgentRunConfig()
-        self.max_turns = max_turns or profile.max_turns
-        self.max_tool_steps = max_tool_steps or profile.max_tool_steps
+        self.max_turns = max_turns if max_turns is not None else profile.max_turns
+        self.max_tool_steps = max_tool_steps if max_tool_steps is not None else profile.max_tool_steps
         self.sub_run_id = sub_run_id or f"agent-{uuid4().hex[:10]}"
         self.task_id = task_id
         self.task_owner_prefix = task_owner_prefix or "agent"
@@ -880,6 +888,9 @@ class SubagentRunner:
         self._research_failures: list[str] = []
         self._research_sources: list[str] = []
         self._research_recovery_used = False
+        self._provider_attempts: list[dict[str, Any]] = []
+        self._tool_failures = RepeatedToolFailureGuard()
+        self._forced_finalization_reason = ""
         self._model_calls = 0
         self._event_sequence = 0
 
@@ -891,6 +902,23 @@ class SubagentRunner:
         self._upsert_run_record(AgentWorkerStatus.RUNNING, task=task, focus=focus, last_event="started")
         self.session.append_message({"role": "user", "content": self._task_prompt(task, focus)})
         await self._update_parent_task("in_progress")
+        search_tool = self.registry.get("web_search")
+        search_available = bool(search_tool is not None and getattr(search_tool, "available", lambda: True)())
+        if self.profile.name == "research" and not search_available:
+            result = SubagentResult(
+                summary="Web research requires at least one configured Tavily or Exa MCP search provider.",
+                agent=self.profile.name,
+                sub_run_id=self.sub_run_id,
+                model_calls=0,
+                tool_steps=0,
+                risks=["No configured web search provider is available."],
+                status="blocked",
+                termination_reason="web_provider_unavailable",
+            )
+            self._finalize_metrics(result)
+            result = self._finalize_handoff_result(result)
+            await self._record_finished(result)
+            return result
         if self.parent_session is not None and self.record_lifecycle_events:
             self.parent_session.append_runtime_event(
                 _runtime_event(
@@ -922,8 +950,9 @@ class SubagentRunner:
             message = str(exc) or exc.__class__.__name__
             if isinstance(exc, asyncio.TimeoutError):
                 message = f"Agent model call timed out after {self.run_config.subagent_model_timeout_seconds} seconds."
+            paused = bool(self._forced_finalization_reason)
             result = SubagentResult(
-                summary=f"Agent {self.profile.name} failed: {message}",
+                summary=(f"Agent {self.profile.name} paused before its final handoff: {message}" if paused else f"Agent {self.profile.name} failed: {message}"),
                 agent=self.profile.name,
                 sub_run_id=self.sub_run_id,
                 model_calls=0,
@@ -931,7 +960,8 @@ class SubagentRunner:
                 files_read=self.files_read,
                 files_modified=self.files_modified,
                 risks=[message],
-                status="error",
+                status="paused" if paused else "error",
+                termination_reason=self._forced_finalization_reason or "model_error",
             )
             self._finalize_metrics(result)
             result = self._finalize_handoff_result(result)
@@ -948,6 +978,8 @@ class SubagentRunner:
         self._started_at = monotonic()
         self.usage = UsageInfo()
         self._research_recovery_used = False
+        self._forced_finalization_reason = ""
+        self._tool_failures.clear()
         self._upsert_run_record(AgentWorkerStatus.RUNNING, last_event="resumed", waiting_for="")
         if self.parent_session is not None:
             self.parent_session.update_agent_record(self.sub_run_id, pending_messages=[])
@@ -956,14 +988,16 @@ class SubagentRunner:
             result = await self._run_model_loop()
         except Exception as exc:
             message = str(exc) or exc.__class__.__name__
+            paused = bool(self._forced_finalization_reason)
             result = SubagentResult(
-                summary=f"Agent {self.profile.name} failed: {message}",
+                summary=(f"Agent {self.profile.name} paused before its final handoff: {message}" if paused else f"Agent {self.profile.name} failed: {message}"),
                 agent=self.profile.name,
                 sub_run_id=self.sub_run_id,
                 model_calls=self._model_calls,
                 tool_steps=self.tool_steps,
                 risks=[message],
-                status="error",
+                status="paused" if paused else "error",
+                termination_reason=self._forced_finalization_reason or "model_error",
             )
         result = await self._finalize_sandbox(result)
         self._finalize_metrics(result)
@@ -996,7 +1030,10 @@ class SubagentRunner:
         model_calls = 0
         final_text = ""
         final_status = "ok"
-        while model_calls < self.max_turns:
+        while True:
+            if not self._forced_finalization_reason and self.max_turns is not None and model_calls >= max(0, self.max_turns - 1):
+                self._request_finalization("max_turns")
+            finalization = self._forced_finalization_reason
             if self.context.needs_compaction():
                 compacted = self.context.compact(focus=self.delegated_task or "subagent task", trigger_reason="auto", phase="agent")
                 self.session.append_compaction({"run_id": self.sub_run_id, **compacted.payload})
@@ -1007,7 +1044,7 @@ class SubagentRunner:
             async with asyncio.timeout(max(1, self.run_config.subagent_model_timeout_seconds)):
                 response = await self.provider.complete(
                     messages=self.context.build_messages(),
-                    tools=self._schemas(),
+                    tools=[] if finalization else self._schemas(),
                     model=self.model,
                 )
             self.usage.merge(response.usage)
@@ -1032,13 +1069,17 @@ class SubagentRunner:
                         "usage": self.usage.to_dict(),
                     },
                 )
+            if finalization:
+                final_text = response.content or self._budget_summary(finalization, model_calls=model_calls)
+                final_status = "partial"
+                break
             if not response.tool_calls:
                 if self._queued_user_messages:
                     self._queued_user_messages = 0
                     if self.parent_session is not None:
                         self.parent_session.update_agent_record(self.sub_run_id, pending_messages=[])
                     continue
-                if self.profile.name == "research" and self._research_failures and not self._research_recovery_used and model_calls < self.max_turns:
+                if self.profile.name == "research" and self._research_failures and not self._research_recovery_used and self._has_turn_remaining(model_calls, reserve_final=True):
                     self._research_recovery_used = True
                     self.session.append_message(
                         {
@@ -1055,14 +1096,23 @@ class SubagentRunner:
                 final_text = response.content
                 break
             for tool_call in response.tool_calls:
-                if self.tool_steps >= self.max_tool_steps:
-                    final_text = self._budget_summary("max_tool_steps", model_calls=model_calls)
-                    final_status = "blocked"
+                if self.max_tool_steps is not None and self.tool_steps >= self.max_tool_steps:
+                    self._request_finalization("max_tool_steps")
+                    final_status = "partial"
+                    break
+                if self._tool_failures.should_block(tool_call.name, tool_call.arguments):
+                    self._request_finalization("no_progress")
+                    final_status = "partial"
                     break
                 result = await self._execute_tool_call(tool_call)
                 self.tool_steps += 1
                 _merge_web_summary_usage(self.usage, result)
                 self._merge_tool_metadata(result)
+                self._tool_failures.record(
+                    tool_call.name,
+                    tool_call.arguments,
+                    failed=result.status in {ToolStatus.ERROR, ToolStatus.DENIED, ToolStatus.CANCELLED},
+                )
                 self.session.append_message(
                     {
                         "role": "tool",
@@ -1080,11 +1130,15 @@ class SubagentRunner:
                     final_text = result.content
                     final_status = "blocked"
                     break
+                if self.max_tool_steps is not None and self.tool_steps >= self.max_tool_steps:
+                    self._request_finalization("max_tool_steps")
+                    final_status = "partial"
+                    break
             if final_text:
                 break
         if not final_text:
-            final_text = self._budget_summary("max_turns", model_calls=model_calls)
-            final_status = "blocked"
+            final_text = self._budget_summary(self._forced_finalization_reason or "no_final_response", model_calls=model_calls)
+            final_status = "partial"
         final_text = final_text.strip()
         if final_status == "blocked" and not self.open_questions:
             self.open_questions.append(final_text[:300])
@@ -1100,6 +1154,29 @@ class SubagentRunner:
             risks=self.risks,
             open_questions=self.open_questions,
             status=final_status,
+            termination_reason=self._forced_finalization_reason,
+        )
+
+    def _has_turn_remaining(self, model_calls: int, *, reserve_final: bool = False) -> bool:
+        if self.max_turns is None:
+            return True
+        limit = self.max_turns - 1 if reserve_final else self.max_turns
+        return model_calls < max(0, limit)
+
+    def _request_finalization(self, reason: str) -> None:
+        if self._forced_finalization_reason:
+            return
+        self._forced_finalization_reason = reason
+        self.session.append_message(
+            {
+                "role": "user",
+                "content": (
+                    "Stop using tools and return the structured handoff now. Preserve the evidence already collected, "
+                    "state every material evidence gap, and use status=partial unless progress is impossible without a "
+                    "specific parent or user action."
+                ),
+                "metadata": {"synthetic": True, "source": "subagent_finalization", "reason": reason},
+            }
         )
 
     def _finalize_metrics(self, result: SubagentResult) -> None:
@@ -1112,8 +1189,8 @@ class SubagentRunner:
             "## Subagent Budget Reached",
             f"- reason: {reason}",
             f"- agent: {self.profile.name}",
-            f"- model_calls: {model_calls}/{self.max_turns}",
-            f"- tool_steps: {self.tool_steps}/{self.max_tool_steps}",
+            f"- model_calls: {model_calls}/{self.max_turns if self.max_turns is not None else 'unbounded'}",
+            f"- tool_steps: {self.tool_steps}/{self.max_tool_steps if self.max_tool_steps is not None else 'unbounded'}",
         ]
         if self.files_read:
             lines.append("- files_read: " + ", ".join(self.files_read[-10:]))
@@ -1121,7 +1198,7 @@ class SubagentRunner:
             lines.append("- files_modified: " + ", ".join(self.files_modified[-10:]))
         if self.risks:
             lines.append("- recent_risks: " + " | ".join(self.risks[-3:]))
-        lines.append("- next_action: Parent agent should continue from the returned evidence, narrow the task, or relaunch with a larger/specific budget.")
+        lines.append("- next_action: Parent agent should use the returned evidence, address the stated gap, or resume this subagent with more specific guidance.")
         return "\n".join(lines)
 
     async def _execute_tool_call(self, tool_call: ToolCall) -> ToolResult:
@@ -1131,7 +1208,7 @@ class SubagentRunner:
                 ToolStatus.DENIED,
                 (
                     f"Agent {self.profile.name} cannot use tool: {tool_call.name}.\n\n"
-                    "This subagent is read-only in v1. Return a blocked result to the parent agent instead of trying a write, nested agent, or unsafe tool."
+                    "This profile does not expose that tool. Return a blocked result to the parent agent instead of retrying a disallowed, nested, or unsafe operation."
                 ),
                 {
                     "error_type": "agent_tool_not_allowed",
@@ -1324,7 +1401,7 @@ class SubagentRunner:
         return base
 
     def _tool_allowed(self, name: str) -> bool:
-        if name in self.allowed_tools:
+        if "*" in self.allowed_tools or name in self.allowed_tools:
             return True
         allowed_direct_mcp = {tool for tool in self.allowed_tools if tool.startswith("mcp__")}
         if allowed_direct_mcp and name.startswith("mcp__"):
@@ -1338,7 +1415,9 @@ class SubagentRunner:
         return bool(getattr(tool_info, "plan_safe", False) and not getattr(tool_info, "destructive", False))
 
     def _fallback_result(self, task: str, focus: str) -> SubagentResult:
-        files_read = self._discover_files()[: self.max_tool_steps]
+        files_read = self._discover_files()
+        if self.max_tool_steps is not None:
+            files_read = files_read[: self.max_tool_steps]
         summary = self._summarize(task, focus, files_read)
         return SubagentResult(
             summary=summary,
@@ -1354,7 +1433,7 @@ class SubagentRunner:
             await self._record_parent_task_result(result)
         elif result.status == "error":
             await self._record_parent_task_result(result, forced_status=TaskStatus.PENDING)
-        elif result.status == "blocked":
+        elif result.status in {"blocked", "paused"}:
             await self._record_parent_task_result(result, forced_status=TaskStatus.PENDING)
         if self.parent_session is None or not self.record_lifecycle_events:
             self._update_run_record(
@@ -1362,18 +1441,22 @@ class SubagentRunner:
                 last_event=_result_last_event(result),
                 waiting_for="",
                 handoff_ref=result.handoff.result_ref if result.handoff else "",
-                error=result.summary if result.status in {"error", "blocked"} else "",
+                error=result.summary if result.status in {"error", "blocked", "paused"} else "",
                 duration_ms=result.duration_ms,
             )
             return
-        event_name = "agent_failed" if result.status in {"error", "blocked"} else "agent_finished"
+        event_name = {
+            "error": "agent_failed",
+            "blocked": "agent_blocked",
+            "paused": "agent_paused",
+        }.get(result.status, "agent_finished")
         self.parent_session.append_runtime_event(_runtime_event(event_name, self.sub_run_id, result.to_metadata()))
         self._update_run_record(
             _result_run_status(result),
             last_event=_result_last_event(result),
             waiting_for="",
             handoff_ref=result.handoff.result_ref if result.handoff else "",
-            error=result.summary if result.status in {"error", "blocked"} else "",
+            error=result.summary if result.status in {"error", "blocked", "paused"} else "",
             duration_ms=result.duration_ms,
         )
 
@@ -1402,7 +1485,7 @@ class SubagentRunner:
         if existing is None:
             return
         owner = self._task_owner()
-        status = forced_status or (TaskStatus.PENDING if result.open_questions else TaskStatus.IN_PROGRESS)
+        status = forced_status or TaskStatus.IN_PROGRESS
         evidence_summary = result.summary
         handoff_ref = result.handoff.result_ref if result.handoff is not None else ""
         evidence = TaskEvidence(
@@ -1418,8 +1501,12 @@ class SubagentRunner:
             "status": status.value,
             "owner": owner,
             "evidence": [item.to_dict() for item in [*existing.evidence, evidence]],
-            "blocker_reason": "Subagent did not finish within its turn/tool budget." if result.status == "blocked" else ("Subagent returned open questions." if result.open_questions else existing.blocker_reason),
-            "next_action": "Join the subagent result, collect missing evidence in the parent agent, or revise the task list." if result.status == "blocked" else ("Resolve subagent open questions, then update or revise the task." if result.open_questions else existing.next_action),
+            "blocker_reason": (result.termination_reason or result.summary[:300]) if result.status in {"blocked", "error", "paused"} else existing.blocker_reason,
+            "next_action": (
+                "Resume the subagent or address the recorded blocker before continuing the task."
+                if result.status in {"blocked", "error", "paused"}
+                else ("Use the returned evidence and resolve any open questions in the parent task." if result.open_questions else existing.next_action)
+            ),
             "updated_at": now_iso(),
             "run_id": existing.run_id or self.sub_run_id,
         }
@@ -1509,6 +1596,9 @@ class SubagentRunner:
         if result.status in {ToolStatus.ERROR, ToolStatus.DENIED, ToolStatus.CANCELLED}:
             self.risks.append(result.content[:300])
         if result.metadata.get("web"):
+            for attempt in result.metadata.get("provider_attempts") or []:
+                if isinstance(attempt, dict) and attempt not in self._provider_attempts:
+                    self._provider_attempts.append(dict(attempt))
             sources = result.metadata.get("sources") or []
             for source in sources:
                 if isinstance(source, dict):
@@ -1516,7 +1606,7 @@ class SubagentRunner:
                     if url and url not in self._research_sources:
                         self._research_sources.append(url)
             if result.status in {ToolStatus.ERROR, ToolStatus.DENIED}:
-                url = str(result.metadata.get("url") or result.metadata.get("host") or "")
+                url = str(result.metadata.get("url") or result.metadata.get("host") or result.metadata.get("provider") or "")
                 if url and url not in self._research_failures:
                     self._research_failures.append(url)
         self._record_open_question_from_text(result.content)
@@ -1558,6 +1648,8 @@ class SubagentRunner:
     def _build_handoff(self, result: SubagentResult) -> SubagentHandoff:
         parsed = self._parse_handoff_json(result.summary)
         status = _handoff_status(str(parsed.get("status") or result.status or "ok"))
+        if result.termination_reason or result.status in {"blocked", "error", "paused"}:
+            status = result.status
         headline = _clean_text(str(parsed.get("headline") or ""))
         findings = _clean_list(parsed.get("findings"))
         evidence_refs = _clean_list(parsed.get("evidence_refs") or parsed.get("evidenceRefs"))
@@ -1584,7 +1676,7 @@ class SubagentRunner:
                 recommended_next_action = "Review the isolated sandbox candidate in the parent session before applying it."
         if status == "blocked" and not open_questions:
             open_questions = [headline]
-        if status == "ok" and failed_sources and not self._research_sources:
+        if status == "ok" and failed_sources:
             status = "partial"
         transcript_ref = self._subagent_relative_path("transcript.jsonl")
         return SubagentHandoff(
@@ -1607,6 +1699,8 @@ class SubagentRunner:
             duration_ms=result.duration_ms,
             attempts=attempts,
             failed_sources=failed_sources,
+            provider_attempts=list(self._provider_attempts),
+            termination_reason=result.termination_reason or _clean_text(str(parsed.get("termination_reason") or parsed.get("terminationReason") or "")),
         )
 
     def _parse_handoff_json(self, text: str) -> dict[str, Any]:
@@ -1719,8 +1813,8 @@ class ExploreSubagent:
         model: str = "",
         parent_session: SessionStore | None = None,
         run_config: AgentRunConfig | None = None,
-        max_turns: int = 3,
-        max_tool_steps: int = 8,
+        max_turns: int | None = None,
+        max_tool_steps: int | None = None,
         owner: str | None = None,
         task_id: str = "",
     ) -> None:
@@ -1773,19 +1867,15 @@ def _builtin_profiles() -> dict[str, SubagentProfile]:
             name="explore",
             description="Read-only codebase research and summarization.",
             system_prompt=EXPLORE_PROMPT,
-            tools=set(READ_ONLY_TOOLS),
+            tools=set(WORKSPACE_READ_TOOLS),
             permission_mode=PermissionMode.PLAN,
-            max_turns=6,
-            max_tool_steps=24,
         ),
         "research": SubagentProfile(
             name="research",
             description="Read-only external web research with sources.",
             system_prompt=RESEARCH_PROMPT,
-            tools={"web_search", "web_fetch", "read_tool_result", "read_artifact"},
+            tools=set(RESEARCH_TOOLS),
             permission_mode=PermissionMode.PLAN,
-            max_turns=8,
-            max_tool_steps=32,
         ),
         "plan": SubagentProfile(
             name="plan",
@@ -1793,17 +1883,13 @@ def _builtin_profiles() -> dict[str, SubagentProfile]:
             system_prompt=PLAN_PROMPT,
             tools=set(PLAN_TOOLS),
             permission_mode=PermissionMode.PLAN,
-            max_turns=4,
-            max_tool_steps=16,
         ),
         "general-purpose": SubagentProfile(
             name="general-purpose",
-            description="Reserved write-capable coding agent profile for a later worktree-isolated phase.",
+            description="Independent-context agent for complex research, multi-step operations, and isolated code changes.",
             system_prompt=GENERAL_PURPOSE_PROMPT,
             tools=set(GENERAL_PURPOSE_TOOLS),
             permission_mode=PermissionMode.AUTO,
-            max_turns=12,
-            max_tool_steps=60,
             isolation=AgentIsolation.WORKTREE,
         ),
     }
@@ -1815,8 +1901,9 @@ def _load_custom_profile(path: Path) -> SubagentProfile:
     config = CustomAgentConfig.model_validate(_parse_frontmatter(frontmatter))
     tools = set(config.tools if isinstance(config.tools, list) else [])
     if not tools:
-        tools = set(READ_ONLY_TOOLS)
-    unknown = tools - set(GENERAL_PURPOSE_TOOLS) - {"ask_user_question", "propose_plan"}
+        tools = {"*"}
+    known_tools = WORKSPACE_READ_TOOLS | RESEARCH_TOOLS | {"edit_file", "apply_patch", "write_file", "run_shell", "task_create", "task_update", "ask_user_question", "propose_plan", "*"}
+    unknown = tools - known_tools
     if unknown:
         raise ValueError(f"unknown tools: {', '.join(sorted(unknown))}")
     prompt = body.strip() or f"You are AgentLab subagent {config.name}. Complete the delegated task and return a concise summary."
@@ -1918,7 +2005,7 @@ def _first_meaningful_line(text: str) -> str:
 
 def _handoff_status(value: str) -> str:
     normalized = _clean_text(value).lower()
-    if normalized in {"ok", "partial", "blocked", "error"}:
+    if normalized in {"ok", "partial", "blocked", "error", "paused"}:
         return normalized
     if normalized in {"failed", "failure"}:
         return "error"
@@ -1960,7 +2047,9 @@ def _runtime_event(event: str, run_id: str, payload: dict[str, Any]):
 def _result_run_status(result: SubagentResult) -> AgentWorkerStatus:
     if result.status == "error":
         return AgentWorkerStatus.FAILED
-    if result.status == "blocked" or result.open_questions:
+    if result.status == "paused":
+        return AgentWorkerStatus.PAUSED
+    if result.status == "blocked":
         return AgentWorkerStatus.BLOCKED
     return AgentWorkerStatus.COMPLETED
 

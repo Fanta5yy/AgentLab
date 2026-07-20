@@ -15,7 +15,7 @@ from agentlab.tools.artifacts import write_tool_artifact
 from agentlab.tools.base import Tool, ToolAnnotations, ToolExecutionContext, ToolResult, ToolStatus
 from agentlab.web.config import WebConfig
 from agentlab.web.fetch import MAX_RESPONSE_BYTES, WebFetchError, fetch_public_url
-from agentlab.web.providers import SourceRecord, WebSearchRequest, create_search_provider
+from agentlab.web.providers import SourceRecord, WebSearchRequest, create_search_providers
 
 
 MAX_SEARCH_RESULTS = 20
@@ -61,29 +61,30 @@ class WebSearchTool(Tool[WebSearchArgs]):
 
     def __init__(self, manager=None, *, config: WebConfig | None = None) -> None:
         self.config = config or WebConfig()
-        self.provider = create_search_provider(self.config.search_provider, manager)
+        self.providers = create_search_providers(self.config.search_providers, manager)
 
     def available(self) -> bool:
-        return self.provider.configured()
+        return self.providers.configured()
 
     async def run(self, args: WebSearchArgs, ctx: ToolExecutionContext) -> ToolResult:
         if not self.available():
-            content = "web_search is unavailable because the configured Tavily MCP provider is missing or disabled. Configure Tavily in MCP settings."
+            configured = ", ".join(self.config.search_providers) or "none"
+            content = f"web_search is unavailable because no configured MCP search provider is ready ({configured}). Configure Tavily or Exa in MCP settings."
             return ToolResult(
                 ToolStatus.ERROR,
                 content,
                 {
                     "web": True,
                     "web_action": "search",
-                    "provider": self.config.search_provider,
-                    "backend": self.config.search_provider,
+                    "provider": configured,
+                    "backend": configured,
                     "error_type": "web_provider_unavailable",
                     "retryable": False,
-                    "recommended_next_action": "Use an existing source, web_fetch for a known URL, or configure the Tavily MCP provider.",
+                    "recommended_next_action": "Use an existing source, web_fetch for a known URL, or configure a Tavily or Exa MCP provider.",
                     "model_content": content,
                 },
             )
-        response = await self.provider.search(
+        response = await self.providers.search(
             WebSearchRequest(
                 query=args.query,
                 max_results=args.max_results,
@@ -112,13 +113,20 @@ class WebSearchTool(Tool[WebSearchArgs]):
             "retryable": response.retryable,
             "web_error_status": response.status_code,
             "raw_result": response.raw_result,
+            "provider_attempts": response.attempts,
         }
         if not response.ok:
-            content = f"web_search failed via {response.provider}: {response.error_message}"
+            attempts = [
+                f"{item.get('provider')}: {item.get('error_type') or item.get('message') or 'failed'}"
+                for item in response.attempts
+                if isinstance(item, dict)
+            ]
+            detail = "; ".join(attempts) or f"{response.provider}: {response.error_message}"
+            content = f"web_search failed after configured providers: {detail}"
             metadata.update(
                 {
                     "error_type": response.error_type,
-                    "recommended_next_action": "Use existing evidence, correct unsupported options, or configure a working search provider.",
+                    "recommended_next_action": "Use existing evidence, try another approved source, or configure a working search provider.",
                     "model_content": content,
                 }
             )

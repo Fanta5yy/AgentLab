@@ -361,10 +361,16 @@ class AgentLabRuntime:
                         loaded.get("headline") or loaded.get("summary") or ""
                     )
                     status = str(loaded.get("status") or "")
+                    detail.agent.outcome = status or detail.agent.outcome
+                    detail.agent.termination_reason = str(loaded.get("termination_reason") or detail.agent.termination_reason)
                     if status == "blocked":
                         detail.agent.phase = "blocked"
                     elif status == "error":
                         detail.agent.phase = "failed"
+                    elif status == "paused":
+                        detail.agent.phase = "paused"
+                    elif status in {"ok", "partial"}:
+                        detail.agent.phase = "completed"
             except (OSError, json.JSONDecodeError, TypeError):
                 if not detail.error:
                     detail.error = "Subagent result is unavailable."

@@ -159,6 +159,8 @@ class AgentViewState:
     parent_tool_call_id: str = ""
     step_key: str = ""
     phase: str = "queued"
+    outcome: str = ""
+    termination_reason: str = ""
     background: bool = False
     tool_count: int = 0
     model_calls: int = 0
@@ -203,6 +205,8 @@ class AgentViewState:
             task=str(payload.get("task") or payload.get("description") or ""),
             parent_tool_call_id=str(payload.get("parent_tool_call_id") or ""),
             phase=str(payload.get("status") or payload.get("phase") or "queued"),
+            outcome=str((result.get("status") if isinstance(result, dict) else "") or ""),
+            termination_reason=str(payload.get("termination_reason") or ""),
             background=bool(payload.get("background")),
             tool_count=int(payload.get("tool_steps") or payload.get("tool_count") or 0),
             model_calls=int(payload.get("model_calls") or 0),

@@ -273,12 +273,6 @@ class ToolExecutor:
                 outcome=outcome,
                 recent_context=recent,
             )
-            if result.action == AutoReviewAction.ESCALATE_TO_USER and context.should_avoid_permission_prompts:
-                result = AutoReviewResult(
-                    AutoReviewAction.REJECT_WITH_GUIDANCE,
-                    "background subagent cannot wait for auto classifier escalation",
-                    outcome.safer_alternative or "Use an explicitly allowed read-only action or return the blocked result to the parent.",
-                )
             return result, audit
         return self.auto_reviewer.review(tool_name=tool_call.name, arguments=tool_call.arguments, outcome=outcome), None
 

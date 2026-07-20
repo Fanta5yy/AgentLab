@@ -9,11 +9,12 @@ import pytest
 from agentlab.core.models import AgentRunConfig, ApprovalDecision
 from agentlab.core.models import SandboxReviewDecision
 from agentlab.core.subagent import AgentWorkerSupervisor
+from agentlab.mcp import McpToolInfo
 from agentlab.providers import ProviderResponse, ToolCall
 from agentlab.session import SessionStore
 from agentlab.tools import ToolStatus, create_default_registry
 from agentlab.tools.base import ToolExecutionContext
-from tests.conftest import FakeProvider, FakeTurn
+from tests.conftest import FakeMcpManager, FakeProvider, FakeTurn
 from tests.conftest import init_git_repo
 
 
@@ -22,6 +23,22 @@ class HangingProvider(FakeProvider):
         self.requests.append({"messages": messages, "tools": tools, "model": model})
         await asyncio.sleep(60)
         return ProviderResponse("late", [])
+
+
+def research_manager() -> FakeMcpManager:
+    return FakeMcpManager(
+        [
+            McpToolInfo(
+                server="tavily",
+                name="tavily_search",
+                direct_name="mcp__tavily__tavily_search",
+                description="search",
+                input_schema={"type": "object", "properties": {"query": {}}},
+                read_only=True,
+                plan_safe=True,
+            )
+        ]
+    )
 
 
 @pytest.mark.asyncio
@@ -60,6 +77,7 @@ async def test_agent_background_and_send_message_join(tmp_path: Path) -> None:
             model="fake-model",
             emit_progress=capture,
             agent_supervisor=supervisor,
+            mcp_manager=research_manager(),
         ),
     )
 
@@ -151,6 +169,191 @@ async def test_child_tool_error_is_recoverable_instead_of_immediate_block(tmp_pa
 
 
 @pytest.mark.asyncio
+async def test_open_questions_complete_the_worker_without_marking_it_blocked(tmp_path: Path) -> None:
+    registry = create_default_registry(tmp_path)
+    session = SessionStore(tmp_path)
+    result = await registry.run_validated(
+        "Agent",
+        {"task": "inspect workspace", "agent": "explore", "background": False},
+        ToolExecutionContext(
+            session=session,
+            provider=FakeProvider([FakeTurn(content='{"status":"ok","headline":"done","open_questions":["optional follow-up"]}')]),
+            model="fake-model",
+        ),
+    )
+
+    assert result.metadata["status"] == "ok"
+    record = session.get_agent(result.metadata["agent_id"])
+    assert record is not None and record.status.value == "completed"
+
+
+@pytest.mark.asyncio
+async def test_default_subagent_budget_does_not_stop_after_twelve_turns(tmp_path: Path) -> None:
+    (tmp_path / "README.md").write_text("hello", encoding="utf-8")
+    turns = [FakeTurn(tool_calls=[ToolCall(f"read-{index}", "read_file", {"path": "README.md"})]) for index in range(13)]
+    provider = FakeProvider([*turns, FakeTurn(content='{"status":"ok","headline":"completed after many turns"}')])
+    registry = create_default_registry(tmp_path)
+
+    result = await registry.run_validated(
+        "Agent",
+        {"task": "inspect workspace", "agent": "explore", "background": False},
+        ToolExecutionContext(provider=provider, model="fake-model"),
+    )
+
+    assert result.metadata["status"] == "ok"
+    assert len(provider.requests) == 14
+
+
+@pytest.mark.asyncio
+async def test_explicit_budget_reserves_a_final_tool_free_partial_handoff(tmp_path: Path) -> None:
+    (tmp_path / "README.md").write_text("hello", encoding="utf-8")
+    provider = FakeProvider(
+        [
+            FakeTurn(tool_calls=[ToolCall("read", "read_file", {"path": "README.md"})]),
+            FakeTurn(content='{"status":"ok","headline":"evidence collected"}'),
+        ]
+    )
+    registry = create_default_registry(tmp_path)
+
+    result = await registry.run_validated(
+        "Agent",
+        {"task": "inspect workspace", "agent": "explore", "background": False, "maxTurns": 2},
+        ToolExecutionContext(provider=provider, model="fake-model"),
+    )
+
+    assert result.metadata["status"] == "partial"
+    assert result.metadata["termination_reason"] == "max_turns"
+    assert provider.requests[-1]["tools"] == []
+
+
+@pytest.mark.asyncio
+async def test_explicit_tool_budget_reserves_a_final_tool_free_partial_handoff(tmp_path: Path) -> None:
+    (tmp_path / "README.md").write_text("hello", encoding="utf-8")
+    provider = FakeProvider(
+        [
+            FakeTurn(tool_calls=[ToolCall("read", "read_file", {"path": "README.md"})]),
+            FakeTurn(content='{"status":"ok","headline":"collected one source"}'),
+        ]
+    )
+    registry = create_default_registry(tmp_path)
+
+    result = await registry.run_validated(
+        "Agent",
+        {"task": "inspect workspace", "agent": "explore", "background": False, "maxToolSteps": 1},
+        ToolExecutionContext(provider=provider, model="fake-model"),
+    )
+
+    assert result.metadata["status"] == "partial"
+    assert result.metadata["termination_reason"] == "max_tool_steps"
+    assert provider.requests[-1]["tools"] == []
+
+
+@pytest.mark.asyncio
+async def test_repeated_tool_failure_forces_a_tool_free_partial_handoff(tmp_path: Path) -> None:
+    missing = ToolCall("missing", "read_file", {"path": "does-not-exist.md"})
+    provider = FakeProvider(
+        [
+            FakeTurn(tool_calls=[missing]),
+            FakeTurn(tool_calls=[missing]),
+            FakeTurn(tool_calls=[missing]),
+            FakeTurn(content='{"status":"partial","headline":"The requested file is unavailable."}'),
+        ]
+    )
+    registry = create_default_registry(tmp_path)
+
+    result = await registry.run_validated(
+        "Agent",
+        {"task": "inspect a missing file", "agent": "explore", "background": False},
+        ToolExecutionContext(provider=provider, model="fake-model"),
+    )
+
+    assert result.metadata["status"] == "partial"
+    assert result.metadata["termination_reason"] == "no_progress"
+    assert provider.requests[-1]["tools"] == []
+
+
+@pytest.mark.asyncio
+async def test_paused_background_worker_resumes_from_the_retained_transcript(tmp_path: Path) -> None:
+    class PauseThenCompleteProvider(FakeProvider):
+        def __init__(self) -> None:
+            super().__init__([])
+            self.resume = False
+
+        async def complete(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]], model: str) -> ProviderResponse:
+            self.requests.append({"messages": messages, "tools": tools, "model": model})
+            if not self.resume:
+                await asyncio.sleep(60)
+            return ProviderResponse('{"status":"ok","headline":"resumed successfully"}', [])
+
+    registry = create_default_registry(tmp_path)
+    session = SessionStore(tmp_path)
+    supervisor = AgentWorkerSupervisor(session)
+    provider = PauseThenCompleteProvider()
+    events: list[str] = []
+
+    async def capture(payload: dict) -> None:
+        events.append(str(payload.get("event") or ""))
+
+    started = await registry.run_validated(
+        "Agent",
+        {"task": "inspect slowly", "agent": "explore", "background": True},
+        ToolExecutionContext(
+            session=session,
+            provider=provider,
+            model="fake-model",
+            emit_progress=capture,
+            agent_supervisor=supervisor,
+        ),
+    )
+    agent_id = started.metadata["agent_id"]
+    await asyncio.sleep(0)
+
+    await supervisor.pause_all()
+    paused = session.get_agent(agent_id)
+    assert paused is not None and paused.status.value == "paused"
+    assert "agent_paused" in events
+
+    provider.resume = True
+    resumed = await registry.run_validated(
+        "SendMessage",
+        {"agent_id": agent_id, "message": "Continue and return the handoff", "wait": True, "timeout_seconds": 2},
+        ToolExecutionContext(session=session, agent_supervisor=supervisor),
+    )
+
+    assert resumed.status == ToolStatus.OK
+    assert "resumed successfully" in resumed.content
+    assert session.get_agent(agent_id).status.value == "completed"
+    transcript = (session.agents_dir / agent_id / "transcript.jsonl").read_text(encoding="utf-8")
+    assert "Continue and return the handoff" in transcript
+
+
+@pytest.mark.asyncio
+async def test_research_returns_partial_handoff_when_all_available_search_providers_fail(tmp_path: Path) -> None:
+    manager = research_manager()
+    manager.call_result = {"structuredContent": {"error": "usage limit", "status": 429}, "isError": False}
+    provider = FakeProvider(
+        [
+            FakeTurn(tool_calls=[ToolCall("search", "web_search", {"query": "current behavior"})]),
+            FakeTurn(content='{"status":"partial","headline":"Search provider failed; no source could be verified."}'),
+            FakeTurn(content='{"status":"partial","headline":"No source could be verified; configure or retry search."}'),
+        ]
+    )
+    registry = create_default_registry(tmp_path, mcp_manager=manager)
+
+    result = await registry.run_validated(
+        "Agent",
+        {"task": "research current behavior", "agent": "research", "background": False},
+        ToolExecutionContext(provider=provider, model="fake-model", mcp_manager=manager),
+    )
+
+    handoff = result.metadata["result"]
+    assert result.status == ToolStatus.OK
+    assert result.metadata["status"] == "partial"
+    assert handoff["failed_sources"] == ["tavily"]
+    assert handoff["provider_attempts"][0]["error_type"] == "web_provider_quota"
+
+
+@pytest.mark.asyncio
 async def test_background_permission_waits_and_denial_returns_to_child_model(tmp_path: Path) -> None:
     registry = create_default_registry(tmp_path)
     session = SessionStore(tmp_path)
@@ -178,6 +381,7 @@ async def test_background_permission_waits_and_denial_returns_to_child_model(tmp
             approve=deny,
             emit_progress=capture,
             agent_supervisor=supervisor,
+            mcp_manager=research_manager(),
         ),
     )
     await supervisor.join(started.metadata["agent_id"])
@@ -278,6 +482,28 @@ async def test_agent_blocks_disallowed_write_tool_without_parent_approval(tmp_pa
     assert result.status == ToolStatus.OK
     assert result.metadata["status"] == "blocked"
     assert "cannot use tool: write_file" in result.content
+
+
+@pytest.mark.asyncio
+async def test_general_purpose_inherits_parent_visible_tool_pool(tmp_path: Path) -> None:
+    manager = research_manager()
+    provider = FakeProvider([FakeTurn(content='{"status":"ok","headline":"Tool pool inspected"}')])
+    registry = create_default_registry(tmp_path, mcp_manager=manager)
+
+    result = await registry.run_validated(
+        "Agent",
+        {"task": "inspect and improve the project", "agent": "general-purpose", "background": False},
+        ToolExecutionContext(
+            provider=provider,
+            model="fake-model",
+            mcp_manager=manager,
+            permission_mode="auto",
+        ),
+    )
+
+    exposed = {schema["function"]["name"] for schema in provider.requests[0]["tools"]}
+    assert result.status == ToolStatus.OK
+    assert {"web_search", "web_fetch", "write_file", "run_shell"} <= exposed
 
 
 @pytest.mark.asyncio

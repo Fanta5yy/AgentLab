@@ -594,6 +594,13 @@ def _reduce_agent(state: AppState, event: UiEvent, event_type: str, payload: dic
     current.output_tokens = max(current.output_tokens, int(usage.get("output_tokens") or payload.get("output_tokens") or 0))
     current.model_calls = max(current.model_calls, int(payload.get("model_calls") or payload.get("model_call") or 0))
     current.duration_ms = max(current.duration_ms, int(payload.get("duration_ms") or 0))
+    result_payload = payload.get("result")
+    if isinstance(result_payload, dict):
+        current.outcome = str(result_payload.get("status") or current.outcome)
+        current.termination_reason = str(result_payload.get("termination_reason") or current.termination_reason)
+    elif str(payload.get("status") or "") in {"ok", "partial", "blocked", "error", "paused"}:
+        current.outcome = str(payload.get("status") or current.outcome)
+    current.termination_reason = str(payload.get("termination_reason") or current.termination_reason)
 
     tool_call_id = str(payload.get("tool_call_id") or "")
     tool_name = str(payload.get("name") or "")
@@ -633,6 +640,7 @@ def _reduce_agent(state: AppState, event: UiEvent, event_type: str, payload: dic
     elif event_type.endswith("finished") or event_type.endswith("completed"):
         result_status = str(payload.get("status") or "completed")
         current.phase = "blocked" if result_status == "blocked" else "completed"
+        current.outcome = result_status if result_status in {"ok", "partial"} else current.outcome
         current.finished_at = monotonic()
         current.tool_count = max(current.tool_count, int(payload.get("tool_steps") or 0))
         result = payload.get("result")
@@ -641,11 +649,24 @@ def _reduce_agent(state: AppState, event: UiEvent, event_type: str, payload: dic
         else:
             current.result = str(payload.get("summary") or result or current.result)
         current.latest_activity = current.result or "Completed"
+    elif event_type.endswith("blocked"):
+        current.phase = "blocked"
+        current.outcome = "blocked"
+        current.finished_at = monotonic()
+        current.error = str(payload.get("summary") or payload.get("error") or current.error)
+        current.latest_activity = _last_line(current.error) or "Blocked"
+    elif event_type.endswith("paused"):
+        current.phase = "paused"
+        current.outcome = "paused"
+        current.finished_at = monotonic()
+        current.result = str(payload.get("summary") or current.result)
+        current.latest_activity = current.termination_reason or "Paused; send guidance to resume"
     elif event_type.endswith("failed"):
         status = str(payload.get("status") or "failed")
         current.phase = "cancelled" if status == "cancelled" else ("blocked" if status == "blocked" else "failed")
         current.finished_at = monotonic()
         current.error = str(payload.get("error") or payload.get("summary") or "Agent failed")
+        current.outcome = "error"
         current.latest_activity = _last_line(current.error)
     elif event_type.endswith("idle"):
         current.phase = "idle"

@@ -87,8 +87,9 @@ class WebDomainPolicy:
 
 @dataclass(slots=True)
 class WebConfig:
-    search_provider: str = "tavily"
+    search_providers: list[str] = field(default_factory=lambda: ["tavily", "exa"])
     domain_policy: WebDomainPolicy = field(default_factory=WebDomainPolicy)
+    diagnostics: list[str] = field(default_factory=list)
 
 
 def load_web_config(cwd: Path, *, home: Path | None = None) -> WebConfig:
@@ -96,7 +97,8 @@ def load_web_config(cwd: Path, *, home: Path | None = None) -> WebConfig:
 
     home = (home or Path.home()).resolve()
     paths = (home / ".agentlab" / "config.toml", cwd.resolve() / "agentlab.toml", cwd.resolve() / ".agentlab" / "local.toml")
-    provider = "tavily"
+    providers = ["tavily", "exa"]
+    diagnostics: list[str] = []
     allow: list[str] = []
     ask: list[str] = []
     deny: list[str] = []
@@ -111,8 +113,14 @@ def load_web_config(cwd: Path, *, home: Path | None = None) -> WebConfig:
         if not isinstance(web, dict):
             continue
         search = web.get("search")
-        if isinstance(search, dict) and str(search.get("provider") or "").strip():
-            provider = str(search["provider"]).strip().lower()
+        if isinstance(search, dict):
+            configured_providers = _providers(search.get("providers"))
+            legacy_provider = str(search.get("provider") or "").strip().lower()
+            if configured_providers:
+                providers = configured_providers
+            elif legacy_provider:
+                providers = [legacy_provider]
+                diagnostics.append(f"{path}: [web.search].provider is deprecated; use providers = [\"{legacy_provider}\"] instead.")
         allow.extend(_hosts(web.get("allow_hosts")))
         ask.extend(_hosts(web.get("ask_hosts")))
         deny.extend(_hosts(web.get("deny_hosts")))
@@ -122,7 +130,15 @@ def load_web_config(cwd: Path, *, home: Path | None = None) -> WebConfig:
         deny_hosts=list(dict.fromkeys(deny)),
         config_path=home / ".agentlab" / "config.toml",
     )
-    return WebConfig(search_provider=provider, domain_policy=policy)
+    return WebConfig(search_providers=providers, domain_policy=policy, diagnostics=diagnostics)
+
+
+def _providers(value: object) -> list[str]:
+    if isinstance(value, str):
+        value = [value]
+    if not isinstance(value, list):
+        return []
+    return list(dict.fromkeys(item.strip().lower() for raw in value if isinstance(raw, str) and (item := raw.strip())))
 
 
 def _toml_string(value: str) -> str:

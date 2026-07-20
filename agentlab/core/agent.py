@@ -31,6 +31,7 @@ from agentlab.core.models import (
 from agentlab.core.auto_reviewer import AutoReviewAction
 from agentlab.core.sandbox import GitWorktreeSandbox, SandboxDiff, SandboxError
 from agentlab.core.subagent import AgentGroupUpdate, AgentWorkerSupervisor
+from agentlab.core.tool_failures import RepeatedToolFailureGuard
 from agentlab.core.tool_executor import PlannedToolCall, ToolExecutor
 from agentlab.permissions import PermissionDecision, PermissionMode, PermissionOutcome
 from agentlab.providers.base import LLMProvider, ProviderEvent, ToolCall
@@ -283,6 +284,7 @@ class CodingAgent:
         shell_workspace_unavailable = False
         shell_denied_counts: dict[str, int] = {}
         research_error_counts: dict[str, int] = {}
+        repeated_tool_failures = RepeatedToolFailureGuard()
         group_turn = ""
         group_update: AgentGroupUpdate | None = None
 
@@ -619,6 +621,8 @@ class CodingAgent:
                     )
                     if loop_result is None:
                         loop_result = self._research_loop_breaker_result(tool_call, research_error_counts=research_error_counts)
+                    if loop_result is None and repeated_tool_failures.should_block(tool_call.name, tool_call.arguments):
+                        loop_result = self._repeated_failure_loop_breaker_result(tool_call)
                     if loop_result is not None:
                         decision = PermissionDecision.DENY
                         step.permission_decision = decision.value
@@ -719,6 +723,11 @@ class CodingAgent:
                         continue
                     step, result = matching
                     _merge_web_summary_usage(usage, result)
+                    repeated_tool_failures.record(
+                        tool_call.name,
+                        tool_call.arguments,
+                        failed=result.status in {ToolStatus.ERROR, ToolStatus.DENIED, ToolStatus.CANCELLED},
+                    )
                     tool_steps += 1
                     run_state.tool_steps = tool_steps
                     if result.status not in {ToolStatus.DENIED, ToolStatus.CANCELLED}:
@@ -1326,9 +1335,33 @@ class CodingAgent:
             )
         return None
 
+    def _repeated_failure_loop_breaker_result(self, tool_call: ToolCall) -> ToolResult:
+        content = (
+            f"Loop breaker denied {tool_call.name}: this exact call already failed repeatedly in this run.\n\n"
+            "Do not repeat the same tool arguments. Use an alternative source or approach, or summarize the evidence and limitation already available."
+        )
+        return ToolResult(
+            ToolStatus.DENIED,
+            content,
+            {
+                "error_type": "repeated_tool_failure",
+                "blocked_tool": tool_call.name,
+                "retryable": False,
+                "recommended_next_action": "Use a different tool or arguments, or report the evidence gap instead of retrying this failed call.",
+            },
+        )
+
     def _record_research_tool_error(self, tool_name: str, result: ToolResult, research_error_counts: dict[str, int]) -> None:
         error_type = str(result.metadata.get("error_type") or "")
-        if error_type in {"web_quota_exceeded", "web_backend_unavailable", "mcp_quota_exceeded"} or bool(result.metadata.get("quota_error")):
+        if error_type in {
+            "web_quota_exceeded",
+            "web_backend_unavailable",
+            "mcp_quota_exceeded",
+            "web_provider_quota",
+            "web_provider_unavailable",
+            "web_provider_timeout",
+            "web_provider_error",
+        } or bool(result.metadata.get("quota_error")):
             research_error_counts["web_terminal"] = research_error_counts.get("web_terminal", 0) + 1
         if error_type in {"path_escape", "artifact_not_found", "artifact_path_invalid"} or "Tool result not found" in result.content:
             research_error_counts["artifact_path"] = research_error_counts.get("artifact_path", 0) + 1
@@ -1854,6 +1887,8 @@ class CodingAgent:
             "agent_started",
             "agent_finished",
             "agent_failed",
+            "agent_blocked",
+            "agent_paused",
             "agent_tool_requested",
             "agent_task_updated",
             "agent_permission_requested",

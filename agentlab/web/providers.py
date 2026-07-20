@@ -73,6 +73,7 @@ class WebSearchResponse:
     quota_error: bool = False
     rate_limited: bool = False
     status_code: int | str = ""
+    attempts: list[dict[str, Any]] = field(default_factory=list)
 
     @property
     def ok(self) -> bool:
@@ -100,12 +101,12 @@ class UnavailableSearchProvider:
         return _error(self.name, "web_provider_unavailable", f"Web search provider '{self.name}' is not available in this AgentLab build.")
 
 
-class TavilyMcpSearchProvider:
-    """Translate AgentLab's stable search request into Tavily's discovered schema."""
+class McpSearchProvider:
+    """Schema-aware adapter for a configured MCP search backend."""
 
-    name = "tavily"
-
-    def __init__(self, manager: McpManager | None) -> None:
+    def __init__(self, name: str, tool_names: tuple[str, ...], manager: McpManager | None) -> None:
+        self.name = name
+        self.tool_names = tool_names
         self.manager = manager
 
     def configured(self) -> bool:
@@ -117,37 +118,26 @@ class TavilyMcpSearchProvider:
             server = servers.get(self.name)
             return server is not None and not bool(getattr(server, "disabled", False))
         # Fake managers used in unit tests expose cached tools instead of config.
-        return bool(getattr(self.manager, "cached_tool", lambda *_: None)(self.name, "tavily_search"))
+        lookup = getattr(self.manager, "cached_tool", lambda *_: None)
+        return any(lookup(self.name, tool_name) is not None for tool_name in self.tool_names)
 
     async def search(self, request: WebSearchRequest, *, mcp_lock=None, output_limit: int = MAX_SEARCH_RESPONSE_BYTES) -> WebSearchResponse:
         manager = self.manager
         if manager is None:
-            return _error(self.name, "web_provider_unavailable", "Tavily MCP is not configured.")
+            return _error(self.name, "web_provider_unavailable", f"{self.name} MCP is not configured.")
         tool = await self._tool()
         if tool is None:
-            return _error(self.name, "web_provider_unavailable", "Tavily search tool is not configured or could not be discovered.")
+            return _error(self.name, "web_provider_unavailable", f"{self.name} search tool is not configured or could not be discovered.")
         capabilities = _capabilities(tool)
         unsupported = _unsupported_options(request, capabilities)
         if unsupported:
             return _error(
                 self.name,
                 "web_option_unsupported",
-                "Tavily backend does not support requested options: " + ", ".join(unsupported),
+                f"{self.name} backend does not support requested options: " + ", ".join(unsupported),
                 capabilities=capabilities,
             )
-        arguments = {"query": request.query}
-        if capabilities.max_results:
-            arguments["max_results"] = request.max_results
-        if request.search_type != "auto":
-            arguments["search_depth"] = "advanced" if request.search_type == "deep" else "basic"
-        if capabilities.livecrawl and request.livecrawl != "fallback":
-            arguments["livecrawl"] = request.livecrawl
-        if capabilities.max_context_chars:
-            properties = tool.input_schema.get("properties", {}) if isinstance(tool.input_schema, dict) else {}
-            if "max_context_chars" in properties:
-                arguments["max_context_chars"] = request.max_context_chars
-            elif "context_max_characters" in properties:
-                arguments["context_max_characters"] = request.max_context_chars
+        arguments = _arguments_for(tool, request)
         try:
             async with asyncio.timeout(SEARCH_TIMEOUT_SECONDS):
                 if mcp_lock is None:
@@ -156,15 +146,15 @@ class TavilyMcpSearchProvider:
                     async with mcp_lock:
                         raw = await manager.call_tool(tool.server, tool.name, arguments)
         except TimeoutError:
-            return _error(self.name, "web_provider_timeout", f"Tavily call timed out after {SEARCH_TIMEOUT_SECONDS}s", retryable=True, capabilities=capabilities)
+            return _error(self.name, "web_provider_timeout", f"{self.name} call timed out after {SEARCH_TIMEOUT_SECONDS}s", retryable=True, capabilities=capabilities)
         except Exception as exc:
             return _error(self.name, "web_provider_unavailable", _safe_error(exc), retryable=True, capabilities=capabilities)
         raw_bytes = json.dumps(raw, ensure_ascii=False).encode("utf-8", errors="replace")
         if len(raw_bytes) > MAX_SEARCH_RESPONSE_BYTES:
-            return _error(self.name, "web_response_too_large", f"Tavily response exceeded {MAX_SEARCH_RESPONSE_BYTES} bytes.", capabilities=capabilities)
+            return _error(self.name, "web_response_too_large", f"{self.name} response exceeded {MAX_SEARCH_RESPONSE_BYTES} bytes.", capabilities=capabilities)
         content, _ = render_mcp_result(raw, limit=min(output_limit, MAX_SEARCH_RESPONSE_BYTES))
         payload = _payload(raw, content)
-        error = _payload_error(payload, raw)
+        error = _payload_error(payload, raw, provider=self.name)
         if error is not None:
             return _error(self.name, **error, capabilities=capabilities, raw_result=raw, raw_content=content)
         return WebSearchResponse(
@@ -178,7 +168,7 @@ class TavilyMcpSearchProvider:
 
     async def _tool(self) -> McpToolInfo | None:
         assert self.manager is not None
-        for name in ("tavily_search", "search"):
+        for name in self.tool_names:
             cached = self.manager.cached_tool(self.name, name)
             if cached is not None:
                 return cached
@@ -186,20 +176,71 @@ class TavilyMcpSearchProvider:
             await self.manager.list_tools(self.name)
         except Exception:
             return None
-        for name in ("tavily_search", "search"):
+        for name in self.tool_names:
             cached = self.manager.cached_tool(self.name, name)
             if cached is not None:
                 return cached
         return None
 
 
-def create_search_provider(name: str, manager: McpManager | None) -> SearchProvider:
-    """Provider registry boundary for future Exa/Parallel adapters."""
+class TavilyMcpSearchProvider(McpSearchProvider):
+    def __init__(self, manager: McpManager | None) -> None:
+        super().__init__("tavily", ("tavily_search", "search"), manager)
 
-    normalized = str(name or "").strip().lower()
-    if normalized == "tavily":
-        return TavilyMcpSearchProvider(manager)
-    return UnavailableSearchProvider(normalized)
+
+class ExaMcpSearchProvider(McpSearchProvider):
+    def __init__(self, manager: McpManager | None) -> None:
+        super().__init__("exa", ("web_search_exa", "search"), manager)
+
+
+class SearchProviderChain:
+    """Attempt configured providers in order without leaking backend details to the model."""
+
+    def __init__(self, providers: list[SearchProvider]) -> None:
+        self.providers = providers
+
+    def configured(self) -> bool:
+        return bool(self.providers)
+
+    async def search(self, request: WebSearchRequest, *, mcp_lock=None, output_limit: int = MAX_SEARCH_RESPONSE_BYTES) -> WebSearchResponse:
+        attempts: list[dict[str, Any]] = []
+        last: WebSearchResponse | None = None
+        for provider in self.providers:
+            response = await provider.search(request, mcp_lock=mcp_lock, output_limit=output_limit)
+            attempts.append(
+                {
+                    "provider": provider.name,
+                    "ok": response.ok,
+                    "error_type": response.error_type,
+                    "message": response.error_message,
+                    "retryable": response.retryable,
+                    "status_code": response.status_code,
+                }
+            )
+            if response.ok:
+                response.attempts = attempts
+                return response
+            last = response
+        if last is None:
+            return _error("none", "web_provider_unavailable", "No configured web search provider is available.")
+        last.attempts = attempts
+        return last
+
+
+def create_search_providers(names: list[str], manager: McpManager | None) -> SearchProviderChain:
+    providers: list[SearchProvider] = []
+    for raw_name in names:
+        normalized = str(raw_name or "").strip().lower()
+        provider: SearchProvider
+        if normalized == "tavily":
+            provider = TavilyMcpSearchProvider(manager)
+        elif normalized == "exa":
+            provider = ExaMcpSearchProvider(manager)
+        else:
+            provider = UnavailableSearchProvider(normalized)
+        if provider.configured():
+            providers.append(provider)
+    return SearchProviderChain(providers)
 
 
 def _capabilities(tool: McpToolInfo) -> SearchProviderCapabilities:
@@ -207,11 +248,41 @@ def _capabilities(tool: McpToolInfo) -> SearchProviderCapabilities:
     if not isinstance(properties, dict) or not properties:
         return SearchProviderCapabilities(max_results=True, search_type=True, livecrawl=True, max_context_chars=False)
     return SearchProviderCapabilities(
-        max_results="max_results" in properties,
-        search_type="search_depth" in properties,
+        max_results="max_results" in properties or "num_results" in properties,
+        search_type="search_depth" in properties or "search_type" in properties or "type" in properties,
         livecrawl="livecrawl" in properties,
         max_context_chars="max_context_chars" in properties or "context_max_characters" in properties,
     )
+
+
+def _arguments_for(tool: McpToolInfo, request: WebSearchRequest) -> dict[str, Any]:
+    properties = tool.input_schema.get("properties", {}) if isinstance(tool.input_schema, dict) else {}
+    arguments = {"query": request.query}
+    if not properties:
+        arguments["max_results"] = request.max_results
+        if request.search_type != "auto":
+            arguments["search_depth"] = "advanced" if request.search_type == "deep" else "basic"
+        if request.livecrawl != "fallback":
+            arguments["livecrawl"] = request.livecrawl
+        return arguments
+    if "max_results" in properties:
+        arguments["max_results"] = request.max_results
+    elif "num_results" in properties:
+        arguments["num_results"] = request.max_results
+    if request.search_type != "auto":
+        if "search_depth" in properties:
+            arguments["search_depth"] = "advanced" if request.search_type == "deep" else "basic"
+        elif "search_type" in properties:
+            arguments["search_type"] = request.search_type
+        elif "type" in properties:
+            arguments["type"] = request.search_type
+    if "livecrawl" in properties and request.livecrawl != "fallback":
+        arguments["livecrawl"] = request.livecrawl
+    if "max_context_chars" in properties:
+        arguments["max_context_chars"] = request.max_context_chars
+    elif "context_max_characters" in properties:
+        arguments["context_max_characters"] = request.max_context_chars
+    return arguments
 
 
 def _unsupported_options(request: WebSearchRequest, capabilities: SearchProviderCapabilities) -> list[str]:
@@ -267,7 +338,7 @@ def _sources(payload: Any, limit: int) -> list[SourceRecord]:
     return sources
 
 
-def _payload_error(payload: Any, raw: dict[str, Any]) -> dict[str, Any] | None:
+def _payload_error(payload: Any, raw: dict[str, Any], *, provider: str) -> dict[str, Any] | None:
     data = payload if isinstance(payload, dict) else {}
     status = data.get("status") or raw.get("status") or raw.get("mcp_error_status")
     try:
@@ -284,7 +355,7 @@ def _payload_error(payload: Any, raw: dict[str, Any]) -> dict[str, Any] | None:
     rate_limited = status_code == 429 or "rate limit" in lower or "too many requests" in lower
     return {
         "error_type": "web_provider_quota" if quota else "web_provider_error",
-        "message": message or "Tavily returned an error.",
+        "message": message or f"{provider} returned an error.",
         "retryable": False if quota else None,
         "quota_error": quota,
         "rate_limited": rate_limited,

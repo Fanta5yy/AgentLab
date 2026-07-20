@@ -1,13 +1,15 @@
 """AgentLab-owned web research primitives."""
 
 from agentlab.web.config import WebConfig, WebDomainPolicy, load_web_config
-from agentlab.web.providers import SearchProvider, SearchProviderCapabilities, TavilyMcpSearchProvider, WebSearchRequest, WebSearchResponse, create_search_provider
+from agentlab.web.providers import ExaMcpSearchProvider, SearchProvider, SearchProviderCapabilities, SearchProviderChain, TavilyMcpSearchProvider, WebSearchRequest, WebSearchResponse, create_search_providers
 
 __all__ = [
     "SearchProvider",
+    "SearchProviderChain",
     "SearchProviderCapabilities",
     "TavilyMcpSearchProvider",
-    "create_search_provider",
+    "ExaMcpSearchProvider",
+    "create_search_providers",
     "WebConfig",
     "WebDomainPolicy",
     "WebSearchRequest",

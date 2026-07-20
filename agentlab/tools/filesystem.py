@@ -663,8 +663,8 @@ class AgentToolArgs(BaseModel):
     description: str = ""
     focus: str = ""
     allowed_tools: list[str] = Field(default_factory=list, validation_alias=AliasChoices("allowed_tools", "allowedTools"))
-    max_turns: int = Field(default=0, ge=0, le=12, validation_alias=AliasChoices("max_turns", "maxTurns"))
-    max_tool_steps: int = Field(default=0, ge=0, le=40, validation_alias=AliasChoices("max_tool_steps", "maxToolSteps"))
+    max_turns: int | None = Field(default=None, ge=1, validation_alias=AliasChoices("max_turns", "maxTurns"))
+    max_tool_steps: int | None = Field(default=None, ge=1, validation_alias=AliasChoices("max_tool_steps", "maxToolSteps"))
     # Claude Code v2.1.198+ backgrounds subagents by default. Explicit false
     # keeps the synchronous foreground behavior for callers that need it.
     background: bool | None = None
@@ -710,12 +710,6 @@ class AgentTool(WorkspaceTool):
         requested_agent = (args.agent or "").strip()
         if _is_external_research_task(args.task, args.focus) and not requested_agent:
             args.agent = "research"
-        if _is_read_only_research_task(args.task, args.focus) and (args.agent or "").strip() == "general-purpose":
-            return ToolResult(
-                ToolStatus.ERROR,
-                "Read-only research/latest-news tasks should use agent=explore or agent=research, not agent=general-purpose.",
-                {"error_type": "validation_error", "recommended_agent": "explore"},
-            )
         try:
             profile = choose_subagent_profile(
                 requested=args.agent,
@@ -727,7 +721,7 @@ class AgentTool(WorkspaceTool):
         except ValueError as exc:
             return ToolResult(ToolStatus.ERROR, str(exc), {"error_type": "tool_error", "agent_errors": registry.errors})
         requested_tools = set(args.allowed_tools) if args.allowed_tools else set(profile.tools)
-        if not requested_tools.issubset(profile.tools):
+        if "*" not in profile.tools and not requested_tools.issubset(profile.tools):
             return ToolResult(
                 ToolStatus.ERROR,
                 f"Subagent {profile.name} cannot be granted tools outside its profile.",
@@ -778,8 +772,8 @@ class AgentTool(WorkspaceTool):
             mcp_manager=ctx.mcp_manager,
             mcp_lock=ctx.mcp_lock,
             allow_plan_safe_mcp=not bool(args.allowed_tools) and effective_mode == PermissionMode.PLAN,
-            max_turns=invocation.max_turns or None,
-            max_tool_steps=invocation.max_tool_steps or None,
+            max_turns=invocation.max_turns,
+            max_tool_steps=invocation.max_tool_steps,
             sub_run_id=invocation.agent_id,
             task_id=invocation.task_id,
             parent_run_id=invocation.parent_run_id,
@@ -873,7 +867,7 @@ class AgentTool(WorkspaceTool):
         metadata["isolation"] = profile.isolation.value
         metadata["agent_errors"] = registry.errors
         metadata["background"] = False
-        await ctx.emit_progress({"event": "agent_failed" if result.status in {"error", "blocked"} else "agent_finished", **metadata})
+        await ctx.emit_progress({"event": {"error": "agent_failed", "blocked": "agent_blocked", "paused": "agent_paused"}.get(result.status, "agent_finished"), **metadata})
         return ToolResult(
             ToolStatus.OK,
             result.summary,

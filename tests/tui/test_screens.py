@@ -72,3 +72,22 @@ async def test_subagent_screen_closes_with_ctrl_x(tmp_path: Path) -> None:
         await pilot.press("ctrl+x")
         await pilot.pause()
         assert not isinstance(app.screen, SubagentScreen)
+
+
+def test_subagent_detail_includes_provider_attempts() -> None:
+    detail = SubagentDetail(
+        agent=AgentViewState(id="agent-1", name="research", task="research", phase="completed", outcome="partial"),
+        result={
+            "headline": "Only partial evidence is available.",
+            "provider_attempts": [
+                {"provider": "tavily", "ok": False, "error_type": "web_provider_quota"},
+                {"provider": "exa", "ok": True},
+            ],
+        },
+    )
+
+    rendered = SubagentScreen(detail)._result_body().plain
+
+    assert "Provider attempts" in rendered
+    assert "tavily: web_provider_quota" in rendered
+    assert "exa: succeeded" in rendered

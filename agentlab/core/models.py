@@ -165,8 +165,6 @@ class AgentRunConfig:
     verification_mode: Literal["auto", "always", "off"] = "auto"
     max_verify_continuations: int = 8
     max_stop_guard_continuations: int = 8
-    explore_max_turns: int = 3
-    explore_max_tool_steps: int = 8
     compaction_strategy: Literal["auto", "local", "openai_responses", "anthropic_context_editing", "off"] = "auto"
     compact_trigger_ratio: float = AUTO_COMPACT_THRESHOLD
     compact_target_ratio: float = 0.20

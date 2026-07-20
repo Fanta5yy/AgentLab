@@ -183,9 +183,9 @@ def render_agent(entry: TranscriptEntry, state: AppState | None = None) -> ToolP
     if agent is None:
         return _presentation(entry, "Starting" if entry.streaming else "Used", label="Agent", argument=task, include_progress=True)
     phase = agent.phase
-    marker = "✗" if phase in {"failed", "cancelled"} else "●" if phase in {"completed", "blocked"} else "⠋"
+    marker = "✗" if phase in {"failed", "cancelled"} else "●" if phase in {"completed", "blocked", "paused"} else "⠋"
     status = {
-        "completed": "Completed",
+        "completed": "Completed (partial)" if agent.outcome == "partial" else "Completed",
         "blocked": "Blocked",
         "failed": "Failed",
         "cancelled": "Cancelled",

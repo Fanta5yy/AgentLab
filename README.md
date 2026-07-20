@@ -35,8 +35,8 @@ TUI 分层与交互取舍见 `notes/04-TUI-交互层.md`；in-process 子代理�
 - Git worktree sandbox：写工具和可变 shell 先在 `.agentlab/worktrees/<session>/<run>/` 中修改，最终 diff 通过后才 apply 回主 workspace。
 - `/undo` 支持撤销最近一次 apply transaction；legacy `/rewind` 只服务旧 checkpoint session。
 - 状态栏 `ctx` 显示当前 active context token 估算，例如 `30k/200k (15%)`。
-- Claude Code 风格 subagent：内置只读 `explore`、`research`、`plan` 与独立 worktree 的 `general-purpose`；支持 `.agentlab/agents/*.md` 项目级自定义 agent。interactive session 中 `Agent` 默认后台运行，显式 `background=false` 才同步等待；child 有独立 transcript、进度、权限状态和结构化 handoff。后台权限请求进入 waiting 状态并冒泡到父会话，不再因后台身份直接 fail-closed。
-- Web 调研 V2：`web_search` / `web_fetch` 是稳定的产品接口，首期由 Tavily MCP provider 实现搜索但不向模型暴露裸 MCP。未配置 provider 时不注册 `web_search`；`web_fetch` 仍可读取已知 URL。首次访问一个公网 hostname 会明确请求确认，普通同意会把这个精确 hostname 写入用户级 `~/.agentlab/config.toml` 的 `[web] allow_hosts`；localhost、IP、私网/DNS 私网解析和跨域跳转绕过永远拒绝。网页全文进入 session artifact，长页可带 `prompt` 做一次无工具定向摘要。多来源调研仍优先派 `Agent(agent="research")`，其 hostname 确认会穿透到父会话。
+- Claude Code 风格 subagent：`explore` 做快速本地只读探索，`plan` 做只读规划，`research` 是外部资料便利 profile，`general-purpose` 是独立上下文、独立 worktree 的通用执行 agent；支持 `.agentlab/agents/*.md` 项目级自定义 agent。内置 profile 没有默认 turn/tool 配额，显式设置配额时会保留一轮无工具的 `partial` handoff；上下文压缩、单调用超时、用户取消和重复失败保护仍始终生效。interactive session 中 `Agent` 默认后台运行，显式 `background=false` 才同步等待；child 有独立 transcript、进度、权限状态和结构化 handoff。`ok`/`partial` 都是正常完成，`paused` 可通过 `SendMessage` 沿用同一 transcript 恢复，只有确实需要父级或用户动作时才是 `blocked`。后台权限请求和 auto-classifier 的不确定结论进入父会话 DecisionBroker，不因后台身份直接 fail-closed。
+- Web 调研 V2：`web_search` / `web_fetch` 是稳定的产品接口，搜索使用 MCP 内部 provider 链，默认按 Tavily、Exa 的顺序回退但不向模型暴露裸 MCP。只要任一 provider 可用就注册 `web_search`；配额、限流、超时、能力不匹配或单 provider 不可用时自动尝试下一项，并把 `provider_attempts` 留在结果中。全部 provider 失败会作为普通工具错误交给 research 基于已有证据返回 `partial`；完全没有可用 provider 时才明确阻塞并要求配置。首次访问一个公网 hostname 会明确请求确认，普通同意会把这个精确 hostname 写入用户级 `~/.agentlab/config.toml` 的 `[web] allow_hosts`；localhost、IP、私网/DNS 私网解析和跨域跳转绕过永远拒绝。网页全文进入 session artifact，长页可带 `prompt` 做一次无工具定向摘要。多来源调研仍优先派 `Agent(agent="research")`，其 hostname 确认会穿透到父会话。
 - MCP 集成：读取 `~/.agentlab/mcp.json`、workspace `.mcp.json` 和 legacy `.agentlab/mcp.json`，支持 stdio 和 Streamable HTTP server；模型每轮都能看到当前 MCP server 摘要，可按需 discovery 并调用非内部的 `mcp__server__tool`，read-only/safe 工具自动执行，外部副作用工具走审批。
 
 以下入口仍然是占位或后续增强：hooks 配置、状态栏脚本、provider 精确 tokenizer/rate limit、跨进程后台 supervisor 和 Dynamic Workflow。
@@ -224,7 +224,7 @@ macOS 使用 Seatbelt；非 macOS 或缺少 `sandbox-exec` 时，需要 OS sandb
 
 ## MCP 配置
 
-MCP server 可以放在全局 `~/.agentlab/mcp.json`，也可以放在 workspace 根目录的 `.mcp.json`。全局配置适合 Playwright、Tavily、GitHub 这类常用服务，这样从任意目录启动 `agentlab` 都能用；workspace `.mcp.json` 兼容 Claude Code 的项目共享格式，适合项目专属 server，且同名 server 会整条覆盖全局配置。旧的 `.agentlab/mcp.json` 仍会读取，但只作为 legacy/local 兼容路径，并会提示迁移到 `.mcp.json`。AgentLab 不读取 Claude Code 的 `~/.claude.json`，避免误碰 Claude 的 OAuth、缓存和私人状态。注意：Tavily 现在被当作 `web_search` 的内部搜索后端，`mcp__tavily__*` 和 `mcp_call_tool(server="tavily")` 不会作为 agent 可调用工具暴露；需要搜索或读取网页时用 `web_search` / `web_fetch`。
+MCP server 可以放在全局 `~/.agentlab/mcp.json`，也可以放在 workspace 根目录的 `.mcp.json`。全局配置适合 Playwright、Tavily、Exa、GitHub 这类常用服务，这样从任意目录启动 `agentlab` 都能用；workspace `.mcp.json` 兼容 Claude Code 的项目共享格式，适合项目专属 server，且同名 server 会整条覆盖全局配置。旧的 `.agentlab/mcp.json` 仍会读取，但只作为 legacy/local 兼容路径，并会提示迁移到 `.mcp.json`。AgentLab 不读取 Claude Code 的 `~/.claude.json`，避免误碰 Claude 的 OAuth、缓存和私人状态。注意：Tavily 和 Exa 都是 `web_search` 的内部搜索后端；两者的裸 MCP 工具以及以它们为 server 的 `mcp_call_tool` 都不会作为 agent 可调用工具暴露。需要搜索或读取网页时用 `web_search` / `web_fetch`。
 
 ```json
 {
@@ -297,7 +297,7 @@ agentlab/
 - `CodingAgent` 负责模型循环、权限判断、审批、结构化事件发送和工具结果回填。
 - `VerificationGate` 负责判断一次候选收尾是否需要验收；`RunVerifier` 只在持久目标场景做无工具验证，决定完成、继续、需要用户输入或暂停阻塞。
 - `ToolExecutor` 负责批量工具调度、worktree sandbox 启动、审批记忆和读工具并发/写工具串行。
-- `ToolRegistry` 负责工具 schema、参数校验和执行分发；MCP discovery 后会把非内部外部工具映射成 `mcp__server__tool` schema，plan 模式只暴露 safe/read-only，执行模式下非 safe 工具走审批。Tavily 这类 internal provider 不进入模型 schema，只供 `web_search` 内部调用。
+- `ToolRegistry` 负责工具 schema、参数校验和执行分发；MCP discovery 后会把非内部外部工具映射成 `mcp__server__tool` schema，plan 模式只暴露 safe/read-only，执行模式下非 safe 工具走审批。Tavily、Exa 这类 internal provider 不进入模型 schema，只供 `web_search` 内部调用。
 - TUI 只处理交互展示：输入、模式切换、slash command、审批、Plan、diff 和 transcript 更新；运行事件先经过 adapter/reducer，tool renderer registry 再决定工具的摘要、详情和语义色。
 - `SessionStore` 负责 append-only event log、任务快照、plan 快照和 Markdown artifact、compaction boundary、apply transaction、`/undo` 和 legacy checkpoint/rewind。
 - `ContextManager` 把完整 transcript、任务快照、active approved plan、活跃 prompt window 和项目指令文件分开；项目指令、任务状态和计划状态每轮重新注入，不进入压缩摘要。
@@ -337,6 +337,8 @@ agent_started
 agent_tool_requested
 agent_task_updated
 agent_finished
+agent_blocked
+agent_paused
 agent_failed
 sandbox_started
 sandbox_started
@@ -369,11 +371,11 @@ Task List 支持 `pending`、`in_progress`、`completed`、`cancelled` 四种状
 
 Task 可以带 `execution_hint`、`workspace_scope` 和 `parallel_group`。这些字段只帮助主 agent 判断“主线串行、只读 subagent、未来隔离写入或并行分组”，不会自动启动后台 worker，也不会把每个 task 默认派给子 agent。当前状态始终以 session 目录中的 `tasks.json` 为准；聊天历史被 compaction 后，主 agent 仍会在每轮上下文里看到精简 task snapshot。
 
-`Agent(...)` 会启动一个独立 subagent。`explore`、`research`、`plan` 是只读 profile；`general-purpose` 使用独立 worktree。child 从父 `PermissionContext` 派生规则、路径范围、网络和 sandbox 上限，profile 只能继续收窄，不能提权。写入 child 的完整 transcript、`result.json` 和 `sandbox-candidate.json` 都写到 `agents/<agent_id>/`；父级用 `apply_agent_candidate(agent_id)` 重读 candidate 的最终 diff，经同一个 sandbox review 后才 apply 到主 workspace。
+`Agent(...)` 会启动一个 fresh context 的独立 subagent。`explore` 只做本地代码探索，`research` 只做外部资料，`plan` 保持只读规划；`general-purpose` 继承父会话当前可见的工具池和权限边界，并在独立 worktree 中执行混合调研或代码改动。custom agent 未写 `tools` 也继承这套工具池，写了 `tools` 时才收窄为 allowlist。child 从父 `PermissionContext` 派生规则、路径范围、网络和 sandbox 上限，profile 只能继续收窄，不能提权。写入 child 的完整 transcript、`result.json` 和 `sandbox-candidate.json` 都写到 `agents/<agent_id>/`；父级用 `apply_agent_candidate(agent_id)` 重读 candidate 的最终 diff，经同一个 sandbox review 后才 apply 到主 workspace。
 
-`web_search` 和 `web_fetch` 是 AgentLab 原生 Web 接口。搜索层有 provider registry 和能力协商，当前只上线 Tavily；模型只看到 `max_results`、`search_type`、`livecrawl`、`max_context_chars`，显式请求未支持选项会返回 `web_option_unsupported`，不会静默忽略。搜索未配置时 schema 中没有 `web_search`。抓取层是 DNS 固定、逐跳校验的异步 HTTP 客户端：只接受公网 hostname，每一跳重新解析并拒绝所有非公网 IPv4/IPv6；跨 hostname 跳转必须先单独获批。`web_fetch(prompt=...)` 对超过 preview 阈值的页面最多额外调用一次当前模型做定向摘要，失败时回退确定性正文 preview，完整正文始终进入 artifact。Web 成本由单次上限、工具/子 agent 步数与 provider 终止错误控制；旧的 Web 次数预算字段已删除。详见 `notes/31-Web调研V2重构.md`。
+`web_search` 和 `web_fetch` 是 AgentLab 原生 Web 接口。搜索层有 schema 能力协商的 provider chain，默认配置是 `[web.search] providers = ["tavily", "exa"]`；旧的单值 `provider = "tavily"` 仍会读取为单元素链，并给出迁移诊断。模型只看到 `max_results`、`search_type`、`livecrawl`、`max_context_chars`，显式请求未支持选项会返回 `web_option_unsupported`，不会静默忽略。链中任一 provider 可用就暴露 schema；失败会继续尝试后项，并在 metadata/handoff 记录 `provider_attempts` 和 `failed_sources`。抓取层是 DNS 固定、逐跳校验的异步 HTTP 客户端：只接受公网 hostname，每一跳重新解析并拒绝所有非公网 IPv4/IPv6；跨 hostname 跳转必须先单独获批。`web_fetch(prompt=...)` 对超过 preview 阈值的页面最多额外调用一次当前模型做定向摘要，失败时回退确定性正文 preview，完整正文始终进入 artifact。Web 成本由单次上限、上下文压缩、超时和重复失败保护控制；旧的 Web 次数预算字段已删除。详见 `notes/31-Web调研V2重构.md`。
 
-`Agent` 会把子 agent 作为当前 TUI 进程内的后台 worker 启动，工具调用立即返回 `agent_id`、`transcript_ref`、`result_ref` 和可选 `join_group_id`；worker 后续状态写入 `agents.json`，完成或失败时先写终态，再写 `result.json`、task evidence 和通知事件。`SendMessage(agent_id=..., message=...)` 会把新指令写入 child transcript，并在下一次安全模型边界继续；进程内保留的终态 worker 也能从同一 transcript 接收 follow-up。后台 worker 退出 AgentLab 后不会继续跑，正在运行的记录会标为 `paused`。
+`Agent` 会把子 agent 作为当前 TUI 进程内的后台 worker 启动，工具调用立即返回 `agent_id`、`transcript_ref`、`result_ref` 和可选 `join_group_id`；worker 后续状态写入 `agents.json`，完成后写 `result.json`、task evidence 和通知事件。`ok` 与 `partial` 都映射为 worker `completed`，不会因为 `open_questions` 而失败；`blocked` 是明确需要父级/用户动作，运行时/API 异常才是 `failed`，显式预算、循环保护或退出中断是可恢复的 `paused`。`SendMessage(agent_id=..., message=...)` 会把新指令写入 child transcript，并在下一次安全模型边界继续；进程内 retained 的 paused、blocked、failed worker 都能从同一 transcript 接收 follow-up，只有取消的 worker 不可恢复。后台 worker 退出 AgentLab 时会标为 `paused`。
 
 TUI 的 Tasks/Agents pane 只在存在未完成 task 或可观察 worker 时显示。工作中、等待权限、失败和当前查看的 worker 始终保留；全部 worker idle 后，idle/completed 行延迟隐藏，隐藏不等于销毁。Task 用 `·/✓/×/?` 等紧凑状态标记，`Ctrl+T` 只折叠任务部分，完整列表仍可用 `/tasks` 查询。
 

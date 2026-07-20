@@ -1938,7 +1938,7 @@ async def test_agent_tool_uses_read_only_agent_tools(tmp_path: Path) -> None:
     assert "Result:" in result.content
     assert result.metadata["result_ref"].endswith("/result.json")
     exposed = {schema["function"]["name"] for schema in provider.requests[0]["tools"]}
-    assert exposed == {"read_file", "read_tool_result", "read_artifact", "list_dir", "search_text", "glob_files", "web_fetch", "task_list", "task_get"}
+    assert exposed == {"read_file", "read_tool_result", "read_artifact", "list_dir", "search_text", "glob_files", "task_list", "task_get"}
     agent_paths = list((session.agents_dir).glob("agent-*/transcript.jsonl"))
     assert len(agent_paths) == 1
     assert "README says hello." in agent_paths[0].read_text(encoding="utf-8")
@@ -2012,6 +2012,9 @@ async def test_agent_defaults_external_research_to_research_profile(tmp_path: Pa
 
     assert result.status == ToolStatus.OK
     assert result.metadata["agent_name"] == "research"
+    assert result.metadata["status"] == "blocked"
+    assert result.metadata["termination_reason"] == "web_provider_unavailable"
+    assert provider.requests == []
 
 
 @pytest.mark.asyncio
@@ -2288,13 +2291,13 @@ async def test_agent_turns_disallowed_write_tool_into_blocked_result(tmp_path: P
 
     await agent.run("delegate write")
 
-    persisted = [event for event in agent.session.load_runtime_events() if event.event in {"agent_finished", "agent_failed"}]
+    persisted = [event for event in agent.session.load_runtime_events() if event.event in {"agent_finished", "agent_failed", "agent_blocked"}]
     assert persisted
     assert approvals == []
     result_payload = json.loads(next(agent.session.agents_dir.glob("agent-*/result.json")).read_text(encoding="utf-8"))
     assert result_payload["status"] == "blocked"
     assert "cannot use tool: write_file" in result_payload["headline"]
-    assert any("read-only in v1" in risk for risk in result_payload["risks"])
+    assert any("does not expose that tool" in risk for risk in result_payload["risks"])
 
 
 @pytest.mark.asyncio

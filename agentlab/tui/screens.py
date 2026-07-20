@@ -227,12 +227,28 @@ class SubagentScreen(Screen[None]):
         text = Text("\nResult\n", style=f"bold {colors.primary}")
         headline = str(result.get("headline") or result.get("summary") or self.detail.agent.result or self.detail.agent.error)
         text.append(headline, style=colors.error if self.detail.agent.error else colors.text)
-        for label, key in (("Findings", "findings"), ("Risks", "risks"), ("Open questions", "open_questions")):
+        termination_reason = str(result.get("termination_reason") or self.detail.agent.termination_reason)
+        if termination_reason:
+            text.append(f"\n\nTermination: {termination_reason}", style=colors.warning)
+        for label, key in (("Findings", "findings"), ("Risks", "risks"), ("Open questions", "open_questions"), ("Failed sources", "failed_sources")):
             values = result.get(key)
             if isinstance(values, list) and values:
                 text.append(f"\n\n{label}\n", style=f"bold {colors.text_dim}")
                 for item in values[:8]:
                     text.append(f"- {item}\n", style=colors.text)
+        attempts = result.get("provider_attempts")
+        if isinstance(attempts, list) and attempts:
+            text.append("\n\nProvider attempts\n", style=f"bold {colors.text_dim}")
+            for attempt in attempts[:8]:
+                if not isinstance(attempt, dict):
+                    text.append(f"- {attempt}\n", style=colors.text)
+                    continue
+                provider = str(attempt.get("provider") or "provider")
+                if attempt.get("ok"):
+                    text.append(f"- {provider}: succeeded\n", style=colors.text)
+                    continue
+                reason = str(attempt.get("error_type") or attempt.get("message") or "failed")
+                text.append(f"- {provider}: {reason}\n", style=colors.text)
         return text
 
 
