@@ -14,14 +14,14 @@ AgentLab 是一个用 Python 实现的终端编码代理。核心工作流参考
 - 输入队列与 steer：busy 时普通提交进入 FIFO，每次 run 结束只取一个；`Ctrl+S` 把队列中的非 shell 输入和当前草稿写入活跃 run 的 steer 审计流，`!` shell 项始终留在队列里按原顺序执行。
 - DecisionBroker：tool approval、question、Plan review 和 sandbox review 跨类型按到达顺序串行展示；切换 session 或退出时给每个请求返回对应的取消结果，不把悬空 Future 留给 core。
 - Slash command 与文件补全：输入 `/` 展示命令补全，输入 `@` 展示 workspace 文件；`@"path with space.md"` 支持带空格路径，最多展开 5 个文件、每个 80KB，并统一经过 workspace path guard。
-- 权限模式快捷键：`Shift+Tab` 循环 `default -> acceptEdits -> plan -> auto`；`dontAsk` 只通过 CLI、配置或 slash command 显式进入，`ask` 是 `default` 的兼容别名。
+- 权限模式快捷键对齐 Claude Code：普通 session 循环 `default -> acceptEdits -> plan -> auto -> default`；经 `--dangerously-skip-permissions` 和二次确认授权的 session 则循环 `default -> acceptEdits -> plan -> bypassPermissions -> auto -> default`。`dontAsk` 不进入循环，`ask` 是 `default` 的兼容别名。底栏使用 Claude Code 同款的模式符号、英文状态文案和紫/青绿/黄/红语义色。
 - 主题和外部编辑器：`/theme auto|dark|light`、`/editor COMMAND`、`/config` 写入 `~/.agentlab/tui.toml`。`auto` 优先用 OSC 11 判断终端背景，250ms 后回退 `COLORFGBG`，最后回退 dark；`Ctrl+G` 用 `$VISUAL`、`$EDITOR` 或配置命令编辑 Markdown 草稿。
 
-TUI 分层与交互取舍见 `notes/04-TUI-交互层.md`；queue、steer、compaction、预算和取消边界见 `notes/30-输入队列与Steer设计.md`。
+TUI 分层与交互取舍见 `notes/04-TUI-交互层.md`；in-process 子代理面板与会话切换见 `notes/33-In-process子代理面板与会话切换设计.md`；queue、steer、compaction、预算和取消边界见 `notes/30-输入队列与Steer设计.md`。
 - Plan Mode V2：`plan` 模式下先只读探索，必要时用选项向用户提问，完成后用结构化计划卡片等待批准、继续规划或取消；计划同时写入 session 的 `plans.json` 当前快照和可编辑 Markdown artifact。
 - Diff 审阅：写工具在审批前生成结构化 unified diff；`Ctrl+E` 或 `/diff` 打开最新 DiffScreen，审批面板内优先查看当前 sandbox diff。最终 sandbox diff 使用同一套数据，`auto` apply 后也能回看本轮改动。
 - 选择性目标驱动 Agent loop：简单问答和一次性工具任务自然收尾；已批准 plan、显式 verifier continuation 或 `verification_mode=always` 才进入 verification，预算用尽会暂停而不是直接失败。
-- 内置工具：`read_file`、`read_tool_result`、`read_artifact`、`list_dir`、`search_text`、`glob_files`、`web_search`、`web_fetch`、`edit_file`、`apply_patch`、`write_file`、`run_shell`、`Agent`、`SendMessage`、`ask_user_question`、`propose_plan`、`task_create`、`task_update`、`task_list`、`task_get`。
+- 内置工具：`read_file`、`read_tool_result`、`read_artifact`、`list_dir`、`search_text`、`glob_files`、`web_search`、`web_fetch`、`edit_file`、`apply_patch`、`write_file`、`run_shell`、`Agent`、`SendMessage`、`apply_agent_candidate`、`ask_user_question`、`propose_plan`、`task_create`、`task_update`、`task_list`、`task_get`。
 - Task List：复杂任务可维护 structured task ledger，状态收敛为 `pending/in_progress/completed/cancelled`，写入 session 并投影到 Tasks/Agents pane；全部完成后不再占高度。Task 是计划和进度账本，不是 DAG workflow、后台 scheduler 或 stop gate。
 - 会话持久化：每个新 session 带 `session.json` schema v2，`transcript.jsonl` 保存 append-only 消息、runtime event、steer queued/drained 审计和 compaction 边界。缺少 v2 manifest 的旧 session 在列表中标为 Legacy，不再恢复；原 transcript 路径仍会明确返回。
 - Eval Harness：独立的 `agentlab-eval` 用真实 provider 在隔离 fixture 中跑可复现评测，不进入日常 `pytest`。V1 包含 bugfix + verification、plan 到多文件执行、权限拒绝后的恢复三个场景；每次 attempt 保存 session、sandbox diff、verifier 输出、结构化指标和最终报告到 `.agentlab/evals/runs/`。评测 TUI 会自动提交任务并展示与普通 run 相同的 transcript，审批由 case 的脚本策略自动决策。
@@ -191,28 +191,36 @@ Slash commands 由 TUI 本地处理：
 - `plan`：暴露 workspace 读工具、只读 shell、`ask_user_question`、`propose_plan`、任务读取工具、plan-safe MCP，以及只允许写 session plan markdown 的写工具；普通文件编辑、`Agent` / `SendMessage`、`task_create/update`、外部副作用会被 `blocked_by_mode`，不会弹审批。
 - `auto`：只读和普通 workspace 编辑自动执行；shell 写入/格式化走本地规则 reviewer 和 sandbox；安装、迁移、网络、外部 MCP 副作用和 protected path 升级用户审批。它不是完全访问模式。
 - `dontAsk`：只执行只读工具和显式 allow 规则；任何本来需要 prompt 的动作直接阻断，不打开审批 UI。
+- `bypassPermissions`：仅能通过 `uv run agentlab --permission-mode bypassPermissions --dangerously-skip-permissions` 启动，并在启动时二次确认；只对当前 session 有效。它跳过普通审批，但仍不能绕过 protected path、危险 shell、私网/SSRF、managed deny 和 sandbox 网络拒绝。
 
 用户侧权限规则对齐 Claude Code 的 `Tool(specifier)` 形式，而不是把内部 capability 暴露给配置。v1 支持 `Read(path)`、`Edit(path)`、`Bash(command-prefix)`、`mcp__server`、`mcp__server__*`、`mcp__server__tool` 和 `Agent(name)`；优先级固定为 `deny -> ask -> allow -> mode fallback`。内部实现仍会给工具声明 `read_workspace`、`write_workspace`、`run_shell`、`network`、`external_side_effect`、`session_mutation`、`subagent`、`dangerous` 等 capability，方便模式 fallback、protected path、MCP 和 sandbox 策略复用。
 
-所有工具参数都通过 Pydantic 校验。文件路径必须位于当前 workspace 内。`.git`、`.agentlab`、`.mcp.json`、`.claude*`、`.env*`、私钥和 `*.pem` / `*.key` 不会被自动批准编辑。
+所有工具参数都通过 Pydantic 校验。写入路径必须位于当前 workspace；读取还可以访问 `permissions.additionalDirectories` 中显式声明的目录。`.git`、`.agentlab`、`.mcp.json`、`.claude*`、`.env*`、私钥和 `*.pem` / `*.key` 不会被自动批准编辑。
 
-权限判断内部区分 `allow`、`review_required`、`hard_deny`、`blocked_by_mode` 和 `blocked_by_sandbox`。`plan` / `dontAsk` 下副作用通常是 `blocked_by_mode`；`default` / `acceptEdits` 下可审副作用交给用户；`auto` 下可审副作用先走零成本本地规则 reviewer。
+权限判断内部区分 `allow`、`review_required`、`hard_deny`、`blocked_by_mode` 和 `blocked_by_sandbox`。每个结果带规则来源、mode、调用者和 sandbox metadata。`auto` 对快路径之外的动作会调用当前 provider 的无工具 classifier；超时、无效 JSON 或不可用时交互会话转人工审核，后台/`dontAsk` 会 fail-closed。
 
 `run_shell` 要求模型提供 `command`、`purpose` 和 `expected_effect`。approval composer panel 会展示命令和参数；除了 Approve / Always / Reject，也可以填写 guidance 让 agent 换方案。
 
-Shell 配置可以放在 `~/.agentlab/config.toml`、`agentlab.toml` 或 `.agentlab/local.toml`：
+权限与 shell sandbox 只读取 AgentLab 自己的 JSON settings，不读取或写入 `.claude/**`。优先级为 `~/.agentlab/settings.json`、`<workspace>/.agentlab/settings.json`、`<workspace>/.agentlab/settings.local.json`，可选的 `AGENTLAB_MANAGED_SETTINGS` 拥有最高约束力。旧 TOML shell 配置属于 legacy，不再作为运行时权威来源。
 
-```toml
-[shell]
-sandbox_backend = "auto"   # auto | seatbelt
-network_policy = "ask"     # deny | ask | allow
-auto_allow_sandboxed = true
-allow = ["npm run lint"]
-ask = ["python scripts/"]
-deny = ["pytest --update-snapshots"]
+```json
+{
+  "permissions": {
+    "allow": ["Bash(pytest)", "Edit(src/**)"],
+    "ask": ["Bash(npm install*)"],
+    "deny": ["Edit(.env*)"],
+    "defaultMode": "default",
+    "additionalDirectories": ["../shared-docs"]
+  },
+  "sandbox": {
+    "backend": "auto",
+    "networkPolicy": "ask",
+    "autoAllowBashIfSandboxed": true
+  }
+}
 ```
 
-AgentLab 不提供 `bypassPermissions`，也不支持把 shell sandbox 关成普通 subprocess。macOS v1 使用 Seatbelt；非 macOS 或缺少 `sandbox-exec` 时，需要 OS sandbox 的 shell 命令会拒绝执行。
+macOS 使用 Seatbelt；非 macOS 或缺少 `sandbox-exec` 时，需要 OS sandbox 的 shell 命令会拒绝执行。完整设计和字段取舍见 `notes/32-Claude-Code风格权限上下文与委派授权设计.md`。
 
 ## MCP 配置
 
@@ -254,7 +262,7 @@ agentlab/
     diff_preview.py    写文件类工具的只读 diff 预览
     context.py         历史上下文装配和 compaction
     models.py          typed runtime models
-    subagent.py        subagent definition、只读运行时和后台 supervisor
+    subagent.py        subagent definition、权限收窄、候选 diff 和后台 supervisor
     shell_service.py   用户 !command 的直接 shell service
     tool_executor.py   工具执行和权限前置
   tui/
@@ -272,8 +280,8 @@ agentlab/
   providers/           模型 provider 抽象和 DeepSeek 实现
   tools/               工具注册表、文件/shell 工具、计划工具和任务状态工具
   mcp/                 MCP 配置解析、客户端管理和工具发现
-  permissions.py       权限模式、shell policy、路径保护
-  shell_config.py      shell 配置加载
+  permissions.py       权限上下文、规则来源、模式、shell policy 和路径保护
+  permission_settings.py 独立 settings.json 读取/写入
   shell_policy.py      shell 风险分类和权限报告
   shell_runner.py      macOS Seatbelt shell runner
   session.py           schema v2 manifest、transcript、steer、task、apply transaction 和 checkpoint
@@ -361,7 +369,7 @@ Task List 支持 `pending`、`in_progress`、`completed`、`cancelled` 四种状
 
 Task 可以带 `execution_hint`、`workspace_scope` 和 `parallel_group`。这些字段只帮助主 agent 判断“主线串行、只读 subagent、未来隔离写入或并行分组”，不会自动启动后台 worker，也不会把每个 task 默认派给子 agent。当前状态始终以 session 目录中的 `tasks.json` 为准；聊天历史被 compaction 后，主 agent 仍会在每轮上下文里看到精简 task snapshot。
 
-`Agent(...)` 会启动一个独立 subagent。v1 只执行只读 `explore`、`research`、`plan`；`general-purpose` 作为写入型 profile 预留在 schema 中，但会被标记为 reserved。内置只读 subagent 在默认权限下自动执行，未知、写入型或外部副作用 MCP 仍走审批或被拒。每个子 agent 都有独立 context window、工具白名单、权限模式和预算，完整 transcript 写到父 session 的 `agents/<agent_id>/transcript.jsonl`，结构化结果写到 `agents/<agent_id>/result.json`。中间工具结果留在子上下文里，子 agent 自己产生的 spill 结果也从自己的 `tool-results/` 读取；主上下文直接接收 compact handoff，同时保留 `result_ref/transcript_ref/artifact_ref` 给 `read_artifact` 精确读取。
+`Agent(...)` 会启动一个独立 subagent。`explore`、`research`、`plan` 是只读 profile；`general-purpose` 使用独立 worktree。child 从父 `PermissionContext` 派生规则、路径范围、网络和 sandbox 上限，profile 只能继续收窄，不能提权。写入 child 的完整 transcript、`result.json` 和 `sandbox-candidate.json` 都写到 `agents/<agent_id>/`；父级用 `apply_agent_candidate(agent_id)` 重读 candidate 的最终 diff，经同一个 sandbox review 后才 apply 到主 workspace。
 
 `web_search` 和 `web_fetch` 是 AgentLab 原生 Web 接口。搜索层有 provider registry 和能力协商，当前只上线 Tavily；模型只看到 `max_results`、`search_type`、`livecrawl`、`max_context_chars`，显式请求未支持选项会返回 `web_option_unsupported`，不会静默忽略。搜索未配置时 schema 中没有 `web_search`。抓取层是 DNS 固定、逐跳校验的异步 HTTP 客户端：只接受公网 hostname，每一跳重新解析并拒绝所有非公网 IPv4/IPv6；跨 hostname 跳转必须先单独获批。`web_fetch(prompt=...)` 对超过 preview 阈值的页面最多额外调用一次当前模型做定向摘要，失败时回退确定性正文 preview，完整正文始终进入 artifact。Web 成本由单次上限、工具/子 agent 步数与 provider 终止错误控制；旧的 Web 次数预算字段已删除。详见 `notes/31-Web调研V2重构.md`。
 
@@ -369,7 +377,7 @@ Task 可以带 `execution_hint`、`workspace_scope` 和 `parallel_group`。这�
 
 TUI 的 Tasks/Agents pane 只在存在未完成 task 或可观察 worker 时显示。工作中、等待权限、失败和当前查看的 worker 始终保留；全部 worker idle 后，idle/completed 行延迟隐藏，隐藏不等于销毁。Task 用 `·/✓/×/?` 等紧凑状态标记，`Ctrl+T` 只折叠任务部分，完整列表仍可用 `/tasks` 查询。
 
-Subagent 在父级 transcript 里由 Agent Group 表示。同一父 run 派出多个后台 worker 时，runtime 建立 join group，主 agent 在综合前必须等待每个 worker 的 compact handoff。composer 下方的 Agent Panel 固定列出 `main` 与可观察 worker；失败、blocked 或当前查看的 worker 不会因终态立即丢失。空输入框按 `↓` 进入面板，`↑/↓` 选择，`Enter` 切换主/子 transcript，`x` 停止当前 worker，`Esc` 回主会话；子会话普通文本指导 worker，`/` 命令仍由主会话处理。子 agent 需要审批时通过同一个 DecisionBroker 冒泡到父级 composer slot。
+Subagent 在父级 transcript 里由 Agent Group 表示。同一父 run 派出多个后台 worker 时，runtime 建立 join group，并按固定顺序编排：先由主 agent 确认“已派遣 N 个子代理，等待结果”，每个 child 的真实终态再写一条具名 lifecycle 记录并触发一句简短进度说明，所有成员都进入 terminal 状态后才注入 compact handoff 做一次最终综合。`Agent` 工具返回 `ok` 只表示 worker 已成功启动，不能把 group 判为完成。composer 下方的 Agent Panel 固定列出 `main` 与可观察 worker；终态行保留短暂 grace period，当前查看的 worker 始终保留到返回 main。空输入框按 `↓` 进入面板，`↑/↓` 在 composer、main 与 child 间移动，`Enter` 切换主/子 transcript，`x` 停止当前 worker，`Esc` 回主会话；子会话普通文本指导 worker，`/` 命令仍由主会话处理。子 agent 需要审批时通过同一个 DecisionBroker 冒泡到父级 composer slot。
 
 并行 subagents 收敛到多个默认后台的 `Agent`。本地代码库并行探索使用 `Agent(agent="explore")`，外部资料调研使用 `Agent(agent="research")`。supervisor 自动为同一父 run 的多个 worker 建立 fan-in；单个网页 timeout、DNS 或 HTTP 错误进入 child context，research worker 会尝试搜索摘要或替代来源，最终 handoff 用 `partial`、`failed_sources` 和证据缺口表达不完整结果。
 

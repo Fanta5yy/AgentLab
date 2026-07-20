@@ -1,0 +1,60 @@
+from __future__ import annotations
+
+import pytest
+
+from agentlab.core.models import AgentRunConfig
+from agentlab.core.tool_executor import ToolExecutor
+from agentlab.permissions import PermissionAction, PermissionContext, PermissionMode, PermissionOutcome, PermissionRisk
+from agentlab.providers import ToolCall
+from agentlab.session import SessionStore
+from agentlab.tools import create_default_registry
+from tests.conftest import FakeProvider, FakeTurn
+
+
+def _executor(tmp_path, *, provider, context: PermissionContext) -> ToolExecutor:
+    return ToolExecutor(
+        cwd=tmp_path,
+        registry=create_default_registry(tmp_path),
+        session=SessionStore(tmp_path),
+        permission_mode=PermissionMode.AUTO,
+        approve=None,
+        run_config=AgentRunConfig(permission_context=context),
+        emit_progress=lambda *_: None,
+        is_cancelled=lambda: False,
+        request_user_input=lambda *_: None,
+        review_plan=lambda *_: None,
+        provider=provider,
+        model="fake-model",
+    )
+
+
+@pytest.mark.asyncio
+async def test_auto_classifier_uses_provider_json_decision(tmp_path) -> None:
+    executor = _executor(
+        tmp_path,
+        provider=FakeProvider([FakeTurn(content='{"decision":"allow","reason":"isolated formatter change"}')]),
+        context=PermissionContext(mode=PermissionMode.AUTO),
+    )
+    outcome = PermissionOutcome(PermissionAction.REVIEW_REQUIRED, "needs semantic review", risk=PermissionRisk.UNKNOWN)
+
+    review, audit = await executor.auto_review(ToolCall("call-1", "run_shell", {"command": "custom-tool"}), outcome)
+
+    assert review.action.value == "approve"
+    assert audit is not None
+    assert audit.model == "fake-model"
+
+
+@pytest.mark.asyncio
+async def test_auto_classifier_fails_closed_for_background_agents(tmp_path) -> None:
+    executor = _executor(
+        tmp_path,
+        provider=FakeProvider([FakeTurn(content="not-json")]),
+        context=PermissionContext(mode=PermissionMode.AUTO, should_avoid_permission_prompts=True, caller_kind="subagent"),
+    )
+    outcome = PermissionOutcome(PermissionAction.REVIEW_REQUIRED, "needs semantic review", risk=PermissionRisk.UNKNOWN)
+
+    review, audit = await executor.auto_review(ToolCall("call-1", "run_shell", {"command": "custom-tool"}), outcome)
+
+    assert review.action.value == "reject_with_guidance"
+    assert audit is not None
+    assert audit.fallback == "error:JSONDecodeError"

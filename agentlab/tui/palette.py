@@ -24,6 +24,8 @@ class SemanticPalette:
     error: str
     role_user: str
     shell_mode: str
+    mode_accept_edits: str
+    mode_plan: str
 
 
 DARK_PALETTE = SemanticPalette(
@@ -42,6 +44,8 @@ DARK_PALETTE = SemanticPalette(
     error="#E85454",
     role_user="#FFCB6B",
     shell_mode="#BD93F9",
+    mode_accept_edits="#AF87FF",
+    mode_plan="#48968C",
 )
 
 LIGHT_PALETTE = SemanticPalette(
@@ -60,6 +64,8 @@ LIGHT_PALETTE = SemanticPalette(
     error="#B91C1C",
     role_user="#9A4A00",
     shell_mode="#7C3AED",
+    mode_accept_edits="#8700FF",
+    mode_plan="#006666",
 )
 
 

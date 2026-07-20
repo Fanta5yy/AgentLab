@@ -1,0 +1,151 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from agentlab.core.models import AgentRunConfig
+from agentlab.permission_settings import load_permission_settings, persist_permission_rule
+from agentlab.permissions import (
+    PermissionAction,
+    PermissionContext,
+    PermissionDecision,
+    PermissionMode,
+    PermissionRuleAction,
+    decide_tool_permission,
+    decide_tool_permission_outcome,
+)
+from agentlab.tools import create_default_registry
+from agentlab.tools.base import ToolExecutionContext, ToolStatus
+from agentlab.tui.runtime import AgentLabRuntime
+
+
+def _write_json(path: Path, payload: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload), encoding="utf-8")
+
+
+def test_settings_are_agentlab_owned_and_preserve_rule_sources(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    _write_json(home / ".claude" / "settings.json", {"permissions": {"deny": ["Edit(*)"]}})
+    _write_json(
+        home / ".agentlab" / "settings.json",
+        {"permissions": {"allow": ["Read(src/**)"], "defaultMode": "acceptEdits"}},
+    )
+    _write_json(
+        tmp_path / ".agentlab" / "settings.local.json",
+        {"permissions": {"ask": ["Bash(npm *)"]}},
+    )
+
+    loaded = load_permission_settings(tmp_path, home=home)
+
+    assert loaded.default_mode == PermissionMode.ACCEPT_EDITS
+    assert [rule.source for rule in loaded.rules.allow] == ["user"]
+    assert [rule.source for rule in loaded.rules.ask] == ["local"]
+    assert not loaded.rules.deny
+
+
+def test_managed_only_rules_exclude_other_sources(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    home = tmp_path / "home"
+    managed = tmp_path / "managed.json"
+    monkeypatch.setenv("AGENTLAB_MANAGED_SETTINGS", str(managed))
+    _write_json(home / ".agentlab" / "settings.json", {"permissions": {"allow": ["Edit(*)"]}})
+    _write_json(
+        managed,
+        {"allowManagedPermissionRulesOnly": True, "permissions": {"deny": ["Edit(.env)"]}},
+    )
+
+    loaded = load_permission_settings(tmp_path, home=home)
+
+    assert not loaded.rules.allow
+    assert loaded.rules.deny[0].managed is True
+
+
+def test_persist_permission_rule_only_writes_agentlab_scope(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    path = persist_permission_rule(tmp_path, scope="project", action=PermissionRuleAction.ALLOW, rule="Edit(src/**)", home=home)
+
+    assert path == tmp_path / ".agentlab" / "settings.json"
+    assert json.loads(path.read_text(encoding="utf-8"))["permissions"]["allow"] == ["Edit(src/**)"]
+    assert not (tmp_path / ".claude" / "settings.json").exists()
+
+
+def test_bypass_requires_authorization_and_keeps_protected_paths_reviewable(tmp_path: Path) -> None:
+    unauthorized = AgentRunConfig(
+        permission_context=PermissionContext(mode=PermissionMode.BYPASS_PERMISSIONS),
+    )
+    denied = decide_tool_permission_outcome(
+        mode=PermissionMode.BYPASS_PERMISSIONS,
+        tool_name="write_file",
+        arguments={"path": "normal.py", "content": "x"},
+        cwd=tmp_path,
+        run_config=unauthorized,
+    )
+    assert denied.action == PermissionAction.BLOCKED_BY_MODE
+
+    authorized = AgentRunConfig(
+        permission_context=PermissionContext(mode=PermissionMode.BYPASS_PERMISSIONS, bypass_authorized=True),
+    )
+    assert (
+        decide_tool_permission(
+            mode=PermissionMode.BYPASS_PERMISSIONS,
+            tool_name="write_file",
+            arguments={"path": "normal.py", "content": "x"},
+            cwd=tmp_path,
+            run_config=authorized,
+        )
+        == PermissionDecision.ALLOW
+    )
+    protected = decide_tool_permission_outcome(
+        mode=PermissionMode.BYPASS_PERMISSIONS,
+        tool_name="write_file",
+        arguments={"path": ".env", "content": "SECRET=x"},
+        cwd=tmp_path,
+        run_config=authorized,
+    )
+    assert protected.action == PermissionAction.REVIEW_REQUIRED
+
+
+@pytest.mark.asyncio
+async def test_additional_directories_are_read_only(tmp_path: Path) -> None:
+    extra = tmp_path.parent / "shared-docs"
+    extra.mkdir(exist_ok=True)
+    source = extra / "notes.txt"
+    source.write_text("shared", encoding="utf-8")
+    config = AgentRunConfig(
+        permission_context=PermissionContext(
+            additional_read_directories=(extra,),
+        )
+    )
+    registry = create_default_registry(tmp_path)
+
+    result = await registry.run_validated(
+        "read_file",
+        {"path": str(source)},
+        ToolExecutionContext(run_config=config, permission_mode=PermissionMode.DEFAULT),
+    )
+
+    assert result.status == ToolStatus.OK
+    assert result.content == "shared"
+
+
+def test_disable_auto_mode_falls_back_and_skips_mode_cycle(tmp_path: Path) -> None:
+    _write_json(tmp_path / ".agentlab" / "settings.json", {"permissions": {"disableAutoMode": "disable"}})
+
+    runtime = AgentLabRuntime(cwd=tmp_path)
+
+    assert runtime.permission_mode == PermissionMode.DEFAULT
+    assert runtime.cycle_permission_mode() == PermissionMode.ACCEPT_EDITS
+    assert runtime.cycle_permission_mode() == PermissionMode.PLAN
+    assert runtime.cycle_permission_mode() == PermissionMode.DEFAULT
+
+
+def test_dangerous_session_includes_bypass_in_the_shift_tab_cycle(tmp_path: Path) -> None:
+    runtime = AgentLabRuntime(cwd=tmp_path, dangerously_skip_permissions=True)
+
+    assert runtime.cycle_permission_mode() == PermissionMode.ACCEPT_EDITS
+    assert runtime.cycle_permission_mode() == PermissionMode.PLAN
+    assert runtime.cycle_permission_mode() == PermissionMode.BYPASS_PERMISSIONS
+    assert runtime.cycle_permission_mode() == PermissionMode.AUTO
+    assert runtime.cycle_permission_mode() == PermissionMode.DEFAULT

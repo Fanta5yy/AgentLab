@@ -35,6 +35,11 @@ def test_permission_mode_cycles_through_interactive_modes() -> None:
     assert PermissionMode.DONT_ASK.next_interactive() == PermissionMode.DEFAULT
 
 
+def test_permission_mode_includes_bypass_only_when_the_session_authorizes_it() -> None:
+    assert PermissionMode.PLAN.next_interactive(bypass_available=True) == PermissionMode.BYPASS_PERMISSIONS
+    assert PermissionMode.BYPASS_PERMISSIONS.next_interactive(bypass_available=True) == PermissionMode.AUTO
+
+
 def test_path_guard_blocks_workspace_escape(tmp_path: Path) -> None:
     with pytest.raises(ValueError):
         resolve_workspace_path(tmp_path, "../outside.txt")

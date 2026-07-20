@@ -548,6 +548,19 @@ class AgentLabApp(App[None]):
                 current.error = current.error or record_state.error
             if agent_id not in self.state.workspace.agent_order:
                 self.state.workspace.agent_order.append(agent_id)
+        # Runtime events may have been compacted or replayed out of order.
+        # Durable worker records carry the canonical parent tool id, so restore
+        # the link after both transcript and agent snapshots are available.
+        for agent_id in self.state.workspace.agent_order:
+            agent = self.state.workspace.agents.get(agent_id)
+            if agent is None or not agent.parent_tool_call_id:
+                continue
+            for entry in self.state.transcript.entries.values():
+                if entry.kind == TranscriptKind.TOOL and entry.tool_call_id == agent.parent_tool_call_id:
+                    entry.metadata["agent_id"] = agent_id
+                    agent.step_key = entry.step_key or agent.step_key
+                    entry.touch()
+                    break
         self._update_active_counts()
 
     def _add_welcome(self) -> None:
@@ -1179,7 +1192,8 @@ class AgentLabApp(App[None]):
     async def action_open_subagent(self) -> None:
         agents = self.state.workspace.agent_order
         if not agents:
-            await self._add_system("Subagents: none")
+            self.state.footer.notice = "No subagents to manage"
+            await self._refresh_regions(Region.FOOTER)
             return
         await self._open_subagent(agents[-1])
 

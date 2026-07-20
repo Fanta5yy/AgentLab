@@ -67,12 +67,14 @@ class DecisionBroker:
     async def approve_tool(self, tool_call: ToolCall, decision: PermissionDecision) -> ApprovalDecision:
         arguments = dict(tool_call.arguments)
         source = dict(arguments.pop("_agentlab_subagent", {}) or {})
+        permission = dict(arguments.pop("_agentlab_permission", {}) or {})
         payload = {
             "tool_call_id": tool_call.id,
             "tool_name": tool_call.name,
             "arguments": arguments,
             "decision": decision.value,
             "subagent": source,
+            **permission,
         }
         return await self._ask(DecisionKind.APPROVAL, payload, ApprovalDecision.deny())
 

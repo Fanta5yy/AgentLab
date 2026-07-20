@@ -278,6 +278,10 @@ def reduce_event(state: AppState, event: UiEvent) -> Region:
         _reduce_tasks(state, payload)
         return Region.WORKSPACE | Region.TRANSCRIPT | Region.FOOTER
 
+    if event_type in {"agent_group_launched", "agent_group_member_terminal", "agent_group_ready_to_synthesize"}:
+        _reduce_agent_group_lifecycle(state, event, event_type, payload)
+        return Region.TRANSCRIPT | Region.WORKSPACE | Region.LIVE | Region.FOOTER | Region.AGENT_PANEL
+
     if event_type.startswith("agent_") or event_type.startswith("subagent_"):
         _reduce_agent(state, event, event_type, payload)
         return Region.TRANSCRIPT | Region.WORKSPACE | Region.LIVE | Region.FOOTER | Region.AGENT_PANEL
@@ -655,6 +659,62 @@ def _reduce_agent(state: AppState, event: UiEvent, event_type: str, payload: dic
     _reduce_agent_timeline(state, current, event_type, payload)
     active = {"queued", "running", "waiting_permission"}
     state.footer.active_agents = sum(item.phase in active for item in state.workspace.agents.values())
+
+
+def _reduce_agent_group_lifecycle(state: AppState, event: UiEvent, event_type: str, payload: dict[str, Any]) -> None:
+    """Keep group evidence separate from the asynchronous Agent tool result."""
+
+    group_id = str(payload.get("group_id") or payload.get("join_group_id") or event.run_id or "group")
+    if event_type == "agent_group_launched":
+        count = int(payload.get("count") or len(payload.get("agent_ids") or []) or 0)
+        state.transcript.upsert(
+            TranscriptEntry(
+                id=f"{event.run_id}:agent-group:{group_id}:launch",
+                kind=TranscriptKind.SUBAGENT,
+                run_id=event.run_id,
+                title="Subagents",
+                content=f"已派遣 {count} 个子代理，等待结果",
+                status="launched",
+                metadata=dict(payload),
+            )
+        )
+        return
+    if event_type == "agent_group_member_terminal":
+        agent_id = str(payload.get("agent_id") or "agent")
+        name = str(payload.get("agent_name") or agent_id)
+        status = str(payload.get("status") or "completed")
+        label = {
+            "completed": "finished",
+            "partial": "returned partial results",
+            "blocked": "blocked",
+            "failed": "failed",
+            "error": "failed",
+            "cancelled": "cancelled",
+            "paused": "paused",
+        }.get(status, status)
+        state.transcript.upsert(
+            TranscriptEntry(
+                id=f"{event.run_id}:agent-group:{group_id}:member:{agent_id}",
+                kind=TranscriptKind.SUBAGENT,
+                run_id=event.run_id,
+                title="Subagent",
+                content=f"{name} subagent {label}",
+                status=status,
+                metadata=dict(payload),
+            )
+        )
+        return
+    state.transcript.upsert(
+        TranscriptEntry(
+            id=f"{event.run_id}:agent-group:{group_id}:ready",
+            kind=TranscriptKind.SUBAGENT,
+            run_id=event.run_id,
+            title="Subagents",
+            content="全部子代理已返回，正在汇总",
+            status="ready_to_synthesize",
+            metadata=dict(payload),
+        )
+    )
 
 
 def _reduce_agent_timeline(

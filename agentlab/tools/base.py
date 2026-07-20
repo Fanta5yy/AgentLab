@@ -27,6 +27,12 @@ async def _noop_plan_review(_: dict[str, Any]) -> dict[str, Any]:
     return {"decision": "cancel", "feedback": ""}
 
 
+async def _deny_sandbox_review(_: dict[str, Any]) -> Any:
+    from agentlab.core.models import SandboxReviewDecision
+
+    return SandboxReviewDecision(approved=False)
+
+
 class ToolStatus(StrEnum):
     OK = "ok"
     ERROR = "error"
@@ -67,6 +73,7 @@ class ToolExecutionContext:
     is_cancelled: Callable[[], bool] = lambda: False
     request_user_input: Callable[[dict[str, Any]], Awaitable[dict[str, Any]]] = _noop_user_input
     review_plan: Callable[[dict[str, Any]], Awaitable[dict[str, Any]]] = _noop_plan_review
+    review_sandbox: Callable[[dict[str, Any]], Awaitable[Any]] = _deny_sandbox_review
     sandbox: Any | None = None
     mcp_manager: Any | None = None
     mcp_lock: Any | None = None

@@ -180,6 +180,10 @@ class AgentRunConfig:
     shell_rules: ShellRuleConfig = field(default_factory=ShellRuleConfig)
     permission_rules: Any | None = None
     permission_context: Any | None = None
+    auto_review_model: str = ""
+    auto_review_timeout_seconds: int = 20
+    auto_review_max_context_chars: int = 12_000
+    auto_review_denial_limit: int = 3
     web_config: WebConfig = field(default_factory=WebConfig)
 
 
@@ -188,7 +192,7 @@ class ApprovalDecision:
     approved: bool = False
     action: ApprovalAction | str | None = None
     feedback: str = ""
-    remember: Literal["none", "session", "user_web_host"] = "none"
+    remember: Literal["none", "session", "user_web_host", "user_permission", "project_permission", "local_permission"] = "none"
 
     def __post_init__(self) -> None:
         if self.action is None:
@@ -201,11 +205,11 @@ class ApprovalDecision:
             self.approved = False
 
     @classmethod
-    def approve(cls, *, remember: Literal["none", "session", "user_web_host"] = "none") -> "ApprovalDecision":
+    def approve(cls, *, remember: Literal["none", "session", "user_web_host", "user_permission", "project_permission", "local_permission"] = "none") -> "ApprovalDecision":
         return cls(approved=True, action=ApprovalAction.APPROVE, remember=remember)
 
     @classmethod
-    def deny(cls, *, remember: Literal["none", "session", "user_web_host"] = "none") -> "ApprovalDecision":
+    def deny(cls, *, remember: Literal["none", "session", "user_web_host", "user_permission", "project_permission", "local_permission"] = "none") -> "ApprovalDecision":
         return cls(approved=False, action=ApprovalAction.DENY, remember=remember)
 
     @classmethod
@@ -285,6 +289,7 @@ class AgentRunRecord:
     description: str = ""
     task_id: str = ""
     parent_run_id: str = ""
+    parent_tool_call_id: str = ""
     parent_agent_id: str = ""
     depth: int = 0
     status: AgentWorkerStatus = AgentWorkerStatus.QUEUED
@@ -324,6 +329,7 @@ class AgentRunRecord:
             "description": self.description,
             "task_id": self.task_id,
             "parent_run_id": self.parent_run_id,
+            "parent_tool_call_id": self.parent_tool_call_id,
             "parent_agent_id": self.parent_agent_id,
             "depth": self.depth,
             "status": self.status.value,
@@ -380,6 +386,7 @@ class AgentRunRecord:
             description=str(payload.get("description") or payload.get("focus") or ""),
             task_id=str(payload.get("task_id") or payload.get("taskId") or ""),
             parent_run_id=str(payload.get("parent_run_id") or payload.get("parentRunId") or ""),
+            parent_tool_call_id=str(payload.get("parent_tool_call_id") or payload.get("parentToolCallId") or ""),
             parent_agent_id=str(payload.get("parent_agent_id") or payload.get("parentAgentId") or ""),
             depth=int(payload.get("depth") or 0),
             status=status,

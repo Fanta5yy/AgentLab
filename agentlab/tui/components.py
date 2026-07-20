@@ -269,10 +269,16 @@ class TranscriptEntryWidget(Static):
                 continue
             agent_id = str(member.metadata.get("agent_id") or "")
             pairs.append((member, self.state.workspace.agents.get(agent_id)))
-        phases = [agent.phase if agent is not None else ("running" if member.streaming else "completed") for member, agent in pairs]
+        # The Agent tool returns immediately for background workers. A missing
+        # worker projection therefore means launch/replay is still catching
+        # up, never that this member has completed.
+        phases = [agent.phase if agent is not None else "launching" for _, agent in pairs]
         terminal = {"completed", "blocked", "failed", "cancelled"}
-        all_done = bool(phases) and all(phase in terminal for phase in phases)
-        background_count = sum(agent is not None and agent.background for _, agent in pairs)
+        all_done = bool(pairs) and all(agent is not None and agent.phase in terminal for _, agent in pairs)
+        background_count = sum(
+            agent is not None and agent.background or bool(member.metadata.get("background"))
+            for member, agent in pairs
+        )
         text = Text("● ", style=colors.success if all_done else colors.text)
         if all_done:
             text.append(f"{len(pairs)} agents finished", style=f"bold {colors.primary}")
@@ -293,7 +299,7 @@ class TranscriptEntryWidget(Static):
             branch = "└─" if index == len(pairs) - 1 else "├─"
             name = agent.name if agent is not None else str(member.arguments.get("agent") or "agent")
             task = agent.task if agent is not None else str(member.arguments.get("task") or member.arguments.get("description") or "")
-            phase = agent.phase if agent is not None else ("running" if member.streaming else "completed")
+            phase = agent.phase if agent is not None else "launching"
             stats = _agent_stats(agent)
             text.append(f"\n  {branch} {name} · {_one_line(task, 100)}{stats} · {_phase_label(phase)}", style=colors.text_dim)
             if agent is not None and phase not in terminal:
@@ -966,7 +972,7 @@ def _agent_stats(agent: AgentViewState | None) -> str:
 
 
 def _phase_label(phase: str) -> str:
-    return {"completed": "✓ Completed", "failed": "✗ Failed", "cancelled": "⊘ Cancelled", "blocked": "Blocked", "paused": "Paused", "queued": "Waiting"}.get(phase, "Running")
+    return {"completed": "✓ Completed", "failed": "✗ Failed", "cancelled": "⊘ Cancelled", "blocked": "Blocked", "paused": "Paused", "queued": "Waiting", "launching": "Launching"}.get(phase, "Running")
 
 
 def _mode_indicator(mode: str, colors) -> tuple[str, str]:

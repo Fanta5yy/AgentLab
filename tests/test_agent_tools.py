@@ -91,12 +91,15 @@ async def test_interactive_agent_defaults_to_background(tmp_path: Path) -> None:
             provider=FakeProvider([FakeTurn(content='{"status":"ok","headline":"done"}')]),
             model="fake-model",
             run_id="parent-run",
+            tool_call_id="parent-agent-call",
             agent_supervisor=supervisor,
         ),
     )
     assert started.metadata["background"] is True
     await supervisor.join(started.metadata["agent_id"])
-    assert session.get_agent(started.metadata["agent_id"]).status.value == "completed"
+    record = session.get_agent(started.metadata["agent_id"])
+    assert record.status.value == "completed"
+    assert record.parent_tool_call_id == "parent-agent-call"
 
 
 @pytest.mark.asyncio

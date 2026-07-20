@@ -8,9 +8,9 @@ from time import monotonic
 from typing import Any
 
 from agentlab.core.models import AgentRunConfig, ApprovalDecision, ToolStepState
-from agentlab.core.auto_reviewer import AutoReviewAction, AutoReviewResult, RuleBasedAutoReviewer
+from agentlab.core.auto_reviewer import AutoClassifierAudit, AutoReviewAction, AutoReviewResult, ProviderAutoReviewer, RuleBasedAutoReviewer
 from agentlab.core.sandbox import WRITE_TOOLS, GitWorktreeSandbox, SandboxError
-from agentlab.permissions import PermissionAction, PermissionDecision, PermissionMode, PermissionOutcome, PermissionRisk, decide_tool_permission_outcome, shell_policy_report
+from agentlab.permissions import PermissionAction, PermissionDecision, PermissionMode, PermissionOutcome, PermissionRisk, describe_tool, decide_tool_permission_outcome, permission_context_from_run_config, shell_policy_report
 from agentlab.shell_errors import is_shell_unavailable_error, is_worktree_head_missing_error, shell_unavailable_message, shell_unavailable_metadata
 from agentlab.session import SessionStore
 from agentlab.tools import ToolRegistry, ToolResult, ToolStatus
@@ -82,6 +82,7 @@ class ToolExecutor:
         is_cancelled,
         request_user_input,
         review_plan,
+        review_sandbox=None,
         provider=None,
         model: str = "",
         sandbox: GitWorktreeSandbox | None = None,
@@ -107,6 +108,7 @@ class ToolExecutor:
         self.is_cancelled = is_cancelled
         self.request_user_input = request_user_input
         self.review_plan = review_plan
+        self.review_sandbox = review_sandbox
         self.session_permissions: dict[str, ApprovalDecision] = {}
         self.auto_reviewer = RuleBasedAutoReviewer()
 
@@ -241,14 +243,57 @@ class ToolExecutor:
             metadata=fallback.metadata,
         )
 
-    def auto_review(self, tool_call, outcome: PermissionOutcome):
+    async def auto_review(self, tool_call, outcome: PermissionOutcome) -> tuple[AutoReviewResult, AutoClassifierAudit | None]:
         if outcome.risk == PermissionRisk.NETWORK or outcome.metadata.get("web_domain_approval"):
             return AutoReviewResult(
                 AutoReviewAction.ESCALATE_TO_USER,
                 "network hostname approval requires human review",
                 outcome.safer_alternative or "Use an already approved public hostname or ask the user to approve this hostname.",
+            ), None
+        context = permission_context_from_run_config(self.run_config, mode=self.permission_mode)
+        if context.disable_auto_mode:
+            return AutoReviewResult(
+                AutoReviewAction.ESCALATE_TO_USER,
+                "auto mode is disabled by AgentLab settings",
+                outcome.safer_alternative,
+            ), None
+        # Settings-backed sessions use Claude-style semantic review.  Legacy
+        # callers retain the deterministic reviewer during the migration.
+        if getattr(self.run_config, "permission_context", None) is not None:
+            reviewer = ProviderAutoReviewer(
+                provider=self.provider,
+                model=context.auto_review_model or getattr(self.run_config, "auto_review_model", "") or self.model,
+                timeout_seconds=getattr(self.run_config, "auto_review_timeout_seconds", 20),
+                max_context_chars=getattr(self.run_config, "auto_review_max_context_chars", 12_000),
             )
-        return self.auto_reviewer.review(tool_name=tool_call.name, arguments=tool_call.arguments, outcome=outcome)
+            recent = self._recent_permission_context()
+            result, audit = await reviewer.review(
+                tool_name=tool_call.name,
+                arguments=tool_call.arguments,
+                outcome=outcome,
+                recent_context=recent,
+            )
+            if result.action == AutoReviewAction.ESCALATE_TO_USER and context.should_avoid_permission_prompts:
+                result = AutoReviewResult(
+                    AutoReviewAction.REJECT_WITH_GUIDANCE,
+                    "background subagent cannot wait for auto classifier escalation",
+                    outcome.safer_alternative or "Use an explicitly allowed read-only action or return the blocked result to the parent.",
+                )
+            return result, audit
+        return self.auto_reviewer.review(tool_name=tool_call.name, arguments=tool_call.arguments, outcome=outcome), None
+
+    def _recent_permission_context(self) -> str:
+        try:
+            events = self.session.load()[-12:]
+        except Exception:
+            return ""
+        rows: list[str] = []
+        for event in events:
+            payload = getattr(event, "payload", {})
+            content = payload.get("content") if isinstance(payload, dict) else ""
+            if content:
+                rows.append(str(content)[:1_000])
+        return "\n".join(rows)
 
     def _mcp_permission_metadata(self, tool_name: str, arguments: dict) -> dict[str, object]:
         manager = getattr(self.registry, "mcp_manager", None)
@@ -283,6 +328,28 @@ class ToolExecutor:
             policy = self.run_config.web_config.domain_policy
             if policy.allow_host(host):
                 return
+        if decision.approved and decision.remember in {"user_permission", "project_permission", "local_permission"}:
+            from agentlab.permission_settings import persist_permission_rule
+
+            scope = decision.remember.removesuffix("_permission")
+            tool = self.registry.get(tool_call.name)
+            descriptor = describe_tool(
+                tool_name=tool_call.name,
+                tool_annotations=tool.tool_annotations if tool is not None else None,
+                arguments=tool_call.arguments,
+            )
+            try:
+                persist_permission_rule(
+                    self.cwd,
+                    scope=scope,  # type: ignore[arg-type]
+                    action=PermissionRuleAction.ALLOW,
+                    rule=descriptor.permission_subject,
+                )
+            except OSError:
+                # The approval itself remains valid for this action; the UI can
+                # report persistence errors from the next settings reload.
+                pass
+            return
         if decision.remember != "session":
             return
         key = _session_memory_key(
@@ -315,6 +382,7 @@ class ToolExecutor:
             is_cancelled=self.is_cancelled,
             request_user_input=self.request_user_input,
             review_plan=self.review_plan,
+            review_sandbox=self.review_sandbox,
             sandbox=self.sandbox,
             mcp_manager=getattr(self.registry, "mcp_manager", None),
             mcp_lock=self.mcp_lock,

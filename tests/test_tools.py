@@ -581,7 +581,7 @@ async def test_agent_rejects_reserved_general_purpose_for_read_only_research(tmp
 
 
 @pytest.mark.asyncio
-async def test_agent_times_out_hanging_non_mcp_tool_call_is_reserved_for_write_phase(tmp_path: Path) -> None:
+async def test_write_capable_agent_times_out_hanging_non_mcp_tool_call(tmp_path: Path) -> None:
     from agentlab.permissions import PermissionMode
 
     init_git_repo(tmp_path)
@@ -613,8 +613,9 @@ async def test_agent_times_out_hanging_non_mcp_tool_call_is_reserved_for_write_p
         ),
     )
 
-    assert result.status == ToolStatus.ERROR
-    assert result.metadata["error_type"] == "agent_reserved"
+    assert result.status == ToolStatus.OK
+    assert result.metadata["status"] == "blocked"
+    assert "Budget Reached" in result.content
 
 
 @pytest.mark.asyncio

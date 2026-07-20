@@ -310,7 +310,7 @@ class AppState:
             agent = self.workspace.agents.get(agent_id)
             if agent is None or not agent.background:
                 continue
-            if agent_id == self.navigation.viewed_subagent_id or agent.phase in {"queued", "running", "waiting_permission", "failed", "blocked", "cancelled"}:
+            if agent_id == self.navigation.viewed_subagent_id or agent.phase in {"queued", "running", "waiting_permission"}:
                 visible.append(agent_id)
                 continue
             if agent.phase == "idle" and (active or (agent.finished_at and now - agent.finished_at < 30)):
@@ -319,7 +319,7 @@ class AppState:
             if agent.phase in terminal and active:
                 visible.append(agent_id)
                 continue
-            if agent.phase == "completed" and agent.finished_at and now - agent.finished_at < 30:
+            if agent.phase in terminal and agent.finished_at and now - agent.finished_at < 30:
                 visible.append(agent_id)
         return visible
 

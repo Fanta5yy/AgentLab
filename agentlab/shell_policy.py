@@ -307,6 +307,20 @@ def _outcome_for(
             agent_instruction="Do not retry this command. Explain the safety issue and choose a safer alternative.",
             safer_alternative="Use read-only inspection, a dry-run command, or ask the user to perform the dangerous operation manually.",
         )
+    if network and config.network_policy == "deny":
+        return _shell_outcome(
+            PermissionAction.BLOCKED_BY_SANDBOX,
+            "network access is denied by shell policy",
+            risk="network",
+            agent_instruction="Do not retry network shell commands. Use local evidence or enable the AgentLab sandbox policy explicitly.",
+            safer_alternative="Use local files or an already approved web source.",
+        )
+    if mode == PermissionMode.BYPASS_PERMISSIONS:
+        return _shell_outcome(
+            PermissionAction.ALLOW,
+            "authorized bypassPermissions mode allows this non-dangerous shell command",
+            risk=risk,
+        )
     if mode == PermissionMode.DONT_ASK:
         if risk == "read_only" and not workspace_write and not network:
             return _shell_outcome(PermissionAction.ALLOW, "read-only shell command", risk=risk)
@@ -318,14 +332,6 @@ def _outcome_for(
             safer_alternative="Use rg/git status/git diff/pytest or workspace read tools.",
         )
     if network:
-        if config.network_policy == "deny":
-            return _shell_outcome(
-                PermissionAction.BLOCKED_BY_SANDBOX,
-                "network access is denied by shell policy",
-                risk="network",
-                agent_instruction="Do not retry network shell commands. Use cached/local evidence or ask the user to enable network access.",
-                safer_alternative="Use local files, read-only MCP/browser tools, or ask the user for permission/configuration.",
-            )
         if config.network_policy == "ask":
             return _shell_outcome(
                 PermissionAction.REVIEW_REQUIRED,

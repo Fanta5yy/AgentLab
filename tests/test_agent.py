@@ -2173,7 +2173,7 @@ async def test_agent_auto_compacts_own_context(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_agent_general_purpose_is_reserved_for_future_write_phase(tmp_path: Path) -> None:
+async def test_agent_general_purpose_can_run_in_isolated_write_phase(tmp_path: Path) -> None:
     registry = create_default_registry(tmp_path)
     result = await registry.run_validated(
         "Agent",
@@ -2181,8 +2181,8 @@ async def test_agent_general_purpose_is_reserved_for_future_write_phase(tmp_path
         ToolExecutionContext(provider=FakeProvider([]), model="fake-model", run_config=AgentRunConfig(), permission_mode=PermissionMode.AUTO),
     )
 
-    assert result.status.value == "error"
-    assert result.metadata["error_type"] == "agent_reserved"
+    assert result.status.value == "ok"
+    assert result.metadata["agent"] == "general-purpose"
     assert result.metadata["isolation"] == "worktree"
 
 
@@ -2303,6 +2303,7 @@ async def test_parallel_background_agents_form_fan_in_barrier(tmp_path: Path) ->
         def __init__(self) -> None:
             super().__init__([])
             self.parent_calls = 0
+            self.parent_phases: list[str] = []
 
         async def complete(self, messages: list[dict], tools: list[dict], model: str) -> ProviderResponse:
             delegated = " ".join(str(item.get("content") or "") for item in messages)
@@ -2310,6 +2311,16 @@ async def test_parallel_background_agents_form_fan_in_barrier(tmp_path: Path) ->
                 headline = "worker-a" if "inspect A" in delegated else "worker-b"
                 return ProviderResponse(f'{{"status":"ok","headline":"{headline}","findings":["{headline} finding"]}}', [])
             self.parent_calls += 1
+            latest = str(messages[-1].get("content") or "") if messages else ""
+            if '"phase": "launch"' in latest:
+                self.parent_phases.append("launch")
+                return ProviderResponse("Launched both workers; I will wait for their results.", [])
+            if '"phase": "member_terminal"' in latest:
+                self.parent_phases.append("member_terminal")
+                return ProviderResponse("One worker finished; I am waiting for the remaining worker.", [])
+            if '"phase": "final_synthesis"' in latest:
+                self.parent_phases.append("final_synthesis")
+                return ProviderResponse("combined worker-a and worker-b", [])
             if self.parent_calls == 1:
                 return ProviderResponse(
                     "",
@@ -2318,9 +2329,7 @@ async def test_parallel_background_agents_form_fan_in_barrier(tmp_path: Path) ->
                         ToolCall("agent-b", "Agent", {"task": "inspect B", "agent": "explore"}),
                     ],
                 )
-            if self.parent_calls == 2:
-                return ProviderResponse("premature parent answer", [])
-            return ProviderResponse("combined worker-a and worker-b", [])
+            raise AssertionError(f"unexpected parent turn: {latest}")
 
         async def stream(self, messages: list[dict], tools: list[dict], model: str, run_config=None):
             response = await self.complete(messages, tools, model)
@@ -2341,8 +2350,11 @@ async def test_parallel_background_agents_form_fan_in_barrier(tmp_path: Path) ->
     result = await agent.run("dispatch two workers and synthesize")
 
     assert "combined worker-a and worker-b" in result.final_text
-    assert provider.parent_calls == 3
-    assert "agent_group_updated" in events
+    assert provider.parent_calls == 5
+    assert provider.parent_phases == ["launch", "member_terminal", "member_terminal", "final_synthesis"]
+    assert events.index("agent_group_launched") < events.index("agent_group_member_terminal")
+    assert events.count("agent_group_member_terminal") == 2
+    assert events.index("agent_group_ready_to_synthesize") > len(events) - 1 - events[::-1].index("agent_group_member_terminal")
     records = agent.session.latest_agents()
     assert len(records) == 2
     assert len({record.join_group_id for record in records}) == 1

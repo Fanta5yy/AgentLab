@@ -12,6 +12,7 @@ from agentlab.permissions import PermissionMode, PermissionRuleAction, ToolCapab
 from agentlab.tools.base import Tool, ToolExecutionContext, ToolResult, ToolStatus
 from agentlab.tools.filesystem import (
     AgentTool,
+    ApplyAgentCandidateTool,
     EditFileTool,
     GlobFilesTool,
     ListDirTool,
@@ -109,6 +110,7 @@ def create_default_registry(cwd: Path, *, mcp_manager=None, web_config: WebConfi
             WebSearchTool(mcp_manager, config=web_config),
             WebFetchTool(mcp_manager, config=web_config),
             AgentTool(cwd),
+            ApplyAgentCandidateTool(cwd),
             SendMessageTool(cwd),
             McpListServersTool(mcp_manager),
             McpListToolsTool(mcp_manager),

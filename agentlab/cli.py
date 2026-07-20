@@ -41,8 +41,17 @@ def main(
     shell_sandbox_backend: ShellSandboxBackend | None = typer.Option(None, "--shell-sandbox-backend", help="Shell sandbox backend override: auto or seatbelt."),
     shell_network_policy: ShellNetworkPolicy | None = typer.Option(None, "--shell-network-policy", help="Shell network policy override: deny, ask, or allow."),
     shell_auto_allow_sandboxed: bool | None = typer.Option(None, "--shell-auto-allow-sandboxed/--no-shell-auto-allow-sandboxed", help="Auto-allow sandbox-contained shell commands in auto mode."),
+    dangerously_skip_permissions: bool = typer.Option(False, "--dangerously-skip-permissions", help="Enable session-only bypassPermissions mode. This bypasses review prompts but not hard safety boundaries."),
 ) -> None:
     """Launch the terminal UI."""
+
+    if dangerously_skip_permissions:
+        confirmed = typer.confirm(
+            "bypassPermissions suppresses normal approval prompts for this session. Hard safety boundaries remain. Continue?",
+            default=False,
+        )
+        if not confirmed:
+            raise typer.Exit(2)
 
     try:
         from agentlab.tui.app import AgentLabApp
@@ -66,6 +75,7 @@ def main(
             shell_sandbox_backend=shell_sandbox_backend,
             shell_network_policy=shell_network_policy,
             shell_auto_allow_sandboxed=shell_auto_allow_sandboxed,
+            dangerously_skip_permissions=dangerously_skip_permissions,
         ).run()
     except Exception as exc:
         from agentlab.tui.runtime import LegacySessionError

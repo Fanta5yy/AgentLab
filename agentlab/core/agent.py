@@ -30,7 +30,7 @@ from agentlab.core.models import (
 )
 from agentlab.core.auto_reviewer import AutoReviewAction
 from agentlab.core.sandbox import GitWorktreeSandbox, SandboxDiff, SandboxError
-from agentlab.core.subagent import AgentWorkerSupervisor
+from agentlab.core.subagent import AgentGroupUpdate, AgentWorkerSupervisor
 from agentlab.core.tool_executor import PlannedToolCall, ToolExecutor
 from agentlab.permissions import PermissionDecision, PermissionMode, PermissionOutcome
 from agentlab.providers.base import LLMProvider, ProviderEvent, ToolCall
@@ -283,9 +283,14 @@ class CodingAgent:
         shell_workspace_unavailable = False
         shell_denied_counts: dict[str, int] = {}
         research_error_counts: dict[str, int] = {}
+        group_turn = ""
+        group_update: AgentGroupUpdate | None = None
 
         try:
-            while model_calls < self.max_model_calls:
+            # Do not abandon a launched fan-in group solely because its
+            # runtime-required acknowledgement turns consumed the nominal
+            # provider budget. Those turns are bounded by group membership.
+            while model_calls < self.max_model_calls or group_turn:
                 self._raise_if_cancelled()
                 model_calls += 1
                 run_state.status = RunStatus.MODEL_STARTED
@@ -307,29 +312,53 @@ class CodingAgent:
                         "compact_trigger_tokens": context_status.trigger_tokens,
                     },
                 )
-                final_budget_turn = model_calls >= self.max_model_calls
+                # Fan-in status turns are runtime-required, tool-free turns.
+                # They still increment model_calls, but must be allowed to
+                # deliver every worker's lifecycle event and final handoff.
+                group_status_turn = group_turn in {"launch", "member"}
+                group_final_turn = group_turn == "final"
+                final_budget_turn = model_calls >= self.max_model_calls and not (group_status_turn or group_final_turn)
                 if final_budget_turn:
                     messages = self._messages_with_budget_final_prompt(messages, StopReason.PAUSED_MODEL_BUDGET)
                 self._raise_if_cancelled()
-                provider_event = await self._consume_with_context_retry(
-                    run_id,
-                    run_state,
-                    messages,
-                    usage,
-                    tools_enabled=not final_budget_turn,
-                )
+                try:
+                    provider_event = await self._consume_with_context_retry(
+                        run_id,
+                        run_state,
+                        messages,
+                        usage,
+                        tools_enabled=not (final_budget_turn or group_status_turn or group_final_turn),
+                    )
+                except Exception:
+                    if not group_status_turn:
+                        raise
+                    # Status acknowledgements are cosmetic but must never
+                    # prevent workers from progressing to the final fan-in.
+                    provider_event = ProviderEvent(
+                        "message_done",
+                        content=self._agent_group_status_fallback(group_update),
+                        tool_calls=[],
+                        usage=UsageInfo(),
+                    )
                 self._raise_if_cancelled()
                 usage.merge(provider_event.usage)
                 usage.merge(self.context.window_status(messages=messages).usage())
-                assistant_message = {"role": "assistant", "content": provider_event.content}
-                if provider_event.tool_calls:
+                assistant_content = provider_event.content
+                if group_status_turn:
+                    assistant_content = self._normalize_agent_group_status(
+                        provider_event.content,
+                        fallback=self._agent_group_status_fallback(group_update),
+                    )
+                has_tool_calls = bool(provider_event.tool_calls) and not (group_status_turn or group_final_turn)
+                assistant_message = {"role": "assistant", "content": assistant_content}
+                if has_tool_calls:
                     assistant_message["tool_calls"] = [
                         {
                             "id": call.id,
                             "type": "function",
                             "function": {"name": call.name, "arguments": json.dumps(call.arguments)},
                         }
-                        for call in provider_event.tool_calls
+                        for call in provider_event.tool_calls or []
                     ]
                 self.session.append_message(assistant_message)
 
@@ -340,17 +369,17 @@ class CodingAgent:
                         {"content": provider_event.thinking, "model_call": model_calls},
                     )
 
-                if provider_event.content:
-                    event_name = "assistant_progress" if provider_event.tool_calls else "assistant_message"
-                    await self._emit_event(event_name, run_state, {"content": provider_event.content, "model_call": model_calls})
+                if assistant_content:
+                    event_name = "assistant_progress" if has_tool_calls else "assistant_message"
+                    await self._emit_event(event_name, run_state, {"content": assistant_content, "model_call": model_calls})
 
                 if final_budget_turn:
-                    if provider_event.tool_calls:
-                        await self._cancel_tool_batch_for_budget(run_state, provider_event.tool_calls)
+                    if has_tool_calls:
+                        await self._cancel_tool_batch_for_budget(run_state, provider_event.tool_calls or [])
                     paused = VerificationDecision(
                         status="continue",
                         reason=f"Reached provider-turn budget ({self.max_model_calls}).",
-                        final_text=self._normalize_budget_summary(provider_event.content)
+                        final_text=self._normalize_budget_summary(assistant_content)
                         or self._fallback_budget_summary(
                             StopReason.PAUSED_MODEL_BUDGET,
                             VerificationDecision(
@@ -363,33 +392,49 @@ class CodingAgent:
                     )
                     return await self._pause_run(run_state, paused, StopReason.PAUSED_MODEL_BUDGET, tool_steps, usage)
 
-                if not provider_event.tool_calls:
-                    # Multiple background Agent calls from one parent turn
-                    # form a runtime fan-in barrier. Do not let the lead
-                    # synthesize before every child has produced a compact
-                    # handoff (or an explicit failure).
+                if not has_tool_calls:
+                    # A parallel group alternates explicit, tool-free parent
+                    # status turns with real child terminal events. The final
+                    # synthesis is only available after the last acknowledgement.
                     supervisor = self.agent_supervisor
-                    group_rows = await supervisor.await_groups(run_id) if supervisor is not None else []
-                    if group_rows:
-                        group_message = {
-                            "source": "agent_join_group",
-                            "status": "completed",
-                            "workers": group_rows,
-                            "instruction": "Synthesize the worker handoffs. Include evidence and clearly state any failed or partial worker.",
-                        }
-                        self.session.append_message(
-                            {
-                                "role": "system",
-                                "content": json.dumps(group_message, ensure_ascii=False),
-                                "metadata": {"synthetic": True, "source": "agent_join_group"},
-                            }
-                        )
-                        await self._emit_event(
-                            "agent_group_updated",
-                            run_state,
-                            {"status": "completed", "workers": group_rows},
-                        )
-                        continue
+                    if group_turn in {"launch", "member"} and supervisor is not None:
+                        if group_turn == "member" and group_update is not None and group_update.group_complete:
+                            group_rows = supervisor.collect_group_handoffs(run_id)
+                            if group_rows:
+                                self._append_agent_group_synthesis_message(group_rows)
+                                await self._emit_event(
+                                    "agent_group_ready_to_synthesize",
+                                    run_state,
+                                    {"status": "ready_to_synthesize", "workers": group_rows},
+                                )
+                                group_turn = "final"
+                                group_update = None
+                                continue
+                        update = await supervisor.next_group_update(run_id)
+                        if update is not None:
+                            group_update = update
+                            await self._emit_event("agent_group_member_terminal", run_state, update.to_dict())
+                            self._append_agent_group_status_message(update)
+                            group_turn = "member"
+                            continue
+                        # A restored or already-complete group can have no
+                        # in-memory events. It still receives a final synthesis.
+                        group_rows = supervisor.collect_group_handoffs(run_id)
+                        if group_rows:
+                            self._append_agent_group_synthesis_message(group_rows)
+                            await self._emit_event(
+                                "agent_group_ready_to_synthesize",
+                                run_state,
+                                {"status": "ready_to_synthesize", "workers": group_rows},
+                            )
+                            group_turn = "final"
+                            group_update = None
+                            continue
+                    if group_turn == "final":
+                        # The current turn was intentionally tool-free final
+                        # synthesis. Future verifier continuations return to
+                        # the normal loop contract.
+                        group_turn = ""
                     if self.session.pending_steers():
                         await self._emit_event(
                             "run_continued",
@@ -423,7 +468,7 @@ class CodingAgent:
                             verifications=verifications,
                             tool_steps=tool_steps,
                         )
-                        return await self._finish_run(run_state, provider_event.content, tool_steps, usage)
+                        return await self._finish_run(run_state, assistant_content, tool_steps, usage)
                     if gate.action == "continue":
                         await self._emit_verification_skipped(
                             run_state,
@@ -475,14 +520,14 @@ class CodingAgent:
                         run_id=run_id,
                         run_state=run_state,
                         user_text=user_text,
-                        candidate_final=provider_event.content,
+                        candidate_final=assistant_content,
                         model_calls=model_calls,
                         verifications=verifications,
                         tool_steps=tool_steps,
                         usage=usage,
                     )
                     if decision.status == "complete":
-                        final_text = decision.final_text.strip() or provider_event.content
+                        final_text = decision.final_text.strip() or assistant_content
                         return await self._finish_run(run_state, final_text, tool_steps, usage)
                     if decision.status == "continue":
                         verify_continuations += 1
@@ -526,9 +571,9 @@ class CodingAgent:
                     stop_reason = StopReason.NEEDS_INPUT if decision.status == "needs_input" else StopReason.BLOCKED
                     return await self._pause_run(run_state, decision, stop_reason, tool_steps, usage)
 
-                projected_steps = tool_steps + len(provider_event.tool_calls)
+                projected_steps = tool_steps + len(provider_event.tool_calls or [])
                 if projected_steps > self.max_tool_steps:
-                    await self._cancel_tool_batch_for_budget(run_state, provider_event.tool_calls)
+                    await self._cancel_tool_batch_for_budget(run_state, provider_event.tool_calls or [])
                     paused = VerificationDecision(
                         status="continue",
                         reason=f"Tool batch would exceed max tool steps ({self.max_tool_steps}).",
@@ -555,7 +600,7 @@ class CodingAgent:
                 planned_steps: list[tuple[ToolCall, dict, object, PermissionDecision]] = []
                 planned_calls: list[PlannedToolCall] = []
                 outcomes: list[tuple[ToolStepState, ToolResult]] = []
-                for tool_index, tool_call in enumerate(provider_event.tool_calls):
+                for tool_index, tool_call in enumerate(provider_event.tool_calls or []):
                     self._raise_if_cancelled()
                     # Write tools are serial. Flush an earlier mutable segment
                     # before previewing the next tool so its preview sees the
@@ -718,6 +763,22 @@ class CodingAgent:
                 self._raise_if_cancelled()
                 verify_continuations = 0
                 stop_guard_continuations = 0
+                supervisor = self.agent_supervisor
+                group = supervisor.begin_group(run_id) if supervisor is not None else None
+                if group is not None:
+                    self._append_agent_group_launch_message(group.required_agent_ids)
+                    await self._emit_event(
+                        "agent_group_launched",
+                        run_state,
+                        {
+                            "group_id": group.group_id,
+                            "parent_run_id": run_id,
+                            "agent_ids": list(group.required_agent_ids),
+                            "count": len(group.required_agent_ids),
+                            "status": "launched",
+                        },
+                    )
+                    group_turn = "launch"
 
             paused = VerificationDecision(
                 status="continue",
@@ -769,6 +830,104 @@ class CodingAgent:
             self._active_run_id = ""
             self.executor.sandbox = None
             self._active_sandbox = None
+
+    def _append_agent_group_launch_message(self, agent_ids: list[str]) -> None:
+        self.session.append_message(
+            {
+                "role": "system",
+                "content": json.dumps(
+                    {
+                        "source": "agent_join_group",
+                        "phase": "launch",
+                        "agent_ids": agent_ids,
+                        "instruction": (
+                            "You have just launched parallel background subagents. Reply with exactly one short progress "
+                            "sentence confirming that they were launched and that you will wait for their results. "
+                            "Do not call tools, synthesize findings, or claim the task is complete."
+                        ),
+                    },
+                    ensure_ascii=False,
+                ),
+                "metadata": {"synthetic": True, "source": "agent_join_group", "phase": "launch"},
+            }
+        )
+
+    def _append_agent_group_status_message(self, update: AgentGroupUpdate) -> None:
+        self.session.append_message(
+            {
+                "role": "system",
+                "content": json.dumps(
+                    {
+                        "source": "agent_join_group",
+                        "phase": "member_terminal",
+                        "worker": update.to_dict(),
+                        "instruction": (
+                            "Reply with exactly one short progress sentence naming this subagent and its terminal status. "
+                            "State how many workers remain when applicable. Do not call tools, synthesize findings, "
+                            "or claim the overall task is complete."
+                        ),
+                    },
+                    ensure_ascii=False,
+                ),
+                "metadata": {
+                    "synthetic": True,
+                    "source": "agent_join_group",
+                    "phase": "member_terminal",
+                    "agent_id": update.agent_id,
+                },
+            }
+        )
+
+    def _append_agent_group_synthesis_message(self, workers: list[dict]) -> None:
+        self.session.append_message(
+            {
+                "role": "system",
+                "content": json.dumps(
+                    {
+                        "source": "agent_join_group",
+                        "phase": "final_synthesis",
+                        "status": "completed",
+                        "workers": workers,
+                        "instruction": (
+                            "Every parallel subagent is now terminal. Produce the final answer by synthesizing these "
+                            "compact handoffs. Include evidence from successful workers and explicitly state failed, "
+                            "blocked, cancelled, or partial evidence gaps. Do not call tools or launch more agents."
+                        ),
+                    },
+                    ensure_ascii=False,
+                ),
+                "metadata": {"synthetic": True, "source": "agent_join_group", "phase": "final_synthesis"},
+            }
+        )
+
+    @staticmethod
+    def _agent_group_status_fallback(update: AgentGroupUpdate | None) -> str:
+        if update is None:
+            return "Parallel subagents have been launched; I will wait for their results before answering."
+        terminal = {
+            "completed": "finished",
+            "partial": "returned partial results",
+            "blocked": "is blocked",
+            "failed": "failed",
+            "cancelled": "was cancelled",
+        }.get(update.status, update.status or "finished")
+        if update.remaining_agents:
+            return f"{update.agent_name} subagent {terminal}; waiting for {update.remaining_agents} remaining subagent(s)."
+        return f"{update.agent_name} subagent {terminal}; all subagents have now returned and I will synthesize their results."
+
+    @staticmethod
+    def _normalize_agent_group_status(content: str, *, fallback: str) -> str:
+        """Keep progress turns concise even when a provider ignores the contract."""
+
+        normalized = " ".join(content.split())
+        if not normalized:
+            return fallback
+        for marker in ("。", ".", "！", "!", "？", "?"):
+            index = normalized.find(marker)
+            if index >= 0:
+                normalized = normalized[: index + 1]
+                break
+        return normalized[:240]
 
     async def _verify_stop(
         self,

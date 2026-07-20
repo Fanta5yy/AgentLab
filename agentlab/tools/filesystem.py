@@ -783,6 +783,7 @@ class AgentTool(WorkspaceTool):
             sub_run_id=invocation.agent_id,
             task_id=invocation.task_id,
             parent_run_id=invocation.parent_run_id,
+            parent_tool_call_id=ctx.tool_call_id,
             run_mode=invocation.mode,
             record_lifecycle_events=False,
             parent_sandbox=ctx.sandbox if profile.isolation == AgentIsolation.READONLY else None,
@@ -809,6 +810,7 @@ class AgentTool(WorkspaceTool):
                 "background": True,
                 "status": record.status.value,
                 "join_group_id": join_group_id,
+                "parent_tool_call_id": ctx.tool_call_id,
                 }
             )
             if join_group_id:
@@ -837,6 +839,7 @@ class AgentTool(WorkspaceTool):
                 "agent_errors": registry.errors,
                 "isolation": profile.isolation.value,
                 "join_group_id": join_group_id,
+                "parent_tool_call_id": ctx.tool_call_id,
             }
             content = "\n".join(
                 [
@@ -862,6 +865,7 @@ class AgentTool(WorkspaceTool):
             "tools": sorted(set(args.allowed_tools) if args.allowed_tools else profile.tools),
             "background": False,
             "status": "running",
+            "parent_tool_call_id": ctx.tool_call_id,
         }
         )
         result = await runner.run(task=invocation.task, focus=invocation.description)
