@@ -251,7 +251,7 @@ class ContextManager:
             "Use agent=research for external web/news/docs/competitor research that needs multiple sources; keep simple one-source lookup in the main agent with web_search/web_fetch.",
             "When Agent(agent=research) returns a compact handoff, trust that handoff and summarize it for the user instead of duplicating the same searches.",
             "Use read_artifact only with exact result_ref/transcript_ref/artifact_ref values returned by tools.",
-            "Use Agent(background=true) when the user asks for background or parallel subagent work; join it with SendMessage(wait=true).",
+            "Interactive Agent calls run in the background by default; use background=false only when a synchronous result is required. When several workers serve one request, consume every result before synthesizing.",
             "Do not poll agents/ files, list the agents directory, sleep, or run shell find/ls loops to check background completion; use SendMessage or wait for the Background subagents snapshot.",
             "spawn_subagent and spawn_parallel_subagents are not available.",
         ]
@@ -276,11 +276,11 @@ class ContextManager:
         visible = [
             record
             for record in records
-            if record.status.value in {"queued", "running", "waiting_permission", "completed", "blocked", "failed", "paused"}
+            if record.status.value in {"queued", "running", "waiting_permission", "idle", "completed", "blocked", "failed", "paused"}
         ]
         if not visible:
             return ""
-        active = [record for record in visible if record.status.value in {"queued", "running", "waiting_permission"}]
+        active = [record for record in visible if record.status.value in {"queued", "running", "waiting_permission", "idle"}]
         recent_done = [record for record in visible if record.status.value in {"completed", "blocked", "failed", "paused"}][-5:]
         lines = [
             "Background subagents:",

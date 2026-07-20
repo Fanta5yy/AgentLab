@@ -12,7 +12,7 @@ from agentlab.core.agent import CodingAgent, SYSTEM_PROMPT
 from agentlab.core.models import AgentRunConfig, ApprovalDecision, PlanDecision, PlanReviewResult, SandboxReviewDecision, StopReason
 from agentlab.permissions import PermissionMode
 from agentlab.providers import ProviderCompaction, ToolCall
-from agentlab.providers.base import ProviderEvent
+from agentlab.providers.base import ProviderEvent, ProviderResponse
 from agentlab.providers.deepseek import DeepSeekProvider
 from agentlab.session import SessionStore
 from agentlab.tools import Tool, ToolRegistry, ToolResult, ToolStatus, create_default_registry
@@ -2221,7 +2221,7 @@ async def test_agent_task_updates_emit_runtime_event(tmp_path: Path) -> None:
 
     agent = make_agent(tmp_path, provider, session=session, emit=capture, run_config=AgentRunConfig(max_model_calls=2))
     provider.turns = [
-        FakeTurn(tool_calls=[ToolCall("dispatch-1", "Agent", {"task": "inspect", "agent": "explore", "task_id": "task-1"})]),
+            FakeTurn(tool_calls=[ToolCall("dispatch-1", "Agent", {"task": "inspect", "agent": "explore", "task_id": "task-1", "background": False})]),
         FakeTurn(content="done"),
     ]
 
@@ -2239,7 +2239,7 @@ async def test_agent_forwards_agent_internal_events(tmp_path: Path) -> None:
     (tmp_path / "README.md").write_text("hello", encoding="utf-8")
     provider = FakeProvider(
         [
-            FakeTurn(tool_calls=[ToolCall("dispatch-1", "Agent", {"task": "inspect readme", "agent": "explore"})]),
+            FakeTurn(tool_calls=[ToolCall("dispatch-1", "Agent", {"task": "inspect readme", "agent": "explore", "background": False})]),
             FakeTurn(tool_calls=[ToolCall("read-1", "read_file", {"path": "README.md"})]),
             FakeTurn(content="README says hello."),
         ]
@@ -2273,7 +2273,7 @@ async def test_agent_forwards_agent_internal_events(tmp_path: Path) -> None:
 async def test_agent_turns_disallowed_write_tool_into_blocked_result(tmp_path: Path) -> None:
     provider = FakeProvider(
         [
-            FakeTurn(tool_calls=[ToolCall("dispatch-1", "Agent", {"task": "write app", "agent": "explore"})]),
+            FakeTurn(tool_calls=[ToolCall("dispatch-1", "Agent", {"task": "write app", "agent": "explore", "background": False})]),
             FakeTurn(tool_calls=[ToolCall("write-1", "write_file", {"path": "app.py", "content": "print('hi')\n"})]),
             FakeTurn(content="parent saw blocked result"),
         ]
@@ -2288,13 +2288,64 @@ async def test_agent_turns_disallowed_write_tool_into_blocked_result(tmp_path: P
 
     await agent.run("delegate write")
 
-    persisted = [event for event in agent.session.load_runtime_events() if event.event == "agent_finished"]
+    persisted = [event for event in agent.session.load_runtime_events() if event.event in {"agent_finished", "agent_failed"}]
     assert persisted
     assert approvals == []
     result_payload = json.loads(next(agent.session.agents_dir.glob("agent-*/result.json")).read_text(encoding="utf-8"))
     assert result_payload["status"] == "blocked"
     assert "cannot use tool: write_file" in result_payload["headline"]
     assert any("read-only in v1" in risk for risk in result_payload["risks"])
+
+
+@pytest.mark.asyncio
+async def test_parallel_background_agents_form_fan_in_barrier(tmp_path: Path) -> None:
+    class FanInProvider(FakeProvider):
+        def __init__(self) -> None:
+            super().__init__([])
+            self.parent_calls = 0
+
+        async def complete(self, messages: list[dict], tools: list[dict], model: str) -> ProviderResponse:
+            delegated = " ".join(str(item.get("content") or "") for item in messages)
+            if "Delegated task:" in delegated:
+                headline = "worker-a" if "inspect A" in delegated else "worker-b"
+                return ProviderResponse(f'{{"status":"ok","headline":"{headline}","findings":["{headline} finding"]}}', [])
+            self.parent_calls += 1
+            if self.parent_calls == 1:
+                return ProviderResponse(
+                    "",
+                    [
+                        ToolCall("agent-a", "Agent", {"task": "inspect A", "agent": "explore"}),
+                        ToolCall("agent-b", "Agent", {"task": "inspect B", "agent": "explore"}),
+                    ],
+                )
+            if self.parent_calls == 2:
+                return ProviderResponse("premature parent answer", [])
+            return ProviderResponse("combined worker-a and worker-b", [])
+
+        async def stream(self, messages: list[dict], tools: list[dict], model: str, run_config=None):
+            response = await self.complete(messages, tools, model)
+            yield ProviderEvent("message_done", content=response.content, tool_calls=response.tool_calls)
+
+    provider = FanInProvider()
+    events: list[str] = []
+
+    async def capture(event_type: str, _: dict) -> None:
+        events.append(event_type)
+
+    agent = make_agent(
+        tmp_path,
+        provider,
+        emit=capture,
+        run_config=AgentRunConfig(max_model_calls=5, verification_mode="off"),
+    )
+    result = await agent.run("dispatch two workers and synthesize")
+
+    assert "combined worker-a and worker-b" in result.final_text
+    assert provider.parent_calls == 3
+    assert "agent_group_updated" in events
+    records = agent.session.latest_agents()
+    assert len(records) == 2
+    assert len({record.join_group_id for record in records}) == 1
 
 
 @pytest.mark.asyncio

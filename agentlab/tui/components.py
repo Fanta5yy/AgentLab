@@ -20,7 +20,7 @@ from agentlab.tui.decisions import DecisionKind, DecisionRequest
 from agentlab.tui.events import entry_is_hidden_by_group
 from agentlab.tui.palette import palette_for
 from agentlab.tui.renderers import ToolPresentation, ToolRendererRegistry, default_tool_renderers
-from agentlab.tui.state import AgentViewState, AppState, ComposerMode, TranscriptEntry, TranscriptKind, TranscriptState
+from agentlab.tui.state import IDLE_AGENTS_ROW, AgentViewState, AppState, ComposerMode, TranscriptEntry, TranscriptKind, TranscriptState
 
 
 BRAILLE_FRAMES = ("⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏")
@@ -503,7 +503,7 @@ class AgentPanel(Static):
         self.state = state
 
     def sync(self) -> None:
-        agent_ids = self.state.active_background_agent_ids()
+        agent_ids = self.state.panel_background_agent_ids()
         self.display = bool(agent_ids)
         if not self.display:
             self.update("")
@@ -518,8 +518,8 @@ class AgentPanel(Static):
         rows.extend(
             (
                 agent_id,
-                self.state.workspace.agents[agent_id].name,
-                self.state.workspace.agents[agent_id].task,
+                f"{self.state.collapsed_idle_agent_count()} idle agents" if agent_id == IDLE_AGENTS_ROW else self.state.workspace.agents[agent_id].name,
+                "Enter to expand" if agent_id == IDLE_AGENTS_ROW else self.state.workspace.agents[agent_id].task,
             )
             for agent_id in agent_ids
         )
@@ -527,11 +527,17 @@ class AgentPanel(Static):
             active = navigation.agent_panel_active and agent_id == selected
             marker = "›" if active else "○"
             style = f"bold {colors.primary}" if active else colors.text_dim
-            text.append(f"\n{marker} {name}", style=style)
+            phase = ""
+            if agent_id and agent_id != IDLE_AGENTS_ROW:
+                phase = f" [{self.state.workspace.agents[agent_id].phase}]"
+            text.append(f"\n{marker} {name}{phase}", style=style)
             if not agent_id:
                 continue
+            if agent_id == IDLE_AGENTS_ROW:
+                text.append(f"  {task}", style=colors.text_muted)
+                continue
             agent = self.state.workspace.agents[agent_id]
-            detail = agent.latest_activity or task
+            detail = agent.error or agent.latest_activity or task
             text.append(f"  {_one_line(detail, 100)}", style=colors.text_dim)
             stats = _agent_stats(agent).removeprefix(" · ")
             if stats:

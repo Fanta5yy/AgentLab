@@ -8,6 +8,8 @@ from time import monotonic
 from typing import Any
 from uuid import uuid4
 
+IDLE_AGENTS_ROW = "__idle_agents__"
+
 
 class TranscriptKind(StrEnum):
     USER = "user"
@@ -235,6 +237,7 @@ class NavigationState:
     selected_subagent_id: str = ""
     viewed_subagent_id: str = ""
     agent_panel_active: bool = False
+    idle_agents_expanded: bool = False
     selected_diff: dict[str, Any] = field(default_factory=dict)
     interrupt_armed_at: float = 0.0
 
@@ -291,6 +294,63 @@ class AppState:
             and agent.background
             and agent.phase in active
         ]
+
+    def visible_background_agent_ids(self, *, now: float | None = None) -> list[str]:
+        """Return panel rows without conflating hidden rows and destroyed tasks.
+
+        Failed workers and the worker currently being viewed remain visible.
+        Completed/idle rows stay visible while another worker is active and
+        are hidden only after the panel has been idle for the grace period.
+        """
+        now = monotonic() if now is None else now
+        active = set(self.active_background_agent_ids())
+        terminal = {"completed", "failed", "blocked", "cancelled", "paused"}
+        visible: list[str] = []
+        for agent_id in self.workspace.agent_order:
+            agent = self.workspace.agents.get(agent_id)
+            if agent is None or not agent.background:
+                continue
+            if agent_id == self.navigation.viewed_subagent_id or agent.phase in {"queued", "running", "waiting_permission", "failed", "blocked", "cancelled"}:
+                visible.append(agent_id)
+                continue
+            if agent.phase == "idle" and (active or (agent.finished_at and now - agent.finished_at < 30)):
+                visible.append(agent_id)
+                continue
+            if agent.phase in terminal and active:
+                visible.append(agent_id)
+                continue
+            if agent.phase == "completed" and agent.finished_at and now - agent.finished_at < 30:
+                visible.append(agent_id)
+        return visible
+
+    def panel_background_agent_ids(self, *, now: float | None = None) -> list[str]:
+        visible = self.visible_background_agent_ids(now=now)
+        if self.navigation.idle_agents_expanded:
+            return visible
+        collapsible = [
+            agent_id
+            for agent_id in visible
+            if self.workspace.agents[agent_id].phase in {"idle", "completed"}
+            and agent_id != self.navigation.viewed_subagent_id
+        ]
+        if len(collapsible) <= 3:
+            return visible
+        retained_idle = set(collapsible[:3])
+        rows = [agent_id for agent_id in visible if agent_id not in collapsible or agent_id in retained_idle]
+        rows.append(IDLE_AGENTS_ROW)
+        return rows
+
+    def collapsed_idle_agent_count(self, *, now: float | None = None) -> int:
+        if self.navigation.idle_agents_expanded:
+            return 0
+        visible = self.visible_background_agent_ids(now=now)
+        collapsible = [
+            agent_id
+            for agent_id in visible
+            if self.workspace.agents[agent_id].phase in {"idle", "completed"}
+            and agent_id != self.navigation.viewed_subagent_id
+        ]
+        return max(0, len(collapsible) - 3)
 
     def displayed_transcript(self) -> TranscriptState:
         navigation = self.navigation

@@ -19,6 +19,7 @@ class PermissionMode(StrEnum):
     PLAN = "plan"
     AUTO = "auto"
     DONT_ASK = "dontAsk"
+    BYPASS_PERMISSIONS = "bypassPermissions"
     ASK = "ask"
 
     @classmethod
@@ -38,13 +39,22 @@ class PermissionMode(StrEnum):
     def parse(cls, value: "PermissionMode | str | None") -> "PermissionMode":
         return cls.normalize(value)
 
-    def next_interactive(self) -> "PermissionMode":
+    def next_interactive(
+        self,
+        *,
+        bypass_available: bool = False,
+        auto_available: bool = True,
+    ) -> "PermissionMode":
+        """Return the next Shift+Tab mode using the Claude Code carousel."""
         order = [
             PermissionMode.DEFAULT,
             PermissionMode.ACCEPT_EDITS,
             PermissionMode.PLAN,
-            PermissionMode.AUTO,
         ]
+        if bypass_available:
+            order.append(PermissionMode.BYPASS_PERMISSIONS)
+        if auto_available:
+            order.append(PermissionMode.AUTO)
         current = PermissionMode.normalize(self)
         try:
             index = order.index(current)
@@ -120,6 +130,44 @@ class PermissionOutcome:
 
 
 @dataclass(frozen=True, slots=True)
+class PermissionContext:
+    """Session-scoped authorization inputs shared by every tool evaluator.
+
+    Settings are loaded once by the runtime; this object deliberately carries
+    provenance so approval UI and transcripts can explain a decision.
+    """
+
+    mode: PermissionMode = PermissionMode.DEFAULT
+    rules: "PermissionRules" = field(default_factory=lambda: PermissionRules())
+    additional_read_directories: tuple[Path, ...] = ()
+    settings_sources: tuple[str, ...] = ()
+    diagnostics: tuple[str, ...] = ()
+    disable_bypass_permissions_mode: bool = False
+    disable_auto_mode: bool = False
+    bypass_authorized: bool = False
+    should_avoid_permission_prompts: bool = False
+    caller_kind: str = "main"
+    caller_id: str = ""
+    auto_review_model: str = ""
+
+    def for_subagent(self, *, caller_id: str, background: bool, mode: PermissionMode | None = None) -> "PermissionContext":
+        return PermissionContext(
+            mode=PermissionMode.normalize(mode or self.mode),
+            rules=self.rules,
+            additional_read_directories=self.additional_read_directories,
+            settings_sources=self.settings_sources,
+            diagnostics=self.diagnostics,
+            disable_bypass_permissions_mode=self.disable_bypass_permissions_mode,
+            disable_auto_mode=self.disable_auto_mode,
+            bypass_authorized=self.bypass_authorized,
+            should_avoid_permission_prompts=background,
+            caller_kind="subagent",
+            caller_id=caller_id,
+            auto_review_model=self.auto_review_model,
+        )
+
+
+@dataclass(frozen=True, slots=True)
 class ToolDescriptor:
     name: str
     capabilities: frozenset[ToolCapability]
@@ -157,15 +205,24 @@ class PermissionRule:
     tool: str
     specifier: str = ""
     raw: str = ""
+    source: str = "runtime"
+    managed: bool = False
 
     @classmethod
-    def parse(cls, action: PermissionRuleAction | str, value: str) -> "PermissionRule":
+    def parse(
+        cls,
+        action: PermissionRuleAction | str,
+        value: str,
+        *,
+        source: str = "runtime",
+        managed: bool = False,
+    ) -> "PermissionRule":
         rule_action = action if isinstance(action, PermissionRuleAction) else PermissionRuleAction(str(action))
         raw = str(value).strip()
         if raw.endswith(")") and "(" in raw:
             tool, specifier = raw[:-1].split("(", 1)
-            return cls(rule_action, tool.strip(), specifier.strip(), raw)
-        return cls(rule_action, raw, "", raw)
+            return cls(rule_action, tool.strip(), specifier.strip(), raw, source, managed)
+        return cls(rule_action, raw, "", raw, source, managed)
 
 
 @dataclass(frozen=True, slots=True)
@@ -186,6 +243,9 @@ class PermissionRules:
             return cls()
         if isinstance(config, PermissionRules):
             return config
+        context = getattr(config, "permission_context", None)
+        if context is not None and isinstance(getattr(context, "rules", None), PermissionRules):
+            return context.rules
         return cls(
             allow=tuple(PermissionRule.parse(PermissionRuleAction.ALLOW, item) for item in _rule_values(config, "allow")),
             ask=tuple(PermissionRule.parse(PermissionRuleAction.ASK, item) for item in _rule_values(config, "ask")),
@@ -370,12 +430,28 @@ def decide_tool_permission_outcome(
     """Return a structured permission outcome for tool execution."""
 
     mode = PermissionMode.normalize(mode)
+    context = _permission_context_from_run_config(run_config, mode=mode)
+    mode = context.mode
     descriptor = describe_tool(tool_name=tool_name, tool_annotations=tool_annotations, arguments=arguments)
     metadata = {
         "matched_mode": mode.value,
         "tool_capabilities": sorted(capability.value for capability in descriptor.capabilities),
         "permission_subject": descriptor.permission_subject,
+        "permission_context_sources": list(context.settings_sources),
+        "permission_caller_kind": context.caller_kind,
+        "permission_caller_id": context.caller_id,
     }
+
+    if mode == PermissionMode.BYPASS_PERMISSIONS and (
+        context.disable_bypass_permissions_mode or not context.bypass_authorized
+    ):
+        return _outcome(
+            PermissionAction.BLOCKED_BY_MODE,
+            "bypassPermissions requires --dangerously-skip-permissions and is disabled by settings or session policy",
+            risk=PermissionRisk.DANGEROUS,
+            agent_instruction="Use default, acceptEdits, or auto mode instead.",
+            metadata={**metadata, "bypass_authorized": context.bypass_authorized},
+        )
 
     if descriptor.plan_only and mode != PermissionMode.PLAN:
         return _outcome(
@@ -393,7 +469,27 @@ def decide_tool_permission_outcome(
     if tool_name == "web_fetch":
         return _web_fetch_permission_outcome(mode=mode, arguments=arguments, run_config=run_config, metadata=metadata)
 
-    rule_match = _permission_rules_from_run_config(run_config).match(descriptor=descriptor, arguments=arguments, cwd=cwd)
+    # Shell rules may make a command more restrictive, never less restrictive
+    # than the command parser's hard-danger boundary.
+    if ToolCapability.RUN_SHELL in descriptor.capabilities or tool_name in SHELL_TOOLS:
+        shell_outcome = shell_policy_report(
+            command=str(arguments.get("command", "")),
+            mode=mode,
+            cwd=cwd,
+            run_config=run_config,
+        ).outcome
+        if shell_outcome.action in {PermissionAction.HARD_DENY, PermissionAction.BLOCKED_BY_SANDBOX}:
+            return PermissionOutcome(
+                shell_outcome.action,
+                shell_outcome.reason,
+                risk=shell_outcome.risk,
+                agent_instruction=shell_outcome.agent_instruction,
+                user_explanation=shell_outcome.user_explanation,
+                safer_alternative=shell_outcome.safer_alternative,
+                metadata={**metadata, **shell_outcome.metadata},
+            )
+
+    rule_match = context.rules.match(descriptor=descriptor, arguments=arguments, cwd=cwd)
     if rule_match is not None:
         return _outcome_for_rule(tool_name, descriptor, arguments, cwd, mode=mode, rule_match=rule_match, metadata=metadata)
 
@@ -419,16 +515,15 @@ def decide_tool_permission_outcome(
         return path_error
 
     if descriptor.is_read_only:
+        if getattr(run_config, "permission_context", None) is not None and not _read_path_in_permission_scope(descriptor, arguments, cwd, context):
+            return _outcome(
+                PermissionAction.HARD_DENY,
+                f"{tool_name} path is outside the workspace and configured additional read directories",
+                risk=PermissionRisk.DANGEROUS,
+                agent_instruction="Read only workspace files or a configured additional directory.",
+                metadata={**metadata, "outside_permission_scope": True},
+            )
         return _outcome(PermissionAction.ALLOW, f"{tool_name} is read-only", risk=PermissionRisk.READ_ONLY, metadata=metadata)
-
-    if mode == PermissionMode.DONT_ASK:
-        return _outcome(
-            PermissionAction.BLOCKED_BY_MODE,
-            f"{tool_name} requires review but dontAsk mode cannot prompt",
-            risk=_risk_for_descriptor(descriptor),
-            agent_instruction="Use read-only tools or add an explicit allow rule before retrying.",
-            metadata=metadata,
-        )
 
     if mode == PermissionMode.PLAN:
         if _is_plan_artifact_write(descriptor, arguments, cwd, session_id=session_id):
@@ -454,8 +549,37 @@ def decide_tool_permission_outcome(
             metadata=metadata,
         )
 
+    if tool_name == "apply_agent_candidate":
+        return _outcome(
+            PermissionAction.ALLOW,
+            "subagent candidate owns its own final sandbox review",
+            risk=PermissionRisk.WORKSPACE_WRITE,
+            metadata={**metadata, "subagent_candidate_apply": True},
+        )
+
+    # Bypass mode is intentionally below protected-path handling. It suppresses
+    # ordinary prompts, not the hard boundary around credentials and AgentLab
+    # control files. Plan artifact writes are handled above as a narrow
+    # exception that never changes user workspace files.
     if _requires_protected_path_review(descriptor, arguments, cwd):
         return _protected_path_outcome(tool_name, descriptor, arguments, metadata=metadata)
+
+    if mode == PermissionMode.BYPASS_PERMISSIONS:
+        return _outcome(
+            PermissionAction.ALLOW,
+            f"{tool_name} is allowed by authorized bypassPermissions mode",
+            risk=_risk_for_descriptor(descriptor),
+            metadata={**metadata, "bypass_permissions": True},
+        )
+
+    if mode == PermissionMode.DONT_ASK:
+        return _outcome(
+            PermissionAction.BLOCKED_BY_MODE,
+            f"{tool_name} requires review but dontAsk mode cannot prompt",
+            risk=_risk_for_descriptor(descriptor),
+            agent_instruction="Use read-only tools or add an explicit allow rule before retrying.",
+            metadata=metadata,
+        )
 
     if ToolCapability.WRITE_WORKSPACE in descriptor.capabilities:
         if mode in {PermissionMode.ACCEPT_EDITS, PermissionMode.AUTO}:
@@ -695,6 +819,59 @@ def _permission_rules_from_run_config(run_config: object | None) -> PermissionRu
         ask=(*permission_rules.ask, *shell_permission_rules.ask),
         deny=(*permission_rules.deny, *shell_permission_rules.deny),
     )
+
+
+def _permission_context_from_run_config(run_config: object | None, *, mode: PermissionMode) -> PermissionContext:
+    context = getattr(run_config, "permission_context", None)
+    if context is None and isinstance(run_config, dict):
+        context = run_config.get("permission_context")
+    if isinstance(context, PermissionContext):
+        return PermissionContext(
+            mode=PermissionMode.normalize(mode),
+            rules=context.rules,
+            additional_read_directories=context.additional_read_directories,
+            settings_sources=context.settings_sources,
+            diagnostics=context.diagnostics,
+            disable_bypass_permissions_mode=context.disable_bypass_permissions_mode,
+            disable_auto_mode=context.disable_auto_mode,
+            bypass_authorized=context.bypass_authorized,
+            should_avoid_permission_prompts=context.should_avoid_permission_prompts,
+            caller_kind=context.caller_kind,
+            caller_id=context.caller_id,
+            auto_review_model=context.auto_review_model,
+        )
+    return PermissionContext(mode=PermissionMode.normalize(mode), rules=_permission_rules_from_run_config(run_config))
+
+
+def permission_context_from_run_config(run_config: object | None, *, mode: PermissionMode | str | None = None) -> PermissionContext:
+    """Public helper for shell policy, subagents, and UI adapters."""
+
+    configured_mode = mode
+    if configured_mode is None:
+        configured_mode = getattr(run_config, "permission_context", None)
+        configured_mode = getattr(configured_mode, "mode", PermissionMode.DEFAULT)
+    return _permission_context_from_run_config(run_config, mode=PermissionMode.normalize(configured_mode))
+
+
+def _read_path_in_permission_scope(descriptor: ToolDescriptor, arguments: dict, cwd: Path, context: PermissionContext) -> bool:
+    if not descriptor.path_arg:
+        return True
+    raw = arguments.get(descriptor.path_arg)
+    if not raw:
+        return True
+    try:
+        path = Path(raw).expanduser()
+        resolved = (cwd / path).resolve() if not path.is_absolute() else path.resolve()
+    except OSError:
+        return False
+    roots = (cwd.resolve(), *context.additional_read_directories)
+    for root in roots:
+        try:
+            resolved.relative_to(root.resolve())
+            return True
+        except ValueError:
+            continue
+    return False
 
 
 def _rule_values(config: object, name: str) -> tuple[str, ...]:

@@ -35,7 +35,7 @@ TUI 分层与交互取舍见 `notes/04-TUI-交互层.md`；queue、steer、compa
 - Git worktree sandbox：写工具和可变 shell 先在 `.agentlab/worktrees/<session>/<run>/` 中修改，最终 diff 通过后才 apply 回主 workspace。
 - `/undo` 支持撤销最近一次 apply transaction；legacy `/rewind` 只服务旧 checkpoint session。
 - 状态栏 `ctx` 显示当前 active context token 估算，例如 `30k/200k (15%)`。
-- Claude Code 风格 subagent：内置只读 `explore`、`research`、`plan`，并预留 `general-purpose` 写入型 profile；支持 `.agentlab/agents/*.md` 项目级自定义 agent。模型通过 `Agent(...)` 启动前台或后台 worker，通过 `SendMessage(agent_id=..., wait=true)` join 或读取 terminal result。内置只读 subagent 默认自动允许，不再弹审批；子 agent 使用 fresh context，不继承父聊天历史；完整 transcript 和 `result.json` 留在 `agents/<agent_id>/`，父级 transcript 显示单 Agent 或 Agent Group，workspace band 显示活跃 worker、工具数和耗时，`/agents show <id>` 或 `Ctrl+X` 打开结构化 child timeline。缺失或损坏的 child transcript 只影响详情内容，不影响主 session。详见 `notes/24-Claude-Code风格Subagent底座设计.md` 和 `notes/25-Web调研委派设计.md`。
+- Claude Code 风格 subagent：内置只读 `explore`、`research`、`plan` 与独立 worktree 的 `general-purpose`；支持 `.agentlab/agents/*.md` 项目级自定义 agent。interactive session 中 `Agent` 默认后台运行，显式 `background=false` 才同步等待；child 有独立 transcript、进度、权限状态和结构化 handoff。后台权限请求进入 waiting 状态并冒泡到父会话，不再因后台身份直接 fail-closed。
 - Web 调研 V2：`web_search` / `web_fetch` 是稳定的产品接口，首期由 Tavily MCP provider 实现搜索但不向模型暴露裸 MCP。未配置 provider 时不注册 `web_search`；`web_fetch` 仍可读取已知 URL。首次访问一个公网 hostname 会明确请求确认，普通同意会把这个精确 hostname 写入用户级 `~/.agentlab/config.toml` 的 `[web] allow_hosts`；localhost、IP、私网/DNS 私网解析和跨域跳转绕过永远拒绝。网页全文进入 session artifact，长页可带 `prompt` 做一次无工具定向摘要。多来源调研仍优先派 `Agent(agent="research")`，其 hostname 确认会穿透到父会话。
 - MCP 集成：读取 `~/.agentlab/mcp.json`、workspace `.mcp.json` 和 legacy `.agentlab/mcp.json`，支持 stdio 和 Streamable HTTP server；模型每轮都能看到当前 MCP server 摘要，可按需 discovery 并调用非内部的 `mcp__server__tool`，read-only/safe 工具自动执行，外部副作用工具走审批。
 
@@ -365,13 +365,13 @@ Task 可以带 `execution_hint`、`workspace_scope` 和 `parallel_group`。这�
 
 `web_search` 和 `web_fetch` 是 AgentLab 原生 Web 接口。搜索层有 provider registry 和能力协商，当前只上线 Tavily；模型只看到 `max_results`、`search_type`、`livecrawl`、`max_context_chars`，显式请求未支持选项会返回 `web_option_unsupported`，不会静默忽略。搜索未配置时 schema 中没有 `web_search`。抓取层是 DNS 固定、逐跳校验的异步 HTTP 客户端：只接受公网 hostname，每一跳重新解析并拒绝所有非公网 IPv4/IPv6；跨 hostname 跳转必须先单独获批。`web_fetch(prompt=...)` 对超过 preview 阈值的页面最多额外调用一次当前模型做定向摘要，失败时回退确定性正文 preview，完整正文始终进入 artifact。Web 成本由单次上限、工具/子 agent 步数与 provider 终止错误控制；旧的 Web 次数预算字段已删除。详见 `notes/31-Web调研V2重构.md`。
 
-`Agent(background=true)` 会把子 agent 作为当前 TUI 进程内的后台 worker 启动，工具调用立即返回 `agent_id`、`transcript_ref` 和 `result_ref`；worker 后续状态写入 `agents.json`，完成后写 `result.json`、task evidence 和 runtime event。后台 worker 退出 AgentLab 后不会继续跑，正在运行的记录会标为 `paused`；`/agents resume <agent_id>` 复用同一个 agent id 和 transcript，不创建 linked continuation。
+`Agent` 会把子 agent 作为当前 TUI 进程内的后台 worker 启动，工具调用立即返回 `agent_id`、`transcript_ref`、`result_ref` 和可选 `join_group_id`；worker 后续状态写入 `agents.json`，完成或失败时先写终态，再写 `result.json`、task evidence 和通知事件。`SendMessage(agent_id=..., message=...)` 会把新指令写入 child transcript，并在下一次安全模型边界继续；进程内保留的终态 worker 也能从同一 transcript 接收 follow-up。后台 worker 退出 AgentLab 后不会继续跑，正在运行的记录会标为 `paused`。
 
-TUI 的 Tasks/Agents pane 只在存在未完成 task 或活跃 worker 时显示。Task 用 `·/✓/×/?` 等紧凑状态标记，`Ctrl+T` 只折叠任务部分，完整列表仍可用 `/tasks` 查询。
+TUI 的 Tasks/Agents pane 只在存在未完成 task 或可观察 worker 时显示。工作中、等待权限、失败和当前查看的 worker 始终保留；全部 worker idle 后，idle/completed 行延迟隐藏，隐藏不等于销毁。Task 用 `·/✓/×/?` 等紧凑状态标记，`Ctrl+T` 只折叠任务部分，完整列表仍可用 `/tasks` 查询。
 
-Subagent 在父级 transcript 里由 Agent Group 表示，活跃 worker 同时进入 Tasks/Agents pane。`Ctrl+X` 打开最近一个 worker 的 SubagentScreen，`/agents show <agent_id>` 可以指定查看；detail 从 `agents/<agent_id>/transcript.jsonl` 读取完整记录。子 agent 需要审批时仍通过同一个 DecisionBroker 冒泡到父级 composer slot。
+Subagent 在父级 transcript 里由 Agent Group 表示。同一父 run 派出多个后台 worker 时，runtime 建立 join group，主 agent 在综合前必须等待每个 worker 的 compact handoff。composer 下方的 Agent Panel 固定列出 `main` 与可观察 worker；失败、blocked 或当前查看的 worker 不会因终态立即丢失。空输入框按 `↓` 进入面板，`↑/↓` 选择，`Enter` 切换主/子 transcript，`x` 停止当前 worker，`Esc` 回主会话；子会话普通文本指导 worker，`/` 命令仍由主会话处理。子 agent 需要审批时通过同一个 DecisionBroker 冒泡到父级 composer slot。
 
-并行 subagents 现在收敛到多个后台 `Agent(..., background=true)`。本地代码库并行探索使用 `Agent(agent="explore", background=true)`；外部资料深度调研使用 `Agent(agent="research", background=true)`。`/parallel research [task_id ...] [--max N] [--focus TEXT]` 会提示模型批量启动后台 worker，然后用 `SendMessage(wait=true)` join；旧的 `spawn_parallel_subagents` 不再暴露为模型工具。
+并行 subagents 收敛到多个默认后台的 `Agent`。本地代码库并行探索使用 `Agent(agent="explore")`，外部资料调研使用 `Agent(agent="research")`。supervisor 自动为同一父 run 的多个 worker 建立 fan-in；单个网页 timeout、DNS 或 HTTP 错误进入 child context，research worker 会尝试搜索摘要或替代来源，最终 handoff 用 `partial`、`failed_sources` 和证据缺口表达不完整结果。
 
 每轮模型调用前，主 agent 会看到一段轻量 `Available subagents` 列表，只包含 agent 名称、description、权限模式、隔离策略、来源类型和工具摘要，不注入自定义 agent 的完整 prompt；同时还会看到一段 `Background subagents` 快照，列出 running/waiting worker 和最近完成的 result refs。这个快照是后台 worker 状态的 source of truth：主 agent 不应该通过 `read_file agents/.../result.json`、扫描 `agents/` 目录或 shell `sleep/find/ls` 循环来轮询完成情况；正式等待/读取机制是 `SendMessage(agent_id=..., wait=true)`，需要查看精确 artifact 时用 `read_artifact(result_ref)`。
 

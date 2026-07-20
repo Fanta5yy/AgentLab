@@ -665,7 +665,9 @@ class AgentToolArgs(BaseModel):
     allowed_tools: list[str] = Field(default_factory=list, validation_alias=AliasChoices("allowed_tools", "allowedTools"))
     max_turns: int = Field(default=0, ge=0, le=12, validation_alias=AliasChoices("max_turns", "maxTurns"))
     max_tool_steps: int = Field(default=0, ge=0, le=40, validation_alias=AliasChoices("max_tool_steps", "maxToolSteps"))
-    background: bool = False
+    # Claude Code v2.1.198+ backgrounds subagents by default. Explicit false
+    # keeps the synchronous foreground behavior for callers that need it.
+    background: bool | None = None
 
 
 class SendMessageArgs(BaseModel):
@@ -683,7 +685,7 @@ class ApplyAgentCandidateArgs(BaseModel):
 
 class AgentTool(WorkspaceTool):
     name = "Agent"
-    description = "Start a Claude Code-style subagent. Use read-only subagents such as explore or plan for isolated research. Use background=true for work that should be joined later with SendMessage."
+    description = "Start a Claude Code-style subagent. Subagents run in the background by default when a session is available; use background=false for a blocking foreground result."
     args_model = AgentToolArgs
     annotations = ToolAnnotations(
         read_only=False,
@@ -698,6 +700,12 @@ class AgentTool(WorkspaceTool):
         from agentlab.permissions import PermissionMode
 
         parent_mode = PermissionMode.normalize(ctx.permission_mode)
+        # A detached background task needs a parent session to own its
+        # transcript and lifecycle. Standalone tool calls keep foreground
+        # behavior even though interactive sessions default to background.
+        run_background = args.background is True or (
+            args.background is None and ctx.session is not None and bool(ctx.run_id)
+        )
         registry = load_subagent_registry(self.cwd)
         requested_agent = (args.agent or "").strip()
         if _is_external_research_task(args.task, args.focus) and not requested_agent:
@@ -736,7 +744,7 @@ class AgentTool(WorkspaceTool):
             base_run_config,
             permission_context=parent_context.for_subagent(
                 caller_id=agent_id,
-                background=args.background,
+                background=run_background,
                 mode=effective_mode,
             ),
         )
@@ -751,7 +759,7 @@ class AgentTool(WorkspaceTool):
             allowed_tools=set(args.allowed_tools),
             max_turns=args.max_turns,
             max_tool_steps=args.max_tool_steps,
-            mode=AgentWorkerMode.BACKGROUND if args.background else AgentWorkerMode.FOREGROUND,
+            mode=AgentWorkerMode.BACKGROUND if run_background else AgentWorkerMode.FOREGROUND,
             parent_run_id=ctx.run_id,
         )
         runner = SubagentRunner(
@@ -780,11 +788,12 @@ class AgentTool(WorkspaceTool):
             parent_sandbox=ctx.sandbox if profile.isolation == AgentIsolation.READONLY else None,
             emit_progress=ctx.emit_progress,
         )
-        if args.background:
+        if run_background:
             if ctx.session is None:
                 return ToolResult(ToolStatus.ERROR, "background subagents require an active session.", {"error_type": "tool_error"})
             supervisor = ctx.agent_supervisor or ctx.subagent_supervisor or AgentWorkerSupervisor(ctx.session)
             record = supervisor.start(runner, task=args.task, focus=description, parent_run_id=ctx.run_id)
+            join_group_id = supervisor.register_member(invocation.agent_id, parent_run_id=ctx.run_id)
             await ctx.emit_progress(
                 {
                     "event": "agent_started",
@@ -799,8 +808,18 @@ class AgentTool(WorkspaceTool):
                 "tools": sorted(set(args.allowed_tools) if args.allowed_tools else profile.tools),
                 "background": True,
                 "status": record.status.value,
+                "join_group_id": join_group_id,
                 }
             )
+            if join_group_id:
+                await ctx.emit_progress(
+                    {
+                        "event": "agent_group_updated",
+                        "join_group_id": join_group_id,
+                        "parent_run_id": ctx.run_id,
+                        "status": "running",
+                    }
+                )
             metadata = {
                 "source": "agent",
                 "agent": profile.name,
@@ -812,10 +831,12 @@ class AgentTool(WorkspaceTool):
                 "background": True,
                 "task_id": invocation.task_id,
                 "result_ref": record.result_ref,
+                "task_output_ref": record.task_output_ref or record.result_ref,
                 "handoff_ref": record.result_ref,
                 "transcript_ref": record.transcript_ref,
                 "agent_errors": registry.errors,
                 "isolation": profile.isolation.value,
+                "join_group_id": join_group_id,
             }
             content = "\n".join(
                 [
@@ -848,7 +869,7 @@ class AgentTool(WorkspaceTool):
         metadata["isolation"] = profile.isolation.value
         metadata["agent_errors"] = registry.errors
         metadata["background"] = False
-        await ctx.emit_progress({"event": "agent_failed" if result.status == "error" else "agent_finished", **metadata})
+        await ctx.emit_progress({"event": "agent_failed" if result.status in {"error", "blocked"} else "agent_finished", **metadata})
         return ToolResult(
             ToolStatus.OK,
             result.summary,
@@ -900,7 +921,9 @@ class SendMessageTool(WorkspaceTool):
                 text = result_path.read_text(encoding="utf-8", errors="replace")
                 metadata = {"source": "agent", "agent_id": args.agent_id, "status": record.status.value, "result_ref": record.result_ref, "transcript_ref": record.transcript_ref}
                 try:
-                    metadata["result"] = json.loads(text)
+                    payload = json.loads(text)
+                    metadata["result"] = payload
+                    text = _agent_handoff_content(payload, record)
                 except json.JSONDecodeError:
                     pass
                 return ToolResult(ToolStatus.OK, text, metadata)
@@ -997,6 +1020,23 @@ def _agent_status_content(record) -> str:
         lines.append(f"Last: {record.last_event}")
     if record.waiting_for:
         lines.append(f"Waiting for: {record.waiting_for}")
+    return "\n".join(lines)
+
+
+def _agent_handoff_content(payload: dict[str, Any], record) -> str:
+    lines = [
+        f"Subagent {record.agent_id} [{payload.get('status') or record.status.value}] {record.agent_name}",
+        str(payload.get("headline") or record.last_event or "Finished"),
+    ]
+    for title, key in (("Findings", "findings"), ("Evidence", "evidence_refs"), ("Risks", "risks"), ("Failed sources", "failed_sources")):
+        values = [str(item) for item in (payload.get(key) or []) if str(item).strip()]
+        if values:
+            lines.append(f"{title}:")
+            lines.extend(f"- {item}" for item in values[:8])
+    if payload.get("recommended_next_action"):
+        lines.append(f"Next: {payload['recommended_next_action']}")
+    lines.append(f"Result: {record.result_ref}")
+    lines.append(f"Transcript: {record.transcript_ref}")
     return "\n".join(lines)
 
 

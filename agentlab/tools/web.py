@@ -250,6 +250,7 @@ def _search_model_content(query: str, answer: str, sources: list[SourceRecord], 
 
 def _fetch_error_result(url: str, error: WebFetchError) -> ToolResult:
     content = f"web_fetch failed for {url}: {error.message}"
+    retryable_status = error.error_type == "http_status_error" and any(token in error.message for token in (" 500", " 502", " 503", " 504"))
     metadata = {
         "web": True,
         "web_action": "fetch",
@@ -260,7 +261,7 @@ def _fetch_error_result(url: str, error: WebFetchError) -> ToolResult:
         "content_type": error.content_type,
         "error_type": error.error_type,
         "redirect_url": error.redirect_url,
-        "retryable": error.error_type in {"timeout", "http_error", "web_dns_error"},
+        "retryable": error.error_type in {"timeout", "http_error", "web_dns_error"} or retryable_status,
         "recommended_next_action": "Use existing evidence, request approval for the redirect host, or provide a narrower public source URL.",
         "model_content": content,
     }

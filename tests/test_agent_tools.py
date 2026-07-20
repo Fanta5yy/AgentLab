@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 
-from agentlab.core.models import AgentRunConfig
+from agentlab.core.models import AgentRunConfig, ApprovalDecision
 from agentlab.core.models import SandboxReviewDecision
 from agentlab.core.subagent import AgentWorkerSupervisor
 from agentlab.providers import ProviderResponse, ToolCall
@@ -74,8 +74,113 @@ async def test_agent_background_and_send_message_join(tmp_path: Path) -> None:
     assert joined.status == ToolStatus.OK
     assert session.get_agent(agent_id).status.value == "completed"
     assert (session.agents_dir / agent_id / "result.json").exists()
-    assert '"headline": "done"' in joined.content
+    assert "done" in joined.content
     assert any(item.get("event") == "agent_finished" and item.get("background") is True for item in progress)
+
+
+@pytest.mark.asyncio
+async def test_interactive_agent_defaults_to_background(tmp_path: Path) -> None:
+    registry = create_default_registry(tmp_path)
+    session = SessionStore(tmp_path)
+    supervisor = AgentWorkerSupervisor(session)
+    started = await registry.run_validated(
+        "Agent",
+        {"task": "inspect quickly", "agent": "explore"},
+        ToolExecutionContext(
+            session=session,
+            provider=FakeProvider([FakeTurn(content='{"status":"ok","headline":"done"}')]),
+            model="fake-model",
+            run_id="parent-run",
+            agent_supervisor=supervisor,
+        ),
+    )
+    assert started.metadata["background"] is True
+    await supervisor.join(started.metadata["agent_id"])
+    assert session.get_agent(started.metadata["agent_id"]).status.value == "completed"
+
+
+@pytest.mark.asyncio
+async def test_terminal_worker_followup_reuses_child_transcript(tmp_path: Path) -> None:
+    registry = create_default_registry(tmp_path)
+    session = SessionStore(tmp_path)
+    supervisor = AgentWorkerSupervisor(session)
+    provider = FakeProvider(
+        [
+            FakeTurn(content='{"status":"ok","headline":"first"}'),
+            FakeTurn(content='{"status":"ok","headline":"follow-up"}'),
+        ]
+    )
+    started = await registry.run_validated(
+        "Agent",
+        {"task": "inspect quickly", "background": True},
+        ToolExecutionContext(session=session, provider=provider, model="fake-model", agent_supervisor=supervisor),
+    )
+    agent_id = started.metadata["agent_id"]
+    await supervisor.join(agent_id)
+    continued = await registry.run_validated(
+        "SendMessage",
+        {"agent_id": agent_id, "message": "Recheck the conclusion", "wait": True},
+        ToolExecutionContext(session=session, agent_supervisor=supervisor),
+    )
+    assert continued.status == ToolStatus.OK
+    assert "follow-up" in continued.content
+    transcript = (session.agents_dir / agent_id / "transcript.jsonl").read_text(encoding="utf-8")
+    assert "Recheck the conclusion" in transcript
+
+
+@pytest.mark.asyncio
+async def test_child_tool_error_is_recoverable_instead_of_immediate_block(tmp_path: Path) -> None:
+    registry = create_default_registry(tmp_path)
+    provider = FakeProvider(
+        [
+            FakeTurn(tool_calls=[ToolCall("missing", "read_file", {"path": "missing.md"})]),
+            FakeTurn(content='{"status":"ok","headline":"Used available evidence"}'),
+        ]
+    )
+    result = await registry.run_validated(
+        "Agent",
+        {"task": "inspect workspace", "agent": "explore", "background": False},
+        ToolExecutionContext(provider=provider, model="fake-model"),
+    )
+    assert result.status == ToolStatus.OK
+    assert result.metadata["status"] == "ok"
+    assert len(provider.requests) >= 2
+
+
+@pytest.mark.asyncio
+async def test_background_permission_waits_and_denial_returns_to_child_model(tmp_path: Path) -> None:
+    registry = create_default_registry(tmp_path)
+    session = SessionStore(tmp_path)
+    supervisor = AgentWorkerSupervisor(session)
+    events: list[str] = []
+
+    async def capture(payload: dict) -> None:
+        events.append(str(payload.get("event") or ""))
+
+    async def deny(_: ToolCall, __: object) -> ApprovalDecision:
+        return ApprovalDecision.deny()
+
+    started = await registry.run_validated(
+        "Agent",
+        {"task": "research one source", "agent": "research", "background": True},
+        ToolExecutionContext(
+            session=session,
+            provider=FakeProvider(
+                [
+                    FakeTurn(tool_calls=[ToolCall("fetch", "web_fetch", {"url": "https://unknown.example/page"})]),
+                    FakeTurn(content='{"status":"partial","headline":"Used search evidence"}'),
+                ]
+            ),
+            model="fake-model",
+            approve=deny,
+            emit_progress=capture,
+            agent_supervisor=supervisor,
+        ),
+    )
+    await supervisor.join(started.metadata["agent_id"])
+    assert "agent_permission_requested" in events
+    assert "agent_permission_resolved" in events
+    assert session.get_agent(started.metadata["agent_id"]).status.value == "completed"
 
 
 @pytest.mark.asyncio

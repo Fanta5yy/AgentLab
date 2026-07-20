@@ -111,7 +111,7 @@ async def test_live_and_agent_panes_render_semantic_activity_within_terminal_wid
 
 
 @pytest.mark.asyncio
-async def test_agent_panel_navigates_routes_child_input_and_hides_terminal_worker(
+async def test_agent_panel_navigates_routes_child_input_and_retains_viewed_terminal_worker(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     app = AgentLabApp(cwd=tmp_path, provider=FakeProvider([]))
@@ -161,7 +161,8 @@ async def test_agent_panel_navigates_routes_child_input_and_hides_terminal_worke
         assert sent == [("agent-1", "Prioritize README.md")]
 
         await app._on_runtime_event("agent_finished", {**base, "status": "ok", "summary": "Done"})
-        assert not panel.display
+        assert panel.display
+        assert "completed" in panel.render().plain
         assert app.state.navigation.view == "agent"
         await pilot.press("escape")
         assert app.state.navigation.view == "main"

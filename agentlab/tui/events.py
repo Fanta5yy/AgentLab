@@ -600,6 +600,14 @@ def _reduce_agent(state: AppState, event: UiEvent, event_type: str, payload: dic
         current.phase = "running"
         current.latest_text = str(payload.get("content") or "").strip()
         current.latest_activity = "Response ready"
+    elif event_type.endswith("permission_requested"):
+        current.phase = "waiting_permission"
+        current.active_tool = tool_name
+        current.latest_activity = f"Waiting for permission: {tool_name or 'tool'}"
+    elif event_type.endswith("permission_resolved"):
+        current.phase = "running"
+        current.active_tool = ""
+        current.latest_activity = f"Permission resolved: {tool_name or 'tool'}"
     elif event_type.endswith("tool_requested") or event_type.endswith("tool_started"):
         waiting_for_permission = event_type.endswith("tool_requested") and str(payload.get("decision") or "") == "ask"
         current.phase = "waiting_permission" if waiting_for_permission else "running"
@@ -631,17 +639,21 @@ def _reduce_agent(state: AppState, event: UiEvent, event_type: str, payload: dic
         current.latest_activity = current.result or "Completed"
     elif event_type.endswith("failed"):
         status = str(payload.get("status") or "failed")
-        current.phase = "cancelled" if status == "cancelled" else "failed"
+        current.phase = "cancelled" if status == "cancelled" else ("blocked" if status == "blocked" else "failed")
         current.finished_at = monotonic()
         current.error = str(payload.get("error") or payload.get("summary") or "Agent failed")
         current.latest_activity = _last_line(current.error)
+    elif event_type.endswith("idle"):
+        current.phase = "idle"
+        current.finished_at = monotonic()
+        current.latest_activity = str(payload.get("last_event") or "Waiting for more work")
     else:
         current.phase = str(payload.get("status") or payload.get("phase") or current.phase or "running")
         current.latest_activity = str(payload.get("last_event") or current.latest_activity)
     current.touch()
     _link_agent_tool(state, current)
     _reduce_agent_timeline(state, current, event_type, payload)
-    active = {"queued", "running", "waiting_permission", "paused"}
+    active = {"queued", "running", "waiting_permission"}
     state.footer.active_agents = sum(item.phase in active for item in state.workspace.agents.values())
 
 

@@ -88,7 +88,7 @@ PERMISSION_RANK = {
 
 HANDOFF_INSTRUCTIONS = """Return your final answer as JSON only. Use this schema:
 {
-  "status": "ok|blocked|error",
+  "status": "ok|partial|blocked|error",
   "headline": "one short sentence",
   "findings": ["concise finding for the parent agent"],
   "evidence_refs": ["file path, command summary, source URL, or tool-result ref"],
@@ -97,7 +97,9 @@ HANDOFF_INSTRUCTIONS = """Return your final answer as JSON only. Use this schema
   "commands_run": ["command -> short outcome"],
   "risks": ["risk or caveat"],
   "open_questions": ["question that blocks or materially affects the parent task"],
-  "recommended_next_action": "what the parent agent should do next"
+  "recommended_next_action": "what the parent agent should do next",
+  "attempts": ["source or approach attempted"],
+  "failed_sources": ["source URL or host that failed"]
 }
 Do not paste full logs, full files, or long raw tool output. Refer to files, commands, URLs, or tool-result paths instead."""
 
@@ -242,6 +244,8 @@ class SubagentHandoff:
     result_ref: str = ""
     usage: dict[str, Any] = field(default_factory=dict)
     duration_ms: int = 0
+    attempts: list[str] = field(default_factory=list)
+    failed_sources: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -264,6 +268,8 @@ class SubagentHandoff:
             "handoff_ref": self.handoff_ref or self.result_ref,
             "usage": dict(self.usage),
             "duration_ms": self.duration_ms,
+            "attempts": list(self.attempts),
+            "failed_sources": list(self.failed_sources),
         }
 
     def compact_dict(self) -> dict[str, Any]:
@@ -280,6 +286,8 @@ class SubagentHandoff:
             "transcript_ref": self.transcript_ref,
             "result_ref": self.result_ref or self.handoff_ref,
             "handoff_ref": self.handoff_ref or self.result_ref,
+            "attempts": list(self.attempts[:COMPACT_FINDING_LIMIT]),
+            "failed_sources": list(self.failed_sources[:COMPACT_EVIDENCE_LIMIT]),
         }
 
 
@@ -338,6 +346,15 @@ class SubagentResult:
 AgentResult = SubagentResult
 
 
+@dataclass(slots=True)
+class AgentJoinGroup:
+    group_id: str
+    parent_run_id: str
+    required_agent_ids: list[str] = field(default_factory=list)
+    aggregated: bool = False
+    status: str = "running"
+
+
 class AgentWorkerSupervisor:
     """Session-local background subagent task manager."""
 
@@ -345,9 +362,88 @@ class AgentWorkerSupervisor:
         self.session = session
         self._tasks: dict[str, asyncio.Task[AgentResult]] = {}
         self._runners: dict[str, SubagentRunner] = {}
+        self._groups: dict[str, AgentJoinGroup] = {}
+        self._parent_members: dict[str, list[str]] = {}
+        self._hydrate_groups()
+
+    def _hydrate_groups(self) -> None:
+        if self.session is None:
+            return
+        grouped: dict[tuple[str, str], list[str]] = {}
+        for record in self.session.latest_agents():
+            if record.parent_run_id and record.join_group_id:
+                grouped.setdefault((record.parent_run_id, record.join_group_id), []).append(record.agent_id)
+        for (parent_run_id, group_id), members in grouped.items():
+            self._parent_members[parent_run_id] = list(dict.fromkeys(members))
+            self._groups[parent_run_id] = AgentJoinGroup(group_id=group_id, parent_run_id=parent_run_id, required_agent_ids=members, aggregated=True)
 
     def active_ids(self) -> list[str]:
         return [sub_run_id for sub_run_id, task in self._tasks.items() if not task.done()]
+
+    def register_member(self, agent_id: str, *, parent_run_id: str) -> str:
+        """Register a background launch and create a group on the second one.
+
+        A single background worker remains independently joinable. Multiple
+        workers launched by one parent run form the fan-in barrier that the
+        parent must consume before it can finish its turn.
+        """
+        if not parent_run_id:
+            return ""
+        members = self._parent_members.setdefault(parent_run_id, [])
+        if agent_id not in members:
+            members.append(agent_id)
+        group = self._groups.get(parent_run_id)
+        if group is None and len(members) >= 2:
+            group = AgentJoinGroup(
+                group_id=f"group-{uuid4().hex[:10]}",
+                parent_run_id=parent_run_id,
+                required_agent_ids=list(members),
+            )
+            self._groups[parent_run_id] = group
+        elif group is not None and agent_id not in group.required_agent_ids:
+            group.required_agent_ids.append(agent_id)
+            group.aggregated = False
+            group.status = "running"
+        if group is not None and self.session is not None:
+            for member_id in group.required_agent_ids:
+                self.session.update_agent_record(member_id, join_group_id=group.group_id)
+        return group.group_id if group is not None else ""
+
+    async def await_groups(self, parent_run_id: str) -> list[dict[str, Any]]:
+        """Wait for all workers in a parent run's join group and return compact rows."""
+        group = self._groups.get(parent_run_id)
+        if group is None or group.aggregated:
+            return []
+        tasks = [self._tasks[agent_id] for agent_id in group.required_agent_ids if agent_id in self._tasks]
+        if tasks:
+            await asyncio.gather(*(asyncio.shield(task) for task in tasks), return_exceptions=True)
+        rows: list[dict[str, Any]] = []
+        for agent_id in group.required_agent_ids:
+            record = self.session.get_agent(agent_id) if self.session is not None else None
+            if record is None:
+                continue
+            result: dict[str, Any] = {}
+            if self.session is not None and record.result_ref:
+                path = self.session.session_dir / record.result_ref
+                if path.exists():
+                    try:
+                        result = json.loads(path.read_text(encoding="utf-8"))
+                    except (OSError, json.JSONDecodeError):
+                        result = {}
+            rows.append(
+                {
+                    "agent_id": record.agent_id,
+                    "agent_name": record.agent_name,
+                    "status": record.status.value,
+                    "headline": str(result.get("headline") or record.last_event or ""),
+                    "findings": list(result.get("findings") or [])[:COMPACT_FINDING_LIMIT],
+                    "evidence_refs": list(result.get("evidence_refs") or [])[:COMPACT_EVIDENCE_LIMIT],
+                    "error": record.error,
+                }
+            )
+        group.aggregated = True
+        group.status = "completed"
+        return rows
 
     async def join(self, agent_id: str, *, timeout_seconds: int = 0) -> AgentResult | None:
         task = self._tasks.get(agent_id)
@@ -378,6 +474,7 @@ class AgentWorkerSupervisor:
             isolation=runner.profile.isolation,
             transcript_ref=runner._subagent_relative_path("transcript.jsonl"),
             result_ref=runner._subagent_relative_path(RESULT_FILE),
+            task_output_ref=runner._subagent_relative_path(RESULT_FILE),
             last_event="started",
             started_at=now_iso(),
             updated_at=now_iso(),
@@ -389,25 +486,33 @@ class AgentWorkerSupervisor:
         return record
 
     async def send_message(self, agent_id: str, message: str) -> bool:
-        """Queue user direction for an active background worker.
-
-        The runner appends the message to its own child session immediately and
-        consumes it before it finalizes the next model boundary. Finished
-        workers intentionally do not auto-resume through this path.
-        """
+        """Queue direction and resume a retained worker at a safe boundary."""
 
         task = self._tasks.get(agent_id)
         runner = self._runners.get(agent_id)
-        if task is None or task.done() or runner is None:
+        if runner is None or not message.strip():
             return False
-        return await runner.enqueue_user_message(message)
+        if task is not None and not task.done():
+            return await runner.enqueue_user_message(message)
+        if self.session is not None:
+            record = self.session.get_agent(agent_id)
+            if record is None or record.status in {AgentWorkerStatus.CANCELLED, AgentWorkerStatus.PAUSED}:
+                return False
+        accepted = await runner.enqueue_user_message(message)
+        if not accepted:
+            return False
+        # A completed/failed worker keeps its child context and can be resumed
+        # by a direct follow-up, matching Claude Code's retained agent view.
+        runner._queued_user_messages = 0
+        self._tasks[agent_id] = asyncio.create_task(
+            self._run_background(runner, task=runner.delegated_task, focus=runner.focus, resume=True),
+            name=f"agentlab-agent-resume-{agent_id}",
+        )
+        return True
 
     async def stop(self, sub_run_id: str) -> bool:
         task = self._tasks.get(sub_run_id)
         if task is None or task.done():
-            if self.session is not None:
-                updated = self.session.update_agent_record(sub_run_id, status=AgentWorkerStatus.CANCELLED.value, last_event="cancelled")
-                return updated is not None
             return False
         task.cancel()
         with suppress(asyncio.CancelledError):
@@ -422,18 +527,18 @@ class AgentWorkerSupervisor:
             await asyncio.gather(*running, return_exceptions=True)
         if self.session is not None:
             for record in self.session.latest_agents():
-                if record.status in {AgentWorkerStatus.QUEUED, AgentWorkerStatus.RUNNING, AgentWorkerStatus.WAITING_PERMISSION}:
+                if record.status in {AgentWorkerStatus.QUEUED, AgentWorkerStatus.RUNNING, AgentWorkerStatus.WAITING_PERMISSION, AgentWorkerStatus.IDLE}:
                     self.session.update_agent_record(record.agent_id, status=status.value, last_event=reason, waiting_for="")
 
     async def pause_all(self) -> None:
         await self.stop_all(status=AgentWorkerStatus.PAUSED, reason="paused because AgentLab exited before this background subagent finished")
 
-    async def _run_background(self, runner: "SubagentRunner", *, task: str, focus: str) -> SubagentResult:
+    async def _run_background(self, runner: "SubagentRunner", *, task: str, focus: str, resume: bool = False) -> SubagentResult:
         try:
-            result = await runner.run(task=task, focus=focus)
+            result = await (runner.resume() if resume else runner.run(task=task, focus=focus))
             await runner.emit_progress(
                 {
-                    "event": "agent_failed" if result.status == "error" else "agent_finished",
+                    "event": "agent_failed" if result.status in {"error", "blocked"} else "agent_finished",
                     **result.to_metadata(),
                     "background": True,
                 }
@@ -476,8 +581,9 @@ class AgentWorkerSupervisor:
             )
             raise
         finally:
-            self._tasks.pop(runner.sub_run_id, None)
-            self._runners.pop(runner.sub_run_id, None)
+            # Keep completed runners addressable for transcript inspection and
+            # follow-up messages; only their asyncio work has ended.
+            self._runners[runner.sub_run_id] = runner
         return result
 
 
@@ -633,6 +739,11 @@ class SubagentRunner:
         self._owns_sandbox = parent_sandbox is None
         self.sandbox_candidate_ref = ""
         self._queued_user_messages = 0
+        self._research_failures: list[str] = []
+        self._research_sources: list[str] = []
+        self._research_recovery_used = False
+        self._model_calls = 0
+        self._event_sequence = 0
 
     async def run(self, task: str, focus: str = "") -> SubagentResult:
         self._started_at = monotonic()
@@ -694,6 +805,34 @@ class SubagentRunner:
         await self._record_finished(result)
         return result
 
+    async def resume(self) -> SubagentResult:
+        """Continue the retained child transcript without duplicating its task prompt."""
+        self._started_at = monotonic()
+        self.usage = UsageInfo()
+        self._research_recovery_used = False
+        self._upsert_run_record(AgentWorkerStatus.RUNNING, last_event="resumed", waiting_for="")
+        if self.parent_session is not None:
+            self.parent_session.update_agent_record(self.sub_run_id, pending_messages=[])
+        await self._update_parent_task("in_progress")
+        try:
+            result = await self._run_model_loop()
+        except Exception as exc:
+            message = str(exc) or exc.__class__.__name__
+            result = SubagentResult(
+                summary=f"Agent {self.profile.name} failed: {message}",
+                agent=self.profile.name,
+                sub_run_id=self.sub_run_id,
+                model_calls=self._model_calls,
+                tool_steps=self.tool_steps,
+                risks=[message],
+                status="error",
+            )
+        result = await self._finalize_sandbox(result)
+        self._finalize_metrics(result)
+        result = self._finalize_handoff_result(result)
+        await self._record_finished(result)
+        return result
+
     async def enqueue_user_message(self, message: str) -> bool:
         """Persist direct user guidance so the next model turn receives it."""
 
@@ -708,6 +847,10 @@ class SubagentRunner:
             }
         )
         self._queued_user_messages += 1
+        if self.parent_session is not None:
+            record = self.parent_session.get_agent(self.sub_run_id)
+            pending = [*(record.pending_messages if record is not None else []), content]
+            self.parent_session.update_agent_record(self.sub_run_id, pending_messages=pending[-8:])
         await self._emit_progress("agent_user_message", {"content": content})
         return True
 
@@ -720,6 +863,7 @@ class SubagentRunner:
                 compacted = self.context.compact(focus=self.delegated_task or "subagent task", trigger_reason="auto", phase="agent")
                 self.session.append_compaction({"run_id": self.sub_run_id, **compacted.payload})
             model_calls += 1
+            self._model_calls = model_calls
             self._update_run_record(AgentWorkerStatus.RUNNING, last_event=f"model call {model_calls}", waiting_for="")
             await self._emit_progress("agent_model_started", {"model_call": model_calls, "model": self.model})
             async with asyncio.timeout(max(1, self.run_config.subagent_model_timeout_seconds)):
@@ -753,6 +897,22 @@ class SubagentRunner:
             if not response.tool_calls:
                 if self._queued_user_messages:
                     self._queued_user_messages = 0
+                    if self.parent_session is not None:
+                        self.parent_session.update_agent_record(self.sub_run_id, pending_messages=[])
+                    continue
+                if self.profile.name == "research" and self._research_failures and not self._research_recovery_used and model_calls < self.max_turns:
+                    self._research_recovery_used = True
+                    self.session.append_message(
+                        {
+                            "role": "user",
+                            "content": (
+                                "A web source failed during this research task. Before finalizing, check the evidence gap, "
+                                "use the successful search snippets or an alternative public source, and return a partial "
+                                "handoff only if the gap cannot be recovered."
+                            ),
+                            "metadata": {"synthetic": True, "source": "research_recovery"},
+                        }
+                    )
                     continue
                 final_text = response.content
                 break
@@ -774,7 +934,11 @@ class SubagentRunner:
                         "metadata": result.metadata,
                     }
                 )
-                if result.metadata.get("agent_blocked") or result.metadata.get("subagent_blocked"):
+                # Tool-level denial/error is part of the child context. Let
+                # the model recover with an alternative tool or source. A
+                # profile/tool allowlist violation is unrecoverable, however,
+                # and remains a blocked child task.
+                if result.metadata.get("error_type") == "agent_tool_not_allowed":
                     final_text = result.content
                     final_status = "blocked"
                     break
@@ -900,16 +1064,9 @@ class SubagentRunner:
                     )
                     await self._emit_progress("agent_tool_finished", {**base_payload, "status": result.status.value, "result": result.content, "metadata": result.metadata})
                     return result
-            if decision == PermissionDecision.ASK and context.should_avoid_permission_prompts:
-                result = ToolResult(
-                    ToolStatus.DENIED,
-                    f"Background subagent cannot wait for permission to run {tool_call.name}.",
-                    {"error_type": "background_permission_denied", "agent_blocked": True, "subagent_blocked": True, **outcome.metadata_dict()},
-                )
-                await self._emit_progress("agent_tool_finished", {**base_payload, "status": result.status.value, "result": result.content, "metadata": result.metadata})
-                return result
             if decision == PermissionDecision.ASK:
                 self._update_run_record(AgentWorkerStatus.WAITING_PERMISSION, last_event=f"waiting for parent approval: {tool_call.name}", waiting_for=tool_call.name)
+                await self._emit_progress("agent_permission_requested", base_payload)
                 approval_call = ToolCall(
                     id=tool_call.id,
                     name=tool_call.name,
@@ -921,6 +1078,16 @@ class SubagentRunner:
                 )
                 approval = await self.approve(approval_call, decision)
                 executor.remember_approval(tool_call, approval)
+                await self._emit_progress(
+                    "agent_permission_resolved",
+                    {
+                        **base_payload,
+                        "approved": approval.approved,
+                        "action": approval.action.value,
+                        "feedback": approval.feedback,
+                    },
+                )
+                self._update_run_record(AgentWorkerStatus.RUNNING, last_event=f"permission resolved: {tool_call.name}", waiting_for="")
                 if not approval.approved:
                     result = ToolResult(
                         ToolStatus.DENIED,
@@ -1045,18 +1212,32 @@ class SubagentRunner:
         )
 
     async def _record_finished(self, result: SubagentResult) -> None:
-        if result.status == "ok":
+        if result.status in {"ok", "partial"}:
             await self._record_parent_task_result(result)
         elif result.status == "error":
             await self._record_parent_task_result(result, forced_status=TaskStatus.PENDING)
         elif result.status == "blocked":
             await self._record_parent_task_result(result, forced_status=TaskStatus.PENDING)
         if self.parent_session is None or not self.record_lifecycle_events:
-            self._update_run_record(_result_run_status(result), last_event=_result_last_event(result), waiting_for="", handoff_ref=result.handoff.result_ref if result.handoff else "")
+            self._update_run_record(
+                _result_run_status(result),
+                last_event=_result_last_event(result),
+                waiting_for="",
+                handoff_ref=result.handoff.result_ref if result.handoff else "",
+                error=result.summary if result.status in {"error", "blocked"} else "",
+                duration_ms=result.duration_ms,
+            )
             return
-        event_name = "agent_failed" if result.status == "error" else "agent_finished"
+        event_name = "agent_failed" if result.status in {"error", "blocked"} else "agent_finished"
         self.parent_session.append_runtime_event(_runtime_event(event_name, self.sub_run_id, result.to_metadata()))
-        self._update_run_record(_result_run_status(result), last_event=_result_last_event(result), waiting_for="", handoff_ref=result.handoff.result_ref if result.handoff else "")
+        self._update_run_record(
+            _result_run_status(result),
+            last_event=_result_last_event(result),
+            waiting_for="",
+            handoff_ref=result.handoff.result_ref if result.handoff else "",
+            error=result.summary if result.status in {"error", "blocked"} else "",
+            duration_ms=result.duration_ms,
+        )
 
     async def _update_parent_task(self, status: str) -> None:
         if self.parent_session is None or not self.task_id:
@@ -1108,9 +1289,22 @@ class SubagentRunner:
         await self._emit_progress("agent_task_updated", {"task": payload, "task_id": self.task_id})
 
     async def _emit_progress(self, event: str, payload: dict[str, Any]) -> None:
+        self._event_sequence += 1
+        if self.parent_session is not None:
+            record = self.parent_session.get_agent(self.sub_run_id)
+            if record is not None:
+                activity = str(payload.get("last_event") or payload.get("name") or event)
+                recent = [*record.recent_activities, activity][-5:]
+                self.parent_session.update_agent_record(
+                    self.sub_run_id,
+                    event_sequence=self._event_sequence,
+                    last_activity=activity,
+                    recent_activities=recent,
+                )
         await self.emit_progress(
             {
                 "event": event,
+                "sequence": self._event_sequence,
                 "agent": self.profile.name,
                 "agent_name": self.profile.name,
                 "sub_run_id": self.sub_run_id,
@@ -1147,15 +1341,22 @@ class SubagentRunner:
             )
         )
 
-    def _update_run_record(self, status: AgentWorkerStatus, *, last_event: str = "", waiting_for: str = "", handoff_ref: str = "") -> None:
+    def _update_run_record(self, status: AgentWorkerStatus, *, last_event: str = "", waiting_for: str = "", handoff_ref: str = "", error: str = "", duration_ms: int = 0) -> None:
         if self.parent_session is None:
             return
         self.parent_session.update_agent_record(
             self.sub_run_id,
             status=status.value,
             last_event=last_event,
+            last_activity=last_event,
             waiting_for=waiting_for,
             result_ref=handoff_ref,
+            error=error,
+            input_tokens=self.usage.input_tokens,
+            output_tokens=self.usage.output_tokens,
+            tool_steps=self.tool_steps,
+            model_calls=self._model_calls,
+            duration_ms=duration_ms,
         )
 
     def _task_owner(self) -> str:
@@ -1168,6 +1369,17 @@ class SubagentRunner:
         self.files_modified.extend(path for path in result.files_modified if path not in self.files_modified)
         if result.status in {ToolStatus.ERROR, ToolStatus.DENIED, ToolStatus.CANCELLED}:
             self.risks.append(result.content[:300])
+        if result.metadata.get("web"):
+            sources = result.metadata.get("sources") or []
+            for source in sources:
+                if isinstance(source, dict):
+                    url = str(source.get("url") or "")
+                    if url and url not in self._research_sources:
+                        self._research_sources.append(url)
+            if result.status in {ToolStatus.ERROR, ToolStatus.DENIED}:
+                url = str(result.metadata.get("url") or result.metadata.get("host") or "")
+                if url and url not in self._research_failures:
+                    self._research_failures.append(url)
         self._record_open_question_from_text(result.content)
 
     def _record_open_question_from_text(self, content: str) -> None:
@@ -1215,6 +1427,9 @@ class SubagentRunner:
         commands_run = _clean_list(parsed.get("commands_run") or parsed.get("commandsRun"))
         risks = _dedupe([*_clean_list(parsed.get("risks")), *result.risks])
         open_questions = _dedupe([*_clean_list(parsed.get("open_questions") or parsed.get("openQuestions")), *result.open_questions])
+        attempts = _dedupe(_clean_list(parsed.get("attempts")))
+        failed_sources = _dedupe([*_clean_list(parsed.get("failed_sources") or parsed.get("failedSources")), *self._research_failures])
+        attempts.extend(item for item in self._research_sources if item not in attempts)
         recommended_next_action = _clean_text(str(parsed.get("recommended_next_action") or parsed.get("recommendedNextAction") or ""))
         if not headline:
             headline = _first_meaningful_line(result.summary) or f"Subagent {self.profile.name} finished with status {status}."
@@ -1230,6 +1445,8 @@ class SubagentRunner:
                 recommended_next_action = "Review the isolated sandbox candidate in the parent session before applying it."
         if status == "blocked" and not open_questions:
             open_questions = [headline]
+        if status == "ok" and failed_sources and not self._research_sources:
+            status = "partial"
         transcript_ref = self._subagent_relative_path("transcript.jsonl")
         return SubagentHandoff(
             status=status,
@@ -1249,6 +1466,8 @@ class SubagentRunner:
             agent_name=self.profile.name,
             usage=result.usage.to_dict(),
             duration_ms=result.duration_ms,
+            attempts=attempts,
+            failed_sources=failed_sources,
         )
 
     def _parse_handoff_json(self, text: str) -> dict[str, Any]:
@@ -1560,7 +1779,7 @@ def _first_meaningful_line(text: str) -> str:
 
 def _handoff_status(value: str) -> str:
     normalized = _clean_text(value).lower()
-    if normalized in {"ok", "blocked", "error"}:
+    if normalized in {"ok", "partial", "blocked", "error"}:
         return normalized
     if normalized in {"failed", "failure"}:
         return "error"

@@ -517,7 +517,7 @@ class SessionStore:
             data = existing.to_dict()
             data.update({key: value for key, value in prepared.to_dict().items() if _has_agent_value(value)})
             data["updated_at"] = prepared.updated_at or now
-            if str(data.get("status") or "") in {AgentWorkerStatus.QUEUED.value, AgentWorkerStatus.RUNNING.value, AgentWorkerStatus.WAITING_PERMISSION.value}:
+            if str(data.get("status") or "") in {AgentWorkerStatus.QUEUED.value, AgentWorkerStatus.RUNNING.value, AgentWorkerStatus.WAITING_PERMISSION.value, AgentWorkerStatus.IDLE.value}:
                 data["completed_at"] = ""
             prepared = AgentRunRecord.from_payload(data)
         else:
@@ -550,7 +550,7 @@ class SessionStore:
     def mark_active_agents_paused(self) -> list[AgentRunRecord]:
         paused: list[AgentRunRecord] = []
         for record in self.latest_agents():
-            if record.status not in {AgentWorkerStatus.QUEUED, AgentWorkerStatus.RUNNING, AgentWorkerStatus.WAITING_PERMISSION}:
+            if record.status not in {AgentWorkerStatus.QUEUED, AgentWorkerStatus.RUNNING, AgentWorkerStatus.WAITING_PERMISSION, AgentWorkerStatus.IDLE}:
                 continue
             updated = self.update_agent_record(
                 record.agent_id,

@@ -504,7 +504,7 @@ async def test_agent_background_writes_result_and_send_message_joins(tmp_path: P
     assert record.status.value == "completed"
     assert (session.agents_dir / agent_id / "result.json").exists()
     assert any(item.get("event") == "agent_finished" and item.get("background") is True for item in progress)
-    assert '"headline": "done"' in joined.content
+    assert "done" in joined.content
 
 
 def test_agent_definition_registry_loads_builtin_and_custom_profiles(tmp_path: Path) -> None:

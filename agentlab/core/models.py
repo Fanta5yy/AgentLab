@@ -58,6 +58,7 @@ class AgentWorkerStatus(StrEnum):
     QUEUED = "queued"
     RUNNING = "running"
     WAITING_PERMISSION = "waiting_permission"
+    IDLE = "idle"
     COMPLETED = "completed"
     BLOCKED = "blocked"
     FAILED = "failed"
@@ -178,6 +179,7 @@ class AgentRunConfig:
     shell_auto_allow_sandboxed: bool = True
     shell_rules: ShellRuleConfig = field(default_factory=ShellRuleConfig)
     permission_rules: Any | None = None
+    permission_context: Any | None = None
     web_config: WebConfig = field(default_factory=WebConfig)
 
 
@@ -279,6 +281,7 @@ class AgentRunRecord:
     agent_id: str
     agent_name: str
     task: str
+    schema_version: int = 2
     description: str = ""
     task_id: str = ""
     parent_run_id: str = ""
@@ -290,14 +293,31 @@ class AgentRunRecord:
     isolation: AgentIsolation = AgentIsolation.READONLY
     transcript_ref: str = ""
     result_ref: str = ""
+    task_output_ref: str = ""
     last_event: str = ""
     waiting_for: str = ""
     started_at: str = ""
     updated_at: str = ""
     completed_at: str = ""
+    hidden_at: str = ""
+    visibility: str = "visible"
+    join_group_id: str = ""
+    last_activity: str = ""
+    error: str = ""
+    attention: str = ""
+    pending_messages: list[str] = field(default_factory=list)
+    recent_activities: list[str] = field(default_factory=list)
+    retry_state: dict[str, Any] = field(default_factory=dict)
+    input_tokens: int = 0
+    output_tokens: int = 0
+    tool_steps: int = 0
+    model_calls: int = 0
+    duration_ms: int = 0
+    event_sequence: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return {
+            "schema_version": self.schema_version,
             "agent_id": self.agent_id,
             "agent_name": self.agent_name,
             "task": self.task,
@@ -312,11 +332,27 @@ class AgentRunRecord:
             "isolation": self.isolation.value,
             "transcript_ref": self.transcript_ref,
             "result_ref": self.result_ref,
+            "task_output_ref": self.task_output_ref,
             "last_event": self.last_event,
             "waiting_for": self.waiting_for,
             "started_at": self.started_at,
             "updated_at": self.updated_at,
             "completed_at": self.completed_at,
+            "hidden_at": self.hidden_at,
+            "visibility": self.visibility,
+            "join_group_id": self.join_group_id,
+            "last_activity": self.last_activity,
+            "error": self.error,
+            "attention": self.attention,
+            "pending_messages": list(self.pending_messages),
+            "recent_activities": list(self.recent_activities),
+            "retry_state": dict(self.retry_state),
+            "input_tokens": self.input_tokens,
+            "output_tokens": self.output_tokens,
+            "tool_steps": self.tool_steps,
+            "model_calls": self.model_calls,
+            "duration_ms": self.duration_ms,
+            "event_sequence": self.event_sequence,
         }
 
     @classmethod
@@ -337,6 +373,7 @@ class AgentRunRecord:
         except ValueError:
             isolation = AgentIsolation.READONLY
         return cls(
+            schema_version=int(payload.get("schema_version") or 1),
             agent_id=str(payload.get("agent_id") or payload.get("agentId") or payload.get("sub_run_id") or payload.get("subRunId") or ""),
             agent_name=str(payload.get("agent_name") or payload.get("agentName") or payload.get("agent") or "agent"),
             task=str(payload.get("task") or ""),
@@ -351,11 +388,27 @@ class AgentRunRecord:
             isolation=isolation,
             transcript_ref=str(payload.get("transcript_ref") or payload.get("transcriptRef") or ""),
             result_ref=str(payload.get("result_ref") or payload.get("resultRef") or payload.get("handoff_ref") or payload.get("handoffRef") or ""),
+            task_output_ref=str(payload.get("task_output_ref") or payload.get("taskOutputRef") or ""),
             last_event=str(payload.get("last_event") or payload.get("lastEvent") or ""),
             waiting_for=str(payload.get("waiting_for") or payload.get("waitingFor") or ""),
             started_at=str(payload.get("started_at") or payload.get("startedAt") or ""),
             updated_at=str(payload.get("updated_at") or payload.get("updatedAt") or ""),
             completed_at=str(payload.get("completed_at") or payload.get("completedAt") or ""),
+            hidden_at=str(payload.get("hidden_at") or payload.get("hiddenAt") or ""),
+            visibility=str(payload.get("visibility") or "visible"),
+            join_group_id=str(payload.get("join_group_id") or payload.get("joinGroupId") or ""),
+            last_activity=str(payload.get("last_activity") or payload.get("lastActivity") or ""),
+            error=str(payload.get("error") or ""),
+            attention=str(payload.get("attention") or ""),
+            pending_messages=[str(item) for item in (payload.get("pending_messages") or payload.get("pendingMessages") or [])],
+            recent_activities=[str(item) for item in (payload.get("recent_activities") or payload.get("recentActivities") or [])],
+            retry_state=dict(payload.get("retry_state") or payload.get("retryState") or {}),
+            input_tokens=int(payload.get("input_tokens") or payload.get("inputTokens") or 0),
+            output_tokens=int(payload.get("output_tokens") or payload.get("outputTokens") or 0),
+            tool_steps=int(payload.get("tool_steps") or payload.get("toolSteps") or 0),
+            model_calls=int(payload.get("model_calls") or payload.get("modelCalls") or 0),
+            duration_ms=int(payload.get("duration_ms") or payload.get("durationMs") or 0),
+            event_sequence=int(payload.get("event_sequence") or payload.get("eventSequence") or payload.get("sequence") or 0),
         )
 
     @property

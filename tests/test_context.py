@@ -18,7 +18,7 @@ def test_context_injects_builtin_agent_registry(tmp_path: Path) -> None:
 
     assert "Available subagents:" in text
     assert "Use the Agent tool with agent=<name>" in text
-    assert "Use Agent(background=true)" in text
+    assert "run in the background by default" in text
     assert "Do not poll agents/ files" in text
     assert "spawn_subagent and spawn_parallel_subagents are not available" in text
     assert "- explore [builtin, plan, readonly]:" in text

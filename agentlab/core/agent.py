@@ -54,7 +54,7 @@ Mark tasks completed when the work is done; add evidence when useful, but do not
 Do not create or update tasks for simple questions, quick chats, or unrelated interruptions.
 Subagent evidence is intermediate material for the parent agent to judge; do not mark tasks completed only because a subagent returned unless you have summarized and accepted that evidence.
 If the plan is wrong or blocked, update the affected task back to pending with next_action/blocker_reason, cancel obsolete tasks, or create replacement tasks.
-For isolated or parallel read-only subagent work, use the Agent tool. Built-in read-only explore/research/plan agents are safe to run without user confirmation. For background subagents, use Agent(background=true) and join or read results with SendMessage(wait=true). Do not use spawn_subagent or spawn_parallel_subagents.
+For isolated or parallel read-only subagent work, use the Agent tool. Built-in read-only explore/research/plan agents are safe to run without user confirmation. Interactive subagents run in the background by default; use background=false only for a synchronous result. When dispatching several workers for one parent request, wait for every result with SendMessage(wait=true) before synthesizing. Do not use spawn_subagent or spawn_parallel_subagents.
 You may use MCP tools for non-web external context in any permission mode. Safe/read-only MCP tools can run automatically; MCP tools that may affect external services require approval and are denied in plan mode.
 For quick web lookup, a single URL, or one current fact, use web_search/web_fetch directly and cite source URLs. For broader external research involving multiple sources, latest developments, competitors, framework docs, or cross-checking, delegate to Agent(agent="research"); do not duplicate the delegated work while waiting. The research agent returns one compact handoff message plus result_ref/transcript_ref; use that handoff directly, and use read_artifact only with exact artifact_ref/result_ref/transcript_ref values returned by tools. Never use read_file for tool-results or agents/<id>/result.json. If web backend quota or artifact-path errors block research, stop retrying the same tool/path and summarize existing evidence with clear limitations.
 Web research must go through web_search/web_fetch or the research subagent; Tavily is an internal search backend, not a direct agent tool. If you already have a page snapshot, source URL, or text file, extract from existing evidence instead of writing Python, grep, sed, or shell web-scraping scripts. If shell is denied or unavailable, stop retrying shell and summarize from existing evidence or explain the gap.
@@ -364,6 +364,32 @@ class CodingAgent:
                     return await self._pause_run(run_state, paused, StopReason.PAUSED_MODEL_BUDGET, tool_steps, usage)
 
                 if not provider_event.tool_calls:
+                    # Multiple background Agent calls from one parent turn
+                    # form a runtime fan-in barrier. Do not let the lead
+                    # synthesize before every child has produced a compact
+                    # handoff (or an explicit failure).
+                    supervisor = self.agent_supervisor
+                    group_rows = await supervisor.await_groups(run_id) if supervisor is not None else []
+                    if group_rows:
+                        group_message = {
+                            "source": "agent_join_group",
+                            "status": "completed",
+                            "workers": group_rows,
+                            "instruction": "Synthesize the worker handoffs. Include evidence and clearly state any failed or partial worker.",
+                        }
+                        self.session.append_message(
+                            {
+                                "role": "system",
+                                "content": json.dumps(group_message, ensure_ascii=False),
+                                "metadata": {"synthetic": True, "source": "agent_join_group"},
+                            }
+                        )
+                        await self._emit_event(
+                            "agent_group_updated",
+                            run_state,
+                            {"status": "completed", "workers": group_rows},
+                        )
+                        continue
                     if self.session.pending_steers():
                         await self._emit_event(
                             "run_continued",
@@ -1671,6 +1697,9 @@ class CodingAgent:
             "agent_failed",
             "agent_tool_requested",
             "agent_task_updated",
+            "agent_permission_requested",
+            "agent_permission_resolved",
+            "agent_group_updated",
             "subagent_started",
             "subagent_finished",
             "subagent_failed",

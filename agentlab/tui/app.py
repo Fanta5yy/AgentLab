@@ -60,6 +60,7 @@ from agentlab.tui.palette import DARK_PALETTE, LIGHT_PALETTE
 from agentlab.tui.runtime import AgentLabRuntime, LegacySessionError
 from agentlab.tui.screens import DiffScreen, SubagentScreen
 from agentlab.tui.state import (
+    IDLE_AGENTS_ROW,
     AppState,
     AgentViewState,
     ComposerMode,
@@ -792,7 +793,7 @@ class AgentLabApp(App[None]):
         await self._refresh_regions(Region.QUEUE | Region.COMPOSER | Region.FOOTER)
 
     async def on_prompt_editor_agent_navigation_requested(self, message: PromptEditor.AgentNavigationRequested) -> None:
-        active = self.state.active_background_agent_ids()
+        active = self.state.panel_background_agent_ids()
         if not active:
             return
         navigation = self.state.navigation
@@ -817,7 +818,7 @@ class AgentLabApp(App[None]):
 
     async def on_prompt_editor_stop_selected_agent_requested(self, _: PromptEditor.StopSelectedAgentRequested) -> None:
         agent_id = self.state.navigation.selected_subagent_id
-        if not agent_id:
+        if not agent_id or agent_id == IDLE_AGENTS_ROW:
             return
         stopped = await self.runtime.stop_subagent(agent_id)
         self.state.footer.notice = "Stopping subagent" if stopped else "Subagent is no longer running"
@@ -826,6 +827,11 @@ class AgentLabApp(App[None]):
     async def _open_selected_agent_view(self) -> None:
         navigation = self.state.navigation
         agent_id = navigation.selected_subagent_id
+        if agent_id == IDLE_AGENTS_ROW:
+            navigation.idle_agents_expanded = True
+            navigation.selected_subagent_id = ""
+            await self._refresh_regions(Region.AGENT_PANEL)
+            return
         navigation.agent_panel_active = False
         if not agent_id:
             await self._show_main_transcript()
@@ -853,6 +859,7 @@ class AgentLabApp(App[None]):
         navigation.viewed_subagent_id = ""
         navigation.selected_subagent_id = ""
         navigation.agent_panel_active = False
+        navigation.idle_agents_expanded = False
         editor = self.query_one(PromptEditor)
         editor.placeholder = "Ask AgentLab, type / for commands"
         editor.focus()
@@ -982,6 +989,7 @@ class AgentLabApp(App[None]):
         if self.state.navigation.agent_panel_active:
             self.state.navigation.agent_panel_active = False
             self.state.navigation.selected_subagent_id = ""
+            self.state.navigation.idle_agents_expanded = False
             await self._refresh_regions(Region.AGENT_PANEL)
             return
         if self.state.navigation.view == "agent":
@@ -1251,7 +1259,7 @@ class AgentLabApp(App[None]):
         )
 
     def _sync_agent_panel(self) -> None:
-        active = self.state.active_background_agent_ids()
+        active = self.state.panel_background_agent_ids()
         navigation = self.state.navigation
         if navigation.selected_subagent_id and navigation.selected_subagent_id not in active:
             navigation.selected_subagent_id = ""
