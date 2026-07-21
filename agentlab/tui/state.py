@@ -232,7 +232,6 @@ class WorkspaceState:
     agent_transcripts: dict[str, TranscriptState] = field(default_factory=dict)
     pane_visible: bool = True
     tasks_expanded: bool = True
-    agents_expanded: bool = True
 
 
 @dataclass(slots=True)

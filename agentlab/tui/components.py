@@ -407,12 +407,7 @@ class WorkspacePane(Static):
     def sync(self) -> None:
         workspace = self.state.workspace
         tasks = [workspace.tasks[item_id] for item_id in workspace.task_order if item_id in workspace.tasks]
-        active_agents = [
-            workspace.agents[item_id]
-            for item_id in workspace.agent_order
-            if item_id in workspace.agents and workspace.agents[item_id].phase in {"queued", "running", "waiting_permission", "paused"}
-        ]
-        self.display = workspace.pane_visible and bool(tasks or active_agents)
+        self.display = workspace.pane_visible and bool(tasks)
         if not self.display:
             self.update("")
             return
@@ -429,13 +424,6 @@ class WorkspacePane(Static):
                     text.append(f"\n  {marker} {label}", style=style)
                 if len(tasks) > 5:
                     text.append(f"\n  … +{len(tasks) - 5} more · ctrl+t to expand", style=colors.text_dim)
-        if active_agents:
-            text.append(f"\n  Agents · {len(active_agents)} active", style=f"bold {colors.primary}")
-            if workspace.agents_expanded:
-                for agent in active_agents[:5]:
-                    marker = "◐" if agent.background else "●"
-                    activity = agent.latest_activity if agent.active_tool and agent.latest_activity else agent.active_tool or agent.latest_activity or agent.task
-                    text.append(f"\n  {marker} {agent.name} · {_one_line(activity, 100)}", style=colors.text_dim)
         self.update(text)
 
 

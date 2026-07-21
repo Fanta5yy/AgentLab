@@ -1387,7 +1387,7 @@ class AgentLabApp(App[None]):
         register("status", "Show runtime status", self._cmd_status)
         register("diff", "Open the latest diff", self._cmd_diff, argument_hint="[latest]")
         register("tasks", "Show backend tasks", self._cmd_tasks)
-        register("dock", "Toggle Tasks/Agents pane", self._cmd_dock, argument_hint="[tasks|agents|all|none]")
+        register("dock", "Toggle task pane", self._cmd_dock, argument_hint="[tasks|all|none|toggle]")
         register("parallel", "Run explicit parallel research", self._cmd_parallel, argument_hint="research ...")
         register("compact", "Compact or inspect context", self._cmd_compact, argument_hint="[list|show|FOCUS]")
         register("undo", "Undo an apply transaction", self._cmd_undo, argument_hint="[latest|ID]")
@@ -1539,18 +1539,15 @@ class AgentLabApp(App[None]):
         target = rest or "toggle"
         if target == "tasks":
             self.state.workspace.tasks_expanded = not self.state.workspace.tasks_expanded
-        elif target in {"agents", "subagents"}:
-            self.state.workspace.agents_expanded = not self.state.workspace.agents_expanded
         elif target == "all":
             self.state.workspace.pane_visible = True
             self.state.workspace.tasks_expanded = True
-            self.state.workspace.agents_expanded = True
         elif target == "none":
             self.state.workspace.pane_visible = False
         elif target == "toggle":
             self.state.workspace.pane_visible = not self.state.workspace.pane_visible
         else:
-            await self._add_system("usage: /dock tasks|agents|all|none|toggle")
+            await self._add_system("usage: /dock tasks|all|none|toggle")
             return
         await self._refresh_regions(Region.WORKSPACE)
 

@@ -86,7 +86,7 @@ async def test_shift_tab_uses_claude_code_mode_labels_and_colors(tmp_path: Path)
 
 
 @pytest.mark.asyncio
-async def test_live_and_agent_panes_render_semantic_activity_within_terminal_width(tmp_path: Path) -> None:
+async def test_live_and_agent_panes_render_semantic_activity_without_workspace_duplication(tmp_path: Path) -> None:
     app = AgentLabApp(cwd=tmp_path, provider=FakeProvider([]))
     async with app.run_test(size=(40, 24)) as pilot:
         await app._on_runtime_event("run_started", {"run_id": "run", "user_text": "inspect"})
@@ -102,13 +102,37 @@ async def test_live_and_agent_panes_render_semantic_activity_within_terminal_wid
         assert "Running command" in activity.render().plain
         assert len(activity.render().plain) <= 40
 
-        base = {"run_id": "run", "parent_tool_call_id": "shell-1", "agent_id": "agent-1", "agent_name": "explore", "task": "Inspect event flow"}
+        base = {
+            "run_id": "run",
+            "parent_tool_call_id": "shell-1",
+            "agent_id": "agent-1",
+            "agent_name": "explore",
+            "task": "Inspect event flow",
+            "background": True,
+        }
         await app._on_runtime_event("agent_started", base)
         await app._on_runtime_event("agent_tool_started", {**base, "tool_call_id": "read-1", "name": "read_file", "arguments": {"path": "README.md"}})
-        app.state.workspace.agents_expanded = True
         workspace = app.query_one(WorkspacePane)
         workspace.sync()
-        assert "Reading README.md..." in workspace.render().plain
+        assert not workspace.display
+
+        panel = app.query_one(AgentPanel)
+        panel.sync()
+        assert panel.display
+        assert "Reading README.md..." in panel.render().plain
+
+
+@pytest.mark.asyncio
+async def test_dock_agents_option_is_removed_and_task_options_still_work(tmp_path: Path) -> None:
+    app = AgentLabApp(cwd=tmp_path, provider=FakeProvider([]))
+    async with app.run_test():
+        await app._cmd_dock("agents")
+        system_entries = [entry for entry in app.state.transcript.entries.values() if entry.id.startswith("system:")]
+        assert system_entries[-1].content == "usage: /dock tasks|all|none|toggle"
+
+        await app._cmd_dock("all")
+        assert app.state.workspace.pane_visible
+        assert app.state.workspace.tasks_expanded
 
 
 @pytest.mark.asyncio
