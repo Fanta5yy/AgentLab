@@ -56,6 +56,34 @@ def test_session_manifest_marks_v2_and_legacy_sessions(tmp_path: Path) -> None:
     assert summaries["legacy-session"].schema_version == 0
 
 
+def test_session_with_legacy_join_group_cannot_resume(tmp_path: Path) -> None:
+    store = SessionStore(tmp_path)
+    store.upsert_agent_record(
+        AgentRunRecord(
+            agent_id="agent-1",
+            agent_name="explore",
+            task="legacy fan-in",
+            join_group_id="group-1",
+        )
+    )
+
+    restored = SessionStore(tmp_path, store.session_id)
+    summaries = {item.session_id: item for item in SessionStore.list_session_summaries(tmp_path)}
+
+    assert restored.schema_version == SESSION_SCHEMA_VERSION
+    assert restored.is_legacy
+    assert summaries[store.session_id].is_legacy
+
+
+def test_current_agent_records_do_not_write_retired_join_group_field(tmp_path: Path) -> None:
+    store = SessionStore(tmp_path)
+    store.upsert_agent_record(AgentRunRecord(agent_id="agent-1", agent_name="explore", task="current"))
+
+    snapshot = json.loads(store.agents_path.read_text(encoding="utf-8"))
+
+    assert "join_group_id" not in snapshot["agents"]["agent-1"]
+
+
 def test_pending_steers_follow_append_only_queue_and_drain_order(tmp_path: Path) -> None:
     store = SessionStore(tmp_path)
     first = store.append_steer_event({"run_id": "run-1", "display_text": "first", "model_text": "FIRST"})

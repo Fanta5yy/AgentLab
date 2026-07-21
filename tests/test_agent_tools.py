@@ -97,7 +97,7 @@ async def test_agent_background_and_send_message_join(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_interactive_agent_defaults_to_background(tmp_path: Path) -> None:
+async def test_interactive_agent_defaults_to_foreground(tmp_path: Path) -> None:
     registry = create_default_registry(tmp_path)
     session = SessionStore(tmp_path)
     supervisor = AgentWorkerSupervisor(session)
@@ -113,8 +113,7 @@ async def test_interactive_agent_defaults_to_background(tmp_path: Path) -> None:
             agent_supervisor=supervisor,
         ),
     )
-    assert started.metadata["background"] is True
-    await supervisor.join(started.metadata["agent_id"])
+    assert started.metadata["background"] is False
     record = session.get_agent(started.metadata["agent_id"])
     assert record.status.value == "completed"
     assert record.parent_tool_call_id == "parent-agent-call"

@@ -251,8 +251,8 @@ class ContextManager:
             "Use agent=research for external web/news/docs/competitor research that needs multiple sources; keep simple one-source lookup in the main agent with web_search/web_fetch.",
             "When Agent(agent=research) returns a compact handoff, trust that handoff and summarize it for the user instead of duplicating the same searches.",
             "Use read_artifact only with exact result_ref/transcript_ref/artifact_ref values returned by tools.",
-            "Interactive Agent calls run in the background by default; use background=false only when a synchronous result is required. When several workers serve one request, consume every result before synthesizing.",
-            "Do not poll agents/ files, list the agents directory, sleep, or run shell find/ls loops to check background completion; use SendMessage or wait for the Background subagents snapshot.",
+            "Agent calls are synchronous by default. Use background=true only for independent work; custom profiles may explicitly default to background.",
+            "Background workers send completion notifications. Do not poll agents/ files, list the agents directory, sleep, or run shell find/ls loops; use SendMessage(agent_id=..., wait=true) only when one specific result is required before proceeding.",
             "spawn_subagent and spawn_parallel_subagents are not available.",
         ]
         for profile in registry.list_profiles():

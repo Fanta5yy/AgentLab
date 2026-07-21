@@ -5,8 +5,9 @@ from pathlib import Path
 
 import pytest
 
-from agentlab.core.models import AgentRunConfig, ApprovalDecision, UsageInfo
+from agentlab.core.models import AgentRunConfig, AgentRunRecord, ApprovalDecision, UsageInfo
 from agentlab.permissions import PermissionMode
+from agentlab.session import SessionStore
 from agentlab.tui.runtime import AgentLabRuntime, LegacySessionError
 from agentlab.tui.state import TranscriptKind
 from tests.conftest import FakeProvider, FakeTurn, init_git_repo
@@ -22,6 +23,14 @@ def test_runtime_rejects_legacy_resume_with_transcript_path(tmp_path: Path) -> N
         AgentLabRuntime(cwd=tmp_path, provider=FakeProvider([]), resume_session="legacy")
 
     assert str(transcript) in str(raised.value)
+
+
+def test_runtime_rejects_current_schema_session_with_legacy_join_group(tmp_path: Path) -> None:
+    store = SessionStore(tmp_path)
+    store.upsert_agent_record(AgentRunRecord(agent_id="agent-1", agent_name="explore", task="legacy", join_group_id="group-1"))
+
+    with pytest.raises(LegacySessionError):
+        AgentLabRuntime(cwd=tmp_path, provider=FakeProvider([]), resume_session=store.session_id)
 
 
 @pytest.mark.asyncio
@@ -51,6 +60,30 @@ async def test_runtime_runs_prompt_and_direct_shell_through_one_event_boundary(t
     assert "STDOUT:\nhello" in shell.output
     shell_events = [name for name, payload in events if payload.get("run_id", "").startswith("shell-")]
     assert shell_events.index("tool_started") < shell_events.index("tool_finished")
+    await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_runtime_background_notification_uses_synthetic_system_message(tmp_path: Path) -> None:
+    events: list[tuple[str, dict]] = []
+
+    async def emit(event: str, payload: dict) -> None:
+        events.append((event, payload))
+
+    runtime = AgentLabRuntime(
+        cwd=tmp_path,
+        provider=FakeProvider([FakeTurn(content="Background result processed.")]),
+        event_sink=emit,
+    )
+
+    result = await runtime.run_background_notification(
+        {"source": "background_agent_notification", "workers": [{"agent_id": "agent-1", "status": "completed"}]}
+    )
+
+    assert result.final_text == "Background result processed."
+    assert any(event == "run_started" and payload.get("internal_notification") for event, payload in events)
+    assert not [message for message in runtime.store.messages() if message.get("role") == "user"]
+    assert any(message.get("metadata", {}).get("source") == "background_agent_notification" for message in runtime.store.messages())
     await runtime.close()
 
 

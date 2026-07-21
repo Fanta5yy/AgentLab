@@ -50,13 +50,6 @@ READ_ONLY_MCP_TOOLS = {"mcp_list_servers", "mcp_list_tools", "mcp_call_tool"}
 RESULT_FILE = "result.json"
 HANDOFF_FILE = RESULT_FILE
 CANDIDATE_FILE = "sandbox-candidate.json"
-TERMINAL_SUBAGENT_STATUSES = {
-    AgentWorkerStatus.COMPLETED,
-    AgentWorkerStatus.BLOCKED,
-    AgentWorkerStatus.FAILED,
-    AgentWorkerStatus.CANCELLED,
-    AgentWorkerStatus.PAUSED,
-}
 COMPACT_FINDING_LIMIT = 5
 COMPACT_EVIDENCE_LIMIT = 5
 COMPACT_RISK_LIMIT = 3
@@ -343,47 +336,6 @@ class SubagentResult:
 AgentResult = SubagentResult
 
 
-@dataclass(slots=True)
-class AgentGroupUpdate:
-    """One terminal worker update delivered to its parent run."""
-
-    group_id: str
-    parent_run_id: str
-    agent_id: str
-    agent_name: str
-    status: str
-    headline: str = ""
-    error: str = ""
-    remaining_agents: int = 0
-    group_complete: bool = False
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "group_id": self.group_id,
-            "parent_run_id": self.parent_run_id,
-            "agent_id": self.agent_id,
-            "agent_name": self.agent_name,
-            "status": self.status,
-            "headline": self.headline,
-            "error": self.error,
-            "remaining_agents": self.remaining_agents,
-            "group_complete": self.group_complete,
-        }
-
-
-@dataclass(slots=True)
-class AgentJoinGroup:
-    group_id: str
-    parent_run_id: str
-    required_agent_ids: list[str] = field(default_factory=list)
-    completed_agent_ids: list[str] = field(default_factory=list)
-    notified_agent_ids: list[str] = field(default_factory=list)
-    launch_announced: bool = False
-    aggregated: bool = False
-    status: str = "running"
-    updates: asyncio.Queue[AgentGroupUpdate] = field(default_factory=asyncio.Queue, repr=False)
-
-
 class AgentWorkerSupervisor:
     """Session-local background subagent task manager."""
 
@@ -394,188 +346,9 @@ class AgentWorkerSupervisor:
         # shutdown uses cancellation too; retain its requested lifecycle state
         # instead of collapsing a resumable pause into a generic cancellation.
         self._cancellation_status: dict[str, tuple[AgentWorkerStatus, str]] = {}
-        self._groups: dict[str, AgentJoinGroup] = {}
-        self._parent_members: dict[str, list[str]] = {}
-        self._hydrate_groups()
-
-    def _hydrate_groups(self) -> None:
-        if self.session is None:
-            return
-        grouped: dict[tuple[str, str], list[str]] = {}
-        for record in self.session.latest_agents():
-            if record.parent_run_id and record.join_group_id:
-                grouped.setdefault((record.parent_run_id, record.join_group_id), []).append(record.agent_id)
-        for (parent_run_id, group_id), members in grouped.items():
-            self._parent_members[parent_run_id] = list(dict.fromkeys(members))
-            completed = [
-                record.agent_id
-                for record in self.session.latest_agents()
-                if record.parent_run_id == parent_run_id
-                and record.join_group_id == group_id
-                and record.status in TERMINAL_SUBAGENT_STATUSES
-            ]
-            self._groups[parent_run_id] = AgentJoinGroup(
-                group_id=group_id,
-                parent_run_id=parent_run_id,
-                required_agent_ids=members,
-                completed_agent_ids=completed,
-                notified_agent_ids=completed,
-                launch_announced=True,
-                aggregated=len(completed) == len(members),
-                status="completed" if len(completed) == len(members) else "running",
-            )
 
     def active_ids(self) -> list[str]:
         return [sub_run_id for sub_run_id, task in self._tasks.items() if not task.done()]
-
-    def register_member(self, agent_id: str, *, parent_run_id: str) -> str:
-        """Register a background launch and create a group on the second one.
-
-        A single background worker remains independently joinable. Multiple
-        workers launched by one parent run form the fan-in barrier that the
-        parent must consume before it can finish its turn.
-        """
-        if not parent_run_id:
-            return ""
-        members = self._parent_members.setdefault(parent_run_id, [])
-        if agent_id not in members:
-            members.append(agent_id)
-        group = self._groups.get(parent_run_id)
-        if group is None and len(members) >= 2:
-            group = AgentJoinGroup(
-                group_id=f"group-{uuid4().hex[:10]}",
-                parent_run_id=parent_run_id,
-                required_agent_ids=list(members),
-            )
-            self._groups[parent_run_id] = group
-        elif group is not None and agent_id not in group.required_agent_ids:
-            group.required_agent_ids.append(agent_id)
-            group.aggregated = False
-            group.status = "running"
-        if group is not None and self.session is not None:
-            for member_id in group.required_agent_ids:
-                self.session.update_agent_record(member_id, join_group_id=group.group_id)
-            # A very short worker can reach its terminal state between the
-            # first launch and creation of the second-member join group. Put
-            # that durable terminal state back through the normal queue so
-            # the parent still emits its lifecycle acknowledgement.
-            for member_id in group.required_agent_ids:
-                self._record_group_terminal(member_id)
-        return group.group_id if group is not None else ""
-
-    def begin_group(self, parent_run_id: str) -> AgentJoinGroup | None:
-        """Mark a parallel group as launched before its status turn."""
-
-        group = self._groups.get(parent_run_id)
-        if group is None or group.aggregated or group.launch_announced:
-            return None
-        group.launch_announced = True
-        return group
-
-    async def next_group_update(self, parent_run_id: str) -> AgentGroupUpdate | None:
-        """Wait for exactly one previously unreported terminal worker."""
-
-        group = self._groups.get(parent_run_id)
-        if group is None or group.aggregated:
-            return None
-        if group.updates.empty() and len(group.completed_agent_ids) == len(group.required_agent_ids):
-            return None
-        update = await group.updates.get()
-        if update.agent_id not in group.notified_agent_ids:
-            group.notified_agent_ids.append(update.agent_id)
-        return update
-
-    def collect_group_handoffs(self, parent_run_id: str) -> list[dict[str, Any]]:
-        """Return compact worker handoffs only after every group member is terminal."""
-
-        group = self._groups.get(parent_run_id)
-        if group is None or group.aggregated or len(group.completed_agent_ids) < len(group.required_agent_ids):
-            return []
-        rows = self._group_rows(group)
-        group.aggregated = True
-        group.status = "completed"
-        return rows
-
-    async def await_groups(self, parent_run_id: str) -> list[dict[str, Any]]:
-        """Compatibility join used by callers that explicitly wait for a group."""
-        group = self._groups.get(parent_run_id)
-        if group is None or group.aggregated:
-            return []
-        tasks = [self._tasks[agent_id] for agent_id in group.required_agent_ids if agent_id in self._tasks]
-        if tasks:
-            await asyncio.gather(*(asyncio.shield(task) for task in tasks), return_exceptions=True)
-        return self.collect_group_handoffs(parent_run_id)
-
-    def _group_rows(self, group: AgentJoinGroup) -> list[dict[str, Any]]:
-        rows: list[dict[str, Any]] = []
-        for agent_id in group.required_agent_ids:
-            record = self.session.get_agent(agent_id) if self.session is not None else None
-            if record is None:
-                continue
-            result: dict[str, Any] = {}
-            if self.session is not None and record.result_ref:
-                path = self.session.session_dir / record.result_ref
-                if path.exists():
-                    try:
-                        result = json.loads(path.read_text(encoding="utf-8"))
-                    except (OSError, json.JSONDecodeError):
-                        result = {}
-            rows.append(
-                {
-                    "agent_id": record.agent_id,
-                    "agent_name": record.agent_name,
-                    "status": record.status.value,
-                    "headline": str(result.get("headline") or record.last_event or ""),
-                    "findings": list(result.get("findings") or [])[:COMPACT_FINDING_LIMIT],
-                    "evidence_refs": list(result.get("evidence_refs") or [])[:COMPACT_EVIDENCE_LIMIT],
-                    "error": record.error,
-                }
-            )
-        return rows
-
-    def _record_group_terminal(self, agent_id: str) -> None:
-        if self.session is None:
-            return
-        record = self.session.get_agent(agent_id)
-        if record is None or not record.parent_run_id or not record.join_group_id:
-            return
-        group = self._groups.get(record.parent_run_id)
-        if group is None or group.group_id != record.join_group_id or agent_id not in group.required_agent_ids:
-            return
-        if agent_id in group.completed_agent_ids:
-            return
-        group.completed_agent_ids.append(agent_id)
-        result = self._load_result(record)
-        handoff_status = str(result.get("status") or "")
-        remaining = max(0, len(group.required_agent_ids) - len(group.completed_agent_ids))
-        group_complete = remaining == 0
-        if group_complete:
-            group.status = "ready_to_synthesize"
-        group.updates.put_nowait(
-            AgentGroupUpdate(
-                group_id=group.group_id,
-                parent_run_id=group.parent_run_id,
-                agent_id=record.agent_id,
-                agent_name=record.agent_name,
-                status=handoff_status if handoff_status in {"partial", "blocked", "error"} else record.status.value,
-                headline=str(result.get("headline") or record.last_event or ""),
-                error=record.error,
-                remaining_agents=remaining,
-                group_complete=group_complete,
-            )
-        )
-
-    def _load_result(self, record: AgentRunRecord) -> dict[str, Any]:
-        if self.session is None or not record.result_ref:
-            return {}
-        path = self.session.session_dir / record.result_ref
-        if not path.exists():
-            return {}
-        try:
-            loaded = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            return {}
-        return loaded if isinstance(loaded, dict) else {}
 
     async def join(self, agent_id: str, *, timeout_seconds: int = 0) -> AgentResult | None:
         task = self._tasks.get(agent_id)
@@ -672,7 +445,6 @@ class AgentWorkerSupervisor:
     async def _run_background(self, runner: "SubagentRunner", *, task: str, focus: str, resume: bool = False) -> SubagentResult:
         try:
             result = await (runner.resume() if resume else runner.run(task=task, focus=focus))
-            self._record_group_terminal(runner.sub_run_id)
             await runner.emit_progress(
                 {
                     "event": {"error": "agent_failed", "blocked": "agent_blocked", "paused": "agent_paused"}.get(result.status, "agent_finished"),
@@ -687,7 +459,6 @@ class AgentWorkerSupervisor:
             )
             if self.session is not None:
                 self.session.update_agent_record(runner.sub_run_id, status=status.value, last_event=reason, waiting_for="")
-            self._record_group_terminal(runner.sub_run_id)
             await runner.emit_progress(
                 {
                     "event": "agent_paused" if status == AgentWorkerStatus.PAUSED else "agent_failed",
@@ -710,7 +481,6 @@ class AgentWorkerSupervisor:
                     last_event=str(exc) or exc.__class__.__name__,
                     waiting_for="",
                 )
-            self._record_group_terminal(runner.sub_run_id)
             await runner.emit_progress(
                 {
                     "event": "agent_failed",
@@ -1030,6 +800,7 @@ class SubagentRunner:
         model_calls = 0
         final_text = ""
         final_status = "ok"
+        protocol_error_count = 0
         while True:
             if not self._forced_finalization_reason and self.max_turns is not None and model_calls >= max(0, self.max_turns - 1):
                 self._request_finalization("max_turns")
@@ -1048,6 +819,32 @@ class SubagentRunner:
                     model=self.model,
                 )
             self.usage.merge(response.usage)
+            if response.protocol_error:
+                protocol_error_count += 1
+                self.session.append_message(
+                    {
+                        "role": "system",
+                        "content": (
+                            "The previous model response used an invalid tool-call protocol. Do not repeat raw protocol "
+                            "text. Retry the intended action with the available tool schema."
+                        ),
+                        "metadata": {
+                            "synthetic": True,
+                            "source": "tool_protocol_error",
+                            "attempt": protocol_error_count,
+                        },
+                    }
+                )
+                await self._emit_progress(
+                    "agent_protocol_error",
+                    {"attempt": protocol_error_count, "error": response.protocol_error},
+                )
+                if protocol_error_count == 1:
+                    continue
+                final_text = "The model emitted invalid tool-call syntax twice, so this subagent did not run the requested tool action."
+                final_status = "partial"
+                break
+            protocol_error_count = 0
             assistant_message = {"role": "assistant", "content": response.content}
             if response.tool_calls:
                 assistant_message["tool_calls"] = [

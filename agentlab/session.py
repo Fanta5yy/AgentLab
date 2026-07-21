@@ -92,6 +92,7 @@ class SessionSummary:
     event_count: int
     fallback_summary: str = ""
     schema_version: int = 0
+    is_legacy: bool = False
 
 
 @dataclass(slots=True)
@@ -173,7 +174,29 @@ class SessionStore:
 
     @property
     def is_legacy(self) -> bool:
-        return self.schema_version != SESSION_SCHEMA_VERSION
+        return self.schema_version != SESSION_SCHEMA_VERSION or self._has_legacy_join_group()
+
+    def _has_legacy_join_group(self) -> bool:
+        """Fan-in sessions cannot resume after the independent-worker redesign."""
+
+        return self._agents_snapshot_has_join_group(self.agents_path)
+
+    @staticmethod
+    def _agents_snapshot_has_join_group(path: Path) -> bool:
+        if not path.exists():
+            return False
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return False
+        agents = data.get("agents") if isinstance(data, dict) else None
+        if not isinstance(agents, dict):
+            return False
+        return any(
+            isinstance(payload, dict)
+            and bool(payload.get("join_group_id") or payload.get("joinGroupId"))
+            for payload in agents.values()
+        )
 
     def _write_session_manifest(self) -> None:
         if self.session_path.exists():
@@ -250,6 +273,7 @@ class SessionStore:
                 schema_version = int(json.loads(manifest.read_text(encoding="utf-8")).get("schema_version") or 0)
             except (OSError, ValueError, TypeError):
                 schema_version = 0
+        is_legacy = schema_version != SESSION_SCHEMA_VERSION or cls._agents_snapshot_has_join_group(path.parent / AGENTS_FILE)
         return SessionSummary(
             session_id=session_id or path.parent.name,
             title=_one_line(display_title),
@@ -258,6 +282,7 @@ class SessionStore:
             event_count=event_count,
             fallback_summary=fallback,
             schema_version=schema_version,
+            is_legacy=is_legacy,
         )
 
     def append(self, event_type: str, payload: dict[str, Any]) -> SessionEvent:

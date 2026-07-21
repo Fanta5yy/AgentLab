@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import xml.etree.ElementTree as ElementTree
 from collections.abc import AsyncIterator
 from typing import Any
 
@@ -16,6 +17,9 @@ from agentlab.providers.base import LLMProvider, ModelContextProfile, ProviderEv
 
 
 MAX_TOOL_CALL_DELTA_BYTES = 64 * 1024
+DSML_TOOL_CALL_PREFIXES = ("<｜DSML｜tool_calls>", "<|DSML|tool_calls>")
+DSML_MARKERS = ("<｜DSML｜", "<|DSML|")
+DSML_PARTIAL_MARKERS = ("<｜DSML", "<|DSML")
 
 
 class DeepSeekProvider(LLMProvider):
@@ -64,25 +68,24 @@ class DeepSeekProvider(LLMProvider):
             request["tool_choice"] = "auto"
         response = await self._client.chat.completions.create(**request)
         message = response.choices[0].message
-        normalized_tool_calls: list[ToolCall] = []
-        for call in message.tool_calls or []:
-            raw_args = call.function.arguments or "{}"
-            try:
-                args = json.loads(raw_args)
-            except json.JSONDecodeError:
-                args = {"_invalid_json": raw_args}
-            normalized_tool_calls.append(
-                ToolCall(
-                    id=call.id,
-                    name=call.function.name,
-                    arguments=args,
-                )
-            )
+        content = message.content or ""
+        normalized_tool_calls = _normalize_native_tool_calls(message.tool_calls or [])
+        protocol_error = ""
+        dsml_calls, dsml_error = _parse_dsml_tool_calls(content)
+        if dsml_calls is not None:
+            if normalized_tool_calls:
+                normalized_tool_calls = []
+                protocol_error = "DeepSeek returned both native and DSML tool-call protocols."
+            else:
+                normalized_tool_calls = dsml_calls
+                protocol_error = dsml_error
+            content = ""
         return ProviderResponse(
-            content=message.content or "",
+            content=content,
             tool_calls=normalized_tool_calls,
             raw=response,
             usage=_usage_from_response(response),
+            protocol_error=protocol_error,
         )
 
     async def stream(
@@ -108,6 +111,8 @@ class DeepSeekProvider(LLMProvider):
             thinking_parts: list[str] = []
             tool_buffers: dict[int, dict[str, Any]] = {}
             tool_preview_bytes: dict[int, int] = {}
+            content_mode = "probe"
+            emitted_content_length = 0
             async for chunk in stream:
                 choice = chunk.choices[0] if chunk.choices else None
                 if choice is None:
@@ -119,9 +124,15 @@ class DeepSeekProvider(LLMProvider):
                     thinking_parts.append(reasoning)
                     yield ProviderEvent("thinking_delta", content=reasoning, raw=chunk)
                 if delta.content:
-                    emitted = True
                     content_parts.append(delta.content)
-                    yield ProviderEvent("content_delta", content=delta.content, raw=chunk)
+                    content = "".join(content_parts)
+                    if content_mode not in {"dsml", "mixed_dsml"}:
+                        content_mode, safe_end = _classify_dsml_stream(content)
+                        if content_mode == "text" and safe_end > emitted_content_length:
+                            visible_delta = content[emitted_content_length:safe_end]
+                            emitted_content_length = safe_end
+                            emitted = True
+                            yield ProviderEvent("content_delta", content=visible_delta, raw=chunk)
                 for tool_delta in delta.tool_calls or []:
                     emitted = True
                     index = tool_delta.index
@@ -148,26 +159,27 @@ class DeepSeekProvider(LLMProvider):
                         tool_name=buffer["name"],
                         arguments_delta=preview_delta,
                     )
-            tool_calls: list[ToolCall] = []
-            for index in sorted(tool_buffers):
-                raw = tool_buffers[index]
-                raw_args = raw["arguments"] or "{}"
-                try:
-                    args = json.loads(raw_args)
-                except json.JSONDecodeError:
-                    args = {"_invalid_json": raw_args}
-                tool_calls.append(
-                    ToolCall(
-                        id=raw["id"] or f"call-{index}",
-                        name=raw["name"],
-                        arguments=args,
-                    )
-                )
+            content = "".join(content_parts)
+            tool_calls = _normalize_stream_tool_calls(tool_buffers)
+            protocol_error = ""
+            dsml_calls, dsml_error = _parse_dsml_tool_calls(content)
+            if dsml_calls is not None:
+                if tool_calls:
+                    tool_calls = []
+                    protocol_error = "DeepSeek returned both native and DSML tool-call protocols."
+                else:
+                    tool_calls = dsml_calls
+                    protocol_error = dsml_error
+                content = ""
+            elif emitted_content_length < len(content):
+                emitted = True
+                yield ProviderEvent("content_delta", content=content[emitted_content_length:], raw=None)
             yield ProviderEvent(
                 "message_done",
-                content="".join(content_parts),
+                content=content,
                 thinking="".join(thinking_parts),
                 tool_calls=tool_calls,
+                protocol_error=protocol_error,
             )
         except Exception:
             if emitted:
@@ -175,7 +187,140 @@ class DeepSeekProvider(LLMProvider):
             response = await self.complete(messages=messages, tools=tools, model=model)
             if response.content:
                 yield ProviderEvent("content_delta", content=response.content, raw=response.raw)
-            yield ProviderEvent("message_done", content=response.content, tool_calls=response.tool_calls, usage=response.usage, raw=response.raw)
+            yield ProviderEvent(
+                "message_done",
+                content=response.content,
+                tool_calls=response.tool_calls,
+                usage=response.usage,
+                raw=response.raw,
+                protocol_error=response.protocol_error,
+            )
+
+
+def _normalize_native_tool_calls(calls: list[Any]) -> list[ToolCall]:
+    normalized: list[ToolCall] = []
+    for call in calls:
+        raw_args = call.function.arguments or "{}"
+        try:
+            args = json.loads(raw_args)
+        except json.JSONDecodeError:
+            args = {"_invalid_json": raw_args}
+        normalized.append(ToolCall(id=call.id, name=call.function.name, arguments=args))
+    return normalized
+
+
+def _normalize_stream_tool_calls(tool_buffers: dict[int, dict[str, Any]]) -> list[ToolCall]:
+    normalized: list[ToolCall] = []
+    for index in sorted(tool_buffers):
+        raw = tool_buffers[index]
+        raw_args = raw["arguments"] or "{}"
+        try:
+            args = json.loads(raw_args)
+        except json.JSONDecodeError:
+            args = {"_invalid_json": raw_args}
+        normalized.append(ToolCall(id=raw["id"] or f"call-{index}", name=raw["name"], arguments=args))
+    return normalized
+
+
+def _classify_dsml_stream(content: str) -> tuple[str, int]:
+    """Return stream mode and the exclusive text boundary safe to display.
+
+    A DSML marker can arrive after normal text or across chunk boundaries. Keep
+    a possible marker suffix buffered so the raw protocol is never sent as an
+    assistant delta before the full response has been validated.
+    """
+
+    marker_index = _first_dsml_marker_index(content)
+    if marker_index is not None:
+        if not content[:marker_index].strip():
+            return "dsml", 0
+        return "mixed_dsml", marker_index
+
+    leading_whitespace = len(content) - len(content.lstrip())
+    candidate = content[leading_whitespace:]
+    if candidate and any(marker.startswith(candidate) for marker in DSML_MARKERS):
+        return "probe", 0
+    return "text", len(content) - _dsml_partial_suffix_length(content)
+
+
+def _parse_dsml_tool_calls(content: str) -> tuple[list[ToolCall] | None, str]:
+    """Translate DeepSeek's complete DSML envelope into normalized calls.
+
+    None means ordinary assistant content. A non-empty error means the caller
+    must not execute anything from the malformed DSML payload.
+    """
+
+    stripped = content.strip()
+    if not _contains_dsml_markup(stripped):
+        return None, ""
+    if not any(stripped.startswith(prefix) for prefix in DSML_TOOL_CALL_PREFIXES):
+        return [], "DeepSeek emitted DSML markup mixed with ordinary assistant text."
+    normalized = (
+        stripped.replace("<／｜DSML｜", "</")
+        .replace("<｜DSML｜", "<")
+        .replace("<|/DSML|", "</")
+        .replace("</|DSML|", "</")
+        .replace("<／|DSML|", "</")
+        .replace("<|DSML|", "<")
+    )
+    try:
+        root = ElementTree.fromstring(normalized)
+    except ElementTree.ParseError:
+        return [], "DeepSeek emitted malformed DSML tool-call syntax."
+    if root.tag != "tool_calls" or (root.text or "").strip():
+        return [], "DeepSeek emitted an invalid DSML tool-call envelope."
+
+    calls: list[ToolCall] = []
+    for index, invoke in enumerate(root):
+        if invoke.tag != "invoke" or set(invoke.attrib) != {"name"} or not invoke.attrib["name"].strip():
+            return [], "DeepSeek emitted an invalid DSML invoke block."
+        if (invoke.text or "").strip():
+            return [], "DeepSeek emitted unexpected text in a DSML invoke block."
+        arguments: dict[str, Any] = {}
+        for parameter in invoke:
+            if parameter.tag != "parameter" or "name" not in parameter.attrib:
+                return [], "DeepSeek emitted an invalid DSML parameter block."
+            if set(parameter.attrib) - {"name", "string"} or not parameter.attrib["name"].strip() or list(parameter):
+                return [], "DeepSeek emitted an invalid DSML parameter block."
+            name = parameter.attrib["name"]
+            if name in arguments:
+                return [], "DeepSeek emitted duplicate DSML parameter names."
+            raw_value = parameter.text or ""
+            is_string = parameter.attrib.get("string", "true")
+            if is_string == "true":
+                arguments[name] = raw_value
+            elif is_string == "false":
+                try:
+                    arguments[name] = json.loads(raw_value)
+                except json.JSONDecodeError:
+                    return [], "DeepSeek emitted a non-JSON typed DSML parameter."
+            else:
+                return [], "DeepSeek emitted an invalid DSML parameter type marker."
+        calls.append(ToolCall(id=f"dsml-{index}", name=invoke.attrib["name"], arguments=arguments))
+        if (invoke.tail or "").strip():
+            return [], "DeepSeek emitted unexpected text after a DSML invoke block."
+    if not calls:
+        return [], "DeepSeek emitted an empty DSML tool-call envelope."
+    return calls, ""
+
+
+def _contains_dsml_markup(content: str) -> bool:
+    return any(marker in content for marker in (*DSML_MARKERS, *DSML_PARTIAL_MARKERS))
+
+
+def _first_dsml_marker_index(content: str) -> int | None:
+    indices = [index for marker in DSML_MARKERS if (index := content.find(marker)) >= 0]
+    return min(indices) if indices else None
+
+
+def _dsml_partial_suffix_length(content: str) -> int:
+    """Return a suffix length that could become a DSML marker next chunk."""
+
+    for size in range(min(len(content), max(map(len, DSML_MARKERS)) - 1), 0, -1):
+        suffix = content[-size:]
+        if any(marker.startswith(suffix) for marker in DSML_MARKERS):
+            return size
+    return 0
 
 
 def _usage_from_response(response: Any) -> UsageInfo | None:

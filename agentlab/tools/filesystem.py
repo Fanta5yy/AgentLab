@@ -665,8 +665,8 @@ class AgentToolArgs(BaseModel):
     allowed_tools: list[str] = Field(default_factory=list, validation_alias=AliasChoices("allowed_tools", "allowedTools"))
     max_turns: int | None = Field(default=None, ge=1, validation_alias=AliasChoices("max_turns", "maxTurns"))
     max_tool_steps: int | None = Field(default=None, ge=1, validation_alias=AliasChoices("max_tool_steps", "maxToolSteps"))
-    # Claude Code v2.1.198+ backgrounds subagents by default. Explicit false
-    # keeps the synchronous foreground behavior for callers that need it.
+    # Foreground is the ordinary Agent contract. Background work is explicit
+    # unless a project-defined profile opts into it.
     background: bool | None = None
 
 
@@ -685,7 +685,7 @@ class ApplyAgentCandidateArgs(BaseModel):
 
 class AgentTool(WorkspaceTool):
     name = "Agent"
-    description = "Start a Claude Code-style subagent. Subagents run in the background by default when a session is available; use background=false for a blocking foreground result."
+    description = "Start a Claude Code-style subagent. Agent calls wait for a result unless background=true or the selected custom profile defaults to background."
     args_model = AgentToolArgs
     annotations = ToolAnnotations(
         read_only=False,
@@ -700,12 +700,6 @@ class AgentTool(WorkspaceTool):
         from agentlab.permissions import PermissionMode
 
         parent_mode = PermissionMode.normalize(ctx.permission_mode)
-        # A detached background task needs a parent session to own its
-        # transcript and lifecycle. Standalone tool calls keep foreground
-        # behavior even though interactive sessions default to background.
-        run_background = args.background is True or (
-            args.background is None and ctx.session is not None and bool(ctx.run_id)
-        )
         registry = load_subagent_registry(self.cwd)
         requested_agent = (args.agent or "").strip()
         if _is_external_research_task(args.task, args.focus) and not requested_agent:
@@ -720,6 +714,7 @@ class AgentTool(WorkspaceTool):
             )
         except ValueError as exc:
             return ToolResult(ToolStatus.ERROR, str(exc), {"error_type": "tool_error", "agent_errors": registry.errors})
+        run_background = args.background is True or (args.background is None and profile.background)
         requested_tools = set(args.allowed_tools) if args.allowed_tools else set(profile.tools)
         if "*" not in profile.tools and not requested_tools.issubset(profile.tools):
             return ToolResult(
@@ -788,7 +783,6 @@ class AgentTool(WorkspaceTool):
                 return ToolResult(ToolStatus.ERROR, "background subagents require an active session.", {"error_type": "tool_error"})
             supervisor = ctx.agent_supervisor or ctx.subagent_supervisor or AgentWorkerSupervisor(ctx.session)
             record = supervisor.start(runner, task=args.task, focus=description, parent_run_id=ctx.run_id)
-            join_group_id = supervisor.register_member(invocation.agent_id, parent_run_id=ctx.run_id)
             await ctx.emit_progress(
                 {
                     "event": "agent_started",
@@ -803,19 +797,9 @@ class AgentTool(WorkspaceTool):
                 "tools": sorted(set(args.allowed_tools) if args.allowed_tools else profile.tools),
                 "background": True,
                 "status": record.status.value,
-                "join_group_id": join_group_id,
                 "parent_tool_call_id": ctx.tool_call_id,
                 }
             )
-            if join_group_id:
-                await ctx.emit_progress(
-                    {
-                        "event": "agent_group_updated",
-                        "join_group_id": join_group_id,
-                        "parent_run_id": ctx.run_id,
-                        "status": "running",
-                    }
-                )
             metadata = {
                 "source": "agent",
                 "agent": profile.name,
@@ -832,7 +816,6 @@ class AgentTool(WorkspaceTool):
                 "transcript_ref": record.transcript_ref,
                 "agent_errors": registry.errors,
                 "isolation": profile.isolation.value,
-                "join_group_id": join_group_id,
                 "parent_tool_call_id": ctx.tool_call_id,
             }
             content = "\n".join(
@@ -841,7 +824,7 @@ class AgentTool(WorkspaceTool):
                     f"Subagent id: {invocation.agent_id}",
                     f"Result: {record.result_ref or f'agents/{invocation.agent_id}/{RESULT_FILE}'}",
                     f"Transcript: {record.transcript_ref}",
-                    "Use SendMessage with wait=true to join this agent.",
+                    "The parent session will receive a completion notification. Do not poll or duplicate this work; use SendMessage with wait=true only when this specific result is required before proceeding.",
                 ]
             )
             return ToolResult(ToolStatus.OK, content, metadata)

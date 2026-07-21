@@ -407,6 +407,8 @@ class AgentLabApp(App[None]):
         self.submissions = SubmissionController(state=self.state, runtime=self.runtime, launch=self._launch_submission)
         self.commands = SlashCommandRegistry()
         self.current_task: asyncio.Task[Any] | None = None
+        self._background_completions: dict[str, dict[str, Any]] = {}
+        self._completion_flush_task: asyncio.Task[None] | None = None
         self._system_index = 0
         self._interrupt_armed_at = 0.0
         self._last_copied = ""
@@ -475,10 +477,18 @@ class AgentLabApp(App[None]):
     async def on_unmount(self) -> None:
         await self.broker.cancel_all()
         await self.streaming.close()
+        if self._completion_flush_task is not None and not self._completion_flush_task.done():
+            self._completion_flush_task.cancel()
         if self.current_task is not None and not self.current_task.done():
             self.runtime.request_cancel()
             self.current_task.cancel()
         await self.runtime.close()
+
+    def _clear_background_completions(self) -> None:
+        self._background_completions.clear()
+        if self._completion_flush_task is not None and not self._completion_flush_task.done():
+            self._completion_flush_task.cancel()
+        self._completion_flush_task = None
 
     async def _on_runtime_event(self, event_type: str, payload: dict[str, Any]) -> None:
         if event_type == "model_context_prepared":
@@ -489,6 +499,89 @@ class AgentLabApp(App[None]):
         if event_type in {"run_finished", "run_failed", "run_cancelled", "run_paused"}:
             self.state.footer.busy = False
         await self.streaming.handle(event_type, payload)
+        if event_type in {"agent_finished", "agent_failed", "agent_blocked", "agent_paused"} and payload.get("background"):
+            self._queue_background_completion(payload)
+
+    def _queue_background_completion(self, payload: dict[str, Any]) -> None:
+        agent_id = str(payload.get("agent_id") or payload.get("sub_run_id") or "")
+        if not agent_id:
+            return
+        self._background_completions[agent_id] = dict(payload)
+        # Completion bursts often arrive one event-loop turn apart. Restart the
+        # delay so the notification describes the full trailing batch.
+        if self._completion_flush_task is not None and not self._completion_flush_task.done():
+            self._completion_flush_task.cancel()
+        self._completion_flush_task = asyncio.create_task(self._flush_background_completions())
+
+    async def _flush_background_completions(self) -> None:
+        await asyncio.sleep(0.5)
+        await self._launch_background_notification_if_idle()
+
+    def _background_notification_payload(self) -> dict[str, Any]:
+        workers: list[dict[str, Any]] = []
+        for payload in self._background_completions.values():
+            result = payload.get("result")
+            workers.append(
+                {
+                    "agent_id": str(payload.get("agent_id") or payload.get("sub_run_id") or ""),
+                    "agent_name": str(payload.get("agent_name") or payload.get("agent") or "agent"),
+                    "status": str(payload.get("status") or "completed"),
+                    "headline": str((result or {}).get("headline") if isinstance(result, dict) else payload.get("summary") or ""),
+                    "result": result if isinstance(result, dict) else {},
+                    "result_ref": str(payload.get("result_ref") or ""),
+                    "transcript_ref": str(payload.get("transcript_ref") or ""),
+                    "termination_reason": str(payload.get("termination_reason") or ""),
+                }
+            )
+        active = [
+            {
+                "agent_id": record.agent_id,
+                "agent_name": record.agent_name,
+                "status": record.status.value,
+                "task": record.task,
+            }
+            for record in self.store.latest_agents()
+            if record.status.value in {"queued", "running", "waiting_permission", "idle"}
+        ]
+        return {
+            "source": "background_agent_notification",
+            "workers": workers,
+            "active_workers": active,
+            "instruction": (
+                "These background subagents have just reached a terminal state. Use their compact handoffs directly. "
+                "If active_workers is non-empty, do not claim the overall task is complete or wait by polling; continue "
+                "independent work or give a concise progress update. If no workers remain, synthesize only when the completed "
+                "handoffs are sufficient for the user's request."
+            ),
+        }
+
+    async def _launch_background_notification_if_idle(self) -> bool:
+        if not self._background_completions or self.runtime.busy or self.state.queue.items:
+            return False
+        if self.current_task is not None and not self.current_task.done():
+            return False
+        notification = self._background_notification_payload()
+        self._background_completions.clear()
+        self.current_task = asyncio.create_task(self._run_background_notification(notification))
+        await asyncio.sleep(0)
+        return True
+
+    async def _run_background_notification(self, notification: dict[str, Any]) -> None:
+        self.state.footer.busy = True
+        await self._refresh_regions(Region.FOOTER)
+        try:
+            await self.runtime.run_background_notification(notification)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            await self._add_system(f"Background notification failed: {_safe_error(exc)}")
+        finally:
+            self.state.footer.busy = False
+            self.current_task = None
+            self._refresh_context()
+            await self._refresh_regions(Region.FOOTER | Region.QUEUE)
+            if not await self.submissions.schedule_next():
+                await self._launch_background_notification_if_idle()
 
     async def _restore_session(self) -> None:
         events = self.runtime.replay_events()
@@ -742,7 +835,8 @@ class AgentLabApp(App[None]):
             self.current_task = None
             self._refresh_context()
             await self._refresh_regions(Region.FOOTER | Region.QUEUE)
-            await self.submissions.schedule_next()
+            if not await self.submissions.schedule_next():
+                await self._launch_background_notification_if_idle()
 
     async def on_prompt_editor_submitted(self, message: PromptEditor.Submitted) -> None:
         if self.state.composer.completion_items:
@@ -1031,7 +1125,7 @@ class AgentLabApp(App[None]):
             items = [
                 {
                     "label": summary.title,
-                    "detail": f"{'v2' if summary.schema_version == 2 else 'Legacy'} · {summary.session_id}",
+                    "detail": f"{'Legacy' if summary.is_legacy else 'v2'} · {summary.session_id}",
                     "value": f"/resume {summary.session_id}",
                 }
                 for summary in self.runtime.list_sessions()
@@ -1364,7 +1458,7 @@ class AgentLabApp(App[None]):
         if not rest:
             lines = ["Sessions:"]
             for summary in [item for item in self.runtime.list_sessions() if item.session_id != self.store.session_id][:30]:
-                marker = "Legacy" if summary.schema_version != 2 else "v2"
+                marker = "Legacy" if summary.is_legacy else "v2"
                 lines.append(f"- [{marker}] {summary.session_id}  {summary.title}")
             await self._add_system("\n".join(lines) if len(lines) > 1 else "No previous sessions.")
             editor = self.query_one(PromptEditor)
@@ -1377,6 +1471,7 @@ class AgentLabApp(App[None]):
         except (FileNotFoundError, LegacySessionError) as exc:
             await self._add_system(str(exc))
             return
+        self._clear_background_completions()
         self.state = AppState(
             footer=FooterState(
                 mode=self.permission_mode.value,

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from contextlib import nullcontext
 from io import StringIO
 from pathlib import Path
@@ -461,6 +462,124 @@ async def test_empty_ctrl_up_recalls_latest_queued_message(tmp_path: Path) -> No
 
         assert editor.text == "second"
         assert [item.submission.display_text for item in app.state.queue.items] == ["first"]
+
+
+@pytest.mark.asyncio
+async def test_background_completions_are_batched_without_creating_user_entries(tmp_path: Path) -> None:
+    app = AgentLabApp(cwd=tmp_path, provider=FakeProvider([FakeTurn(content="Processed completed workers.")]))
+    async with app.run_test() as pilot:
+        for agent_id in ("agent-1", "agent-2"):
+            await app._on_runtime_event(
+                "agent_finished",
+                {
+                    "run_id": "parent",
+                    "agent_id": agent_id,
+                    "agent_name": "research",
+                    "background": True,
+                    "status": "ok",
+                    "result": {"headline": f"{agent_id} done"},
+                },
+            )
+        for _ in range(30):
+            await pilot.pause(0.05)
+            if app.current_task is None and not app._background_completions:
+                break
+
+        notifications = [
+            message
+            for message in app.store.messages()
+            if message.get("metadata", {}).get("source") == "background_agent_notification"
+        ]
+        assert len(notifications) == 1
+        assert len(json.loads(notifications[0]["content"])["workers"]) == 2
+        assert not [entry for entry in app.state.transcript.entries.values() if entry.kind == TranscriptKind.USER and not entry.content]
+
+
+@pytest.mark.asyncio
+async def test_background_completion_debounce_includes_late_same_burst_worker(tmp_path: Path) -> None:
+    app = AgentLabApp(cwd=tmp_path, provider=FakeProvider([FakeTurn(content="Processed completed workers.")]))
+    async with app.run_test() as pilot:
+        for agent_id in ("agent-1", "agent-2"):
+            await app._on_runtime_event(
+                "agent_finished",
+                {"agent_id": agent_id, "agent_name": "research", "background": True, "status": "ok"},
+            )
+            if agent_id == "agent-1":
+                await pilot.pause(0.35)
+
+        await pilot.pause(0.25)
+        assert not [
+            message
+            for message in app.store.messages()
+            if message.get("metadata", {}).get("source") == "background_agent_notification"
+        ]
+
+        for _ in range(20):
+            await pilot.pause(0.05)
+            if app.current_task is None and not app._background_completions:
+                break
+
+        notification = next(
+            message
+            for message in app.store.messages()
+            if message.get("metadata", {}).get("source") == "background_agent_notification"
+        )
+        assert {worker["agent_id"] for worker in json.loads(notification["content"])["workers"]} == {"agent-1", "agent-2"}
+
+
+@pytest.mark.asyncio
+async def test_background_completion_waits_for_queued_user_submission(tmp_path: Path) -> None:
+    app = AgentLabApp(cwd=tmp_path, provider=FakeProvider([FakeTurn(content="User request handled."), FakeTurn(content="Background handled.")]))
+    async with app.run_test() as pilot:
+        app.state.queue.items.append(QueueItem(PromptSubmission("user request", "user request")))
+        await app._on_runtime_event(
+            "agent_finished",
+            {
+                "agent_id": "agent-1",
+                "agent_name": "research",
+                "background": True,
+                "status": "ok",
+                "result": {"headline": "done"},
+            },
+        )
+        await pilot.pause(0.55)
+
+        assert app._background_completions
+        assert not [
+            message
+            for message in app.store.messages()
+            if message.get("metadata", {}).get("source") == "background_agent_notification"
+        ]
+
+        app.state.queue.items.clear()
+        assert await app._launch_background_notification_if_idle()
+        for _ in range(20):
+            await pilot.pause(0.05)
+            if app.current_task is None:
+                break
+
+        assert any(
+            message.get("metadata", {}).get("source") == "background_agent_notification"
+            for message in app.store.messages()
+        )
+
+
+@pytest.mark.asyncio
+async def test_session_switch_clears_old_background_completion_mailbox(tmp_path: Path) -> None:
+    target = SessionStore(tmp_path)
+    target.append_message({"role": "user", "content": "target session"})
+    app = AgentLabApp(cwd=tmp_path, provider=FakeProvider([]))
+    async with app.run_test() as pilot:
+        await app._on_runtime_event(
+            "agent_finished",
+            {"agent_id": "agent-1", "agent_name": "research", "background": True, "status": "ok"},
+        )
+        await app._cmd_resume(target.session_id)
+        await pilot.pause()
+
+        assert app.store.session_id == target.session_id
+        assert not app._background_completions
+        assert app._completion_flush_task is None
 
 
 @pytest.mark.asyncio

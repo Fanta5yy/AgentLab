@@ -212,7 +212,7 @@ def test_agent_progress_projects_once_and_links_parent_tool() -> None:
     assert tool.metadata["agent_id"] == "agent-1"
 
 
-def test_agent_group_does_not_finish_when_agent_tool_returns_before_workers() -> None:
+def test_parallel_background_agent_tools_remain_independent() -> None:
     state = AppState()
     reduce_event(state, adapt_runtime_event("run_started", {"run_id": "run", "user_text": "delegate"}))
     for index in (1, 2):
@@ -255,31 +255,6 @@ def test_agent_group_does_not_finish_when_agent_tool_returns_before_workers() ->
     assert "2 background agents launched" in rendered
     assert "agents finished" not in rendered
     assert [state.workspace.agents[f"worker-{index}"].phase for index in (1, 2)] == ["running", "running"]
-
-
-def test_agent_group_lifecycle_writes_main_transcript_entries() -> None:
-    state = AppState()
-    reduce_event(
-        state,
-        adapt_runtime_event(
-            "agent_group_launched",
-            {"run_id": "run", "group_id": "group-1", "agent_ids": ["worker-1", "worker-2"], "count": 2},
-        ),
-    )
-    reduce_event(
-        state,
-        adapt_runtime_event(
-            "agent_group_member_terminal",
-            {"run_id": "run", "group_id": "group-1", "agent_id": "worker-1", "agent_name": "OpenAI", "status": "completed"},
-        ),
-    )
-    reduce_event(
-        state,
-        adapt_runtime_event("agent_group_ready_to_synthesize", {"run_id": "run", "group_id": "group-1"}),
-    )
-
-    entries = [state.transcript.entries[entry_id].content for entry_id in state.transcript.order]
-    assert entries == ["已派遣 2 个子代理，等待结果", "OpenAI subagent finished", "全部子代理已返回，正在汇总"]
 
 
 def test_background_agent_events_build_child_timeline_and_hide_after_completion() -> None:

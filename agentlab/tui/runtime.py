@@ -194,6 +194,17 @@ class AgentLabRuntime:
                 display_text=display_text,
             )
 
+    async def run_background_notification(self, notification: dict[str, Any]) -> AgentRunResult:
+        """Process completed background workers without inventing user input."""
+
+        if self.busy:
+            raise RuntimeBusyError("AgentLab is already running.")
+        async with self._run_lock:
+            return await self.ensure_agent().run(
+                "Process the completed background subagent notifications.",
+                background_notification=notification,
+            )
+
     async def run_shell(self, command: str) -> DirectShellResult:
         if self.busy:
             raise RuntimeBusyError("AgentLab is already running.")

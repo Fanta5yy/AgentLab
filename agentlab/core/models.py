@@ -319,7 +319,7 @@ class AgentRunRecord:
     event_sequence: int = 0
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        payload = {
             "schema_version": self.schema_version,
             "agent_id": self.agent_id,
             "agent_name": self.agent_name,
@@ -344,7 +344,6 @@ class AgentRunRecord:
             "completed_at": self.completed_at,
             "hidden_at": self.hidden_at,
             "visibility": self.visibility,
-            "join_group_id": self.join_group_id,
             "last_activity": self.last_activity,
             "error": self.error,
             "attention": self.attention,
@@ -358,6 +357,11 @@ class AgentRunRecord:
             "duration_ms": self.duration_ms,
             "event_sequence": self.event_sequence,
         }
+        # Read old fan-in records for legacy detection, but do not keep
+        # emitting the retired field in current independent-worker snapshots.
+        if self.join_group_id:
+            payload["join_group_id"] = self.join_group_id
+        return payload
 
     @classmethod
     def from_payload(cls, payload: dict[str, Any]) -> "AgentRunRecord":

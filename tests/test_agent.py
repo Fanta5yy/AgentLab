@@ -12,7 +12,7 @@ from agentlab.core.agent import CodingAgent, SYSTEM_PROMPT
 from agentlab.core.models import AgentRunConfig, ApprovalDecision, PlanDecision, PlanReviewResult, SandboxReviewDecision, StopReason
 from agentlab.permissions import PermissionMode
 from agentlab.providers import ProviderCompaction, ToolCall
-from agentlab.providers.base import ProviderEvent, ProviderResponse
+from agentlab.providers.base import LLMProvider, ProviderEvent, ProviderResponse
 from agentlab.providers.deepseek import DeepSeekProvider
 from agentlab.session import SessionStore
 from agentlab.tools import Tool, ToolRegistry, ToolResult, ToolStatus, create_default_registry
@@ -1718,6 +1718,184 @@ async def test_deepseek_tool_call_delta_preview_is_bounded() -> None:
 
 
 @pytest.mark.asyncio
+async def test_deepseek_complete_parses_dsml_tool_calls_without_returning_protocol_text() -> None:
+    payload = (
+        '<｜DSML｜tool_calls><｜DSML｜invoke name="SendMessage">'
+        '<｜DSML｜parameter name="agent_id" string="true">agent-1<／｜DSML｜parameter>'
+        '<｜DSML｜parameter name="wait" string="false">true<／｜DSML｜parameter>'
+        '<／｜DSML｜invoke><／｜DSML｜tool_calls>'
+    )
+
+    class Completions:
+        async def create(self, **_: object):
+            message = SimpleNamespace(content=payload, tool_calls=[])
+            return SimpleNamespace(choices=[SimpleNamespace(message=message)], usage=None)
+
+    provider = DeepSeekProvider(api_key="test-key")
+    provider._client = SimpleNamespace(chat=SimpleNamespace(completions=Completions()))
+
+    response = await provider.complete(messages=[], tools=[], model="fake")
+
+    assert response.content == ""
+    assert response.protocol_error == ""
+    assert response.tool_calls == [ToolCall("dsml-0", "SendMessage", {"agent_id": "agent-1", "wait": True})]
+
+
+@pytest.mark.asyncio
+async def test_deepseek_complete_decodes_escaped_dsml_string_parameter() -> None:
+    payload = (
+        '<｜DSML｜tool_calls><｜DSML｜invoke name="SendMessage">'
+        '<｜DSML｜parameter name="agent_id" string="true">agent-1<／｜DSML｜parameter>'
+        '<｜DSML｜parameter name="message" string="true">compare A &amp; B &lt;carefully&gt;<／｜DSML｜parameter>'
+        '<／｜DSML｜invoke><／｜DSML｜tool_calls>'
+    )
+
+    class Completions:
+        async def create(self, **_: object):
+            message = SimpleNamespace(content=payload, tool_calls=[])
+            return SimpleNamespace(choices=[SimpleNamespace(message=message)], usage=None)
+
+    provider = DeepSeekProvider(api_key="test-key")
+    provider._client = SimpleNamespace(chat=SimpleNamespace(completions=Completions()))
+
+    response = await provider.complete(messages=[], tools=[], model="fake")
+
+    assert response.protocol_error == ""
+    assert response.tool_calls[0].arguments["message"] == "compare A & B <carefully>"
+
+
+@pytest.mark.asyncio
+async def test_deepseek_stream_buffers_dsml_protocol_text_and_parses_multiple_calls() -> None:
+    payload = (
+        '<｜DSML｜tool_calls><｜DSML｜invoke name="SendMessage">'
+        '<｜DSML｜parameter name="agent_id" string="true">agent-1<／｜DSML｜parameter>'
+        '<｜DSML｜parameter name="wait" string="false">true<／｜DSML｜parameter>'
+        '<／｜DSML｜invoke><｜DSML｜invoke name="task_get">'
+        '<｜DSML｜parameter name="task_id" string="true">task-1<／｜DSML｜parameter>'
+        '<／｜DSML｜invoke><／｜DSML｜tool_calls>'
+    )
+
+    class Stream:
+        def __init__(self) -> None:
+            self._chunks = iter((payload[:13], payload[13:97], payload[97:]))
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            try:
+                content = next(self._chunks)
+            except StopIteration as exc:
+                raise StopAsyncIteration from exc
+            delta = SimpleNamespace(reasoning_content=None, content=content, tool_calls=[])
+            return SimpleNamespace(choices=[SimpleNamespace(delta=delta)])
+
+    class Completions:
+        async def create(self, **_: object):
+            return Stream()
+
+    provider = DeepSeekProvider(api_key="test-key")
+    provider._client = SimpleNamespace(chat=SimpleNamespace(completions=Completions()))
+
+    events = [event async for event in provider.stream(messages=[], tools=[], model="fake")]
+
+    assert not [event for event in events if event.type == "content_delta"]
+    assert events[-1].content == ""
+    assert events[-1].protocol_error == ""
+    assert events[-1].tool_calls == [
+        ToolCall("dsml-0", "SendMessage", {"agent_id": "agent-1", "wait": True}),
+        ToolCall("dsml-1", "task_get", {"task_id": "task-1"}),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_deepseek_invalid_dsml_is_suppressed_and_reported_as_protocol_error() -> None:
+    payload = '<｜DSML｜tool_calls><｜DSML｜invoke name="SendMessage">'
+
+    class Completions:
+        async def create(self, **_: object):
+            message = SimpleNamespace(content=payload, tool_calls=[])
+            return SimpleNamespace(choices=[SimpleNamespace(message=message)], usage=None)
+
+    provider = DeepSeekProvider(api_key="test-key")
+    provider._client = SimpleNamespace(chat=SimpleNamespace(completions=Completions()))
+
+    response = await provider.complete(messages=[], tools=[], model="fake")
+
+    assert response.content == ""
+    assert response.tool_calls == []
+    assert "malformed DSML" in response.protocol_error
+
+
+@pytest.mark.asyncio
+async def test_deepseek_rejects_dsml_mixed_with_ordinary_text_without_leaking_markup() -> None:
+    payload = (
+        'I found a result. <｜DSML｜tool_calls><｜DSML｜invoke name="task_get">'
+        '<｜DSML｜parameter name="task_id" string="true">task-1<／｜DSML｜parameter>'
+        '<／｜DSML｜invoke><／｜DSML｜tool_calls>'
+    )
+
+    class Stream:
+        def __init__(self) -> None:
+            self._chunks = iter((payload[:18], payload[18:31], payload[31:]))
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            try:
+                content = next(self._chunks)
+            except StopIteration as exc:
+                raise StopAsyncIteration from exc
+            return SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(reasoning_content=None, content=content, tool_calls=[]))])
+
+    class Completions:
+        async def create(self, **_: object):
+            return Stream()
+
+    provider = DeepSeekProvider(api_key="test-key")
+    provider._client = SimpleNamespace(chat=SimpleNamespace(completions=Completions()))
+
+    events = [event async for event in provider.stream(messages=[], tools=[], model="fake")]
+
+    assert events[-1].content == ""
+    assert events[-1].tool_calls == []
+    assert "mixed" in events[-1].protocol_error
+    assert not any("DSML" in event.content for event in events if event.type == "content_delta")
+
+
+@pytest.mark.asyncio
+async def test_agent_retries_one_provider_protocol_error_without_persisting_raw_text(tmp_path: Path) -> None:
+    class ProtocolProvider(LLMProvider):
+        def __init__(self) -> None:
+            self.responses = [
+                ProviderResponse("", [], protocol_error="malformed DSML"),
+                ProviderResponse("Recovered with a normal response.", []),
+            ]
+
+        async def complete(self, messages: list[dict], tools: list[dict], model: str) -> ProviderResponse:
+            return self.responses.pop(0)
+
+    events: list[str] = []
+
+    async def capture(event: str, _: dict) -> None:
+        events.append(event)
+
+    agent = make_agent(
+        tmp_path,
+        ProtocolProvider(),
+        emit=capture,
+        run_config=AgentRunConfig(max_model_calls=1, verification_mode="off"),
+    )
+
+    result = await agent.run("run a tool")
+
+    assert result.final_text == "Recovered with a normal response."
+    assert events.count("tool_protocol_error") == 1
+    assert not any("DSML" in str(message.get("content") or "") for message in agent.session.messages() if message.get("role") == "assistant")
+
+
+@pytest.mark.asyncio
 async def test_tool_result_clearing_keeps_recent_tool_result_full(tmp_path: Path) -> None:
     provider = FakeProvider([FakeTurn(content="done")])
     config = AgentRunConfig(context_window_chars=10_000, recent_tool_results_to_keep=1)
@@ -2301,12 +2479,11 @@ async def test_agent_turns_disallowed_write_tool_into_blocked_result(tmp_path: P
 
 
 @pytest.mark.asyncio
-async def test_parallel_background_agents_form_fan_in_barrier(tmp_path: Path) -> None:
-    class FanInProvider(FakeProvider):
+async def test_parallel_background_agents_remain_independent(tmp_path: Path) -> None:
+    class IndependentProvider(FakeProvider):
         def __init__(self) -> None:
             super().__init__([])
             self.parent_calls = 0
-            self.parent_phases: list[str] = []
 
         async def complete(self, messages: list[dict], tools: list[dict], model: str) -> ProviderResponse:
             delegated = " ".join(str(item.get("content") or "") for item in messages)
@@ -2314,31 +2491,21 @@ async def test_parallel_background_agents_form_fan_in_barrier(tmp_path: Path) ->
                 headline = "worker-a" if "inspect A" in delegated else "worker-b"
                 return ProviderResponse(f'{{"status":"ok","headline":"{headline}","findings":["{headline} finding"]}}', [])
             self.parent_calls += 1
-            latest = str(messages[-1].get("content") or "") if messages else ""
-            if '"phase": "launch"' in latest:
-                self.parent_phases.append("launch")
-                return ProviderResponse("Launched both workers; I will wait for their results.", [])
-            if '"phase": "member_terminal"' in latest:
-                self.parent_phases.append("member_terminal")
-                return ProviderResponse("One worker finished; I am waiting for the remaining worker.", [])
-            if '"phase": "final_synthesis"' in latest:
-                self.parent_phases.append("final_synthesis")
-                return ProviderResponse("combined worker-a and worker-b", [])
             if self.parent_calls == 1:
                 return ProviderResponse(
                     "",
                     [
-                        ToolCall("agent-a", "Agent", {"task": "inspect A", "agent": "explore"}),
-                        ToolCall("agent-b", "Agent", {"task": "inspect B", "agent": "explore"}),
+                        ToolCall("agent-a", "Agent", {"task": "inspect A", "agent": "explore", "background": True}),
+                        ToolCall("agent-b", "Agent", {"task": "inspect B", "agent": "explore", "background": True}),
                     ],
                 )
-            raise AssertionError(f"unexpected parent turn: {latest}")
+            return ProviderResponse("Both background workers were launched.", [])
 
         async def stream(self, messages: list[dict], tools: list[dict], model: str, run_config=None):
             response = await self.complete(messages, tools, model)
             yield ProviderEvent("message_done", content=response.content, tool_calls=response.tool_calls)
 
-    provider = FanInProvider()
+    provider = IndependentProvider()
     events: list[str] = []
 
     async def capture(event_type: str, _: dict) -> None:
@@ -2350,17 +2517,14 @@ async def test_parallel_background_agents_form_fan_in_barrier(tmp_path: Path) ->
         emit=capture,
         run_config=AgentRunConfig(max_model_calls=5, verification_mode="off"),
     )
-    result = await agent.run("dispatch two workers and synthesize")
+    result = await agent.run("dispatch two workers")
 
-    assert "combined worker-a and worker-b" in result.final_text
-    assert provider.parent_calls == 5
-    assert provider.parent_phases == ["launch", "member_terminal", "member_terminal", "final_synthesis"]
-    assert events.index("agent_group_launched") < events.index("agent_group_member_terminal")
-    assert events.count("agent_group_member_terminal") == 2
-    assert events.index("agent_group_ready_to_synthesize") > len(events) - 1 - events[::-1].index("agent_group_member_terminal")
+    assert result.final_text == "Both background workers were launched."
+    assert provider.parent_calls == 2
+    assert not any(event.startswith("agent_group") for event in events)
     records = agent.session.latest_agents()
     assert len(records) == 2
-    assert len({record.join_group_id for record in records}) == 1
+    assert all(not record.join_group_id for record in records)
 
 
 @pytest.mark.asyncio

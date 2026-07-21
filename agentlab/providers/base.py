@@ -27,6 +27,7 @@ class ProviderResponse:
     tool_calls: list[ToolCall]
     raw: Any | None = None
     usage: UsageInfo | None = None
+    protocol_error: str = ""
 
 
 @dataclass(slots=True)
@@ -43,6 +44,7 @@ class ProviderEvent:
     tool_call_id: str = ""
     tool_name: str = ""
     arguments_delta: str = ""
+    protocol_error: str = ""
 
 
 @dataclass(slots=True)
@@ -92,6 +94,7 @@ class LLMProvider(ABC):
             tool_calls=response.tool_calls,
             usage=response.usage,
             raw=response.raw,
+            protocol_error=response.protocol_error,
         )
 
     def context_management_request(self, run_config: Any | None = None) -> dict[str, Any]:
