@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 
 
 GLOBAL_CONFIG_PATH = Path.home() / ".agentlab" / "config.toml"
+DEFAULT_SEARCH_PROVIDERS = ["tavily", "firecrawl", "exa", "brave", "serpapi"]
 
 
 def normalize_host(value: str) -> str:
@@ -87,7 +88,7 @@ class WebDomainPolicy:
 
 @dataclass(slots=True)
 class WebConfig:
-    search_providers: list[str] = field(default_factory=lambda: ["tavily", "exa"])
+    search_providers: list[str] = field(default_factory=lambda: list(DEFAULT_SEARCH_PROVIDERS))
     domain_policy: WebDomainPolicy = field(default_factory=WebDomainPolicy)
     diagnostics: list[str] = field(default_factory=list)
 
@@ -97,7 +98,7 @@ def load_web_config(cwd: Path, *, home: Path | None = None) -> WebConfig:
 
     home = (home or Path.home()).resolve()
     paths = (home / ".agentlab" / "config.toml", cwd.resolve() / "agentlab.toml", cwd.resolve() / ".agentlab" / "local.toml")
-    providers = ["tavily", "exa"]
+    providers = list(DEFAULT_SEARCH_PROVIDERS)
     diagnostics: list[str] = []
     allow: list[str] = []
     ask: list[str] = []

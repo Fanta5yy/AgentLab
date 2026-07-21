@@ -6,6 +6,7 @@ import pytest
 
 from agentlab.mcp import McpManager, McpToolInfo
 from agentlab.mcp.config import expand_env_mapping, expand_env_value, load_mcp_config
+from agentlab.mcp.config import is_internal_mcp_server
 from agentlab.permissions import PermissionMode
 from agentlab.providers import ToolCall
 from agentlab.tools import create_default_registry
@@ -269,6 +270,10 @@ async def test_tavily_mcp_tools_are_internal_provider_only(tmp_path: Path) -> No
     assert guessed.metadata["error_type"] == "internal_mcp_provider"
     assert "web_search" in called.content
     assert not manager.call_tool_calls
+
+
+def test_all_builtin_web_provider_servers_are_internal() -> None:
+    assert all(is_internal_mcp_server(name) for name in ("tavily", "firecrawl", "exa", "brave", "serpapi"))
 
 
 @pytest.mark.asyncio

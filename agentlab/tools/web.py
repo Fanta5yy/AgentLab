@@ -69,7 +69,7 @@ class WebSearchTool(Tool[WebSearchArgs]):
     async def run(self, args: WebSearchArgs, ctx: ToolExecutionContext) -> ToolResult:
         if not self.available():
             configured = ", ".join(self.config.search_providers) or "none"
-            content = f"web_search is unavailable because no configured MCP search provider is ready ({configured}). Configure Tavily or Exa in MCP settings."
+            content = f"web_search is unavailable because no configured MCP search provider is ready ({configured}). Configure a supported search MCP provider in settings."
             return ToolResult(
                 ToolStatus.ERROR,
                 content,
@@ -80,7 +80,7 @@ class WebSearchTool(Tool[WebSearchArgs]):
                     "backend": configured,
                     "error_type": "web_provider_unavailable",
                     "retryable": False,
-                    "recommended_next_action": "Use an existing source, web_fetch for a known URL, or configure a Tavily or Exa MCP provider.",
+                    "recommended_next_action": "Use an existing source, web_fetch for a known URL, or configure a supported search MCP provider.",
                     "model_content": content,
                 },
             )

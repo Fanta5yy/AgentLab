@@ -676,7 +676,7 @@ class SubagentRunner:
         search_available = bool(search_tool is not None and getattr(search_tool, "available", lambda: True)())
         if self.profile.name == "research" and not search_available:
             result = SubagentResult(
-                summary="Web research requires at least one configured Tavily or Exa MCP search provider.",
+                summary="Web research requires at least one configured MCP search provider.",
                 agent=self.profile.name,
                 sub_run_id=self.sub_run_id,
                 model_calls=0,

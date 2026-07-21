@@ -15,7 +15,7 @@ PROJECT_MCP_CONFIG_PATH = ".mcp.json"
 LEGACY_MCP_CONFIG_PATH = ".agentlab/mcp.json"
 GLOBAL_MCP_CONFIG_PATH = "~/.agentlab/mcp.json"
 MCP_CONFIG_PATH = LEGACY_MCP_CONFIG_PATH
-INTERNAL_PROVIDER_MCP_SERVERS = {"tavily"}
+INTERNAL_PROVIDER_MCP_SERVERS = {"tavily", "firecrawl", "exa", "brave", "serpapi"}
 
 
 def is_internal_mcp_server(name: str) -> bool:

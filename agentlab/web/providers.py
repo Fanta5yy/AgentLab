@@ -1,9 +1,10 @@
-"""Search-provider contracts and the Tavily MCP adapter."""
+"""Search-provider contracts and schema-aware MCP adapters."""
 
 from __future__ import annotations
 
 import asyncio
 import json
+import os
 from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol
 
@@ -12,6 +13,12 @@ from agentlab.mcp.manager import McpManager, McpToolInfo, render_mcp_result
 
 MAX_SEARCH_RESPONSE_BYTES = 256 * 1024
 SEARCH_TIMEOUT_SECONDS = 25
+REQUIRED_PROVIDER_ENV = {
+    "tavily": "TAVILY_API_KEY",
+    "exa": "EXA_API_KEY",
+    "brave": "BRAVE_API_KEY",
+    "serpapi": "SERPAPI_API_KEY",
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -116,7 +123,12 @@ class McpSearchProvider:
         servers = getattr(config, "servers", None)
         if isinstance(servers, dict):
             server = servers.get(self.name)
-            return server is not None and not bool(getattr(server, "disabled", False))
+            required_env = REQUIRED_PROVIDER_ENV.get(self.name)
+            return (
+                server is not None
+                and not bool(getattr(server, "disabled", False))
+                and (required_env is None or bool(os.getenv(required_env)))
+            )
         # Fake managers used in unit tests expose cached tools instead of config.
         lookup = getattr(self.manager, "cached_tool", lambda *_: None)
         return any(lookup(self.name, tool_name) is not None for tool_name in self.tool_names)
@@ -193,6 +205,21 @@ class ExaMcpSearchProvider(McpSearchProvider):
         super().__init__("exa", ("web_search_exa", "search"), manager)
 
 
+class FirecrawlMcpSearchProvider(McpSearchProvider):
+    def __init__(self, manager: McpManager | None) -> None:
+        super().__init__("firecrawl", ("firecrawl_search", "search"), manager)
+
+
+class BraveMcpSearchProvider(McpSearchProvider):
+    def __init__(self, manager: McpManager | None) -> None:
+        super().__init__("brave", ("brave_web_search", "search"), manager)
+
+
+class SerpApiMcpSearchProvider(McpSearchProvider):
+    def __init__(self, manager: McpManager | None) -> None:
+        super().__init__("serpapi", ("search", "serpapi_search"), manager)
+
+
 class SearchProviderChain:
     """Attempt configured providers in order without leaking backend details to the model."""
 
@@ -234,8 +261,14 @@ def create_search_providers(names: list[str], manager: McpManager | None) -> Sea
         provider: SearchProvider
         if normalized == "tavily":
             provider = TavilyMcpSearchProvider(manager)
+        elif normalized == "firecrawl":
+            provider = FirecrawlMcpSearchProvider(manager)
         elif normalized == "exa":
             provider = ExaMcpSearchProvider(manager)
+        elif normalized == "brave":
+            provider = BraveMcpSearchProvider(manager)
+        elif normalized == "serpapi":
+            provider = SerpApiMcpSearchProvider(manager)
         else:
             provider = UnavailableSearchProvider(normalized)
         if provider.configured():
@@ -248,7 +281,7 @@ def _capabilities(tool: McpToolInfo) -> SearchProviderCapabilities:
     if not isinstance(properties, dict) or not properties:
         return SearchProviderCapabilities(max_results=True, search_type=True, livecrawl=True, max_context_chars=False)
     return SearchProviderCapabilities(
-        max_results="max_results" in properties or "num_results" in properties,
+        max_results=any(name in properties for name in ("max_results", "num_results", "numResults", "count", "limit", "params")),
         search_type="search_depth" in properties or "search_type" in properties or "type" in properties,
         livecrawl="livecrawl" in properties,
         max_context_chars="max_context_chars" in properties or "context_max_characters" in properties,
@@ -257,6 +290,11 @@ def _capabilities(tool: McpToolInfo) -> SearchProviderCapabilities:
 
 def _arguments_for(tool: McpToolInfo, request: WebSearchRequest) -> dict[str, Any]:
     properties = tool.input_schema.get("properties", {}) if isinstance(tool.input_schema, dict) else {}
+    if "params" in properties:
+        params: dict[str, Any] = {"q": request.query}
+        if request.max_results != 8:
+            params["num"] = request.max_results
+        return {"params": params}
     arguments = {"query": request.query}
     if not properties:
         arguments["max_results"] = request.max_results
@@ -269,6 +307,12 @@ def _arguments_for(tool: McpToolInfo, request: WebSearchRequest) -> dict[str, An
         arguments["max_results"] = request.max_results
     elif "num_results" in properties:
         arguments["num_results"] = request.max_results
+    elif "numResults" in properties:
+        arguments["numResults"] = request.max_results
+    elif "count" in properties:
+        arguments["count"] = request.max_results
+    elif "limit" in properties:
+        arguments["limit"] = request.max_results
     if request.search_type != "auto":
         if "search_depth" in properties:
             arguments["search_depth"] = "advanced" if request.search_type == "deep" else "basic"
@@ -316,14 +360,14 @@ def _payload(raw: dict[str, Any], content: str) -> Any:
 
 
 def _sources(payload: Any, limit: int) -> list[SourceRecord]:
-    results = payload.get("results") if isinstance(payload, dict) else None
+    results = _result_items(payload)
     if not isinstance(results, list):
         return []
     sources: list[SourceRecord] = []
     for index, item in enumerate(results[:limit], start=1):
         if not isinstance(item, dict):
             continue
-        url = str(item.get("url") or "").strip()
+        url = str(item.get("url") or item.get("link") or item.get("href") or "").strip()
         if not url:
             continue
         sources.append(
@@ -331,11 +375,29 @@ def _sources(payload: Any, limit: int) -> list[SourceRecord]:
                 id=f"S{index}",
                 title=str(item.get("title") or url).strip(),
                 url=url,
-                snippet=" ".join(str(item.get("content") or item.get("snippet") or "").split())[:700],
+                snippet=" ".join(str(item.get("content") or item.get("snippet") or item.get("description") or item.get("text") or "").split())[:700],
                 published_at=str(item.get("published_date") or item.get("published_at") or item.get("date") or "").strip(),
             )
         )
     return sources
+
+
+def _result_items(payload: Any) -> list[Any]:
+    if not isinstance(payload, dict):
+        return []
+    candidates: list[Any] = [
+        payload.get("results"),
+        payload.get("organic_results"),
+        payload.get("organic"),
+        payload.get("data"),
+    ]
+    web = payload.get("web")
+    if isinstance(web, dict):
+        candidates.append(web.get("results"))
+    for value in candidates:
+        if isinstance(value, list):
+            return value
+    return []
 
 
 def _payload_error(payload: Any, raw: dict[str, Any], *, provider: str) -> dict[str, Any] | None:
