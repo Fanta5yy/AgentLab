@@ -10,7 +10,7 @@ from typing import Any, Callable
 
 from agentlab.config import AUTO_COMPACT_THRESHOLD, MODEL_CONTEXT_WINDOW_TOKENS
 from agentlab.core.models import AgentRunConfig, UsageInfo
-from agentlab.session import SessionStore, estimate_tokens
+from agentlab.session_runtime import SessionRuntime, estimate_tokens
 
 DEFAULT_PROJECT_FILES = [
     "AGENTS.md",
@@ -52,7 +52,7 @@ class ContextWindowStatus:
 @dataclass(slots=True)
 class ContextManager:
     cwd: Path
-    session: SessionStore
+    session: SessionRuntime
     system_prompt: str
     project_files: list[str] = field(default_factory=lambda: list(DEFAULT_PROJECT_FILES))
     context_window_tokens: int = MODEL_CONTEXT_WINDOW_TOKENS
@@ -62,11 +62,11 @@ class ContextManager:
     permission_mode: str = "default"
 
     def build_messages(self, *, include_project_files: bool = True) -> list[dict[str, Any]]:
-        self.session.sync_plan_files()
         messages = self._base_messages(include_project_files=include_project_files)
         compaction = self.session.latest_compaction()
         if compaction and compaction.summary:
             messages.append({"role": "system", "content": self._format_compaction_summary(compaction.summary)})
+        messages.extend(self.session.context_injections())
         active_messages = self.session.active_messages_after_compaction()
         messages.extend(self._prepare_active_messages(active_messages))
         return messages
@@ -226,15 +226,9 @@ class ContextManager:
         if agent_snapshot:
             messages.append({"role": "system", "content": agent_snapshot})
         messages.append({"role": "system", "content": self._format_permission_policy_snapshot()})
-        task_snapshot = self._format_task_snapshot()
-        if task_snapshot:
-            messages.append({"role": "system", "content": task_snapshot})
         background_agents = self._format_background_agent_snapshot()
         if background_agents:
             messages.append({"role": "system", "content": background_agents})
-        plan_snapshot = self._format_plan_snapshot()
-        if plan_snapshot:
-            messages.append({"role": "system", "content": plan_snapshot})
         mcp_snapshot = self.mcp_snapshot() if self.mcp_snapshot is not None else ""
         if mcp_snapshot:
             messages.append({"role": "system", "content": mcp_snapshot})
@@ -246,10 +240,10 @@ class ContextManager:
             "Permission Policy Snapshot:",
             f"- Current mode: {mode}",
             "- User permission rules use Claude-style Tool(specifier): Read(path), Edit(path), Bash(command-prefix), mcp__server, mcp__server__*, mcp__server__tool, and Agent(name). Internal capabilities are implementation details.",
-            "- Session artifacts are not workspace files. Use read_artifact with exact artifact_ref/result_ref/transcript_ref values returned by tools; do not use read_file for tool-results or agents/<id>/result.json.",
+            "- Session artifacts are not workspace files. Use read_artifact with exact artifacts/<sha256> or subagents/<id>.jsonl refs returned by tools.",
             "- default: read-only tools run directly; workspace edits, session mutation, write/unknown shell, network shell, and external-side-effect MCP tools require review.",
             "- acceptEdits: normal workspace file edits and simple in-workspace filesystem shell edits can run; protected paths, installs, migrations, network, and external side effects still require review.",
-            f"- plan: read-only workspace exploration, read-only shell, plan tools, plan-safe MCP tools, and edits only to the current session's plans/*.md artifacts are allowed; ordinary workspace edits, session mutation, and external side effects are blocked. To edit a plan artifact, use workspace_file paths under .agentlab/sessions/{self.session.session_id}/plans/.",
+            "- plan: read-only workspace exploration, read-only shell, plan-safe MCP tools, and edits only to the exact active plan path shown in context are allowed; ordinary workspace edits and external side effects are blocked.",
             "- auto: read-only and normal workspace edits run; shell write/format commands use the local reviewer plus sandbox; installs, migrations, network, and external side effects still require review.",
             "- dontAsk: read-only and explicit allow rules can run; anything that would prompt is blocked instead of opening approval UI.",
             "- Protected paths are never auto-approved: .env*, .git, .agentlab, .mcp.json, .claude*, private keys, pem/key files, or paths outside the workspace.",
@@ -272,7 +266,7 @@ class ContextManager:
             "When Agent(agent=research) returns a compact handoff, trust that handoff and summarize it for the user instead of duplicating the same searches.",
             "Use read_artifact only with exact result_ref/transcript_ref/artifact_ref values returned by tools.",
             "Agent calls are synchronous by default. Use background=true only for independent work; custom profiles may explicitly default to background.",
-            "Background workers send completion notifications. Do not poll agents/ files, list the agents directory, sleep, or run shell find/ls loops; use SendMessage(agent_id=..., wait=true) only when one specific result is required before proceeding.",
+            "Background workers send completion notifications. Do not poll subagent files, sleep, or run shell find/ls loops; use SendMessage(agent_id=..., wait=true) only when one specific result is required before proceeding.",
             "spawn_subagent and spawn_parallel_subagents are not available.",
         ]
         for profile in registry.list_profiles():
@@ -345,83 +339,6 @@ class ContextManager:
             text = text.replace(cwd_text, ".")
         return text[:240]
 
-    def _format_task_snapshot(self) -> str:
-        tasks = self.session.latest_tasks()
-        if not tasks:
-            return ""
-        lines = ["Session task list:"]
-        current = [task for task in tasks if task.status.value == "in_progress"]
-        pending = [task for task in tasks if task.status.value == "pending"]
-        completed = sum(1 for task in tasks if task.status.value == "completed")
-        lines.append(f"Progress: {completed}/{len(tasks)} completed; in_progress={len(current)} pending={len(pending)}")
-        lines.append("Use this as progress context; it should not override the user's current request.")
-        for title, group, limit in [
-            ("In progress", current, 2),
-            ("Pending", pending, 3),
-        ]:
-            if not group:
-                continue
-            lines.append(f"{title}:")
-            for task in group[:limit]:
-                lines.extend(self._format_task_snapshot_item(task))
-        recent_evidence = [(task, task.evidence[-1]) for task in tasks if task.evidence][-3:]
-        if recent_evidence:
-            lines.append("Recent task evidence:")
-            for task, evidence in recent_evidence:
-                lines.append(f"- {task.id}: {evidence.type} {evidence.status or ''} {evidence.summary[:180]}")
-        return "\n".join(lines)
-
-    def _format_task_snapshot_item(self, task: Any) -> list[str]:
-        label = task.active_form if task.status.value == "in_progress" and task.active_form else task.subject
-        dep_text = f" deps={','.join(task.depends_on)}" if task.depends_on else ""
-        hint_text = f" hint={task.execution_hint.value}" if getattr(task, "execution_hint", None) and task.execution_hint.value != "auto" else ""
-        group_text = f" group={task.parallel_group}" if getattr(task, "parallel_group", "") else ""
-        lines = [f"- [{task.status.value}] {task.id} ({task.owner}){dep_text}{hint_text}{group_text}: {label}"]
-        if getattr(task, "workspace_scope", None):
-            lines.append(f"  scope: {', '.join(task.workspace_scope[:5])[:240]}")
-        if task.acceptance_criteria:
-            lines.append(f"  acceptance: {'; '.join(task.acceptance_criteria[:3])[:240]}")
-        if task.verify_commands:
-            lines.append(f"  verify: {' && '.join(task.verify_commands[:2])[:200]}")
-        if task.blocker_reason:
-            lines.append(f"  blocked: {task.blocker_reason[:200]}")
-        if task.next_action:
-            lines.append(f"  next: {task.next_action[:200]}")
-        return lines
-
-    def _format_plan_snapshot(self) -> str:
-        latest = self.session.latest_plan()
-        approved = self.session.latest_approved_plan()
-        if latest is None and approved is None:
-            return ""
-        lines = ["Current approved plan:"]
-        if approved is not None:
-            lines.append("This approved plan is the durable execution contract. Follow its Validation and Done When sections before giving a final answer.")
-            lines.append("If the user's latest message is an interruption or side question, answer it without discarding this plan; resume or ask how to proceed when appropriate.")
-            lines.append("If implementation invalidates the plan, explain the mismatch and ask/replan instead of silently drifting.")
-            lines.append(f"Approved plan {approved.plan_id}: {approved.title}")
-            if approved.file_path:
-                lines.append(f"  file: {approved.file_path}")
-                lines.append(f"  workspace_file: {self._plan_workspace_file(approved.file_path)}")
-            if approved.file_hash:
-                lines.append(f"  hash: {approved.file_hash[:16]}")
-            if approved.source:
-                lines.append(f"  source: {approved.source}")
-            lines.append(approved.markdown)
-        if latest is not None and (approved is None or latest.plan_id != approved.plan_id):
-            lines.append(f"Latest plan {latest.plan_id} [{latest.status.value}]: {latest.title}")
-            if latest.file_path:
-                lines.append(f"  file: {latest.file_path}")
-                lines.append(f"  workspace_file: {self._plan_workspace_file(latest.file_path)}")
-            if latest.file_hash:
-                lines.append(f"  hash: {latest.file_hash[:16]}")
-            if latest.source:
-                lines.append(f"  source: {latest.source}")
-            if latest.feedback:
-                lines.append(f"Latest feedback: {latest.feedback[:500]}")
-            lines.append(latest.markdown)
-        return "\n".join(lines)
-
     def _summarize(self, messages: list[dict[str, Any]], focus: str = "", previous_summary: str = "") -> str:
         if not messages and not previous_summary and self.session.latest_approved_plan() is None:
             return ""
@@ -463,9 +380,8 @@ class ContextManager:
         plan = self.session.latest_approved_plan()
         if plan is None:
             return ["- none"]
-        lines = [f"- {plan.plan_id}: {plan.title}"]
-        if plan.file_path:
-            lines.append(f"- file: {plan.file_path}")
+        lines = [f"- {plan.slug}: {plan.title}"]
+        lines.append(f"- file: {self.session.plans.read(plan.slug).path}")
         sections = self._extract_plan_sections(plan.markdown, {"Goal", "Validation", "Done When", "Risks / Questions"})
         for title, body in sections:
             lines.append(f"- {title}: {self._single_line(body)[:360]}")
@@ -525,49 +441,56 @@ class ContextManager:
         parts.append("- summary truncated to fit target context budget")
         return "\n".join(parts)
 
-    def _plan_workspace_file(self, file_path: str) -> str:
-        path = Path(file_path)
-        if path.is_absolute():
-            try:
-                return path.resolve().relative_to(self.cwd.resolve()).as_posix()
-            except ValueError:
-                return path.as_posix()
-        if path.parts[:2] == (".agentlab", "sessions"):
-            return path.as_posix()
-        return (Path(".agentlab") / "sessions" / self.session.session_id / path).as_posix()
-
     def _retained_messages(self, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if not messages:
             return []
         budget = self.recent_tail_token_budget()
-        retained: list[dict[str, Any]] = []
+        turns = self._complete_turns(messages)
+        retained_turns: list[list[dict[str, Any]]] = []
         total = 0
-        for message in reversed(messages):
-            prepared = self._prepare_message(message, recent_tool_index=1)
-            tokens = int(prepared.get("estimated_tokens") or estimate_tokens(str(prepared.get("content", ""))))
-            if retained and total + tokens > budget:
+        for turn in reversed(turns):
+            tokens = sum(
+                int(prepared.get("estimated_tokens") or estimate_tokens(str(prepared.get("content", ""))))
+                for prepared in self._prepare_active_messages(turn)
+            )
+            if retained_turns and total + tokens > budget:
                 break
-            retained.append(message)
+            retained_turns.append(turn)
             total += tokens
-        if not retained:
-            retained.append(messages[-1])
-        minimum = max(1, self.run_config.recent_turns_to_keep * 2)
-        if len(retained) < minimum:
-            retained_ids = {id(message) for message in retained}
-            for message in reversed(messages):
-                if id(message) in retained_ids:
+        if not retained_turns:
+            retained_turns.append(turns[-1])
+        minimum = max(1, self.run_config.recent_turns_to_keep)
+        if len(retained_turns) < minimum:
+            retained_ids = {id(turn) for turn in retained_turns}
+            for turn in reversed(turns):
+                if id(turn) in retained_ids:
                     continue
-                prepared = self._prepare_message(message, recent_tool_index=1)
-                tokens = int(prepared.get("estimated_tokens") or estimate_tokens(str(prepared.get("content", ""))))
+                tokens = sum(
+                    int(prepared.get("estimated_tokens") or estimate_tokens(str(prepared.get("content", ""))))
+                    for prepared in self._prepare_active_messages(turn)
+                )
                 if total + tokens > max(budget, self.context_token_budget()):
                     continue
-                retained.append(message)
-                retained_ids.add(id(message))
+                retained_turns.append(turn)
+                retained_ids.add(id(turn))
                 total += tokens
-                if len(retained) >= minimum:
+                if len(retained_turns) >= minimum:
                     break
-        retained.reverse()
-        return retained
+        retained_turns.reverse()
+        return [message for turn in retained_turns for message in turn]
+
+    @staticmethod
+    def _complete_turns(messages: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
+        turns: list[list[dict[str, Any]]] = []
+        current: list[dict[str, Any]] = []
+        for message in messages:
+            if message.get("role") == "user" and current:
+                turns.append(current)
+                current = []
+            current.append(message)
+        if current:
+            turns.append(current)
+        return turns
 
     def _prepare_active_messages(self, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
         prepared: list[dict[str, Any]] = []
@@ -624,7 +547,7 @@ class ContextManager:
             "files_read": metadata.get("files_read", []),
             "files_modified": metadata.get("files_modified", []),
             "truncated": metadata.get("truncated", False),
-            "note": "Older or large tool result cleared from active context; full content remains in tool-results when spilled, otherwise in the transcript.",
+            "note": "Older or large tool result cleared from active context; full content remains in its content-addressed artifact or transcript entry.",
         }
         return "context_cleared_tool_result=" + json.dumps(summary, ensure_ascii=False)
 

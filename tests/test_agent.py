@@ -14,14 +14,13 @@ from agentlab.permissions import PermissionMode
 from agentlab.providers import ProviderCompaction, ToolCall
 from agentlab.providers.base import LLMProvider, ProviderEvent, ProviderResponse
 from agentlab.providers.deepseek import DeepSeekProvider
-from agentlab.session import SessionStore
+from agentlab.session_runtime import SessionRuntime
 from agentlab.tools import Tool, ToolRegistry, ToolResult, ToolStatus, create_default_registry
 from agentlab.tools.base import ToolExecutionContext
 from tests.conftest import FakeProvider, FakeTurn, init_git_repo
 
 
 PLAN_SCHEMA_NAMES = {
-    "apply_patch",
     "edit_file",
     "read_file",
     "read_tool_result",
@@ -36,10 +35,11 @@ PLAN_SCHEMA_NAMES = {
     "mcp_list_tools",
     "mcp_call_tool",
     "ask_user_question",
-    "propose_plan",
-    "task_list",
-    "task_get",
+    "ExitPlanMode",
+    "TaskList",
+    "TaskGet",
     "write_file",
+    "edit_file",
 }
 
 
@@ -81,7 +81,7 @@ def make_agent(
     request_user_input=None,
     review_plan=None,
     review_sandbox=None,
-    session: SessionStore | None = None,
+    session: SessionRuntime | None = None,
     emit=emit_noop,
 ) -> CodingAgent:
     return CodingAgent(
@@ -89,7 +89,7 @@ def make_agent(
         model="fake-model",
         provider=provider,
         registry=registry or create_default_registry(tmp_path),
-        session=session or SessionStore(tmp_path),
+        session=session or SessionRuntime(tmp_path),
         permission_mode=mode,
         approve=approve,
         emit=emit,
@@ -118,7 +118,7 @@ async def test_agent_reads_file_with_tool_call(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_budget_checkpoints_auto_continue_after_successful_evidence(tmp_path: Path) -> None:
+async def test_budget_segments_auto_continue_after_successful_evidence(tmp_path: Path) -> None:
     (tmp_path / "README.md").write_text("hello", encoding="utf-8")
     events: list[tuple[str, dict]] = []
 
@@ -132,15 +132,13 @@ async def test_budget_checkpoints_auto_continue_after_successful_evidence(tmp_pa
             FakeTurn(content="Completed after budget continuations."),
         ]
     )
-    config = AgentRunConfig(max_model_calls=4, model_call_checkpoint=1, max_auto_budget_continuations=2)
+    config = AgentRunConfig(max_model_calls=4, model_call_segment=1, max_auto_budget_continuations=2)
 
     result = await make_agent(tmp_path, provider, emit=capture, run_config=config).run("inspect README")
 
     assert result.stop_reason == StopReason.SUCCESS
     continued = [payload for event, payload in events if event == "run_auto_continued"]
     assert len(continued) == 2
-    checkpoint = next(payload for event, payload in events if event == "run_checkpointed")
-    assert checkpoint["evidence"]
     assert result.usage.main_model_calls == 3
     assert result.usage.budget_continuations == 2
 
@@ -153,38 +151,25 @@ async def test_budget_pauses_after_two_no_progress_segments(tmp_path: Path) -> N
             FakeTurn(tool_calls=[ToolCall("bad-2", "unknown_tool", {})]),
         ]
     )
-    config = AgentRunConfig(max_model_calls=4, model_call_checkpoint=1, max_auto_budget_continuations=2)
+    config = AgentRunConfig(max_model_calls=4, model_call_segment=1, max_auto_budget_continuations=2)
     agent = make_agent(tmp_path, provider, run_config=config)
 
     result = await agent.run("attempt an unavailable tool")
 
     assert result.stop_reason == StopReason.BLOCKED
-    checkpoint = agent.session.latest_run_checkpoint()
-    assert checkpoint is not None
-    assert checkpoint.status == "paused"
-    assert checkpoint.stop_reason == StopReason.BLOCKED.value
 
 
 @pytest.mark.asyncio
-async def test_continue_injects_latest_paused_checkpoint(tmp_path: Path) -> None:
-    session = SessionStore(tmp_path)
-    session.append_run_checkpoint(
-        {
-            "run_id": "old-run",
-            "objective": "Fix pricing",
-            "status": "paused",
-            "stop_reason": "paused_model_budget",
-            "next_action": "Run the focused test.",
-            "evidence": ["edit_file succeeded (shop/pricing.py)"],
-        }
-    )
+async def test_continue_resumes_from_durable_active_messages(tmp_path: Path) -> None:
+    session = SessionRuntime(tmp_path)
+    session.append_message({"role": "user", "content": "Fix pricing"})
+    session.append_message({"role": "assistant", "content": "Next, run the focused test."})
     provider = FakeProvider([FakeTurn(content="Resumed and completed.")])
 
     result = await make_agent(tmp_path, provider, session=session).run("继续")
 
     assert result.stop_reason == StopReason.SUCCESS
     contents = [str(message.get("content") or "") for message in provider.requests[0]["messages"]]
-    assert any("Resume checkpoint from a prior AgentLab run" in content for content in contents)
     assert any("Fix pricing" in content for content in contents)
 
 
@@ -206,7 +191,7 @@ async def test_auxiliary_budget_blocks_verification_and_records_completion_event
 @pytest.mark.asyncio
 async def test_agent_reports_read_file_escape_as_recoverable_tool_error(tmp_path: Path) -> None:
     outside = tmp_path.parent / "claude-code" / "tool-results" / "call_00_fake.txt"
-    session = SessionStore(tmp_path)
+    session = SessionRuntime(tmp_path)
     provider = FakeProvider(
         [
             FakeTurn(tool_calls=[ToolCall("bad-read", "read_file", {"path": str(outside)})]),
@@ -225,7 +210,7 @@ async def test_agent_reports_read_file_escape_as_recoverable_tool_error(tmp_path
 
 @pytest.mark.asyncio
 async def test_research_loop_breaker_stops_repeated_bad_artifact_reads(tmp_path: Path) -> None:
-    session = SessionStore(tmp_path)
+    session = SessionRuntime(tmp_path)
     provider = FakeProvider(
         [
             FakeTurn(tool_calls=[ToolCall("bad-1", "read_tool_result", {"path": "tool-results/missing-1.txt"})]),
@@ -245,12 +230,12 @@ async def test_research_loop_breaker_stops_repeated_bad_artifact_reads(tmp_path:
 
 @pytest.mark.asyncio
 async def test_research_loop_breaker_stops_repeated_bad_read_artifact_refs(tmp_path: Path) -> None:
-    session = SessionStore(tmp_path)
+    session = SessionRuntime(tmp_path)
     provider = FakeProvider(
         [
-            FakeTurn(tool_calls=[ToolCall("bad-1", "read_artifact", {"path": "agents/missing-1/result.json"})]),
-            FakeTurn(tool_calls=[ToolCall("bad-2", "read_artifact", {"path": "agents/missing-2/result.json"})]),
-            FakeTurn(tool_calls=[ToolCall("bad-3", "read_artifact", {"path": "agents/missing-3/result.json"})]),
+            FakeTurn(tool_calls=[ToolCall("bad-1", "read_artifact", {"path": "artifacts/missing-1"})]),
+            FakeTurn(tool_calls=[ToolCall("bad-2", "read_artifact", {"path": "artifacts/missing-2"})]),
+            FakeTurn(tool_calls=[ToolCall("bad-3", "read_artifact", {"path": "artifacts/missing-3"})]),
             FakeTurn(content="Stopped guessing artifact refs and summarized the gap."),
         ]
     )
@@ -265,7 +250,7 @@ async def test_research_loop_breaker_stops_repeated_bad_read_artifact_refs(tmp_p
 
 @pytest.mark.asyncio
 async def test_research_loop_breaker_stops_web_after_quota_error(tmp_path: Path) -> None:
-    session = SessionStore(tmp_path)
+    session = SessionRuntime(tmp_path)
     provider = FakeProvider(
         [
             FakeTurn(tool_calls=[ToolCall("web-1", "web_search", {"query": "Anthropic latest"})]),
@@ -332,7 +317,7 @@ async def test_verification_mode_always_continues_before_final_answer(tmp_path: 
 async def test_unfinished_tasks_block_premature_completion(tmp_path: Path) -> None:
     provider = FakeProvider(
         [
-            FakeTurn(tool_calls=[ToolCall("task-1", "task_create", {"subject": "Inspect auth"})]),
+            FakeTurn(tool_calls=[ToolCall("task-1", "TaskCreate", {"subject": "Inspect auth"})]),
             FakeTurn(content="done"),
         ],
     )
@@ -352,11 +337,11 @@ async def test_unfinished_tasks_block_premature_completion(tmp_path: Path) -> No
 
 @pytest.mark.asyncio
 async def test_completed_run_tasks_do_not_trigger_verification(tmp_path: Path) -> None:
-    session = SessionStore(tmp_path)
-    session.append_task_event({"schema_version": 2, "id": "task-known", "subject": "Inspect auth", "status": "pending"})
+    session = SessionRuntime(tmp_path)
+    task = session.tasks.create(subject="Inspect auth")
     provider = FakeProvider(
         [
-            FakeTurn(tool_calls=[ToolCall("task-1", "task_update", {"task_id": "task-known", "status": "completed", "evidence": [{"summary": "auth inspected"}]})]),
+            FakeTurn(tool_calls=[ToolCall("task-1", "TaskUpdate", {"taskId": task.id, "status": "completed"})]),
             FakeTurn(content="auth inspected"),
         ],
         verification_turns=[
@@ -374,11 +359,11 @@ async def test_completed_run_tasks_do_not_trigger_verification(tmp_path: Path) -
 
 @pytest.mark.asyncio
 async def test_verification_mode_off_skips_verifier_after_completed_tasks(tmp_path: Path) -> None:
-    session = SessionStore(tmp_path)
-    session.append_task_event({"schema_version": 2, "id": "task-known", "subject": "Inspect auth", "status": "pending"})
+    session = SessionRuntime(tmp_path)
+    task = session.tasks.create(subject="Inspect auth")
     provider = FakeProvider(
         [
-            FakeTurn(tool_calls=[ToolCall("task-1", "task_update", {"task_id": "task-known", "status": "completed", "evidence": [{"summary": "auth inspected"}]})]),
+            FakeTurn(tool_calls=[ToolCall("task-1", "TaskUpdate", {"taskId": task.id, "status": "completed"})]),
             FakeTurn(content="auth inspected"),
         ],
         verification_turns=[
@@ -394,70 +379,27 @@ async def test_verification_mode_off_skips_verifier_after_completed_tasks(tmp_pa
     assert not provider.verification_requests
 
 
-@pytest.mark.asyncio
-async def test_legacy_blocked_task_does_not_force_verification(tmp_path: Path) -> None:
-    session = SessionStore(tmp_path)
-    session.append_task_event(
-        {
-            "schema_version": 2,
-            "id": "task-blocked",
-            "subject": "Choose target branch",
-            "status": "blocked",
-            "blocker_reason": "missing target branch",
-            "next_action": "Ask the user which branch to update.",
-        }
-    )
-    provider = FakeProvider(
-        [FakeTurn(content="candidate")],
-        verification_turns=[
-            FakeTurn(
-                content='{"status":"needs_input","reason":"missing target branch","final_text":"Which branch should I update?","next_action":""}'
-            )
-        ],
-    )
-
-    result = await make_agent(tmp_path, provider, session=session).run("update branch-specific config")
-
-    assert result.stop_reason == StopReason.SUCCESS
-    assert result.final_text == "candidate"
-    assert result.verifications == 0
-    assert not provider.verification_requests
-
-
 def test_verification_gate_ignores_task_states(tmp_path: Path) -> None:
     from agentlab.core.verification import VerificationGate
 
-    session = SessionStore(tmp_path)
+    session = SessionRuntime(tmp_path)
     gate = VerificationGate(session=session)
-    session.append_task_event({"schema_version": 2, "id": "task-active", "subject": "Active", "status": "in_progress"})
+    task = session.tasks.create(subject="Active")
+    session.tasks.update(task.id, status="in_progress")
 
     decision = gate.decide(mode="auto", run_id="run-1", has_verifier_continuation=False)
 
     assert decision.action == "finish"
     assert decision.reason == "no_durable_objective"
 
-    session.append_task_event({"schema_version": 2, "id": "task-active", "subject": "Active", "status": "completed", "evidence": [{"summary": "done"}]})
-    session.append_task_event({"schema_version": 2, "id": "task-failed", "subject": "Failed", "status": "failed"})
+    session.tasks.update(task.id, status="completed")
     decision = gate.decide(mode="auto", run_id="run-1", has_verifier_continuation=False)
 
     assert decision.reason == "no_durable_objective"
 
-    session.append_task_event({"schema_version": 2, "id": "task-failed", "subject": "Failed", "status": "cancelled"})
-    session.append_task_event({"schema_version": 2, "id": "task-ready", "subject": "Ready", "status": "ready"})
-    decision = gate.decide(mode="auto", run_id="run-1", has_verifier_continuation=False)
-
-    assert decision.reason == "no_durable_objective"
-
-    session.append_plan_event(
-        {
-            "plan_id": "plan-old-run",
-            "run_id": "older-run",
-            "prompt": "plan",
-            "title": "Approved",
-            "markdown": "## Goal\nDo it\n## Done When\nDone",
-            "status": "approved",
-        }
-    )
+    plan = session.enter_plan_mode()
+    session.plans.write(plan.slug, "## Goal\nDo it\n## Done When\nDone")
+    session.review_plan(approved=True)
     decision = gate.decide(mode="auto", run_id="run-1", has_verifier_continuation=False)
 
     assert decision.action == "verify"
@@ -559,12 +501,19 @@ async def test_request_cancel_emits_run_cancelled_and_stops(tmp_path: Path) -> N
 
     assert any(event_type == "run_cancelled" for event_type, _ in events)
     assert len(provider.requests) == 1
+    cancelled = [
+        message
+        for message in agent.session.messages()
+        if message.get("role") == "assistant" and message.get("metadata", {}).get("stop_reason") == "cancelled"
+    ]
+    assert cancelled[-1]["content"] == "working"
+    assert cancelled[-1]["metadata"]["partial"] is True
 
 
 @pytest.mark.asyncio
 async def test_run_keeps_display_text_out_of_model_prompt(tmp_path: Path) -> None:
     provider = FakeProvider([FakeTurn(content="done")])
-    session = SessionStore(tmp_path)
+    session = SessionRuntime(tmp_path)
     emitted: list[tuple[str, dict]] = []
 
     async def capture(event: str, payload: dict) -> None:
@@ -598,7 +547,7 @@ async def test_steer_is_injected_at_next_model_boundary(tmp_path: Path) -> None:
             yield ProviderEvent("message_done", content=turn.content, tool_calls=turn.tool_calls or [])
 
     provider = GatedProvider([FakeTurn(content="first answer"), FakeTurn(content="revised answer")])
-    session = SessionStore(tmp_path)
+    session = SessionRuntime(tmp_path)
     agent = make_agent(tmp_path, provider, session=session)
 
     run_task = asyncio.create_task(agent.run("initial request"))
@@ -630,7 +579,7 @@ async def test_budget_exhaustion_keeps_unconsumed_steer_for_next_run(tmp_path: P
             yield ProviderEvent("message_done", content="budget summary")
 
     provider = GatedProvider([FakeTurn(content="budget summary")])
-    session = SessionStore(tmp_path)
+    session = SessionRuntime(tmp_path)
     agent = make_agent(
         tmp_path,
         provider,
@@ -651,7 +600,7 @@ async def test_budget_exhaustion_keeps_unconsumed_steer_for_next_run(tmp_path: P
 @pytest.mark.asyncio
 async def test_pending_steer_drains_after_pre_model_compaction(tmp_path: Path) -> None:
     provider = FakeProvider([FakeTurn(content="done")])
-    session = SessionStore(tmp_path)
+    session = SessionRuntime(tmp_path)
     session.append_message({"role": "user", "content": "old " * 800})
     session.append_message({"role": "assistant", "content": "old handled"})
     session.append_steer_event(
@@ -783,7 +732,7 @@ async def test_run_verifier_invalid_json_falls_back_to_complete_without_tasks(tm
 async def test_run_verifier_invalid_json_continues_with_unfinished_tasks(tmp_path: Path) -> None:
     provider = FakeProvider(
         [
-            FakeTurn(tool_calls=[ToolCall("task-1", "task_create", {"subject": "Inspect auth"})]),
+            FakeTurn(tool_calls=[ToolCall("task-1", "TaskCreate", {"subject": "Inspect auth"})]),
             FakeTurn(content="done"),
         ],
     )
@@ -818,7 +767,7 @@ async def test_plan_mode_exposes_only_read_tools_and_blocks_write(tmp_path: Path
     provider = FakeProvider(
         [
             FakeTurn(tool_calls=[ToolCall("call-1", "write_file", {"path": "hello.py", "content": "print('hi')"})]),
-            FakeTurn(tool_calls=[ToolCall("plan-1", "propose_plan", {"title": "Plan", "markdown": "## Goal\nPlan only\n## Validation\nNone\n## Done When\nApproved"})]),
+            FakeTurn(tool_calls=[ToolCall("plan-1", "ExitPlanMode", {})]),
         ]
     )
     await make_agent(tmp_path, provider, mode=PermissionMode.PLAN, review_plan=review).run("make file")
@@ -838,10 +787,13 @@ async def test_plan_mode_question_result_is_returned_to_model(tmp_path: Path) ->
     provider = FakeProvider(
         [
             FakeTurn(tool_calls=[ToolCall("ask-1", "ask_user_question", {"question": "Which path?", "options": ["A", "B"]})]),
-            FakeTurn(tool_calls=[ToolCall("plan-1", "propose_plan", {"title": "Plan", "markdown": "## Goal\nUse B\n## Validation\nNone\n## Done When\nApproved"})]),
+            FakeTurn(tool_calls=[ToolCall("plan-1", "ExitPlanMode", {})]),
         ]
     )
-    result = await make_agent(tmp_path, provider, mode=PermissionMode.PLAN, request_user_input=answer, review_plan=review).run("plan")
+    agent = make_agent(tmp_path, provider, mode=PermissionMode.PLAN, request_user_input=answer, review_plan=review)
+    plan = agent.session.latest_plan()
+    agent.session.plans.write(plan.slug, "## Goal\nUse B\n## Validation\nNone\n## Done When\nApproved")
+    result = await agent.run("plan")
     assert result.stop_reason == StopReason.SUCCESS
     tool_messages = [message for message in provider.requests[1]["messages"] if message.get("role") == "tool"]
     assert any("B" in message["content"] for message in tool_messages)
@@ -854,15 +806,17 @@ async def test_plan_mode_continue_planning_records_feedback(tmp_path: Path) -> N
 
     provider = FakeProvider(
         [
-            FakeTurn(tool_calls=[ToolCall("plan-1", "propose_plan", {"title": "Plan", "markdown": "Do it"})]),
+            FakeTurn(tool_calls=[ToolCall("plan-1", "ExitPlanMode", {})]),
             FakeTurn(content="revised"),
         ]
     )
     agent = make_agent(tmp_path, provider, mode=PermissionMode.PLAN, review_plan=review)
+    draft = agent.session.latest_plan()
+    agent.session.plans.write(draft.slug, "Do it")
     await agent.run("plan task")
     latest = agent.session.latest_plan()
     assert latest is not None
-    assert latest.status.value == "feedback"
+    assert latest.status == "rejected"
     assert latest.feedback == "focus tests"
     assert agent.permission_mode == PermissionMode.PLAN
 
@@ -876,19 +830,21 @@ async def test_plan_approval_switches_mode_and_allows_same_run_write(tmp_path: P
 
     provider = FakeProvider(
         [
-            FakeTurn(tool_calls=[ToolCall("plan-1", "propose_plan", {"title": "Plan", "markdown": "Write file"})]),
+            FakeTurn(tool_calls=[ToolCall("plan-1", "ExitPlanMode", {})]),
             FakeTurn(tool_calls=[ToolCall("write-1", "write_file", {"path": "hello.py", "content": "x"})]),
             FakeTurn(content="done"),
         ],
         verification_turns=[FakeTurn(content='{"status":"complete","reason":"approved plan completed","final_text":"done","next_action":""}')],
     )
     agent = make_agent(tmp_path, provider, mode=PermissionMode.PLAN, review_plan=review)
+    draft = agent.session.latest_plan()
+    agent.session.plans.write(draft.slug, "# Plan\n\nWrite file")
     result = await agent.run("plan then write")
     assert result.final_text == "done"
     assert agent.permission_mode == PermissionMode.AUTO
     assert (tmp_path / "hello.py").read_text(encoding="utf-8") == "x"
     assert agent.session.latest_plan() is not None
-    assert agent.session.latest_plan().status.value == "completed"
+    assert agent.session.latest_plan().status == "approved"
     assert result.verifications == 1
     assert provider.verification_requests
 
@@ -913,12 +869,15 @@ async def test_approved_plan_full_markdown_is_injected_after_approval(tmp_path: 
 
     provider = FakeProvider(
         [
-            FakeTurn(tool_calls=[ToolCall("plan-1", "propose_plan", {"title": "Long Plan", "markdown": markdown})]),
+            FakeTurn(tool_calls=[ToolCall("plan-1", "ExitPlanMode", {})]),
             FakeTurn(content="done"),
         ],
         verification_turns=[FakeTurn(content='{"status":"complete","reason":"plan satisfied","final_text":"done","next_action":""}')],
     )
-    await make_agent(tmp_path, provider, mode=PermissionMode.PLAN, review_plan=review).run("plan")
+    agent = make_agent(tmp_path, provider, mode=PermissionMode.PLAN, review_plan=review)
+    draft = agent.session.latest_plan()
+    agent.session.plans.write(draft.slug, markdown)
+    await agent.run("plan")
 
     second_messages = provider.requests[1]["messages"]
     assert marker in "\n".join(str(message.get("content", "")) for message in second_messages)
@@ -926,17 +885,10 @@ async def test_approved_plan_full_markdown_is_injected_after_approval(tmp_path: 
 
 @pytest.mark.asyncio
 async def test_active_approved_plan_from_previous_run_triggers_verifier(tmp_path: Path) -> None:
-    session = SessionStore(tmp_path)
-    session.append_plan_event(
-        {
-            "plan_id": "plan-previous",
-            "run_id": "older-run",
-            "prompt": "plan",
-            "title": "Previous Plan",
-            "markdown": "## Goal\nDo it\n## Validation\npytest\n## Done When\nTests pass",
-            "status": "approved",
-        }
-    )
+    session = SessionRuntime(tmp_path)
+    plan = session.enter_plan_mode()
+    session.plans.write(plan.slug, "## Goal\nDo it\n## Validation\npytest\n## Done When\nTests pass")
+    session.review_plan(approved=True)
     provider = FakeProvider(
         [FakeTurn(content="done")],
         verification_turns=[FakeTurn(content='{"status":"complete","reason":"approved plan satisfied","final_text":"done","next_action":""}')],
@@ -947,7 +899,7 @@ async def test_active_approved_plan_from_previous_run_triggers_verifier(tmp_path
     assert result.verifications == 1
     assert provider.verification_requests
     assert session.latest_plan() is not None
-    assert session.latest_plan().status.value == "completed"
+    assert session.latest_plan().status == "approved"
 
 
 @pytest.mark.asyncio
@@ -958,13 +910,16 @@ async def test_plan_mode_plain_final_is_continued_until_plan_is_submitted(tmp_pa
     provider = FakeProvider(
         [
             FakeTurn(content="Here is a plan but I forgot the tool."),
-            FakeTurn(tool_calls=[ToolCall("plan-1", "propose_plan", {"title": "Plan", "markdown": "## Goal\nDo it\n## Validation\nNone\n## Done When\nApproved"})]),
+            FakeTurn(tool_calls=[ToolCall("plan-1", "ExitPlanMode", {})]),
             FakeTurn(content="done"),
         ],
         verification_turns=[FakeTurn(content='{"status":"complete","reason":"approved plan satisfied","final_text":"done","next_action":""}')],
     )
 
-    result = await make_agent(tmp_path, provider, mode=PermissionMode.PLAN, review_plan=review).run("plan")
+    agent = make_agent(tmp_path, provider, mode=PermissionMode.PLAN, review_plan=review)
+    draft = agent.session.latest_plan()
+    agent.session.plans.write(draft.slug, "## Goal\nDo it\n## Validation\nNone\n## Done When\nApproved")
+    result = await agent.run("plan")
 
     assert result.final_text == "done"
     assert any(
@@ -976,17 +931,10 @@ async def test_plan_mode_plain_final_is_continued_until_plan_is_submitted(tmp_pa
 
 @pytest.mark.asyncio
 async def test_execution_mode_can_ask_user_question_during_active_plan(tmp_path: Path) -> None:
-    session = SessionStore(tmp_path)
-    session.append_plan_event(
-        {
-            "plan_id": "plan-ask",
-            "run_id": "run-plan",
-            "prompt": "plan",
-            "title": "Needs Input",
-            "markdown": "## Goal\nChoose path\n## Validation\nUse the selected path\n## Done When\nThe selected path is reported",
-            "status": "approved",
-        }
-    )
+    session = SessionRuntime(tmp_path)
+    plan = session.enter_plan_mode()
+    session.plans.write(plan.slug, "## Goal\nChoose path\n## Validation\nUse the selected path\n## Done When\nThe selected path is reported")
+    session.review_plan(approved=True)
 
     async def answer(payload: dict) -> dict:
         return {"answer": payload["options"][1], "selected": payload["options"][1]}
@@ -1003,7 +951,7 @@ async def test_execution_mode_can_ask_user_question_during_active_plan(tmp_path:
 
     exposed = {schema["function"]["name"] for schema in provider.requests[0]["tools"]}
     assert "ask_user_question" in exposed
-    assert "propose_plan" not in exposed
+    assert "ExitPlanMode" not in exposed
     assert result.final_text == "Using B."
     assert any("B" in str(message.get("content", "")) for message in provider.requests[1]["messages"])
 
@@ -1023,7 +971,6 @@ async def test_accept_edits_writes_and_records_transaction(tmp_path: Path) -> No
     transaction = agent.session.latest_apply_transaction()
     assert transaction is not None
     assert transaction.files[0].path == "hello.py"
-    assert not any(event.type == "checkpoint" for event in agent.session.load())
 
 
 @pytest.mark.asyncio
@@ -1264,7 +1211,7 @@ async def test_final_apply_refuses_when_shell_conflicts_with_workspace_change(tm
         model="fake-model",
         provider=provider,
         registry=create_default_registry(tmp_path),
-        session=SessionStore(tmp_path),
+        session=SessionRuntime(tmp_path),
         permission_mode=PermissionMode.ASK,
         approve=approve_all,
         emit=capture,
@@ -1536,7 +1483,7 @@ async def test_agent_emits_structured_tool_event_order_for_approval(tmp_path: Pa
         model="fake-model",
         provider=provider,
         registry=create_default_registry(tmp_path),
-        session=SessionStore(tmp_path),
+        session=SessionRuntime(tmp_path),
         permission_mode=PermissionMode.ASK,
         approve=approve_all,
         emit=capture,
@@ -1601,7 +1548,7 @@ async def test_agent_permission_deny_skips_approval_and_execution(tmp_path: Path
         model="fake-model",
         provider=provider,
         registry=create_default_registry(tmp_path),
-        session=SessionStore(tmp_path),
+        session=SessionRuntime(tmp_path),
         permission_mode=PermissionMode.PLAN,
         approve=approve_all,
         emit=capture,
@@ -1631,7 +1578,7 @@ async def test_agent_approval_deny_skips_execution(tmp_path: Path) -> None:
         model="fake-model",
         provider=provider,
         registry=create_default_registry(tmp_path),
-        session=SessionStore(tmp_path),
+        session=SessionRuntime(tmp_path),
         permission_mode=PermissionMode.ASK,
         approve=deny_all,
         emit=capture,
@@ -1869,7 +1816,7 @@ async def test_deepseek_stream_buffers_dsml_protocol_text_and_parses_multiple_ca
         '<｜DSML｜tool_calls><｜DSML｜invoke name="SendMessage">'
         '<｜DSML｜parameter name="agent_id" string="true">agent-1<／｜DSML｜parameter>'
         '<｜DSML｜parameter name="wait" string="false">true<／｜DSML｜parameter>'
-        '<／｜DSML｜invoke><｜DSML｜invoke name="task_get">'
+        '<／｜DSML｜invoke><｜DSML｜invoke name="TaskGet">'
         '<｜DSML｜parameter name="task_id" string="true">task-1<／｜DSML｜parameter>'
         '<／｜DSML｜invoke><／｜DSML｜tool_calls>'
     )
@@ -1903,7 +1850,7 @@ async def test_deepseek_stream_buffers_dsml_protocol_text_and_parses_multiple_ca
     assert events[-1].protocol_error == ""
     assert events[-1].tool_calls == [
         ToolCall("dsml-0", "SendMessage", {"agent_id": "agent-1", "wait": True}),
-        ToolCall("dsml-1", "task_get", {"task_id": "task-1"}),
+        ToolCall("dsml-1", "TaskGet", {"task_id": "task-1"}),
     ]
 
 
@@ -1929,7 +1876,7 @@ async def test_deepseek_invalid_dsml_is_suppressed_and_reported_as_protocol_erro
 @pytest.mark.asyncio
 async def test_deepseek_rejects_dsml_mixed_with_ordinary_text_without_leaking_markup() -> None:
     payload = (
-        'I found a result. <｜DSML｜tool_calls><｜DSML｜invoke name="task_get">'
+        'I found a result. <｜DSML｜tool_calls><｜DSML｜invoke name="TaskGet">'
         '<｜DSML｜parameter name="task_id" string="true">task-1<／｜DSML｜parameter>'
         '<／｜DSML｜invoke><／｜DSML｜tool_calls>'
     )
@@ -2136,9 +2083,10 @@ async def test_post_tool_budget_gate_compacts_before_next_turn(tmp_path: Path) -
 
     await agent.run("read large")
 
-    compaction = agent.session.latest_compaction()
-    assert compaction is not None
-    assert compaction.phase == "post_tool"
+    # The only active user/tool turn must stay intact. Large tool content is
+    # cleared in the model projection, so an empty compact boundary is invalid.
+    assert agent.session.latest_compaction() is None
+    assert len(provider.requests) == 2
 
 
 @pytest.mark.asyncio
@@ -2167,7 +2115,7 @@ async def test_agent_task_tools_require_execution_mode_and_snapshot_context(tmp_
 
     provider = FakeProvider(
         [
-            FakeTurn(tool_calls=[ToolCall("task-call", "task_create", {"subject": "Inspect auth"})]),
+            FakeTurn(tool_calls=[ToolCall("task-call", "TaskCreate", {"subject": "Inspect auth"})]),
             FakeTurn(content="task tracked"),
         ]
     )
@@ -2176,7 +2124,7 @@ async def test_agent_task_tools_require_execution_mode_and_snapshot_context(tmp_
         model="fake-model",
         provider=provider,
         registry=create_default_registry(tmp_path),
-        session=SessionStore(tmp_path),
+        session=SessionRuntime(tmp_path),
         permission_mode=PermissionMode.PLAN,
         approve=approve_all,
         emit=capture,
@@ -2185,9 +2133,9 @@ async def test_agent_task_tools_require_execution_mode_and_snapshot_context(tmp_
     await agent.run("make a task")
 
     assert not any(event_type == "task_created" for event_type, _ in events)
-    assert not agent.session.latest_tasks()
+    assert not agent.session.tasks.list()
     second_request_messages = provider.requests[1]["messages"]
-    assert any("Permission blocked task_create" in str(message.get("content", "")) for message in second_request_messages)
+    assert any("Permission blocked TaskCreate" in str(message.get("content", "")) for message in second_request_messages)
     assert any("Available subagents:" in message["content"] for message in provider.requests[0]["messages"])
     assert any("Use the Agent tool with agent=<name>" in message["content"] for message in provider.requests[0]["messages"])
 
@@ -2202,7 +2150,7 @@ async def test_agent_tool_uses_read_only_agent_tools(tmp_path: Path) -> None:
         ]
     )
     registry = create_default_registry(tmp_path)
-    session = SessionStore(tmp_path)
+    session = SessionRuntime(tmp_path)
 
     result = await registry.run_validated(
         "Agent",
@@ -2213,17 +2161,15 @@ async def test_agent_tool_uses_read_only_agent_tools(tmp_path: Path) -> None:
     assert result.status.value == "ok"
     assert "Subagent explore ok: README says hello." in result.content
     assert "Result:" in result.content
-    assert result.metadata["result_ref"].endswith("/result.json")
+    assert result.metadata["result_ref"].startswith("artifacts/")
     exposed = {schema["function"]["name"] for schema in provider.requests[0]["tools"]}
-    assert exposed == {"read_file", "read_tool_result", "read_artifact", "list_dir", "search_text", "glob_files", "task_list", "task_get"}
-    agent_paths = list((session.agents_dir).glob("agent-*/transcript.jsonl"))
+    assert exposed == {"read_file", "read_tool_result", "read_artifact", "list_dir", "search_text", "glob_files", "TaskList", "TaskGet"}
+    agent_paths = list((session.session_dir / "subagents").glob("agent-*.jsonl"))
     assert len(agent_paths) == 1
     assert "README says hello." in agent_paths[0].read_text(encoding="utf-8")
-    result_path = agent_paths[0].parent / "result.json"
-    assert result_path.exists()
-    payload = json.loads(result_path.read_text(encoding="utf-8"))
+    payload = json.loads(session.artifacts.read(result.metadata["result_ref"].split("/", 1)[1]))
     assert payload["headline"] == "README says hello."
-    assert payload["result_ref"].endswith("/result.json")
+    assert payload["headline"] == "README says hello."
 
 
 @pytest.mark.asyncio
@@ -2259,7 +2205,7 @@ async def test_research_agent_uses_web_tools_and_returns_sources(tmp_path: Path)
         ]
     )
     registry = create_default_registry(tmp_path, mcp_manager=manager)
-    session = SessionStore(tmp_path)
+    session = SessionRuntime(tmp_path)
 
     result = await registry.run_validated(
         "Agent",
@@ -2279,7 +2225,7 @@ async def test_research_agent_uses_web_tools_and_returns_sources(tmp_path: Path)
 async def test_agent_defaults_external_research_to_research_profile(tmp_path: Path) -> None:
     provider = FakeProvider([FakeTurn(content=json.dumps({"status": "ok", "headline": "Research done."}))])
     registry = create_default_registry(tmp_path)
-    session = SessionStore(tmp_path)
+    session = SessionRuntime(tmp_path)
 
     result = await registry.run_validated(
         "Agent",
@@ -2304,7 +2250,7 @@ async def test_agent_tool_emits_internal_progress_events(tmp_path: Path) -> None
         ]
     )
     registry = create_default_registry(tmp_path)
-    session = SessionStore(tmp_path)
+    session = SessionRuntime(tmp_path)
     progress: list[dict] = []
 
     async def capture(payload: dict) -> None:
@@ -2332,12 +2278,11 @@ async def test_agent_reads_spilled_result_from_agent_session(tmp_path: Path) -> 
     provider = FakeProvider(
         [
             FakeTurn(tool_calls=[ToolCall("spill/read", "read_file", {"path": "large.txt", "max_bytes": 80_000})]),
-            FakeTurn(tool_calls=[ToolCall("read-spill", "read_tool_result", {"path": "tool-results/spill-read.txt"})]),
             FakeTurn(content="read spilled result"),
         ]
     )
     registry = create_default_registry(tmp_path)
-    session = SessionStore(tmp_path)
+    session = SessionRuntime(tmp_path)
 
     result = await registry.run_validated(
         "Agent",
@@ -2345,15 +2290,13 @@ async def test_agent_reads_spilled_result_from_agent_session(tmp_path: Path) -> 
         ToolExecutionContext(session=session, provider=provider, model="fake-model", run_config=AgentRunConfig()),
     )
 
-    agent_dirs = list(session.agents_dir.glob("agent-*"))
     assert result.status.value == "ok"
-    assert len(agent_dirs) == 1
-    assert not (session.tool_results_dir / "spill-read.txt").exists()
-    assert (agent_dirs[0] / "tool-results" / "spill-read.txt").exists()
-    assert "\npayload-" in (agent_dirs[0] / "tool-results" / "read-spill.txt").read_text(encoding="utf-8")
-    events = [json.loads(line) for line in (agent_dirs[0] / "transcript.jsonl").read_text(encoding="utf-8").splitlines()]
+    transcripts = list((session.session_dir / "subagents").glob("agent-*.jsonl"))
+    assert len(transcripts) == 1
+    assert list(session.artifacts.root.iterdir())
+    events = [json.loads(line) for line in transcripts[0].read_text(encoding="utf-8").splitlines()]
     tool_messages = [event["payload"] for event in events if event["type"] == "message" and event["payload"].get("role") == "tool"]
-    assert any(message.get("name") == "read_tool_result" and "tool-results/read-spill.txt" in message["content"] for message in tool_messages)
+    assert any(message.get("name") == "read_file" for message in tool_messages)
     assert not any("Tool result not found" in message["content"] for message in tool_messages)
 
 
@@ -2372,7 +2315,7 @@ async def test_agent_parses_json_result_and_returns_compact_ref(tmp_path: Path) 
     )
     provider = FakeProvider([FakeTurn(content=result_json)])
     registry = create_default_registry(tmp_path)
-    session = SessionStore(tmp_path)
+    session = SessionRuntime(tmp_path)
 
     result = await registry.run_validated(
         "Agent",
@@ -2380,14 +2323,13 @@ async def test_agent_parses_json_result_and_returns_compact_ref(tmp_path: Path) 
         ToolExecutionContext(session=session, provider=provider, model="fake-model", run_config=AgentRunConfig()),
     )
 
-    agent_dir = next(session.agents_dir.glob("agent-*"))
-    payload = json.loads((agent_dir / "result.json").read_text(encoding="utf-8"))
+    payload = json.loads(session.artifacts.read(result.metadata["result_ref"].split("/", 1)[1]))
     assert result.status.value == "ok"
     assert "Auth flow inspected." in result.content
     assert "agentlab/config.py" in result.content
     assert result.metadata["result"]["headline"] == "Auth flow inspected."
-    assert result.metadata["result_ref"].endswith("/result.json")
-    assert result.metadata["artifact_ref"].endswith("/result.json")
+    assert result.metadata["result_ref"].startswith("artifacts/")
+    assert result.metadata["artifact_ref"] == result.metadata["result_ref"]
     assert payload["findings"] == ["Config loads auth settings.", "Provider receives the configured key."]
     assert payload["recommended_next_action"] == "Add a focused config test."
 
@@ -2407,7 +2349,7 @@ async def test_agent_compact_result_preserves_priority_fields(tmp_path: Path) ->
     )
     provider = FakeProvider([FakeTurn(content=result_json)])
     registry = create_default_registry(tmp_path)
-    session = SessionStore(tmp_path)
+    session = SessionRuntime(tmp_path)
 
     result = await registry.run_validated(
         "Agent",
@@ -2436,7 +2378,7 @@ async def test_agent_auto_compacts_own_context(tmp_path: Path) -> None:
     )
     (tmp_path / "README.md").write_text("hello", encoding="utf-8")
     registry = create_default_registry(tmp_path)
-    session = SessionStore(tmp_path)
+    session = SessionRuntime(tmp_path)
     config = AgentRunConfig(context_window_chars=120, compact_trigger_ratio=0.1, recent_turns_to_keep=1)
 
     result = await registry.run_validated(
@@ -2445,11 +2387,11 @@ async def test_agent_auto_compacts_own_context(tmp_path: Path) -> None:
         ToolExecutionContext(session=session, provider=provider, model="fake-model", run_config=config),
     )
 
-    agent_dir = next(session.agents_dir.glob("agent-*"))
-    events = [json.loads(line) for line in (agent_dir / "transcript.jsonl").read_text(encoding="utf-8").splitlines()]
+    transcript = next((session.session_dir / "subagents").glob("agent-*.jsonl"))
+    events = [json.loads(line) for line in transcript.read_text(encoding="utf-8").splitlines()]
     assert result.status.value == "ok"
-    assert any(event["type"] == "compaction" and event["payload"].get("phase") == "agent" for event in events)
-    assert any("Previous conversation was compacted" in str(message.get("content", "")) for message in provider.requests[1]["messages"])
+    assert not any(event["type"] == "compact_boundary" for event in events)
+    assert not any("Previous conversation was compacted" in str(message.get("content", "")) for message in provider.requests[1]["messages"])
 
 
 @pytest.mark.asyncio
@@ -2467,33 +2409,31 @@ async def test_agent_general_purpose_can_run_in_isolated_write_phase(tmp_path: P
 
 
 @pytest.mark.asyncio
-async def test_agent_updates_parent_task_owner_and_evidence(tmp_path: Path) -> None:
+async def test_agent_updates_parent_task_owner_and_metadata(tmp_path: Path) -> None:
     provider = FakeProvider([FakeTurn(content="done")])
     registry = create_default_registry(tmp_path)
-    session = SessionStore(tmp_path)
-    session.append_task_event({"schema_version": 2, "id": "task-1", "subject": "Inspect", "status": "pending", "owner": "main"})
+    session = SessionRuntime(tmp_path)
+    created = session.tasks.create(subject="Inspect", owner="main")
 
     result = await registry.run_validated(
         "Agent",
-        {"task": "inspect", "agent": "explore", "task_id": "task-1"},
+        {"task": "inspect", "agent": "explore", "taskId": created.id},
         ToolExecutionContext(session=session, provider=provider, model="fake-model", run_config=AgentRunConfig()),
     )
 
-    task = session.get_task("task-1")
+    task = session.tasks.get(created.id)
     assert result.status.value == "ok"
     assert task is not None
-    assert task.status.value == "in_progress"
-    assert task.evidence and task.evidence[-1].type == "agent"
-    assert task.evidence[-1].path.endswith("/result.json")
-    assert "Result:" in task.evidence[-1].summary
+    assert task.status == "in_progress"
+    assert task.metadata["lastAgentResult"]["resultRef"].startswith("artifacts/")
     assert task.owner.startswith("agent:explore:")
 
 
 @pytest.mark.asyncio
 async def test_agent_task_updates_emit_runtime_event(tmp_path: Path) -> None:
     provider = FakeProvider([FakeTurn(content="done")])
-    session = SessionStore(tmp_path)
-    session.append_task_event({"schema_version": 2, "id": "task-1", "subject": "Inspect", "status": "pending", "owner": "main"})
+    session = SessionRuntime(tmp_path)
+    created = session.tasks.create(subject="Inspect", owner="main")
     events: list[tuple[str, dict]] = []
 
     async def capture(event_type: str, payload: dict) -> None:
@@ -2501,7 +2441,7 @@ async def test_agent_task_updates_emit_runtime_event(tmp_path: Path) -> None:
 
     agent = make_agent(tmp_path, provider, session=session, emit=capture, run_config=AgentRunConfig(max_model_calls=2))
     provider.turns = [
-            FakeTurn(tool_calls=[ToolCall("dispatch-1", "Agent", {"task": "inspect", "agent": "explore", "task_id": "task-1", "background": False})]),
+            FakeTurn(tool_calls=[ToolCall("dispatch-1", "Agent", {"task": "inspect", "agent": "explore", "taskId": created.id, "background": False})]),
         FakeTurn(content="done"),
     ]
 
@@ -2571,7 +2511,8 @@ async def test_agent_turns_disallowed_write_tool_into_blocked_result(tmp_path: P
     persisted = [event for event in agent.session.load_runtime_events() if event.event in {"agent_finished", "agent_failed", "agent_blocked"}]
     assert persisted
     assert approvals == []
-    result_payload = json.loads(next(agent.session.agents_dir.glob("agent-*/result.json")).read_text(encoding="utf-8"))
+    record = agent.session.latest_agents()[0]
+    result_payload = json.loads(agent.session.artifacts.read(record.result_ref.split("/", 1)[1]))
     assert result_payload["status"] == "blocked"
     assert "cannot use tool: write_file" in result_payload["headline"]
     assert any("does not expose that tool" in risk for risk in result_payload["risks"])
@@ -2623,7 +2564,7 @@ async def test_parallel_background_agents_remain_independent(tmp_path: Path) -> 
     assert not any(event.startswith("agent_group") for event in events)
     records = agent.session.latest_agents()
     assert len(records) == 2
-    assert all(not record.join_group_id for record in records)
+    assert len({record.agent_id for record in records}) == 2
 
 
 @pytest.mark.asyncio

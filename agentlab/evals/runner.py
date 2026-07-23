@@ -24,7 +24,7 @@ from agentlab.evals.decisions import ScriptedDecisionDriver
 from agentlab.evals.models import AttemptResult, EvalRunReport, VerificationCheck, VerificationResult
 from agentlab.permissions import PermissionMode
 from agentlab.providers import DeepSeekProvider, LLMProvider
-from agentlab.session import SessionStore, estimate_tokens
+from agentlab.session_runtime import SessionRuntime, estimate_tokens
 from agentlab.tools import create_default_registry
 
 
@@ -108,9 +108,9 @@ class EvalRunner:
         return EvalAttempt(eval_run_id, attempt_id, index, case, root, workspace, utc_now())
 
     async def run_headless(self, attempt: EvalAttempt, *, model: str = DEFAULT_MODEL) -> AttemptResult:
-        store = SessionStore(attempt.workspace)
         driver = ScriptedDecisionDriver(attempt.case.manifest.decisions)
         provider = self.provider_factory()
+        store = SessionRuntime(attempt.workspace, provider=type(provider).__name__, model=model)
         agent = self.build_agent(attempt, store=store, driver=driver, provider=provider, model=model)
         started = monotonic()
         run_result: AgentRunResult | None = None
@@ -176,7 +176,7 @@ class EvalRunner:
         self,
         attempt: EvalAttempt,
         *,
-        store: SessionStore,
+        store: SessionRuntime,
         driver: ScriptedDecisionDriver,
         provider: LLMProvider,
         model: str,
@@ -213,7 +213,7 @@ class EvalRunner:
         self,
         attempt: EvalAttempt,
         *,
-        store: SessionStore,
+        store: SessionRuntime,
         driver: ScriptedDecisionDriver,
         model: str,
         started: float,
@@ -319,7 +319,7 @@ class EvalRunner:
             raise ValueError(f"Eval report not found: {target}")
         return EvalRunReport.model_validate_json(path.read_text(encoding="utf-8"))
 
-    async def _verify(self, attempt: EvalAttempt, store: SessionStore) -> VerificationResult:
+    async def _verify(self, attempt: EvalAttempt, store: SessionRuntime) -> VerificationResult:
         stdout_path = attempt.root / "verifier.stdout"
         stderr_path = attempt.root / "verifier.stderr"
         command = [
@@ -329,6 +329,8 @@ class EvalRunner:
             str(attempt.workspace),
             "--session-dir",
             str(store.session_dir),
+            "--transcript",
+            str(store.transcript_path),
         ]
         try:
             process = await asyncio.create_subprocess_exec(
@@ -361,7 +363,7 @@ class EvalRunner:
             return result.model_copy(update={"passed": False})
         return result
 
-    def _event_metrics(self, store: SessionStore, driver: ScriptedDecisionDriver) -> dict:
+    def _event_metrics(self, store: SessionRuntime, driver: ScriptedDecisionDriver) -> dict:
         events = store.load_runtime_events()
         status_counts: Counter[str] = Counter()
         name_counts: Counter[str] = Counter()

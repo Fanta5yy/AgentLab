@@ -300,7 +300,7 @@ async def test_mcp_non_plan_safe_call_delegates_to_manager_after_permission_laye
 def test_mcp_unsafe_direct_tool_planning_includes_permission_metadata(tmp_path: Path) -> None:
     from agentlab.core.models import AgentRunConfig
     from agentlab.core.tool_executor import ToolExecutor
-    from agentlab.session import SessionStore
+    from agentlab.session_runtime import SessionRuntime
 
     tool = McpToolInfo(
         server="github",
@@ -323,7 +323,7 @@ def test_mcp_unsafe_direct_tool_planning_includes_permission_metadata(tmp_path: 
     executor = ToolExecutor(
         cwd=tmp_path,
         registry=registry,
-        session=SessionStore(tmp_path),
+        session=SessionRuntime(tmp_path),
         permission_mode=PermissionMode.ASK,
         approve=noop,
         run_config=AgentRunConfig(),
@@ -346,7 +346,7 @@ def test_mcp_unsafe_direct_tool_planning_includes_permission_metadata(tmp_path: 
 def test_mcp_call_tool_permission_uses_target_tool_safety(tmp_path: Path) -> None:
     from agentlab.core.models import AgentRunConfig
     from agentlab.core.tool_executor import ToolExecutor
-    from agentlab.session import SessionStore
+    from agentlab.session_runtime import SessionRuntime
 
     safe = McpToolInfo(
         server="playwright",
@@ -377,7 +377,7 @@ def test_mcp_call_tool_permission_uses_target_tool_safety(tmp_path: Path) -> Non
         return ToolExecutor(
             cwd=tmp_path,
             registry=registry,
-            session=SessionStore(tmp_path),
+            session=SessionRuntime(tmp_path),
             permission_mode=mode,
             approve=noop,
             run_config=AgentRunConfig(),
@@ -400,10 +400,10 @@ def test_mcp_call_tool_permission_uses_target_tool_safety(tmp_path: Path) -> Non
 
 
 @pytest.mark.asyncio
-async def test_agent_plan_mode_uses_mcp_then_proposes_plan(tmp_path: Path) -> None:
+async def test_agent_plan_mode_uses_mcp_then_exits_plan_mode(tmp_path: Path) -> None:
     from agentlab.core.agent import CodingAgent
     from agentlab.core.models import PlanDecision, PlanReviewResult
-    from agentlab.session import SessionStore
+    from agentlab.session_runtime import SessionRuntime
 
     tool = McpToolInfo(
         server="playwright",
@@ -419,7 +419,7 @@ async def test_agent_plan_mode_uses_mcp_then_proposes_plan(tmp_path: Path) -> No
         [
             FakeTurn(tool_calls=[ToolCall("mcp-list", "mcp_list_tools", {"server": "playwright"})]),
             FakeTurn(tool_calls=[ToolCall("mcp-call", "mcp__playwright__browser_snapshot", {"url": "https://example.com"})]),
-            FakeTurn(tool_calls=[ToolCall("plan", "propose_plan", {"title": "Use MCP evidence", "markdown": "Plan based on login button."})]),
+            FakeTurn(tool_calls=[ToolCall("plan", "ExitPlanMode", {})]),
             FakeTurn(content="Plan approved."),
         ]
     )
@@ -434,12 +434,15 @@ async def test_agent_plan_mode_uses_mcp_then_proposes_plan(tmp_path: Path) -> No
     async def emit_noop(*_: object) -> None:
         return None
 
+    session = SessionRuntime(tmp_path)
+    plan = session.enter_plan_mode()
+    session.plans.write(plan.slug, "# Use MCP evidence\n\nPlan based on login button.")
     agent = CodingAgent(
         cwd=tmp_path,
         model="fake-model",
         provider=provider,
         registry=registry,
-        session=SessionStore(tmp_path),
+        session=session,
         permission_mode=PermissionMode.PLAN,
         approve=approve_noop,
         emit=emit_noop,
@@ -455,7 +458,7 @@ async def test_agent_plan_mode_uses_mcp_then_proposes_plan(tmp_path: Path) -> No
 @pytest.mark.asyncio
 async def test_agent_injects_mcp_snapshot_in_default_mode(tmp_path: Path) -> None:
     from agentlab.core.agent import CodingAgent
-    from agentlab.session import SessionStore
+    from agentlab.session_runtime import SessionRuntime
 
     manager = FakeMcpManager(
         statuses=[
@@ -479,7 +482,7 @@ async def test_agent_injects_mcp_snapshot_in_default_mode(tmp_path: Path) -> Non
         model="fake-model",
         provider=provider,
         registry=create_default_registry(tmp_path, mcp_manager=manager),
-        session=SessionStore(tmp_path),
+        session=SessionRuntime(tmp_path),
         permission_mode=PermissionMode.ASK,
         approve=noop,
         emit=noop,

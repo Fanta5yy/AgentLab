@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from agentlab.core.sandbox import GitWorktreeSandbox, SandboxError
-from agentlab.session import SessionStore
+from agentlab.session_runtime import SessionRuntime
 from tests.conftest import init_git_repo
 
 
@@ -13,7 +13,7 @@ from tests.conftest import init_git_repo
 async def test_worktree_sandbox_create_diff_apply_and_discard(tmp_path: Path) -> None:
     (tmp_path / "app.py").write_text("old\n", encoding="utf-8")
     init_git_repo(tmp_path)
-    session = SessionStore(tmp_path)
+    session = SessionRuntime(tmp_path)
     sandbox = GitWorktreeSandbox(cwd=tmp_path, session=session, run_id="run-test")
 
     await sandbox.ensure_started()
@@ -40,7 +40,7 @@ async def test_worktree_sandbox_create_diff_apply_and_discard(tmp_path: Path) ->
 @pytest.mark.asyncio
 async def test_worktree_sandbox_rejects_unsupported_base(tmp_path: Path) -> None:
     init_git_repo(tmp_path)
-    session = SessionStore(tmp_path)
+    session = SessionRuntime(tmp_path)
     sandbox = GitWorktreeSandbox(cwd=tmp_path, session=session, run_id="run-test", worktree_base="origin")
 
     with pytest.raises(SandboxError, match="unsupported sandbox worktree base"):
@@ -53,7 +53,7 @@ async def test_worktree_sandbox_requires_valid_head(tmp_path: Path) -> None:
     import subprocess
 
     subprocess.run(["git", "init"], cwd=tmp_path, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-    session = SessionStore(tmp_path)
+    session = SessionRuntime(tmp_path)
     sandbox = GitWorktreeSandbox(cwd=tmp_path, session=session, run_id="run-test")
 
     with pytest.raises(SandboxError, match="valid HEAD commit"):
@@ -64,7 +64,7 @@ async def test_worktree_sandbox_requires_valid_head(tmp_path: Path) -> None:
 async def test_worktree_sandbox_reports_and_applies_pure_move(tmp_path: Path) -> None:
     (tmp_path / "old.txt").write_text("same\n", encoding="utf-8")
     init_git_repo(tmp_path)
-    sandbox = GitWorktreeSandbox(cwd=tmp_path, session=SessionStore(tmp_path), run_id="run-move")
+    sandbox = GitWorktreeSandbox(cwd=tmp_path, session=SessionRuntime(tmp_path), run_id="run-move")
 
     await sandbox.ensure_started()
     (sandbox.path / "old.txt").rename(sandbox.path / "new.txt")

@@ -15,7 +15,7 @@ def test_agent_definitions_load_builtin_readonly_and_reserved_profiles(tmp_path)
 
     assert explore.permission_mode == PermissionMode.PLAN
     assert explore.isolation == AgentIsolation.READONLY
-    assert {"read_file", "search_text", "task_get"} <= explore.tools
+    assert {"read_file", "search_text", "TaskGet"} <= explore.tools
     assert "write_file" not in explore.tools
     assert "Agent" not in explore.tools
     assert "SendMessage" not in explore.tools
@@ -51,7 +51,7 @@ description: Review without edits
 tools:
   - read_file
   - search_text
-  - task_get
+  - TaskGet
 permission_mode: plan
 max_turns: 2
 max_tool_steps: 3
@@ -73,7 +73,7 @@ Bad tool.
 
     registry = load_subagent_registry(tmp_path)
 
-    assert registry.profiles["reviewer"].tools == {"read_file", "search_text", "task_get"}
+    assert registry.profiles["reviewer"].tools == {"read_file", "search_text", "TaskGet"}
     assert registry.profiles["reviewer"].max_turns == 2
     assert registry.profiles["reviewer"].max_tool_steps == 3
     assert registry.errors

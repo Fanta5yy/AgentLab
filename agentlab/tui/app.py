@@ -33,7 +33,7 @@ from agentlab.core.models import (
 from agentlab.mcp import McpManager
 from agentlab.permissions import PermissionMode
 from agentlab.providers import LLMProvider
-from agentlab.session import SessionStore
+from agentlab.session_runtime import SessionRuntime
 from agentlab.shell_config import ShellNetworkPolicy, ShellSandboxBackend
 from agentlab.tui.clipboard import copy_to_system_clipboard
 from agentlab.tui.commands import SlashCommandRegistry
@@ -57,7 +57,7 @@ from agentlab.tui.decisions import DecisionBroker, DecisionKind, DecisionRequest
 from agentlab.tui.events import Region, adapt_session_event
 from agentlab.tui.mentions import quote_mention, workspace_candidates
 from agentlab.tui.palette import DARK_PALETTE, LIGHT_PALETTE
-from agentlab.tui.runtime import AgentLabRuntime, LegacySessionError
+from agentlab.tui.runtime import AgentLabRuntime
 from agentlab.tui.screens import DiffScreen, SubagentScreen
 from agentlab.tui.state import (
     IDLE_AGENTS_ROW,
@@ -427,7 +427,7 @@ class AgentLabApp(App[None]):
         return self.runtime.permission_mode
 
     @property
-    def store(self) -> SessionStore:
+    def store(self) -> SessionRuntime:
         return self.runtime.store
 
     @property
@@ -494,12 +494,11 @@ class AgentLabApp(App[None]):
         if event_type == "model_context_prepared":
             self.state.footer.context_tokens = int(payload.get("estimated_input_tokens") or 0)
             self.state.footer.context_window = int(payload.get("context_window_tokens") or 0)
-        if event_type in {"run_auto_continued", "run_checkpointed", "run_paused", "run_finished"}:
+        if event_type in {"run_auto_continued", "run_paused", "run_finished"}:
             usage = dict(payload.get("usage") or {})
             self.state.footer.main_model_calls = int(usage.get("main_model_calls") or payload.get("main_model_calls") or payload.get("model_calls") or 0)
             self.state.footer.auxiliary_model_calls = int(usage.get("auxiliary_model_calls") or payload.get("auxiliary_model_calls") or 0)
             self.state.footer.budget_continuations = int(usage.get("budget_continuations") or payload.get("budget_continuations") or 0)
-            self.state.footer.checkpoint_status = str(payload.get("status") or "paused" if event_type == "run_paused" else "")
         if event_type == "run_started":
             self.state.footer.busy = True
         if event_type in {"run_finished", "run_failed", "run_cancelled", "run_paused"}:
@@ -617,7 +616,7 @@ class AgentLabApp(App[None]):
         await self._add_system(f"Restored session {self.store.session_id}")
 
     def _restore_workspace(self) -> None:
-        for task in self.store.latest_tasks():
+        for task in self.store.tasks.list():
             payload = task.to_dict()
             task_id = task.id
             self.state.workspace.tasks[task_id] = payload
@@ -1131,24 +1130,12 @@ class AgentLabApp(App[None]):
             items = [
                 {
                     "label": summary.title,
-                    "detail": f"{'Legacy' if summary.is_legacy else f'v{summary.schema_version}'} · {summary.session_id}",
+                    "detail": f"v{summary.schema_version} · {summary.session_id}",
                     "value": f"/resume {summary.session_id}",
                 }
                 for summary in self.runtime.list_sessions()
                 if summary.session_id != self.store.session_id
                 and query in f"{summary.session_id} {summary.title}".lower()
-            ][:8]
-        elif text.startswith("/rewind "):
-            kind = "command_value"
-            query = text.removeprefix("/rewind ").lower()
-            items = [
-                {
-                    "label": checkpoint.label or checkpoint.checkpoint_id,
-                    "detail": checkpoint.checkpoint_id,
-                    "value": f"/rewind {checkpoint.checkpoint_id} both",
-                }
-                for checkpoint in reversed(self.store.list_checkpoints())
-                if query in f"{checkpoint.checkpoint_id} {checkpoint.label}".lower()
             ][:8]
         elif text.startswith("/agents show "):
             kind = "command_value"
@@ -1387,7 +1374,7 @@ class AgentLabApp(App[None]):
         register("mode", "Set or cycle permission mode", self._cmd_mode, argument_hint="[MODE]")
         register("plan", "Enter plan mode or plan one prompt", self._cmd_plan, argument_hint="[show|open|PROMPT]")
         register("model", "Show or set model", self._cmd_model, argument_hint="[NAME]")
-        register("resume", "Resume a schema v2 session", self._cmd_resume, argument_hint="[SESSION_ID]")
+        register("resume", "Resume a session v4 transcript", self._cmd_resume, argument_hint="[SESSION_ID]")
         register("rename", "Rename the current session", self._cmd_rename, argument_hint="TITLE")
         register("init", "Create or update project instructions", self._cmd_init)
         register("status", "Show runtime status", self._cmd_status)
@@ -1397,7 +1384,6 @@ class AgentLabApp(App[None]):
         register("parallel", "Run explicit parallel research", self._cmd_parallel, argument_hint="research ...")
         register("compact", "Compact or inspect context", self._cmd_compact, argument_hint="[list|show|FOCUS]")
         register("undo", "Undo an apply transaction", self._cmd_undo, argument_hint="[latest|ID]")
-        register("rewind", "Rewind checkpoint", self._cmd_rewind, argument_hint="[latest|ID] [SCOPE]")
         register("agents", "Inspect or stop subagents", self._cmd_agents, argument_hint="[show|stop]")
         register("mcp", "Inspect MCP servers and tools", self._cmd_mcp, argument_hint="[refresh|tools]")
         register("doctor", "Run local configuration checks", self._cmd_doctor)
@@ -1441,11 +1427,11 @@ class AgentLabApp(App[None]):
     async def _cmd_plan(self, rest: str) -> None:
         if rest == "show":
             plan = self.store.latest_plan()
-            await self._add_system("Plan: none" if plan is None else f"Plan {plan.plan_id}\n{plan.title}\n{plan.status.value}\n{plan.markdown}")
+            await self._add_system("Plan: none" if plan is None else f"Plan {plan.slug}\n{plan.title}\n{plan.status}\n{plan.markdown}")
             return
         if rest == "open":
             plan = self.store.latest_plan()
-            await self._add_system("Plan file: none" if plan is None or not plan.file_path else str(self.store.session_dir / plan.file_path))
+            await self._add_system("Plan file: none" if plan is None else str(self.store.plans.read(plan.slug).path))
             return
         self.runtime.set_permission_mode(PermissionMode.PLAN)
         self.state.footer.mode = PermissionMode.PLAN.value
@@ -1464,8 +1450,7 @@ class AgentLabApp(App[None]):
         if not rest:
             lines = ["Sessions:"]
             for summary in [item for item in self.runtime.list_sessions() if item.session_id != self.store.session_id][:30]:
-                marker = "Legacy" if summary.is_legacy else f"v{summary.schema_version}"
-                lines.append(f"- [{marker}] {summary.session_id}  {summary.title}")
+                lines.append(f"- [v{summary.schema_version}] {summary.session_id}  {summary.title}")
             await self._add_system("\n".join(lines) if len(lines) > 1 else "No previous sessions.")
             editor = self.query_one(PromptEditor)
             editor.load_text("/resume ")
@@ -1474,7 +1459,7 @@ class AgentLabApp(App[None]):
         await self.broker.cancel_all()
         try:
             await self.runtime.switch_session(rest)
-        except (FileNotFoundError, LegacySessionError) as exc:
+        except FileNotFoundError as exc:
             await self._add_system(str(exc))
             return
         self._clear_background_completions()
@@ -1535,11 +1520,11 @@ class AgentLabApp(App[None]):
         await self.action_open_diff()
 
     async def _cmd_tasks(self, _: str) -> None:
-        tasks = self.store.latest_tasks()
+        tasks = self.store.tasks.list()
         if not tasks:
             await self._add_system("Tasks: none")
             return
-        await self._add_system("Tasks:\n" + "\n".join(f"- [{item.status.value}] {item.id} {item.subject}" for item in tasks))
+        await self._add_system("Tasks:\n" + "\n".join(f"- [{item.status}] {item.id} {item.subject}" for item in tasks))
 
     async def _cmd_dock(self, rest: str) -> None:
         target = rest or "toggle"
@@ -1587,30 +1572,6 @@ class AgentLabApp(App[None]):
             return
         await self._add_system(f"undone {record.transaction_id}")
 
-    async def _cmd_rewind(self, rest: str) -> None:
-        if not rest:
-            checkpoints = self.store.list_checkpoints()
-            if not checkpoints:
-                await self._add_system("No checkpoints.")
-                return
-            await self._add_system(
-                "Checkpoints:\n"
-                + "\n".join(f"- {item.checkpoint_id} {item.label}" for item in reversed(checkpoints[-30:]))
-            )
-            editor = self.query_one(PromptEditor)
-            editor.load_text("/rewind ")
-            editor.focus()
-            return
-        parts = rest.split()
-        target = parts[0] if parts else "latest"
-        scope = parts[1] if len(parts) > 1 else "both"
-        try:
-            checkpoint = self.runtime.rewind(target, scope)
-        except Exception as exc:
-            await self._add_system(f"rewind failed: {_safe_error(exc)}")
-            return
-        await self._add_system(f"rewound {checkpoint.checkpoint_id} ({scope})")
-
     async def _cmd_agents(self, rest: str) -> None:
         parts = rest.split(maxsplit=1)
         if parts and parts[0] == "show" and len(parts) > 1:
@@ -1648,7 +1609,7 @@ class AgentLabApp(App[None]):
         ]
         if records:
             lines.append("Workers:")
-            lines.extend(f"- [{item.status.value}] {item.agent_id} {item.task}" for item in records)
+            lines.extend(f"- [{item.status}] {item.agent_id} {item.task}" for item in records)
         if profiles.errors:
             lines.append("Errors:")
             lines.extend(f"- {error}" for error in profiles.errors)

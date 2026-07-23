@@ -259,7 +259,6 @@ class FooterState:
     main_model_calls: int = 0
     auxiliary_model_calls: int = 0
     budget_continuations: int = 0
-    checkpoint_status: str = ""
     notice: str = ""
     thinking: str = ""
     session_id: str = ""

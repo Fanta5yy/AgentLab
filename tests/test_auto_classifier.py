@@ -6,7 +6,7 @@ from agentlab.core.models import AgentRunConfig
 from agentlab.core.tool_executor import ToolExecutor
 from agentlab.permissions import PermissionAction, PermissionContext, PermissionMode, PermissionOutcome, PermissionRisk
 from agentlab.providers import ToolCall
-from agentlab.session import SessionStore
+from agentlab.session_runtime import SessionRuntime
 from agentlab.tools import create_default_registry
 from tests.conftest import FakeProvider, FakeTurn
 
@@ -15,7 +15,7 @@ def _executor(tmp_path, *, provider, context: PermissionContext) -> ToolExecutor
     return ToolExecutor(
         cwd=tmp_path,
         registry=create_default_registry(tmp_path),
-        session=SessionStore(tmp_path),
+        session=SessionRuntime(tmp_path),
         permission_mode=PermissionMode.AUTO,
         approve=None,
         run_config=AgentRunConfig(permission_context=context),

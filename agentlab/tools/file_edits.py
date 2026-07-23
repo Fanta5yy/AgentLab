@@ -127,23 +127,10 @@ class ApplyPatchTool(WorkspaceTool):
     annotations = ToolAnnotations(
         read_only=False,
         side_effects=True,
-        needs_checkpoint=True,
         capabilities=(ToolCapability.WRITE_WORKSPACE,),
         permission_subject="Edit",
         destructive=False,
     )
-
-    def checkpoint_targets(self, args: ApplyPatchArgs) -> list[str]:
-        try:
-            operations = parse_patch(args.patch)
-        except PatchFormatError:
-            return []
-        targets: list[str] = []
-        for operation in operations:
-            targets.append(operation.path)
-            if operation.move_path:
-                targets.append(operation.move_path)
-        return targets
 
     async def run(self, args: ApplyPatchArgs, ctx: ToolExecutionContext) -> ToolResult:
         try:

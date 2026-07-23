@@ -260,7 +260,7 @@ class PermissionRules:
         return None
 
 
-LEGACY_READ_TOOL_FALLBACKS = {
+READ_TOOL_DEFAULTS = {
     "read_file",
     "read_tool_result",
     "read_artifact",
@@ -269,11 +269,11 @@ LEGACY_READ_TOOL_FALLBACKS = {
     "glob_files",
     "web_search",
     "web_fetch",
-    "task_list",
-    "task_get",
+    "TaskList",
+    "TaskGet",
 }
-LEGACY_PLAN_ONLY_TOOL_FALLBACKS = {"propose_plan"}
-LEGACY_WRITE_TOOL_FALLBACKS = {"edit_file", "write_file", "apply_patch"}
+PLAN_ONLY_TOOL_DEFAULTS = {"ExitPlanMode"}
+WRITE_TOOL_DEFAULTS = {"edit_file", "write_file", "apply_patch"}
 SHELL_TOOLS = {"run_shell"}
 
 SENSITIVE_NAMES = {
@@ -360,9 +360,9 @@ def classify_plan_shell_command(command: str) -> PermissionDecision:
 
 def describe_tool(*, tool_name: str, tool_annotations: object | None = None, arguments: dict | None = None) -> ToolDescriptor:
     arguments = arguments or {}
-    read_only = bool(getattr(tool_annotations, "read_only", tool_name in LEGACY_READ_TOOL_FALLBACKS))
-    side_effects = bool(getattr(tool_annotations, "side_effects", tool_name not in LEGACY_READ_TOOL_FALLBACKS))
-    plan_only = bool(getattr(tool_annotations, "plan_only", False) or tool_name in LEGACY_PLAN_ONLY_TOOL_FALLBACKS)
+    read_only = bool(getattr(tool_annotations, "read_only", tool_name in READ_TOOL_DEFAULTS))
+    side_effects = bool(getattr(tool_annotations, "side_effects", tool_name not in READ_TOOL_DEFAULTS))
+    plan_only = bool(getattr(tool_annotations, "plan_only", False) or tool_name in PLAN_ONLY_TOOL_DEFAULTS)
     path_arg = str(getattr(tool_annotations, "path_arg", "") or "")
     permission_subject = str(getattr(tool_annotations, "permission_subject", "") or "")
     plan_safe = bool(getattr(tool_annotations, "plan_safe", False))
@@ -377,7 +377,7 @@ def describe_tool(*, tool_name: str, tool_annotations: object | None = None, arg
     capabilities = _annotation_capabilities(tool_annotations)
     if not capabilities:
         capabilities = _default_capabilities(tool_name, read_only=read_only, side_effects=side_effects, plan_safe=plan_safe, destructive=destructive)
-    if not path_arg and tool_name in LEGACY_WRITE_TOOL_FALLBACKS | {"read_file", "list_dir", "search_text", "glob_files"}:
+    if not path_arg and tool_name in WRITE_TOOL_DEFAULTS | {"read_file", "list_dir", "search_text", "glob_files"}:
         path_arg = "path"
     if not permission_subject:
         permission_subject = _default_subject(tool_name, arguments=arguments)
@@ -463,6 +463,11 @@ def decide_tool_permission_outcome(
             metadata=metadata,
         )
 
+    if tool_name == "ExitPlanMode" and mode == PermissionMode.PLAN:
+        return _outcome(PermissionAction.ALLOW, "ExitPlanMode is the plan approval boundary", risk=PermissionRisk.READ_ONLY, metadata=metadata)
+    if tool_name == "EnterPlanMode" and mode != PermissionMode.PLAN:
+        return _outcome(PermissionAction.ALLOW, "EnterPlanMode creates only session-scoped plan state", risk=PermissionRisk.READ_ONLY, metadata=metadata)
+
     # Fetching a page is an external network operation even though it does not
     # mutate the workspace. Keep host approval policy ahead of generic rules so
     # neither a broad allow rule nor AUTO can bypass SSRF protections.
@@ -510,6 +515,14 @@ def decide_tool_permission_outcome(
             run_config=run_config,
         ).outcome
 
+    if mode == PermissionMode.PLAN and _is_plan_artifact_write(descriptor, arguments, run_config=run_config):
+        return _outcome(
+            PermissionAction.ALLOW,
+            "Plan mode may edit only its exact active plan file",
+            risk=PermissionRisk.READ_ONLY,
+            metadata={**metadata, "plan_artifact_write": True},
+        )
+
     path_error = _workspace_path_error(descriptor, arguments, cwd, metadata=metadata)
     if path_error is not None:
         return path_error
@@ -526,13 +539,6 @@ def decide_tool_permission_outcome(
         return _outcome(PermissionAction.ALLOW, f"{tool_name} is read-only", risk=PermissionRisk.READ_ONLY, metadata=metadata)
 
     if mode == PermissionMode.PLAN:
-        if _is_plan_artifact_write(descriptor, arguments, cwd, session_id=session_id):
-            return _outcome(
-                PermissionAction.ALLOW,
-                "Plan mode may edit session plan artifacts only",
-                risk=PermissionRisk.READ_ONLY,
-                metadata={**metadata, "plan_artifact_write": True},
-            )
         if tool_name == "Agent" and _is_builtin_readonly_agent(arguments):
             return _outcome(
                 PermissionAction.ALLOW,
@@ -545,7 +551,7 @@ def decide_tool_permission_outcome(
             f"{tool_name} has side effects and cannot run in plan mode",
             risk=_risk_for_descriptor(descriptor),
             agent_instruction="Stay in read-only exploration. Propose a plan instead of modifying files or external state.",
-            safer_alternative="Use read_file, search_text, glob_files, list_dir, or propose_plan.",
+            safer_alternative="Use read_file, search_text, glob_files, list_dir, or ExitPlanMode.",
             metadata=metadata,
         )
 
@@ -724,7 +730,7 @@ def _annotation_capabilities(tool_annotations: object | None) -> set[ToolCapabil
 
 
 def _default_capabilities(tool_name: str, *, read_only: bool, side_effects: bool, plan_safe: bool, destructive: bool) -> set[ToolCapability]:
-    if tool_name in LEGACY_WRITE_TOOL_FALLBACKS:
+    if tool_name in WRITE_TOOL_DEFAULTS:
         return {ToolCapability.WRITE_WORKSPACE}
     if tool_name in SHELL_TOOLS:
         return {ToolCapability.RUN_SHELL}
@@ -732,7 +738,7 @@ def _default_capabilities(tool_name: str, *, read_only: bool, side_effects: bool
         return {ToolCapability.SUBAGENT, ToolCapability.SESSION_MUTATION}
     if tool_name == "SendMessage":
         return {ToolCapability.SUBAGENT, ToolCapability.SESSION_MUTATION}
-    if tool_name in {"task_create", "task_update"}:
+    if tool_name in {"TaskCreate", "TaskUpdate", "EnterPlanMode", "ExitPlanMode"}:
         return {ToolCapability.SESSION_MUTATION}
     if tool_name == "mcp_call_tool" or tool_name.startswith("mcp__"):
         if destructive:
@@ -752,7 +758,7 @@ def _default_subject(tool_name: str, *, arguments: dict) -> str:
         return f"Read({arguments.get('path') or '.'})"
     if tool_name in {"web_search", "web_fetch"}:
         return tool_name
-    if tool_name in LEGACY_WRITE_TOOL_FALLBACKS:
+    if tool_name in WRITE_TOOL_DEFAULTS:
         if tool_name == "apply_patch":
             return "Edit(*)"
         return f"Edit({arguments.get('path') or '*'})"
@@ -788,10 +794,10 @@ def _is_builtin_readonly_agent(arguments: dict) -> bool:
         "glob_files",
         "web_search",
         "web_fetch",
-        "task_list",
-        "task_get",
+        "TaskList",
+        "TaskGet",
         "ask_user_question",
-        "propose_plan",
+        "ExitPlanMode",
         "mcp_list_servers",
         "mcp_list_tools",
         "mcp_call_tool",
@@ -1029,22 +1035,19 @@ def _requires_protected_path_review(descriptor: ToolDescriptor, arguments: dict,
     return is_sensitive_path(resolved, cwd)
 
 
-def _is_plan_artifact_write(descriptor: ToolDescriptor, arguments: dict, cwd: Path, *, session_id: str = "") -> bool:
+def _is_plan_artifact_write(descriptor: ToolDescriptor, arguments: dict, *, run_config: object | None = None) -> bool:
     if ToolCapability.WRITE_WORKSPACE not in descriptor.capabilities:
         return False
     path_value = arguments.get(descriptor.path_arg or "path")
     if not path_value:
         return False
+    active = str(getattr(run_config, "plan_write_path", "") or "")
+    if not active:
+        return False
     try:
-        resolved = resolve_workspace_path(cwd, path_value)
-        parts = resolved.relative_to(cwd.resolve()).parts
-    except ValueError:
+        return Path(path_value).expanduser().resolve(strict=False) == Path(active).expanduser().resolve(strict=False)
+    except (OSError, ValueError):
         return False
-    if len(parts) != 5:
-        return False
-    if parts[0] != ".agentlab" or parts[1] != "sessions" or parts[3] != "plans" or not parts[4].endswith(".md"):
-        return False
-    return not session_id or parts[2] == session_id
 
 
 def _protected_path_outcome(tool_name: str, descriptor: ToolDescriptor, arguments: dict, *, metadata: dict[str, Any]) -> PermissionOutcome:

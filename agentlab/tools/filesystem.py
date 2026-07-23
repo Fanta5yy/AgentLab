@@ -41,6 +41,12 @@ class WorkspaceTool(Tool):
         return resolve_workspace_path(self.cwd, path)
 
     def resolve_for_context(self, path: str | Path, ctx: ToolExecutionContext | None = None) -> Path:
+        if ctx is not None and PermissionMode.normalize(ctx.permission_mode) == PermissionMode.PLAN:
+            active = str(getattr(ctx.run_config, "plan_write_path", "") or "")
+            if active:
+                candidate = Path(path).expanduser().resolve(strict=False)
+                if candidate == Path(active).expanduser().resolve(strict=False):
+                    return candidate
         return resolve_workspace_path(self.effective_cwd(ctx), path)
 
     def resolve_read_path(self, path: str | Path, ctx: ToolExecutionContext | None = None) -> tuple[Path | None, ToolResult | None]:
@@ -200,7 +206,7 @@ class ReadArtifactArgs(BaseModel):
 
 class ReadToolResultTool(WorkspaceTool):
     name = "read_tool_result"
-    description = "Read a spilled tool result from the current AgentLab session tool-results directory."
+    description = "Read a content-addressed tool-result artifact from the current AgentLab session."
     args_model = ReadToolResultArgs
     read_only = True
     annotations = ToolAnnotations(read_only=True, side_effects=False, capabilities=(ToolCapability.READ_WORKSPACE,), path_arg="path")
@@ -210,34 +216,16 @@ class ReadToolResultTool(WorkspaceTool):
         if session is None:
             return ToolResult(ToolStatus.ERROR, "read_tool_result requires an active session.", {"error_type": "tool_error"})
         raw_path = args.path.strip()
-        path = Path(raw_path)
-        if path.is_absolute() or ".." in path.parts:
-            return ToolResult(ToolStatus.ERROR, f"Invalid tool result path: {args.path}", {"error_type": "tool_error"})
-        if len(path.parts) == 2 and path.parts[0] == "tool-results" and not path.suffix:
-            path = path.with_suffix(".txt")
-            raw_path = path.as_posix()
-        if len(path.parts) != 2 or path.parts[0] != "tool-results" or path.suffix != ".txt":
-            return ToolResult(
-                ToolStatus.ERROR,
-                "Tool result path must look like tool-results/<id>.txt",
-                {
-                    "error_type": "tool_error",
-                    "model_content": _tool_result_path_help(session, "Tool result path must look like tool-results/<id>.txt"),
-                },
-            )
-        root = session.tool_results_dir.resolve()
-        target = (session.session_dir / path).resolve()
-        try:
-            target.relative_to(root)
-        except ValueError:
-            return ToolResult(ToolStatus.ERROR, f"Invalid tool result path: {args.path}", {"error_type": "tool_error"})
+        target = _resolve_session_artifact(session, raw_path, artifacts_only=True)
+        if target is None:
+            return ToolResult(ToolStatus.ERROR, "Tool result ref must look like artifacts/<sha256>.", {"error_type": "artifact_path_invalid"})
         if not target.exists() or not target.is_file():
             return ToolResult(
                 ToolStatus.ERROR,
-                f"Tool result not found: {raw_path} (looked in current run tool-results: {root})",
+                f"Tool result not found: {raw_path}",
                 {
                     "error_type": "tool_error",
-                    "model_content": _tool_result_path_help(session, f"Tool result not found: {raw_path}"),
+                    "model_content": _artifact_path_help(session, f"Tool result not found: {raw_path}"),
                 },
             )
         data = target.read_bytes()[: args.max_bytes]
@@ -253,7 +241,7 @@ class ReadToolResultTool(WorkspaceTool):
 
 class ReadArtifactTool(WorkspaceTool):
     name = "read_artifact"
-    description = "Read a session artifact returned by a tool settlement, such as tool-results/<id>.txt or agents/<agent_id>/result.json."
+    description = "Read an exact artifacts/<sha256> or subagents/<agent-id>.jsonl ref returned by a tool."
     args_model = ReadArtifactArgs
     read_only = True
     annotations = ToolAnnotations(read_only=True, side_effects=False, capabilities=(ToolCapability.READ_WORKSPACE,), permission_subject="read_artifact", plan_safe=True)
@@ -265,32 +253,24 @@ class ReadArtifactTool(WorkspaceTool):
         raw_path = (args.ref or args.path).strip()
         if not raw_path:
             return ToolResult(ToolStatus.ERROR, "read_artifact requires path or ref.", {"error_type": "validation_error", "retryable": False})
-        path = Path(raw_path)
-        if path.is_absolute() or ".." in path.parts:
-            return ToolResult(ToolStatus.ERROR, f"Invalid artifact path: {raw_path}", {"error_type": "artifact_path_invalid", "retryable": False})
-        normalized = _normalize_artifact_path(path)
-        if normalized is None:
+        target = _resolve_session_artifact(session, raw_path)
+        if target is None:
             return ToolResult(
                 ToolStatus.ERROR,
-                "Artifact path must be tool-results/<id>.txt, agents/<agent_id>/result.json, or agents/<agent_id>/transcript.jsonl",
+                "Artifact ref must be artifacts/<sha256> or subagents/<agent-id>.jsonl.",
                 {
                     "error_type": "artifact_path_invalid",
                     "model_content": _artifact_path_help(session, "Artifact path is not in the allowed session artifact set."),
                     "retryable": False,
                 },
             )
-        target = (session.session_dir / normalized).resolve()
-        try:
-            target.relative_to(session.session_dir.resolve())
-        except ValueError:
-            return ToolResult(ToolStatus.ERROR, f"Invalid artifact path: {raw_path}", {"error_type": "artifact_path_invalid", "retryable": False})
         if not target.exists() or not target.is_file():
             return ToolResult(
                 ToolStatus.ERROR,
-                f"Artifact not found: {normalized.as_posix()}",
+                f"Artifact not found: {raw_path}",
                 {
                     "error_type": "artifact_not_found",
-                    "model_content": _artifact_path_help(session, f"Artifact not found: {normalized.as_posix()}"),
+                    "model_content": _artifact_path_help(session, f"Artifact not found: {raw_path}"),
                     "retryable": False,
                 },
             )
@@ -298,43 +278,37 @@ class ReadArtifactTool(WorkspaceTool):
         text = data.decode("utf-8", errors="replace")
         truncated = target.stat().st_size > args.max_bytes
         suffix = "\n[truncated]" if truncated else ""
-        artifact_ref = normalized.as_posix()
+        artifact_ref = raw_path
         return ToolResult(
             ToolStatus.OK,
             text + suffix,
             {
                 "files_read": [artifact_ref],
                 "artifact_ref": artifact_ref,
-                "tool_result_path": artifact_ref if artifact_ref.startswith("tool-results/") else "",
+                "tool_result_path": artifact_ref if artifact_ref.startswith("artifacts/") else "",
                 "truncated": truncated,
                 "retryable": False,
             },
         )
 
 
-def _tool_result_path_help(session: object, message: str) -> str:
-    root = getattr(session, "tool_results_dir", None)
-    paths: list[str] = []
-    if isinstance(root, Path) and root.exists():
-        paths = [f"tool-results/{item.name}" for item in sorted(root.glob("*.txt"))[:10] if item.is_file()]
-    lines = [message, "Use read_tool_result with an exact path from the current run's tool-results directory."]
-    if paths:
-        lines.append("Available tool result paths:")
-        lines.extend(f"- {path}" for path in paths)
-    else:
-        lines.append("No current-run tool result files are available.")
-    return "\n".join(lines)
-
-
-def _normalize_artifact_path(path: Path) -> Path | None:
-    if len(path.parts) == 2 and path.parts[0] == "tool-results" and not path.suffix:
-        path = path.with_suffix(".txt")
-    if len(path.parts) == 2 and path.parts[0] == "tool-results" and path.suffix == ".txt":
-        return path
-    if len(path.parts) == 3 and path.parts[0] == "agents" and path.parts[2] in {"result.json", "transcript.jsonl"}:
-        agent_id = path.parts[1]
-        if agent_id and "/" not in agent_id and "\\" not in agent_id:
-            return path
+def _resolve_session_artifact(session: object, raw_path: str, *, artifacts_only: bool = False) -> Path | None:
+    path = Path(raw_path)
+    if path.is_absolute() or ".." in path.parts:
+        return None
+    if len(path.parts) == 2 and path.parts[0] == "artifacts" and len(path.parts[1]) == 64:
+        try:
+            int(path.parts[1], 16)
+        except ValueError:
+            return None
+        return session.artifacts.path_for(path.parts[1])
+    if not artifacts_only and len(path.parts) == 2 and path.parts[0] == "subagents" and path.parts[1].endswith(".jsonl"):
+        target = (session.session_dir / path).resolve(strict=False)
+        try:
+            target.relative_to(session.session_dir.resolve(strict=False))
+        except ValueError:
+            return None
+        return target
     return None
 
 
@@ -344,15 +318,12 @@ def _artifact_path_help(session: object, message: str) -> str:
     if not isinstance(session_dir, Path) or not session_dir.exists():
         return "\n".join(lines)
     paths: list[str] = []
-    tool_root = session_dir / "tool-results"
-    if tool_root.exists():
-        paths.extend(f"tool-results/{item.name}" for item in sorted(tool_root.glob("*.txt"))[:10] if item.is_file())
-    agents_root = session_dir / "agents"
-    if agents_root.exists():
-        for agent_dir in sorted(item for item in agents_root.iterdir() if item.is_dir())[:10]:
-            for name in ("result.json", "transcript.jsonl"):
-                if (agent_dir / name).is_file():
-                    paths.append(f"agents/{agent_dir.name}/{name}")
+    artifact_root = session_dir / "artifacts"
+    if artifact_root.exists():
+        paths.extend(f"artifacts/{item.name}" for item in sorted(artifact_root.iterdir())[:10] if item.is_file())
+    subagents_root = session_dir / "subagents"
+    if subagents_root.exists():
+        paths.extend(f"subagents/{item.name}" for item in sorted(subagents_root.glob("*.jsonl"))[:10])
     if paths:
         lines.append("Available artifact paths:")
         lines.extend(f"- {path}" for path in paths[:20])
@@ -484,10 +455,7 @@ class WriteFileTool(WorkspaceTool):
     name = "write_file"
     description = "Create or overwrite a UTF-8 text file in the workspace."
     args_model = WriteFileArgs
-    annotations = ToolAnnotations(read_only=False, side_effects=True, needs_checkpoint=True, capabilities=(ToolCapability.WRITE_WORKSPACE,), path_arg="path")
-
-    def checkpoint_targets(self, args: WriteFileArgs) -> list[str]:
-        return [args.path]
+    annotations = ToolAnnotations(read_only=False, side_effects=True, capabilities=(ToolCapability.WRITE_WORKSPACE,), path_arg="path")
 
     async def run(self, args: WriteFileArgs, ctx: ToolExecutionContext) -> ToolResult:
         cwd = self.effective_cwd(ctx)
@@ -510,7 +478,8 @@ class WriteFileTool(WorkspaceTool):
             content = content.replace("\n", "\r\n")
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes((b"\xef\xbb\xbf" if has_bom else b"") + content.encode("utf-8"))
-        return ToolResult(ToolStatus.OK, f"Wrote {len(args.content)} characters to {path.relative_to(cwd)}", {"files_modified": [str(path.relative_to(cwd)),], "file_changes": [{"path": str(path.relative_to(cwd)), "operation": "update" if existing else "add"}], "diagnostics": {}})
+        display = self.display_path(path, cwd)
+        return ToolResult(ToolStatus.OK, f"Wrote {len(args.content)} characters to {display}", {"files_modified": [display], "file_changes": [{"path": display, "operation": "update" if existing else "add"}], "diagnostics": {}})
 
 
 class EditFileArgs(BaseModel):
@@ -531,10 +500,7 @@ class EditFileTool(WorkspaceTool):
     name = "edit_file"
     description = "Replace exact text in a UTF-8 workspace file."
     args_model = EditFileArgs
-    annotations = ToolAnnotations(read_only=False, side_effects=True, needs_checkpoint=True, capabilities=(ToolCapability.WRITE_WORKSPACE,), path_arg="path")
-
-    def checkpoint_targets(self, args: EditFileArgs) -> list[str]:
-        return [args.path]
+    annotations = ToolAnnotations(read_only=False, side_effects=True, capabilities=(ToolCapability.WRITE_WORKSPACE,), path_arg="path")
 
     async def run(self, args: EditFileArgs, ctx: ToolExecutionContext) -> ToolResult:
         cwd = self.effective_cwd(ctx)
@@ -558,7 +524,8 @@ class EditFileTool(WorkspaceTool):
         if ending == "\r\n":
             updated = updated.replace("\n", "\r\n")
         path.write_bytes((b"\xef\xbb\xbf" if bom else b"") + updated.encode("utf-8"))
-        return ToolResult(ToolStatus.OK, f"Edited {path.relative_to(cwd)}; replacements={count if args.replace_all else 1}", {"files_modified": [str(path.relative_to(cwd))], "file_changes": [{"path": str(path.relative_to(cwd)), "operation": "update"}], "diagnostics": {}})
+        display = self.display_path(path, cwd)
+        return ToolResult(ToolStatus.OK, f"Edited {display}; replacements={count if args.replace_all else 1}", {"files_modified": [display], "file_changes": [{"path": display, "operation": "update"}], "diagnostics": {}})
 
 
 class RunShellArgs(BaseModel):
@@ -572,7 +539,7 @@ class RunShellTool(WorkspaceTool):
     name = "run_shell"
     description = "Run a shell command inside the workspace and return stdout/stderr."
     args_model = RunShellArgs
-    annotations = ToolAnnotations(read_only=False, side_effects=True, needs_checkpoint=False, capabilities=(ToolCapability.RUN_SHELL,))
+    annotations = ToolAnnotations(read_only=False, side_effects=True, capabilities=(ToolCapability.RUN_SHELL,))
 
     async def run(self, args: RunShellArgs, ctx: ToolExecutionContext) -> ToolResult:
         cwd = self.effective_cwd(ctx)
@@ -696,7 +663,7 @@ class AgentTool(WorkspaceTool):
 
     async def run(self, args: AgentToolArgs, ctx: ToolExecutionContext) -> ToolResult:
         from agentlab.core.models import AgentIsolation, AgentRunConfig, AgentWorkerMode
-        from agentlab.core.subagent import RESULT_FILE, AgentInvocation, AgentWorkerSupervisor, SubagentRunner, choose_subagent_profile, effective_subagent_permission, load_subagent_registry
+        from agentlab.core.subagent import AgentInvocation, AgentWorkerSupervisor, SubagentRunner, choose_subagent_profile, effective_subagent_permission, load_subagent_registry
         from agentlab.permissions import PermissionMode
 
         parent_mode = PermissionMode.normalize(ctx.permission_mode)
@@ -822,7 +789,7 @@ class AgentTool(WorkspaceTool):
                 [
                     f"Background subagent {profile.name} started: {invocation.task}",
                     f"Subagent id: {invocation.agent_id}",
-                    f"Result: {record.result_ref or f'agents/{invocation.agent_id}/{RESULT_FILE}'}",
+                    f"Result: {record.result_ref or '[pending]'}",
                     f"Transcript: {record.transcript_ref}",
                     "The parent session will receive a completion notification. Do not poll or duplicate this work; use SendMessage with wait=true only when this specific result is required before proceeding.",
                 ]
@@ -897,8 +864,8 @@ class SendMessageTool(WorkspaceTool):
                     return ToolResult(ToolStatus.OK, _agent_status_content(record), {"source": "agent", "agent_id": args.agent_id, "status": record.status.value, "result_ref": record.result_ref, "transcript_ref": record.transcript_ref})
         record = session.get_agent(args.agent_id) or record
         if record.status.value in {"completed", "blocked", "failed"} and record.result_ref:
-            result_path = session.session_dir / record.result_ref
-            if result_path.exists():
+            result_path = _resolve_session_artifact(session, record.result_ref, artifacts_only=True)
+            if result_path is not None and result_path.exists():
                 text = result_path.read_text(encoding="utf-8", errors="replace")
                 metadata = {"source": "agent", "agent_id": args.agent_id, "status": record.status.value, "result_ref": record.result_ref, "transcript_ref": record.transcript_ref}
                 try:
@@ -933,8 +900,11 @@ class ApplyAgentCandidateTool(WorkspaceTool):
 
         if ctx.session is None:
             return ToolResult(ToolStatus.ERROR, "Applying a subagent candidate requires an active parent session.", {"error_type": "tool_error"})
-        candidate_path = ctx.session.session_dir / "agents" / args.agent_id / CANDIDATE_FILE
+        record = ctx.session.get_agent(args.agent_id)
+        candidate_path = _resolve_session_artifact(ctx.session, record.task_output_ref, artifacts_only=True) if record is not None else None
         try:
+            if candidate_path is None:
+                raise FileNotFoundError("candidate artifact ref is missing")
             candidate = json.loads(candidate_path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError) as exc:
             return ToolResult(ToolStatus.ERROR, f"Subagent sandbox candidate is unavailable: {exc}", {"error_type": "agent_candidate_missing", "agent_id": args.agent_id})

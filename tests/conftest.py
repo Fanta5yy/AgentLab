@@ -12,6 +12,13 @@ from agentlab.mcp import McpToolInfo
 from agentlab.providers import LLMProvider, ProviderCompaction, ProviderEvent, ProviderResponse, ToolCall
 
 
+@pytest.fixture(autouse=True)
+def isolate_agentlab_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep every test session out of the developer's real ~/.agentlab."""
+
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+
+
 @dataclass
 class FakeTurn:
     content: str = ""

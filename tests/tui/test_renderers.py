@@ -34,7 +34,7 @@ def test_task_result_is_semantic_and_collapsed_by_default() -> None:
         {"id": "task-3", "subject": "Verify output", "status": "pending", "schema_version": 2},
     ]
     entry = _entry(
-        "task_create",
+        "TaskCreate",
         arguments={"subject": "Inspect layout"},
         content=json.dumps({"tasks": tasks, "task": tasks[0]}),
         metadata={"tasks": tasks, "task": tasks[0]},
@@ -73,7 +73,7 @@ def test_fallback_hides_structured_payload_until_expanded() -> None:
 
 def test_error_preview_is_bounded_even_for_one_line_json() -> None:
     entry = _entry(
-        "task_create",
+        "TaskCreate",
         arguments={"subject": "Create tasks"},
         content=json.dumps({"error": "x" * 1000}),
         status="error",

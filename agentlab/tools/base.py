@@ -44,7 +44,6 @@ class ToolStatus(StrEnum):
 class ToolAnnotations:
     read_only: bool = False
     side_effects: bool = True
-    needs_checkpoint: bool = False
     result_limit: int = 80_000
     capabilities: tuple[ToolCapability | str, ...] = ()
     permission_subject: str = ""
@@ -98,7 +97,6 @@ class ToolResult:
         metadata.setdefault("stderr", "")
         metadata.setdefault("truncated", False)
         metadata.setdefault("duration_ms", None)
-        metadata.setdefault("checkpoint_id", None)
         metadata.setdefault("sandbox_id", None)
         metadata.setdefault("sandbox_path", None)
         metadata.setdefault("applied_transaction_id", None)
@@ -150,12 +148,6 @@ class ToolResult:
         value = metadata.get("duration_ms")
         return int(value) if value is not None else None
 
-    @property
-    def checkpoint_id(self) -> str | None:
-        metadata = self.metadata or {}
-        value = metadata.get("checkpoint_id")
-        return str(value) if value is not None else None
-
 
 class Tool(Generic[ArgsT]):
     name: str
@@ -178,10 +170,7 @@ class Tool(Generic[ArgsT]):
     def tool_annotations(self) -> ToolAnnotations:
         if self.annotations is not None:
             return self.annotations
-        return ToolAnnotations(read_only=self.read_only, side_effects=not self.read_only, needs_checkpoint=not self.read_only)
-
-    def checkpoint_targets(self, args: ArgsT) -> list[str]:
-        return []
+        return ToolAnnotations(read_only=self.read_only, side_effects=not self.read_only)
 
     async def run(self, args: ArgsT, ctx: ToolExecutionContext) -> ToolResult:
         raise NotImplementedError

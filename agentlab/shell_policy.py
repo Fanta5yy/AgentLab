@@ -436,7 +436,7 @@ def _outcome_for(
             "shell command is not allowed in plan mode",
             risk=risk,
             agent_instruction="Plan mode only allows read-only exploration shell commands. Use read-only tools or propose a plan.",
-            safer_alternative="Use rg/git diff/git status/pytest, read_file/search_text, or propose_plan.",
+            safer_alternative="Use rg/git diff/git status/pytest, read_file/search_text, or ExitPlanMode.",
         )
     if risk == "read_only" and not workspace_write and not network:
         return _shell_outcome(PermissionAction.ALLOW, "read-only shell command", risk=risk)

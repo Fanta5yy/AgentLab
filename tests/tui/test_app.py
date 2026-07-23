@@ -11,7 +11,7 @@ import pytest
 from rich.console import Console
 from textual.widgets import Static
 
-from agentlab.session import SessionStore
+from agentlab.session_runtime import SessionRuntime
 from agentlab.tui.app import AgentLabApp
 from agentlab.tui.components import AgentPanel, ActivityPane, CompletionMenu, PromptEditor, PromptFrame, TranscriptEntryWidget, TranscriptView, TwoLineFooter, WorkspacePane
 from agentlab.tui.decisions import DecisionKind
@@ -154,7 +154,7 @@ async def test_agent_panel_navigates_routes_child_input_and_retains_viewed_termi
             "task": "Inspect event flow",
             "status": "running",
             "mode": "background",
-            "transcript_ref": "agents/agent-1/transcript.jsonl",
+            "transcript_ref": "subagents/agent-1.jsonl",
         }
     )
     base = {
@@ -590,8 +590,9 @@ async def test_background_completion_waits_for_queued_user_submission(tmp_path: 
 
 @pytest.mark.asyncio
 async def test_session_switch_clears_old_background_completion_mailbox(tmp_path: Path) -> None:
-    target = SessionStore(tmp_path)
+    target = SessionRuntime(tmp_path)
     target.append_message({"role": "user", "content": "target session"})
+    target.close()
     app = AgentLabApp(cwd=tmp_path, provider=FakeProvider([]))
     async with app.run_test() as pilot:
         await app._on_runtime_event(
@@ -608,7 +609,7 @@ async def test_session_switch_clears_old_background_completion_mailbox(tmp_path:
 
 @pytest.mark.asyncio
 async def test_resume_without_id_opens_filterable_session_completion(tmp_path: Path) -> None:
-    previous = SessionStore(tmp_path)
+    previous = SessionRuntime(tmp_path)
     previous.append_message({"role": "user", "content": "previous work"})
     app = AgentLabApp(cwd=tmp_path, provider=FakeProvider([]))
 

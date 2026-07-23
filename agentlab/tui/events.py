@@ -7,7 +7,7 @@ from enum import IntFlag, auto
 from time import monotonic
 from typing import Any
 
-from agentlab.session import SessionEvent
+from agentlab.session_runtime import SessionEvent
 from agentlab.tui.renderers import tool_activity_summary
 from agentlab.tui.state import AgentViewState, ActivityItem, AppState, TranscriptEntry, TranscriptKind, TranscriptState
 
@@ -67,7 +67,7 @@ def adapt_session_event(event: SessionEvent, *, fallback_index: int = 0) -> UiEv
         role = str(event.payload.get("role") or "")
         content = str(event.payload.get("content") or "")
         metadata = dict(event.payload.get("metadata") or {})
-        run_id = str(metadata.get("run_id") or f"legacy-{fallback_index}")
+        run_id = str(metadata.get("run_id") or f"restored-{fallback_index}")
         if role == "user":
             return adapt_runtime_event(
                 "run_started",
@@ -93,12 +93,10 @@ def adapt_session_event(event: SessionEvent, *, fallback_index: int = 0) -> UiEv
                 },
             )
         return None
-    if event.type == "compaction":
+    if event.type == "compact_boundary":
         return adapt_runtime_event("compaction_finished", {"run_id": str(event.payload.get("run_id") or ""), **event.payload})
-    if event.type == "run_checkpoint":
-        return adapt_runtime_event("run_checkpointed", dict(event.payload))
-    if event.type == "plan_event":
-        return adapt_runtime_event("plan_replayed", dict(event.payload))
+    if event.type == "plan_state":
+        return adapt_runtime_event("plan_replayed", {"status": event.payload.get("state", ""), **event.payload})
     return None
 
 
@@ -131,11 +129,10 @@ def reduce_event(state: AppState, event: UiEvent) -> Region:
         state.footer.busy = True
         return Region.TRANSCRIPT | Region.LIVE | Region.FOOTER
 
-    if event_type in {"run_checkpointed", "run_auto_continued"}:
+    if event_type == "run_auto_continued":
         state.footer.main_model_calls = int(payload.get("main_model_calls") or payload.get("model_calls") or state.footer.main_model_calls)
         state.footer.auxiliary_model_calls = int(payload.get("auxiliary_model_calls") or state.footer.auxiliary_model_calls)
         state.footer.budget_continuations = int(payload.get("budget_continuations") or state.footer.budget_continuations)
-        state.footer.checkpoint_status = str(payload.get("status") or ("continued" if event_type == "run_auto_continued" else ""))
         return Region.FOOTER
 
     if event_type in {"model_started", "model_context_prepared"}:
@@ -208,7 +205,7 @@ def reduce_event(state: AppState, event: UiEvent) -> Region:
         entry.title = entry.tool_name
         entry.arguments = dict(payload.get("arguments") or entry.arguments)
         entry.metadata.update(dict(payload.get("metadata") or {}))
-        for key in ("duration_ms", "checkpoint_id", "error_type"):
+        for key in ("duration_ms", "error_type"):
             if payload.get(key) not in {None, ""}:
                 entry.metadata[key] = payload[key]
         if event_type == "tool_progress":
@@ -293,7 +290,7 @@ def reduce_event(state: AppState, event: UiEvent) -> Region:
         return Region.TRANSCRIPT | Region.WORKSPACE | Region.LIVE | Region.FOOTER | Region.AGENT_PANEL
 
     if event_type in {"plan_proposed", "plan_reviewed", "plan_replayed", "plan_question_requested", "plan_question_answered"}:
-        identity = str(payload.get("plan_id") or payload.get("question_id") or f"{run_id}:{event_type}")
+        identity = str(payload.get("slug") or payload.get("question_id") or f"{run_id}:{event_type}")
         entry = TranscriptEntry(
             id=f"plan:{identity}",
             kind=TranscriptKind.PLAN,

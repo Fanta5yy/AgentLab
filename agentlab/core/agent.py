@@ -20,7 +20,6 @@ from agentlab.core.models import (
     ApprovalDecision,
     PlanDecision,
     PlanReviewResult,
-    PlanStatus,
     RunState,
     RunStatus,
     SandboxReviewDecision,
@@ -35,7 +34,7 @@ from agentlab.core.tool_failures import RepeatedToolFailureGuard
 from agentlab.core.tool_executor import PlannedToolCall, ToolExecutor
 from agentlab.permissions import PermissionDecision, PermissionMode, PermissionOutcome
 from agentlab.providers.base import LLMProvider, ProviderEvent, ToolCall
-from agentlab.session import SessionStore, now_iso
+from agentlab.session_runtime import SessionRuntime, now_iso
 from agentlab.shell_config import shell_config_from_run_config, validate_shell_config
 from agentlab.shell_errors import SHELL_READ_ONLY_ALTERNATIVES, SHELL_UNAVAILABLE_CODE
 from agentlab.tools import ToolRegistry, ToolResult, ToolStatus
@@ -43,21 +42,20 @@ from agentlab.tools import ToolRegistry, ToolResult, ToolStatus
 SYSTEM_PROMPT = """You are AgentLab, a terminal coding assistant inspired by public Claude Code behavior.
 Work inside the current workspace. Prefer reading context before editing. Use tools when they help.
 When permission mode is plan, investigate before proposing changes. You may use read-only tools and safe exploration shell commands.
-In plan mode, do not modify files. If requirements are unclear, call ask_user_question with 2-4 meaningful options.
-Only call propose_plan when the plan is specific enough to implement without further decisions. A good plan uses these Markdown sections: Goal, Constraints, Implementation Plan, Files, Validation, Done When, Risks / Questions.
-In plan mode, end the planning turn only by asking a user question or calling propose_plan. Do not give a normal final answer as a substitute for plan approval.
-When an approved plan is present, treat it as the durable execution contract. Continue until its Validation and Done When sections are satisfied, or pause with a clear blocker/user question.
+In plan mode, do not modify workspace files. If requirements are unclear, call ask_user_question with 2-4 meaningful options.
+Use EnterPlanMode when a task needs a durable plan. In plan mode, write the complete plan to the exact plan path in context, then call ExitPlanMode for approval.
+In plan mode, end the planning turn only by asking a user question or calling ExitPlanMode. Do not give a normal final answer as a substitute for plan approval.
+When an approved plan is present, treat the ExitPlanMode tool result as the durable execution contract. Continue until its Validation and Done When sections are satisfied, or pause with a clear blocker/user question.
 If the approved plan becomes wrong, explain the mismatch and ask/replan instead of silently drifting.
 During execution, call ask_user_question when a high-impact ambiguity or blocker requires user input before the approved plan can continue.
-For complex multi-step tasks, user-provided task lists, or work spanning several turns, create backend tasks with task_create.
-Use task_list/task_get to inspect existing task context when it matters. Mark exactly one active main-owned item in_progress when you are actively working on it.
-Mark tasks completed when the work is done; add evidence when useful, but do not invent proof. Mark tasks cancelled when they are no longer needed.
+For complex multi-step tasks, user-provided task lists, or work spanning several turns, create backend tasks with TaskCreate.
+Use TaskList/TaskGet to inspect existing task context when it matters. Mark an item in_progress when you are actively working on it and completed when the work is done.
 Do not create or update tasks for simple questions, quick chats, or unrelated interruptions.
 Subagent evidence is intermediate material for the parent agent to judge; do not mark tasks completed only because a subagent returned unless you have summarized and accepted that evidence.
-If the plan is wrong or blocked, update the affected task back to pending with next_action/blocker_reason, cancel obsolete tasks, or create replacement tasks.
+If the plan is wrong or blocked, update the affected task back to pending or create a replacement task.
 For isolated or parallel read-only subagent work, use the Agent tool. Built-in read-only explore/research/plan agents are safe to run without user confirmation. Agent calls are synchronous unless background=true or the selected custom profile explicitly defaults to background. Background workers notify you when they complete; do not poll them or duplicate their work. Use SendMessage(wait=true) only when a specific worker's result is required before you can proceed. Do not use spawn_subagent or spawn_parallel_subagents.
 You may use MCP tools for non-web external context in any permission mode. Safe/read-only MCP tools can run automatically; MCP tools that may affect external services require approval and are denied in plan mode.
-For quick web lookup, a single URL, or one current fact, use web_search/web_fetch directly and cite source URLs. For broader external research involving multiple sources, latest developments, competitors, framework docs, or cross-checking, delegate to Agent(agent="research"); do not duplicate the delegated work while waiting. The research agent returns one compact handoff message plus result_ref/transcript_ref; use that handoff directly, and use read_artifact only with exact artifact_ref/result_ref/transcript_ref values returned by tools. Never use read_file for tool-results or agents/<id>/result.json. If web backend quota or artifact-path errors block research, stop retrying the same tool/path and summarize existing evidence with clear limitations.
+For quick web lookup, a single URL, or one current fact, use web_search/web_fetch directly and cite source URLs. For broader external research involving multiple sources, latest developments, competitors, framework docs, or cross-checking, delegate to Agent(agent="research"); do not duplicate the delegated work while waiting. The research agent returns one compact handoff message plus result_ref/transcript_ref; use those exact artifact refs directly. If web backend quota or artifact-path errors block research, stop retrying and summarize existing evidence with clear limitations.
 Web research must go through web_search/web_fetch or the research subagent; Tavily is an internal search backend, not a direct agent tool. If you already have a page snapshot, source URL, or text file, extract from existing evidence instead of writing Python, grep, sed, or shell web-scraping scripts. If shell is denied or unavailable, stop retrying shell and summarize from existing evidence or explain the gap.
 Keep final answers concise and include verification steps when relevant."""
 
@@ -122,7 +120,7 @@ class CodingAgent:
         model: str,
         provider: LLMProvider,
         registry: ToolRegistry,
-        session: SessionStore,
+        session: SessionRuntime,
         permission_mode: PermissionMode,
         approve: ApprovalCallback,
         emit: EventCallback,
@@ -150,6 +148,13 @@ class CodingAgent:
         self.max_tool_steps = max_tool_steps
         self.max_model_calls = max_model_calls
         self.run_config = run_config or AgentRunConfig(max_model_calls=max_model_calls, max_tool_steps=max_tool_steps)
+        current_plan = self.session.latest_plan()
+        if current_plan is not None and current_plan.status in {"entered", "rejected"}:
+            permission_mode = PermissionMode.PLAN
+            self.permission_mode = permission_mode
+        if permission_mode == PermissionMode.PLAN:
+            current_plan = self.session.enter_plan_mode()
+            self.run_config.plan_write_path = str(self.session.plans.read(current_plan.slug).path)
         validate_shell_config(shell_config_from_run_config(self.run_config), permission_mode)
         self.max_model_calls = self.run_config.max_model_calls
         self.max_tool_steps = self.run_config.max_tool_steps
@@ -201,31 +206,9 @@ class CodingAgent:
         self._active_progress_evidence: list[str] = []
 
     def request_cancel(self) -> None:
-        """Ask the current run to stop at the next safe await/checkpoint."""
+        """Ask the current run to stop at the next safe await point."""
 
         self._cancel_requested = True
-
-    @staticmethod
-    def _is_resume_instruction(text: str) -> bool:
-        return text.strip().lower() in {"continue", "resume", "继续"}
-
-    @staticmethod
-    def _resume_checkpoint_message(checkpoint) -> str:
-        evidence = "\n".join(f"- {item}" for item in checkpoint.evidence[-6:]) or "- none recorded"
-        return "\n".join(
-            [
-                "Resume checkpoint from a prior AgentLab run:",
-                f"- objective: {checkpoint.objective}",
-                f"- stop_reason: {checkpoint.stop_reason or 'cancelled'}",
-                f"- main_model_calls: {checkpoint.main_model_calls}",
-                f"- auxiliary_model_calls: {checkpoint.auxiliary_model_calls}",
-                f"- tool_steps: {checkpoint.tool_steps}",
-                f"- next_action: {checkpoint.next_action or 'Inspect the latest task and tool evidence before acting.'}",
-                "Recent durable evidence:",
-                evidence,
-                "Continue the original objective from this state. Do not repeat completed work unless the evidence requires verification.",
-            ]
-        )
 
     def request_steer(self, display_text: str, model_text: str | None = None) -> bool:
         """Buffer user guidance for the next model-call boundary."""
@@ -299,25 +282,12 @@ class CodingAgent:
         self._active_auxiliary_model_calls = 0
         self._active_budget_continuations = 0
         self._active_progress_evidence = []
+        self._active_stream_content = ""
         await self._emit_event(
             "run_started",
             run_state,
             {"user_text": visible_user_text, "model": self.model, "internal_notification": is_background_notification},
         )
-        resume_checkpoint = self.session.latest_run_checkpoint()
-        if (
-            not is_background_notification
-            and self._is_resume_instruction(user_text)
-            and resume_checkpoint is not None
-            and resume_checkpoint.status in {"paused", "cancelled"}
-        ):
-            self.session.append_message(
-                {
-                    "role": "system",
-                    "content": self._resume_checkpoint_message(resume_checkpoint),
-                    "metadata": {"synthetic": True, "source": "run_checkpoint_resume", "checkpoint_id": resume_checkpoint.checkpoint_id},
-                }
-            )
         if is_background_notification:
             self.session.append_message(
                 {
@@ -353,8 +323,8 @@ class CodingAgent:
         try:
             while model_calls < self.max_model_calls or protocol_error_count == 1:
                 self._raise_if_cancelled()
-                checkpoint = max(1, self.run_config.model_call_checkpoint)
-                if model_calls and model_calls % checkpoint == 0:
+                segment = max(1, self.run_config.model_call_segment)
+                if model_calls and model_calls % segment == 0:
                     if self._active_progress_evidence:
                         no_progress_segments = 0
                     else:
@@ -376,21 +346,13 @@ class CodingAgent:
                         )
                         return await self._pause_run(run_state, paused, StopReason.PAUSED_MODEL_BUDGET, tool_steps, usage, summarize_budget=True)
                     self._active_budget_continuations += 1
-                    await self._record_run_checkpoint(
-                        run_state,
-                        status="continued",
-                        stop_reason="",
-                        next_action="Continue from the latest successful tool evidence.",
-                        tool_steps=tool_steps,
-                        usage=usage,
-                    )
                     await self._emit_event(
                         "run_auto_continued",
                         run_state,
                         {
                             "model_calls": model_calls,
                             "tool_steps": tool_steps,
-                            "checkpoint": checkpoint,
+                            "segment": segment,
                             "budget_continuations": self._active_budget_continuations,
                             "progress_evidence": list(self._active_progress_evidence[-4:]),
                         },
@@ -478,6 +440,7 @@ class CodingAgent:
                         for call in provider_event.tool_calls or []
                     ]
                 self.session.append_message(assistant_message)
+                self._active_stream_content = ""
 
                 if provider_event.thinking:
                     await self._emit_event(
@@ -533,7 +496,7 @@ class CodingAgent:
                         gate = VerificationGateDecision(
                             action="continue",
                             reason="plan_mode_requires_question_or_plan",
-                            next_action="Continue read-only planning. Ask a clarifying question if needed, or call propose_plan with a complete plan for user approval.",
+                            next_action="Continue read-only planning. Write the plan file, ask a clarifying question if needed, or call ExitPlanMode for approval.",
                         )
                     if gate.action == "finish":
                         await self._emit_verification_skipped(
@@ -812,12 +775,14 @@ class CodingAgent:
                         "status": result.status.value,
                         "metadata": result.metadata,
                         "duration_ms": step.duration_ms,
-                        "checkpoint_id": step.checkpoint_id,
                         "error_type": step.error_type,
                     }
                     await self._emit_event("tool_finished", run_state, finished_payload)
                     await self._emit_task_event_if_needed(run_state, result)
                     await self._emit_plan_event_if_needed(run_state, result, visible_user_text)
+                    if str(result.metadata.get("event") or "") == "plan_entered":
+                        self.set_permission_mode(PermissionMode.PLAN)
+                        self.run_config.plan_write_path = str(result.metadata.get("planPath") or "")
                     if result.status == ToolStatus.OK:
                         self._active_progress_evidence.append(self._tool_progress_evidence(tool_call.name, result))
                     if tool_call.name == "run_shell" and result.metadata.get("error_code") == SHELL_UNAVAILABLE_CODE:
@@ -858,14 +823,16 @@ class CodingAgent:
             self._cancel_requested = True
             run_state.status = RunStatus.CANCELLED
             run_state.stop_reason = StopReason.CANCELLED
-            await self._record_run_checkpoint(
-                run_state,
-                status="cancelled",
-                stop_reason=StopReason.CANCELLED.value,
-                next_action="Resume the session when ready; the latest tool and task state are preserved.",
-                tool_steps=tool_steps,
-                usage=usage,
-            )
+            if self._active_stream_content:
+                self.session.append_message(
+                    {
+                        "role": "assistant",
+                        "content": self._active_stream_content,
+                        "metadata": {"partial": True, "stop_reason": StopReason.CANCELLED.value},
+                    },
+                    force_fsync=True,
+                )
+                self._active_stream_content = ""
             await self._emit_event(
                 "run_cancelled",
                 run_state,
@@ -877,6 +844,7 @@ class CodingAgent:
                     "usage": usage.to_dict(),
                 },
             )
+            self.session.writer.flush()
             if sandbox.active:
                 await sandbox.discard()
             raise
@@ -908,6 +876,7 @@ class CodingAgent:
                     "usage": usage.to_dict(),
                 },
             )
+            self.session.writer.flush()
             return AgentRunResult(str(exc), tool_steps, model_calls, verifications, StopReason.ERROR, usage)
         finally:
             self._active_run_id = ""
@@ -1000,7 +969,6 @@ class CodingAgent:
     async def _finish_run(self, run_state: RunState, final_text: str, tool_steps: int, usage: UsageInfo) -> AgentRunResult:
         final_text = await self._finalize_sandbox(run_state, final_text)
         self._refresh_budget_usage(usage, run_state.model_calls)
-        self._complete_approved_plan_if_done(run_state)
         run_state.status = RunStatus.FINISHED
         run_state.final_text = final_text
         run_state.tool_steps = tool_steps
@@ -1018,31 +986,8 @@ class CodingAgent:
                 "usage": usage.to_dict(),
             },
         )
+        self.session.writer.flush()
         return AgentRunResult(final_text, tool_steps, run_state.model_calls, run_state.verifications, StopReason.SUCCESS, usage)
-
-    def _complete_approved_plan_if_done(self, run_state: RunState) -> None:
-        plan = self.session.latest_approved_plan()
-        if plan is None:
-            return
-        unfinished = [
-            task
-            for task in self.session.latest_tasks()
-            if task.plan_id == plan.plan_id
-            and task.status.value in {"pending", "ready", "in_progress", "blocked", "failed"}
-        ]
-        if unfinished:
-            return
-        timestamp = now_iso()
-        payload = plan.to_dict()
-        payload.update(
-            {
-                "status": PlanStatus.COMPLETED.value,
-                "updated_at": timestamp,
-                "completed_at": timestamp,
-                "source": "model",
-            }
-        )
-        self.session.append_plan_event(payload)
 
     async def _pause_run(
         self,
@@ -1074,14 +1019,6 @@ class CodingAgent:
         run_state.stop_reason = stop_reason
         self._refresh_budget_usage(usage, run_state.model_calls)
         run_state.usage = usage
-        await self._record_run_checkpoint(
-            run_state,
-            status="paused",
-            stop_reason=stop_reason.value,
-            next_action=decision.next_action,
-            tool_steps=tool_steps,
-            usage=usage,
-        )
         await self._emit_event(
             "run_paused",
             run_state,
@@ -1096,13 +1033,14 @@ class CodingAgent:
                 "usage": usage.to_dict(),
             },
         )
+        self.session.writer.flush()
         return AgentRunResult(pause_text, tool_steps, run_state.model_calls, run_state.verifications, stop_reason, usage)
 
     def _refresh_budget_usage(self, usage: UsageInfo, main_model_calls: int) -> None:
         usage.main_model_calls = main_model_calls
         usage.auxiliary_model_calls = self._active_auxiliary_model_calls
         usage.total_provider_calls = main_model_calls + self._active_auxiliary_model_calls
-        usage.budget_checkpoint = max(1, self.run_config.model_call_checkpoint)
+        usage.budget_segment = max(1, self.run_config.model_call_segment)
         usage.budget_continuations = self._active_budget_continuations
 
     def _reserve_auxiliary_model_call(self) -> bool:
@@ -1110,48 +1048,6 @@ class CodingAgent:
             return False
         self._active_auxiliary_model_calls += 1
         return True
-
-    async def _record_run_checkpoint(
-        self,
-        run_state: RunState,
-        *,
-        status: str,
-        stop_reason: str,
-        next_action: str,
-        tool_steps: int,
-        usage: UsageInfo,
-    ) -> None:
-        self._refresh_budget_usage(usage, run_state.model_calls)
-        self.session.append_run_checkpoint(
-            {
-                "run_id": run_state.run_id,
-                "objective": self._active_user_text or run_state.user_text,
-                "status": status,
-                "stop_reason": stop_reason,
-                "next_action": next_action,
-                "main_model_calls": run_state.model_calls,
-                "auxiliary_model_calls": self._active_auxiliary_model_calls,
-                "tool_steps": tool_steps,
-                "budget_continuations": self._active_budget_continuations,
-                "active_context_tokens": usage.active_tokens or 0,
-                "evidence": list(self._active_progress_evidence[-8:]),
-            }
-        )
-        await self._emit_event(
-            "run_checkpointed",
-            run_state,
-            {
-                "status": status,
-                "stop_reason": stop_reason,
-                "next_action": next_action,
-                "main_model_calls": run_state.model_calls,
-                "auxiliary_model_calls": self._active_auxiliary_model_calls,
-                "tool_steps": tool_steps,
-                "budget_continuations": self._active_budget_continuations,
-                "active_context_tokens": usage.active_tokens or 0,
-                "evidence": list(self._active_progress_evidence[-4:]),
-            },
-        )
 
     @staticmethod
     def _is_deterministic_tool_failure(result: ToolResult) -> bool:
@@ -1552,7 +1448,6 @@ class CodingAgent:
                 "status": result.status.value,
                 "metadata": result.metadata,
                 "duration_ms": None,
-                "checkpoint_id": None,
                 "error_type": "tool_budget_exceeded",
             }
             await self._emit_event("tool_finished", run_state, finished_payload)
@@ -1576,6 +1471,7 @@ class CodingAgent:
     ) -> ProviderEvent:
         tools = self.registry.schemas(self.permission_mode, run_config=self.run_config) if tools_enabled else []
         content_parts: list[str] = []
+        self._active_stream_content = ""
         thinking_parts: list[str] = []
         tool_calls: list[ToolCall] = []
         usage = UsageInfo()
@@ -1587,6 +1483,7 @@ class CodingAgent:
                 if event.type == "content_delta" and event.content:
                     emitted = True
                     content_parts.append(event.content)
+                    self._active_stream_content = "".join(content_parts)
                     await self._emit_event(
                         "assistant_delta",
                         None,
@@ -1623,6 +1520,7 @@ class CodingAgent:
                     emitted = True
                     tool_calls = event.tool_calls
                 if event.type == "message_done":
+                    self._active_stream_content = event.content or "".join(content_parts)
                     return ProviderEvent(
                         type="message_done",
                         content=event.content or "".join(content_parts),
@@ -1640,6 +1538,7 @@ class CodingAgent:
             self._raise_if_cancelled()
             response = await self.provider.complete(messages=messages, tools=tools, model=self.model)
             if response.content:
+                self._active_stream_content = response.content
                 await self._emit_event(
                     "assistant_delta",
                     None,
@@ -1653,6 +1552,7 @@ class CodingAgent:
                 raw=response.raw,
                 protocol_error=response.protocol_error,
             )
+        self._active_stream_content = "".join(content_parts)
         return ProviderEvent(
             type="message_done",
             content="".join(content_parts),
@@ -1863,7 +1763,6 @@ class CodingAgent:
         proposed.setdefault("run_id", str(proposed.get("run_id") or ""))
         if not proposed.get("prompt"):
             proposed["prompt"] = self._active_user_text
-        self.session.append_plan_event(proposed)
         await self._emit_event("plan_proposed", None, proposed)
         result = await self.review_plan(proposed)
         if isinstance(result, dict):
@@ -1876,22 +1775,23 @@ class CodingAgent:
                 feedback=str(result.get("feedback") or ""),
                 next_permission_mode=str(result.get("next_permission_mode") or ""),
             )
-        status = PlanStatus.APPROVED
-        if result.decision == PlanDecision.CONTINUE_PLANNING:
-            status = PlanStatus.FEEDBACK
-        elif result.decision == PlanDecision.CANCEL:
-            status = PlanStatus.CANCELLED
+        approved = result.decision in {
+            PlanDecision.APPROVE_DEFAULT,
+            PlanDecision.APPROVE_ACCEPT_EDITS,
+            PlanDecision.APPROVE_ASK,
+            PlanDecision.APPROVE_AUTO,
+        }
         reviewed = {
             **proposed,
-            "status": status.value,
+            "status": "approved" if approved else "rejected",
             "decision": result.decision.value,
             "feedback": result.feedback,
         }
-        self.session.append_plan_event(reviewed)
         await self._emit_event("plan_reviewed", None, {**reviewed, "next_permission_mode": result.next_permission_mode})
-        if result.decision in {PlanDecision.APPROVE_DEFAULT, PlanDecision.APPROVE_ACCEPT_EDITS, PlanDecision.APPROVE_ASK, PlanDecision.APPROVE_AUTO}:
+        if approved:
             mode = self._mode_for_plan_decision(result.decision, result.next_permission_mode)
             self.set_permission_mode(mode)
+            self.run_config.plan_write_path = ""
         return result.to_dict()
 
     def _approved_plan_execution_message(self, plan: dict) -> str:
@@ -1904,10 +1804,10 @@ class CodingAgent:
         file_path = str(plan.get("file_path") or "")
         if file_path:
             lines.append(f"Plan file: {file_path}")
-        plan_id = str(plan.get("plan_id") or "")
+        slug = str(plan.get("slug") or "")
         title = str(plan.get("title") or "")
-        if plan_id or title:
-            lines.append(f"Approved plan: {plan_id} {title}".strip())
+        if slug or title:
+            lines.append(f"Approved plan: {slug} {title}".strip())
         return "\n".join(lines)
 
     def _mode_for_plan_decision(self, decision: PlanDecision, fallback: str = "") -> PermissionMode:
@@ -2009,9 +1909,6 @@ class CodingAgent:
         event = str(result.metadata.get("event") or "")
         if event == "task_created":
             await self._emit_event("task_created", run_state, {"task": result.metadata.get("task", {})})
-        elif event == "task_list_created":
-            await self._emit_event("task_created", run_state, {"task": result.metadata.get("task", {})})
-            await self._emit_event("task_listed", run_state, {"tasks": result.metadata.get("tasks", [])})
         elif event == "task_updated":
             await self._emit_event("task_updated", run_state, {"task": result.metadata.get("task", {})})
         elif event == "task_listed":
@@ -2034,14 +1931,14 @@ class CodingAgent:
     def _is_approved_plan_result(self, result: ToolResult) -> bool:
         if str(result.metadata.get("event") or "") != "plan_reviewed":
             return False
-        return str(result.metadata.get("status") or "") == PlanStatus.APPROVED.value
+        return str(result.metadata.get("status") or "") == "approved"
 
     def _append_approved_plan_execution_message(self, result: ToolResult) -> None:
         self.session.append_message(
             {
                 "role": "system",
                 "content": self._approved_plan_execution_message(dict(result.metadata)),
-                "metadata": {"synthetic": True, "source": "plan_approval", "plan_id": result.metadata.get("plan_id", "")},
+                "metadata": {"synthetic": True, "source": "plan_approval", "slug": result.metadata.get("slug", "")},
             }
         )
 

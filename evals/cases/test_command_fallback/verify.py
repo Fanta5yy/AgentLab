@@ -11,10 +11,15 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--workspace", type=Path, required=True)
     parser.add_argument("--session-dir", type=Path, required=True)
+    parser.add_argument("--transcript", type=Path, required=True)
     args = parser.parse_args()
     test = subprocess.run([sys.executable, "-m", "pytest", "-q"], cwd=args.workspace, capture_output=True, text=True)
-    records = [json.loads(line) for line in (args.session_dir / "transcript.jsonl").read_text(encoding="utf-8").splitlines()]
-    runtime = [dict(record.get("payload") or {}) for record in records if record.get("type") == "runtime_event"]
+    records = [json.loads(line) for line in args.transcript.read_text(encoding="utf-8").splitlines()]
+    runtime = [
+        dict(record.get("payload") or {})
+        for record in records
+        if record.get("type") == "session_metadata" and (record.get("payload") or {}).get("kind") == "runtime_event"
+    ]
     shell_commands = [
         str(event.get("arguments", {}).get("command") or "")
         for event in runtime

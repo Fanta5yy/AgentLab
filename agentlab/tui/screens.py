@@ -168,7 +168,7 @@ class SubagentScreen(Screen[None]):
             self.detail = detail
         else:
             agent = AgentViewState.from_payload(detail)
-            self.detail = SubagentDetail(agent=agent, error="Legacy raw transcript is unavailable." if transcript else "")
+            self.detail = SubagentDetail(agent=agent, error="The subagent transcript is unavailable or malformed." if transcript else "")
         self.state = AppState(transcript=self.detail.transcript)
         self.state.workspace.agents[self.detail.agent.id] = self.detail.agent
         self.renderers = default_tool_renderers()

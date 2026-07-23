@@ -10,7 +10,7 @@ from pathlib import Path
 
 from agentlab.core.diff import DiffSet, build_diff_set, build_file_diff
 from agentlab.permissions import resolve_workspace_path, shell_policy_report
-from agentlab.session import ApplyTransactionFile, SessionStore
+from agentlab.session_runtime import ApplyTransactionFile, SessionRuntime
 
 
 WRITE_TOOLS = {"write_file", "edit_file", "apply_patch"}
@@ -75,7 +75,7 @@ def should_use_sandbox(tool_name: str, arguments: dict | None = None, *, permiss
 
 
 class GitWorktreeSandbox:
-    def __init__(self, *, cwd: Path, session: SessionStore, run_id: str, worktree_base: str = "head") -> None:
+    def __init__(self, *, cwd: Path, session: SessionRuntime, run_id: str, worktree_base: str = "head") -> None:
         self.cwd = cwd.resolve()
         self.session = session
         self.run_id = run_id

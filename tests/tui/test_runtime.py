@@ -7,30 +7,10 @@ import pytest
 
 from agentlab.core.models import AgentRunConfig, AgentRunRecord, ApprovalDecision, UsageInfo
 from agentlab.permissions import PermissionMode
-from agentlab.session import SessionStore
-from agentlab.tui.runtime import AgentLabRuntime, LegacySessionError
+from agentlab.session_runtime import SessionRuntime
+from agentlab.tui.runtime import AgentLabRuntime
 from agentlab.tui.state import TranscriptKind
 from tests.conftest import FakeProvider, FakeTurn, init_git_repo
-
-
-def test_runtime_rejects_legacy_resume_with_transcript_path(tmp_path: Path) -> None:
-    session_dir = tmp_path / ".agentlab" / "sessions" / "legacy"
-    session_dir.mkdir(parents=True)
-    transcript = session_dir / "transcript.jsonl"
-    transcript.write_text(json.dumps({"type": "message", "payload": {}, "created_at": ""}) + "\n", encoding="utf-8")
-
-    with pytest.raises(LegacySessionError) as raised:
-        AgentLabRuntime(cwd=tmp_path, provider=FakeProvider([]), resume_session="legacy")
-
-    assert str(transcript) in str(raised.value)
-
-
-def test_runtime_rejects_current_schema_session_with_legacy_join_group(tmp_path: Path) -> None:
-    store = SessionStore(tmp_path)
-    store.upsert_agent_record(AgentRunRecord(agent_id="agent-1", agent_name="explore", task="legacy", join_group_id="group-1"))
-
-    with pytest.raises(LegacySessionError):
-        AgentLabRuntime(cwd=tmp_path, provider=FakeProvider([]), resume_session=store.session_id)
 
 
 @pytest.mark.asyncio
@@ -121,7 +101,7 @@ async def test_runtime_projects_structured_subagent_detail(tmp_path: Path) -> No
     kinds = [detail.transcript.entries[item].kind for item in detail.transcript.order]
     assert TranscriptKind.USER in kinds
     assert TranscriptKind.ASSISTANT in kinds
-    assert detail.agent.transcript_ref.endswith("transcript.jsonl")
+    assert detail.agent.transcript_ref == f"subagents/{record.agent_id}.jsonl"
     assert detail.result.get("headline") or detail.result.get("status")
     assert detail.agent.tokens == 150
     assert detail.result["usage"]["input_tokens"] == 120
@@ -132,7 +112,7 @@ async def test_runtime_projects_structured_subagent_detail(tmp_path: Path) -> No
 def test_runtime_reports_malformed_subagent_transcript(tmp_path: Path) -> None:
     runtime = AgentLabRuntime(cwd=tmp_path, provider=FakeProvider([]))
     agent_id = "agent-broken"
-    reference = f"agents/{agent_id}/transcript.jsonl"
+    reference = f"subagents/{agent_id}.jsonl"
     runtime.store.upsert_agent_record(
         {"agent_id": agent_id, "agent_name": "explore", "task": "inspect", "transcript_ref": reference}
     )

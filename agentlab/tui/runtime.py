@@ -26,7 +26,7 @@ from agentlab.mcp import McpManager
 from agentlab.permission_settings import load_permission_settings
 from agentlab.permissions import PermissionContext, PermissionMode
 from agentlab.providers import DeepSeekProvider, LLMProvider
-from agentlab.session import SESSION_SCHEMA_VERSION, SessionEvent, SessionStore, SessionSummary
+from agentlab.session_runtime import SESSION_SCHEMA_VERSION, SessionEvent, SessionRuntime, SessionSummary
 from agentlab.shell_config import (
     ShellNetworkPolicy,
     ShellSandboxBackend,
@@ -42,16 +42,6 @@ RuntimeEventSink = Callable[[str, dict[str, Any]], Awaitable[None]]
 
 class RuntimeBusyError(RuntimeError):
     pass
-
-
-class LegacySessionError(RuntimeError):
-    def __init__(self, store: SessionStore) -> None:
-        self.session_id = store.session_id
-        self.transcript_path = store.transcript_path
-        super().__init__(
-            f"Session {store.session_id} uses a legacy schema and cannot be resumed. "
-            f"Its transcript remains available at {store.transcript_path}."
-        )
 
 
 async def _noop_event(_: str, __: dict[str, Any]) -> None:
@@ -117,9 +107,8 @@ class AgentLabRuntime:
                 mode=configured_mode,
                 bypass_authorized=dangerously_skip_permissions,
             )
-        self.store = SessionStore(self.cwd, resume_session)
-        if resume_session and self.store.is_legacy:
-            raise LegacySessionError(self.store)
+        provider_name = type(provider).__name__ if provider is not None else "DeepSeekProvider"
+        self.store = SessionRuntime(self.cwd, resume_session, provider=provider_name, model=self.model)
         self.registry = create_default_registry(self.cwd, mcp_manager=self.mcp_manager, web_config=self.run_config.web_config)
         self.agent: CodingAgent | None = None
         self._run_lock = asyncio.Lock()
@@ -227,6 +216,13 @@ class AgentLabRuntime:
         if isinstance(mode, str) and mode not in {item.value for item in PermissionMode}:
             raise ValueError(f"Unknown permission mode: {mode}")
         self.permission_mode = PermissionMode.normalize(mode)
+        if self.permission_mode == PermissionMode.PLAN:
+            plan = self.store.enter_plan_mode()
+            self.run_config.plan_write_path = str(self.store.plans.read(plan.slug).path)
+        else:
+            plan = self.store.latest_plan()
+            if plan is None or plan.status == "approved":
+                self.run_config.plan_write_path = ""
         context = self.run_config.permission_context
         if isinstance(context, PermissionContext):
             if self.permission_mode == PermissionMode.BYPASS_PERMISSIONS and (
@@ -255,18 +251,24 @@ class AgentLabRuntime:
         return self.set_permission_mode(next_mode)
 
     def list_sessions(self) -> list[SessionSummary]:
-        return SessionStore.list_session_summaries(self.cwd)
+        return SessionRuntime.list_session_summaries(self.cwd)
 
     async def switch_session(self, session_id: str) -> list[SessionEvent]:
         if self.busy:
             raise RuntimeBusyError("Cannot switch sessions while a run is active.")
-        store = SessionStore(self.cwd, session_id)
-        if store.is_legacy:
-            raise LegacySessionError(store)
-        if self.agent is not None:
-            await self.agent.subagent_supervisor.pause_all()
+        if session_id == self.store.session_id:
+            return self.store.load()
+        store = SessionRuntime(self.cwd, session_id, provider=type(self.provider).__name__ if self.provider is not None else "DeepSeekProvider", model=self.model)
+        try:
+            if self.agent is not None:
+                await self.agent.subagent_supervisor.pause_all()
+        except BaseException:
+            store.close()
+            raise
+        previous = self.store
         self.store = store
         self.agent = None
+        previous.close()
         self.ensure_agent()
         return self.store.load()
 
@@ -287,20 +289,11 @@ class AgentLabRuntime:
             raise ValueError(f"Apply transaction not found: {target}")
         return self.store.undo_apply_transaction(transaction.transaction_id)
 
-    def rewind(self, target: str = "latest", scope: str = "both"):
-        if scope not in {"code", "conversation", "both"}:
-            raise ValueError(f"Unknown rewind scope: {scope}")
-        checkpoint = self.store.latest_checkpoint() if target == "latest" else self.store.get_checkpoint(target)
-        if checkpoint is None:
-            raise ValueError(f"Checkpoint not found: {target}")
-        self.store.rewind(checkpoint.checkpoint_id, scope)
-        return checkpoint
-
     def replay_events(self) -> list[SessionEvent]:
         return self.store.load()
 
     def load_subagent_detail(self, agent_id: str):
-        """Project a child session into pure TUI data without exposing SessionStore."""
+        """Project a child session into pure TUI data without exposing SessionRuntime."""
 
         from agentlab.tui.events import adapt_session_event, reduce_event
         from agentlab.tui.state import AgentViewState, AppState, SubagentDetail, TranscriptEntry, TranscriptKind
@@ -390,7 +383,13 @@ class AgentLabRuntime:
     def _subagent_reference_path(self, reference: str) -> Path | None:
         if not reference:
             return None
-        candidate = (self.store.session_dir / reference).resolve()
+        path = Path(reference)
+        if len(path.parts) == 2 and path.parts[0] == "artifacts":
+            try:
+                return self.store.artifacts.path_for(path.parts[1])
+            except ValueError:
+                return None
+        candidate = (self.store.session_dir / path).resolve()
         root = self.store.session_dir.resolve()
         if not candidate.is_relative_to(root):
             return None
@@ -483,6 +482,7 @@ class AgentLabRuntime:
         if self.agent is not None:
             await self.agent.subagent_supervisor.pause_all()
         await self.mcp_manager.close()
+        self.store.close()
 
     def _load_run_config(
         self,

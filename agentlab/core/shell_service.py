@@ -135,7 +135,6 @@ class DirectShellService:
                     "status": result.status.value,
                     "metadata": result.metadata,
                     "duration_ms": step.duration_ms,
-                    "checkpoint_id": step.checkpoint_id,
                     "error_type": step.error_type,
                 },
             )

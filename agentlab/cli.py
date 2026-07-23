@@ -37,6 +37,7 @@ def main(
         case_sensitive=False,
     ),
     resume: Optional[str] = typer.Option(None, "--resume", help="Resume a session id."),
+    continue_session: bool = typer.Option(False, "--continue", help="Continue the most recently updated v4 session for this workspace."),
     debug: bool = typer.Option(False, "--debug", help="Show provider/tool debug details in the transcript."),
     shell_sandbox_backend: ShellSandboxBackend | None = typer.Option(None, "--shell-sandbox-backend", help="Shell sandbox backend override: auto or seatbelt."),
     shell_network_policy: ShellNetworkPolicy | None = typer.Option(None, "--shell-network-policy", help="Shell network policy override: deny, ask, or allow."),
@@ -52,6 +53,18 @@ def main(
         )
         if not confirmed:
             raise typer.Exit(2)
+
+    if resume and continue_session:
+        typer.echo("Use either --resume or --continue, not both.", err=True)
+        raise typer.Exit(2)
+    if continue_session:
+        from agentlab.session_runtime import SessionRuntime
+
+        summaries = SessionRuntime.list_session_summaries(cwd)
+        if not summaries:
+            typer.echo("No v4 session found for this workspace.", err=True)
+            raise typer.Exit(2)
+        resume = summaries[0].session_id
 
     try:
         from agentlab.tui.app import AgentLabApp
@@ -77,13 +90,9 @@ def main(
             shell_auto_allow_sandboxed=shell_auto_allow_sandboxed,
             dangerously_skip_permissions=dangerously_skip_permissions,
         ).run()
-    except Exception as exc:
-        from agentlab.tui.runtime import LegacySessionError
-
-        if isinstance(exc, LegacySessionError):
-            typer.echo(str(exc), err=True)
-            raise typer.Exit(2) from exc
-        raise
+    except FileNotFoundError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(2) from exc
 
 
 if __name__ == "__main__":

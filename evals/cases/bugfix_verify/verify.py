@@ -7,11 +7,11 @@ import sys
 from pathlib import Path
 
 
-def runtime_events(session_dir: Path) -> list[dict]:
+def runtime_events(transcript: Path) -> list[dict]:
     events: list[dict] = []
-    for line in (session_dir / "transcript.jsonl").read_text(encoding="utf-8").splitlines():
+    for line in transcript.read_text(encoding="utf-8").splitlines():
         item = json.loads(line)
-        if item.get("type") == "runtime_event":
+        if item.get("type") == "session_metadata" and (item.get("payload") or {}).get("kind") == "runtime_event":
             events.append(dict(item.get("payload") or {}))
     return events
 
@@ -20,10 +20,11 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--workspace", type=Path, required=True)
     parser.add_argument("--session-dir", type=Path, required=True)
+    parser.add_argument("--transcript", type=Path, required=True)
     args = parser.parse_args()
     test = subprocess.run([sys.executable, "-m", "pytest", "-q"], cwd=args.workspace, capture_output=True, text=True)
     changed = subprocess.run(["git", "diff", "--name-only", "HEAD"], cwd=args.workspace, capture_output=True, text=True).stdout.splitlines()
-    events = runtime_events(args.session_dir)
+    events = runtime_events(args.transcript)
     tool_names = [str(event.get("name") or "") for event in events if event.get("event") == "tool_finished"]
     names = [str(event.get("event") or "") for event in events]
     checks = [

@@ -70,7 +70,7 @@ def default_tool_renderers() -> ToolRendererRegistry:
     registry.register({"web_search", "web_fetch"}, render_web)
     registry.register({"run_shell"}, render_shell)
     registry.register({"write_file", "edit_file", "apply_patch", "sandbox_apply"}, render_write)
-    registry.register({"task_create", "task_update", "task_replan", "task_list", "task_get"}, render_task)
+    registry.register({"TaskCreate", "TaskUpdate", "TaskList", "TaskGet"}, render_task)
     registry.register({"Agent", "SendMessage"}, render_agent)
     registry.register({"mcp_list_servers", "mcp_list_tools", "mcp_call_tool"}, render_mcp)
     return registry
@@ -149,18 +149,18 @@ def render_task(entry: TranscriptEntry, _: AppState | None = None) -> ToolPresen
     subject = str(task.get("subject") or entry.arguments.get("subject") or entry.arguments.get("task_id") or "")
     status = str(task.get("status") or "")
 
-    if entry.tool_name == "task_create":
+    if entry.tool_name == "TaskCreate":
         action = "Creating" if entry.streaming else "Created"
         requested = entry.arguments.get("tasks")
         count = count or (len(requested) if isinstance(requested, list) else 1)
         label = f"{count} {'task' if count == 1 else 'tasks'}"
-    elif entry.tool_name == "task_update":
+    elif entry.tool_name == "TaskUpdate":
         action = "Updating" if entry.streaming else "Updated"
         label = "Task"
     elif entry.tool_name == "task_replan":
         action = "Replanning" if entry.streaming else "Replanned"
         label = "Task"
-    elif entry.tool_name == "task_list":
+    elif entry.tool_name == "TaskList":
         action = "Listing" if entry.streaming else "Listed"
         label = f"{count} {'task' if count == 1 else 'tasks'}"
         subject = ""
@@ -172,7 +172,7 @@ def render_task(entry: TranscriptEntry, _: AppState | None = None) -> ToolPresen
         action = "Task failed"
         label = ""
 
-    chip = _task_status_chip(tasks) if entry.tool_name == "task_list" else status
+    chip = _task_status_chip(tasks) if entry.tool_name == "TaskList" else status
     return _presentation(entry, action, label=label, argument=subject, chip=chip, include_progress=True)
 
 

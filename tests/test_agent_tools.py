@@ -11,7 +11,7 @@ from agentlab.core.models import SandboxReviewDecision
 from agentlab.core.subagent import AgentWorkerSupervisor
 from agentlab.mcp import McpToolInfo
 from agentlab.providers import ProviderResponse, ToolCall
-from agentlab.session import SessionStore
+from agentlab.session_runtime import SessionRuntime
 from agentlab.tools import ToolStatus, create_default_registry
 from agentlab.tools.base import ToolExecutionContext
 from tests.conftest import FakeMcpManager, FakeProvider, FakeTurn
@@ -55,13 +55,13 @@ async def test_agent_foreground_returns_terminal_result(tmp_path: Path) -> None:
     assert result.status == ToolStatus.OK
     assert "Subagent explore ok: done" in result.content
     assert result.metadata["source"] == "agent"
-    assert result.metadata["result_ref"] == "result.json"
+    assert result.metadata["result_ref"].startswith("artifacts/")
 
 
 @pytest.mark.asyncio
 async def test_agent_background_and_send_message_join(tmp_path: Path) -> None:
     registry = create_default_registry(tmp_path)
-    session = SessionStore(tmp_path)
+    session = SessionRuntime(tmp_path)
     supervisor = AgentWorkerSupervisor(session)
     progress: list[dict] = []
 
@@ -91,7 +91,8 @@ async def test_agent_background_and_send_message_join(tmp_path: Path) -> None:
     assert started.status == ToolStatus.OK
     assert joined.status == ToolStatus.OK
     assert session.get_agent(agent_id).status.value == "completed"
-    assert (session.agents_dir / agent_id / "result.json").exists()
+    result_digest = session.get_agent(agent_id).result_ref.split("/", 1)[1]
+    assert session.artifacts.path_for(result_digest).exists()
     assert "done" in joined.content
     assert any(item.get("event") == "agent_finished" and item.get("background") is True for item in progress)
 
@@ -99,7 +100,7 @@ async def test_agent_background_and_send_message_join(tmp_path: Path) -> None:
 @pytest.mark.asyncio
 async def test_interactive_agent_defaults_to_foreground(tmp_path: Path) -> None:
     registry = create_default_registry(tmp_path)
-    session = SessionStore(tmp_path)
+    session = SessionRuntime(tmp_path)
     supervisor = AgentWorkerSupervisor(session)
     started = await registry.run_validated(
         "Agent",
@@ -122,7 +123,7 @@ async def test_interactive_agent_defaults_to_foreground(tmp_path: Path) -> None:
 @pytest.mark.asyncio
 async def test_terminal_worker_followup_reuses_child_transcript(tmp_path: Path) -> None:
     registry = create_default_registry(tmp_path)
-    session = SessionStore(tmp_path)
+    session = SessionRuntime(tmp_path)
     supervisor = AgentWorkerSupervisor(session)
     provider = FakeProvider(
         [
@@ -144,7 +145,7 @@ async def test_terminal_worker_followup_reuses_child_transcript(tmp_path: Path) 
     )
     assert continued.status == ToolStatus.OK
     assert "follow-up" in continued.content
-    transcript = (session.agents_dir / agent_id / "transcript.jsonl").read_text(encoding="utf-8")
+    transcript = (session.session_dir / "subagents" / f"{agent_id}.jsonl").read_text(encoding="utf-8")
     assert "Recheck the conclusion" in transcript
 
 
@@ -170,7 +171,7 @@ async def test_child_tool_error_is_recoverable_instead_of_immediate_block(tmp_pa
 @pytest.mark.asyncio
 async def test_open_questions_complete_the_worker_without_marking_it_blocked(tmp_path: Path) -> None:
     registry = create_default_registry(tmp_path)
-    session = SessionStore(tmp_path)
+    session = SessionRuntime(tmp_path)
     result = await registry.run_validated(
         "Agent",
         {"task": "inspect workspace", "agent": "explore", "background": False},
@@ -285,7 +286,7 @@ async def test_paused_background_worker_resumes_from_the_retained_transcript(tmp
             return ProviderResponse('{"status":"ok","headline":"resumed successfully"}', [])
 
     registry = create_default_registry(tmp_path)
-    session = SessionStore(tmp_path)
+    session = SessionRuntime(tmp_path)
     supervisor = AgentWorkerSupervisor(session)
     provider = PauseThenCompleteProvider()
     events: list[str] = []
@@ -322,7 +323,7 @@ async def test_paused_background_worker_resumes_from_the_retained_transcript(tmp
     assert resumed.status == ToolStatus.OK
     assert "resumed successfully" in resumed.content
     assert session.get_agent(agent_id).status.value == "completed"
-    transcript = (session.agents_dir / agent_id / "transcript.jsonl").read_text(encoding="utf-8")
+    transcript = (session.session_dir / "subagents" / f"{agent_id}.jsonl").read_text(encoding="utf-8")
     assert "Continue and return the handoff" in transcript
 
 
@@ -355,7 +356,7 @@ async def test_research_returns_partial_handoff_when_all_available_search_provid
 @pytest.mark.asyncio
 async def test_background_permission_waits_and_denial_returns_to_child_model(tmp_path: Path) -> None:
     registry = create_default_registry(tmp_path)
-    session = SessionStore(tmp_path)
+    session = SessionRuntime(tmp_path)
     supervisor = AgentWorkerSupervisor(session)
     events: list[str] = []
 
@@ -392,7 +393,7 @@ async def test_background_permission_waits_and_denial_returns_to_child_model(tmp
 @pytest.mark.asyncio
 async def test_send_message_timeout_returns_status_snapshot(tmp_path: Path) -> None:
     registry = create_default_registry(tmp_path)
-    session = SessionStore(tmp_path)
+    session = SessionRuntime(tmp_path)
     supervisor = AgentWorkerSupervisor(session)
 
     started = await registry.run_validated(
@@ -417,7 +418,7 @@ async def test_send_message_timeout_returns_status_snapshot(tmp_path: Path) -> N
 @pytest.mark.asyncio
 async def test_send_message_rejects_message_for_unmanaged_terminal_record(tmp_path: Path) -> None:
     registry = create_default_registry(tmp_path)
-    session = SessionStore(tmp_path)
+    session = SessionRuntime(tmp_path)
     session.upsert_agent_record({"agent_id": "agent-1", "agent_name": "explore", "task": "inspect", "status": "running"})
 
     result = await registry.run_validated(
@@ -433,7 +434,7 @@ async def test_send_message_rejects_message_for_unmanaged_terminal_record(tmp_pa
 @pytest.mark.asyncio
 async def test_send_message_delivers_direction_to_running_background_agent(tmp_path: Path) -> None:
     registry = create_default_registry(tmp_path)
-    session = SessionStore(tmp_path)
+    session = SessionRuntime(tmp_path)
     supervisor = AgentWorkerSupervisor(session)
     progress: list[dict] = []
 
@@ -461,7 +462,7 @@ async def test_send_message_delivers_direction_to_running_background_agent(tmp_p
     )
 
     assert delivered.status == ToolStatus.OK
-    transcript = (session.agents_dir / agent_id / "transcript.jsonl").read_text(encoding="utf-8")
+    transcript = (session.session_dir / "subagents" / f"{agent_id}.jsonl").read_text(encoding="utf-8")
     assert "Prioritize README.md" in transcript
     assert any(item.get("event") == "agent_user_message" for item in progress)
     await supervisor.stop_all()
@@ -509,7 +510,7 @@ async def test_general_purpose_inherits_parent_visible_tool_pool(tmp_path: Path)
 async def test_write_subagent_returns_worktree_candidate_without_applying_workspace(tmp_path: Path) -> None:
     init_git_repo(tmp_path)
     registry = create_default_registry(tmp_path)
-    session = SessionStore(tmp_path)
+    session = SessionRuntime(tmp_path)
     provider = FakeProvider(
         [
             FakeTurn(tool_calls=[ToolCall("write-1", "write_file", {"path": "child.py", "content": "x = 1\n"})]),
@@ -525,8 +526,8 @@ async def test_write_subagent_returns_worktree_candidate_without_applying_worksp
 
     assert result.status == ToolStatus.OK
     candidate_ref = result.metadata["sandbox_candidate_ref"]
-    assert candidate_ref.endswith("sandbox-candidate.json")
-    assert (session.session_dir / candidate_ref).exists()
+    assert candidate_ref.startswith("artifacts/")
+    assert session.artifacts.path_for(candidate_ref.split("/", 1)[1]).exists()
     assert not (tmp_path / "child.py").exists()
 
     async def approve_candidate(_: dict) -> SandboxReviewDecision:

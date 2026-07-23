@@ -226,7 +226,7 @@ async def _populate(app: AgentLabApp, scenario: str) -> None:
             "run_id": "run-tools",
             "model_call": 2,
             "tool_call_id": "task-1",
-            "name": "task_create",
+            "name": "TaskCreate",
             "arguments": {"tasks": tasks},
             "status": "ok",
             "result": '{"tasks": [{"schema_version": 2}], "task": {"schema_version": 2}}',
@@ -259,12 +259,12 @@ async def _populate(app: AgentLabApp, scenario: str) -> None:
         await app._on_runtime_event("run_started", {"run_id": "run-plan", "user_text": "Plan the TUI rewrite"})
         await app._on_runtime_event(
             "plan_proposed",
-            {"run_id": "run-plan", "plan_id": "plan-fixed", "title": "TUI V2", "markdown": "1. Runtime boundary\n2. Pure reducer\n3. Keyed widgets"},
+            {"run_id": "run-plan", "slug": "plan-fixed", "title": "TUI V2", "markdown": "1. Runtime boundary\n2. Pure reducer\n3. Keyed widgets"},
         )
         request = DecisionRequest(
             "plan-decision-fixed",
             DecisionKind.PLAN_REVIEW,
-            {"plan_id": "plan-fixed", "title": "TUI V2", "markdown": "Runtime, reducer, components, verification"},
+            {"slug": "plan-fixed", "title": "TUI V2", "markdown": "Runtime, reducer, components, verification"},
         )
         app.state.composer.mode = ComposerMode.PLAN_REVIEW
         app.query_one(ActivityPane).sync()

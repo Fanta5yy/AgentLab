@@ -12,7 +12,7 @@ from agentlab.core.auto_reviewer import AutoClassifierAudit, AutoReviewAction, A
 from agentlab.core.sandbox import WRITE_TOOLS, GitWorktreeSandbox, SandboxError
 from agentlab.permissions import PermissionAction, PermissionDecision, PermissionMode, PermissionOutcome, PermissionRisk, describe_tool, decide_tool_permission_outcome, permission_context_from_run_config, shell_policy_report
 from agentlab.shell_errors import is_shell_unavailable_error, is_worktree_head_missing_error, shell_unavailable_message, shell_unavailable_metadata
-from agentlab.session import SessionStore
+from agentlab.session_runtime import SessionRuntime
 from agentlab.tools import ToolRegistry, ToolResult, ToolStatus
 from agentlab.tools.base import ToolExecutionContext
 
@@ -74,7 +74,7 @@ class ToolExecutor:
         *,
         cwd,
         registry: ToolRegistry,
-        session: SessionStore,
+        session: SessionRuntime,
         permission_mode: PermissionMode,
         approve,
         run_config: AgentRunConfig,
@@ -420,7 +420,7 @@ class ToolExecutor:
             step.result = f"Tool cancelled: {tool_call.name}"
             step.duration_ms = int((ended_at - started_at) * 1000)
             step.error_type = "cancelled"
-            return ToolResult(ToolStatus.CANCELLED, step.result, {"duration_ms": step.duration_ms, "error_type": "cancelled", "checkpoint_id": step.checkpoint_id})
+            return ToolResult(ToolStatus.CANCELLED, step.result, {"duration_ms": step.duration_ms, "error_type": "cancelled"})
         ended_at = monotonic()
         step.status = result.status.value
         step.result = result.content
@@ -428,7 +428,6 @@ class ToolExecutor:
         step.metadata = dict(result.metadata)
         step.error_type = str(result.metadata.get("error_type")) if result.metadata.get("error_type") else None
         result.metadata["duration_ms"] = step.duration_ms
-        result.metadata["checkpoint_id"] = step.checkpoint_id
         if self.sandbox is not None and self.sandbox.active:
             result.metadata["sandbox_id"] = self.sandbox.sandbox_id
             result.metadata["sandbox_path"] = str(self.sandbox.path)

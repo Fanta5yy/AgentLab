@@ -1,0 +1,432 @@
+"""Append-only Transcript v4 implementation."""
+
+from __future__ import annotations
+
+import asyncio
+import concurrent.futures
+import json
+import os
+import threading
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Iterator
+from uuid import uuid4
+
+from agentlab import __version__
+from agentlab.storage._atomic import LifecycleLock, LockUnavailableError
+
+
+SCHEMA_VERSION = 4
+ENTRY_TYPES = {
+    "session_start",
+    "message",
+    "session_metadata",
+    "compact_boundary",
+    "plan_state",
+    "plan_file_reference",
+    "task_reminder",
+    "verification",
+    "transaction_event",
+    "subagent_event",
+}
+
+
+def now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+class TranscriptIntegrityError(RuntimeError):
+    """Raised when a v4 transcript cannot be safely resumed."""
+
+
+class TranscriptLockedError(RuntimeError):
+    """Raised when another AgentLab process owns the session transcript."""
+
+
+@dataclass(frozen=True, slots=True)
+class TranscriptEntry:
+    schema_version: int
+    session_id: str
+    entry_id: str
+    parent_id: str | None
+    seq: int
+    timestamp: str
+    type: str
+    payload: dict[str, Any] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "schema_version": self.schema_version,
+            "session_id": self.session_id,
+            "entry_id": self.entry_id,
+            "parent_id": self.parent_id,
+            "seq": self.seq,
+            "timestamp": self.timestamp,
+            "type": self.type,
+            "payload": self.payload,
+        }
+
+    @classmethod
+    def from_dict(cls, raw: dict[str, Any]) -> "TranscriptEntry":
+        if int(raw.get("schema_version") or 0) != SCHEMA_VERSION:
+            raise TranscriptIntegrityError("Unsupported transcript schema; only v4 is readable")
+        payload = raw.get("payload")
+        if not isinstance(payload, dict):
+            raise TranscriptIntegrityError("Transcript payload must be an object")
+        session_id = str(raw.get("session_id") or "")
+        entry_id = str(raw.get("entry_id") or "")
+        entry_type = str(raw.get("type") or "")
+        if not session_id or not entry_id or not entry_type:
+            raise TranscriptIntegrityError("Transcript entry is missing required identity fields")
+        if entry_type not in ENTRY_TYPES:
+            raise TranscriptIntegrityError(f"Unsupported transcript record type: {entry_type}")
+        if "seq" not in raw or isinstance(raw["seq"], bool):
+            raise TranscriptIntegrityError("Transcript entry is missing a valid seq")
+        try:
+            seq = int(raw["seq"])
+        except (TypeError, ValueError) as exc:
+            raise TranscriptIntegrityError("Transcript entry is missing a valid seq") from exc
+        if seq < 0:
+            raise TranscriptIntegrityError("Transcript seq cannot be negative")
+        parent = raw.get("parent_id")
+        return cls(
+            schema_version=SCHEMA_VERSION,
+            session_id=session_id,
+            entry_id=entry_id,
+            parent_id=str(parent) if parent else None,
+            seq=seq,
+            timestamp=str(raw.get("timestamp") or ""),
+            type=entry_type,
+            payload=payload,
+        )
+
+
+class TranscriptReader:
+    def __init__(self, path: Path, session_id: str | None = None) -> None:
+        self.path = path
+        self.session_id = session_id
+
+    def _quarantine_tail(self, fragment: bytes, offset: int) -> None:
+        if not fragment:
+            return
+        corrupt_dir = self.path.with_suffix("") / ".corrupt"
+        corrupt_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        corrupt_path = corrupt_dir / f"{self.path.name}.{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S%f')}.tail"
+        corrupt_path.write_bytes(fragment)
+        corrupt_path.chmod(0o600)
+        with self.path.open("r+b") as handle:
+            handle.truncate(offset)
+            handle.flush()
+            os.fsync(handle.fileno())
+
+    def _iter_raw(self, *, repair: bool) -> Iterator[tuple[int, bytes, bool]]:
+        if not self.path.exists():
+            return
+        size = self.path.stat().st_size
+        with self.path.open("rb") as handle:
+            while True:
+                offset = handle.tell()
+                line = handle.readline()
+                if not line:
+                    return
+                complete = line.endswith(b"\n")
+                is_tail = handle.tell() == size
+                if not complete:
+                    if repair and is_tail:
+                        try:
+                            json.loads(line.decode("utf-8"))
+                        except (UnicodeDecodeError, json.JSONDecodeError):
+                            self._quarantine_tail(line, offset)
+                            return
+                        with self.path.open("ab") as target:
+                            target.write(b"\n")
+                            target.flush()
+                            os.fsync(target.fileno())
+                        line += b"\n"
+                        complete = True
+                        size += 1
+                        handle.seek(size)
+                    else:
+                        raise TranscriptIntegrityError(f"Incomplete JSONL entry at transcript byte offset {offset}")
+                try:
+                    json.loads(line.decode("utf-8"))
+                except (UnicodeDecodeError, json.JSONDecodeError):
+                    if repair and is_tail:
+                        self._quarantine_tail(line, offset)
+                        return
+                    raise TranscriptIntegrityError(f"Invalid JSON at transcript byte offset {offset}")
+                yield offset, line, complete
+
+    def iter_entries(self, *, repair: bool = False, validate_chain: bool = True) -> Iterator[TranscriptEntry]:
+        previous: TranscriptEntry | None = None
+        for _offset, line, _complete in self._iter_raw(repair=repair) or ():
+            try:
+                entry = TranscriptEntry.from_dict(json.loads(line.decode("utf-8")))
+            except (UnicodeDecodeError, json.JSONDecodeError, TypeError, ValueError) as exc:
+                raise TranscriptIntegrityError("Invalid transcript entry") from exc
+            if self.session_id and entry.session_id != self.session_id:
+                raise TranscriptIntegrityError("Transcript session id does not match its path")
+            if previous is None:
+                if entry.type != "session_start" or entry.parent_id is not None or entry.seq != 0:
+                    raise TranscriptIntegrityError("First transcript entry must be v4 session_start seq=0")
+            elif validate_chain and (entry.seq != previous.seq + 1 or entry.parent_id != previous.entry_id):
+                raise TranscriptIntegrityError(f"Transcript chain broken at seq {entry.seq}")
+            previous = entry
+            yield entry
+
+    def read_all(self, *, repair: bool = False) -> list[TranscriptEntry]:
+        return list(self.iter_entries(repair=repair))
+
+    def latest(self, *, repair: bool = False) -> TranscriptEntry | None:
+        latest: TranscriptEntry | None = None
+        for entry in self.iter_entries(repair=repair):
+            latest = entry
+        return latest
+
+    def latest_of_type(self, entry_type: str, *, repair: bool = False) -> TranscriptEntry | None:
+        latest: TranscriptEntry | None = None
+        for entry in self.iter_entries(repair=repair):
+            if entry.type == entry_type:
+                latest = entry
+        return latest
+
+    def messages(self, *, repair: bool = False) -> list[dict[str, Any]]:
+        return [dict(entry.payload) for entry in self.iter_entries(repair=repair) if entry.type == "message"]
+
+    def active_entries(self, *, repair: bool = False) -> list[TranscriptEntry]:
+        boundary = self.latest_of_type("compact_boundary", repair=repair)
+        if boundary is None:
+            return list(self.iter_entries(repair=repair))
+        retained_ids = [str(item) for item in boundary.payload.get("retained_entry_ids", [])]
+        retained_set = set(retained_ids)
+        retained_by_id: dict[str, TranscriptEntry] = {}
+        tail: list[TranscriptEntry] = []
+        for entry in self.iter_entries(repair=repair):
+            if entry.entry_id in retained_set and entry.seq < boundary.seq:
+                retained_by_id[entry.entry_id] = entry
+            elif entry.seq > boundary.seq:
+                tail.append(entry)
+        missing = [entry_id for entry_id in retained_ids if entry_id not in retained_by_id]
+        if missing:
+            raise TranscriptIntegrityError(f"Compact boundary references missing retained entries: {', '.join(missing)}")
+        return [boundary, *(retained_by_id[item] for item in retained_ids), *tail]
+
+    def active_messages(self, *, repair: bool = False) -> list[dict[str, Any]]:
+        messages: list[dict[str, Any]] = []
+        for entry in self.active_entries(repair=repair):
+            if entry.type == "message":
+                messages.append(dict(entry.payload))
+            elif entry.type == "compact_boundary" and entry.payload.get("summary"):
+                messages.insert(0, {"role": "system", "content": str(entry.payload["summary"]), "metadata": {"synthetic": True, "source": "compact_boundary"}})
+        return messages
+
+    def audit(self) -> dict[str, Any]:
+        entries = self.read_all(repair=False)
+        return {"schema_version": SCHEMA_VERSION, "session_id": self.session_id or (entries[0].session_id if entries else ""), "entries": len(entries), "head": entries[-1].entry_id if entries else None}
+
+
+@dataclass(slots=True)
+class _WriteRequest:
+    operation: str
+    entry_type: str = ""
+    payload: dict[str, Any] = field(default_factory=dict)
+    force_fsync: bool = False
+    result: concurrent.futures.Future[Any] = field(default_factory=concurrent.futures.Future)
+
+
+class TranscriptWriter:
+    """Bounded ordered writer backed by one asyncio consumer task.
+
+    The agent loop still has synchronous call sites, so the queue lives on a small
+    private event-loop thread. Sync callers block on the request future; async callers
+    await the same future without blocking their provider loop.
+    """
+
+    def __init__(
+        self,
+        path: Path,
+        session_id: str,
+        *,
+        workspace: str = "",
+        task_list_id: str | None = None,
+        provider: str = "",
+        model: str = "",
+        create: bool = True,
+        queue_size: int = 256,
+    ) -> None:
+        self.path = path
+        self.session_id = session_id
+        self.workspace = workspace
+        self.task_list_id = task_list_id or session_id
+        self.provider = provider
+        self.model = model
+        self.lock_path = path.parent / f".{path.name}.lock"
+        self.reader = TranscriptReader(path, session_id)
+        self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        try:
+            self.path.parent.chmod(0o700)
+        except OSError:
+            pass
+        try:
+            self._lifecycle_lock = LifecycleLock(self.lock_path)
+        except LockUnavailableError as exc:
+            raise TranscriptLockedError(f"Session is already open: {session_id}") from exc
+        try:
+            entries = self.reader.read_all(repair=True) if path.exists() else []
+            self._tail = entries[-1] if entries else None
+            self._error: BaseException | None = None
+            self._closed = False
+            self._queue_size = max(1, queue_size)
+            self._loop: asyncio.AbstractEventLoop | None = None
+            self._queue: asyncio.Queue[_WriteRequest] | None = None
+            self._ready = threading.Event()
+            self._thread = threading.Thread(target=self._run_loop, name=f"agentlab-transcript-{session_id}", daemon=True)
+            self._thread.start()
+            self._ready.wait()
+            if self._loop is None or self._queue is None:
+                raise RuntimeError("Transcript writer failed to start")
+            if create and self._tail is None:
+                self.append(
+                    "session_start",
+                    {
+                        "workspace": workspace,
+                        "task_list_id": self.task_list_id,
+                        "provider": provider,
+                        "model": model,
+                        "created_by_version": __version__,
+                        "title": "",
+                    },
+                    force_fsync=True,
+                )
+        except BaseException:
+            self._lifecycle_lock.close()
+            raise
+
+    def _run_loop(self) -> None:
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        self._loop = loop
+        self._queue = asyncio.Queue(maxsize=self._queue_size)
+        self._ready.set()
+        try:
+            loop.run_until_complete(self._consume())
+        finally:
+            loop.close()
+
+    async def _consume(self) -> None:
+        assert self._queue is not None
+        while True:
+            request = await self._queue.get()
+            try:
+                if self._error is not None:
+                    raise self._error
+                if request.operation == "append":
+                    request.result.set_result(self._write_append(request))
+                elif request.operation in {"flush", "close"}:
+                    self._sync_file()
+                    request.result.set_result(None)
+                else:  # pragma: no cover - internal invariant
+                    raise RuntimeError(f"Unknown transcript operation: {request.operation}")
+            except BaseException as exc:
+                if self._error is None:
+                    self._error = exc
+                request.result.set_exception(exc)
+            finally:
+                self._queue.task_done()
+            if request.operation == "close":
+                return
+
+    def _write_append(self, request: _WriteRequest) -> TranscriptEntry:
+        if request.entry_type not in ENTRY_TYPES:
+            raise TranscriptIntegrityError(f"Unsupported transcript record type: {request.entry_type}")
+        latest = self._tail
+        if latest is None:
+            if request.entry_type != "session_start":
+                raise TranscriptIntegrityError("The first transcript entry must be session_start")
+            parent_id = None
+            seq = 0
+        else:
+            if latest.session_id != self.session_id:
+                raise TranscriptIntegrityError("Transcript session id mismatch")
+            parent_id = latest.entry_id
+            seq = latest.seq + 1
+        entry = TranscriptEntry(
+            SCHEMA_VERSION,
+            self.session_id,
+            str(uuid4()),
+            parent_id,
+            seq,
+            now_iso(),
+            request.entry_type,
+            request.payload,
+        )
+        flags = os.O_APPEND | os.O_CREAT | os.O_WRONLY
+        fd = os.open(self.path, flags, 0o600)
+        try:
+            data = (json.dumps(entry.to_dict(), ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
+            view = memoryview(data)
+            while view:
+                written = os.write(fd, view)
+                if written <= 0:  # pragma: no cover - defensive OS boundary
+                    raise OSError("Transcript append made no progress")
+                view = view[written:]
+            if request.force_fsync:
+                os.fsync(fd)
+        finally:
+            os.close(fd)
+        self._tail = entry
+        return entry
+
+    def _sync_file(self) -> None:
+        if not self.path.exists():
+            return
+        fd = os.open(self.path, os.O_APPEND | os.O_WRONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+    def _enqueue(self, request: _WriteRequest, *, allow_error: bool = False) -> concurrent.futures.Future[Any]:
+        if self._closed:
+            raise RuntimeError("Transcript writer is closed")
+        if self._error is not None and not allow_error:
+            raise self._error
+        assert self._loop is not None and self._queue is not None
+        asyncio.run_coroutine_threadsafe(self._queue.put(request), self._loop).result()
+        return request.result
+
+    async def _enqueue_async(self, request: _WriteRequest) -> concurrent.futures.Future[Any]:
+        if self._closed:
+            raise RuntimeError("Transcript writer is closed")
+        if self._error is not None:
+            raise self._error
+        assert self._loop is not None and self._queue is not None
+        await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(self._queue.put(request), self._loop))
+        return request.result
+
+    def append(self, entry_type: str, payload: dict[str, Any] | None = None, *, force_fsync: bool = False) -> TranscriptEntry:
+        request = _WriteRequest("append", entry_type, dict(payload or {}), force_fsync)
+        return self._enqueue(request).result()
+
+    def flush(self) -> None:
+        self._enqueue(_WriteRequest("flush")).result()
+
+    async def append_async(self, entry_type: str, payload: dict[str, Any] | None = None, *, force_fsync: bool = False) -> TranscriptEntry:
+        request = _WriteRequest("append", entry_type, dict(payload or {}), force_fsync)
+        future = await self._enqueue_async(request)
+        return await asyncio.wrap_future(future)
+
+    async def flush_async(self) -> None:
+        await asyncio.wrap_future(await self._enqueue_async(_WriteRequest("flush")))
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        try:
+            self._enqueue(_WriteRequest("close"), allow_error=True).result()
+        finally:
+            self._closed = True
+            if self._thread.is_alive():
+                self._thread.join(timeout=5)
+            self._lifecycle_lock.close()

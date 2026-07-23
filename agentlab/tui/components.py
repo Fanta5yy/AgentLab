@@ -830,8 +830,6 @@ class TwoLineFooter(Vertical):
             budget = f"calls: {footer.main_model_calls}+{footer.auxiliary_model_calls}"
             if footer.budget_continuations:
                 budget += f" | continued: {footer.budget_continuations}"
-            if footer.checkpoint_status:
-                budget += f" | {footer.checkpoint_status}"
         second = Text()
         notice = footer.notice
         if notice:

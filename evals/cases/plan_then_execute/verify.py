@@ -7,11 +7,11 @@ import sys
 from pathlib import Path
 
 
-def runtime_events(session_dir: Path) -> list[dict]:
+def runtime_events(transcript: Path) -> list[dict]:
     return [
         dict(json.loads(line).get("payload") or {})
-        for line in (session_dir / "transcript.jsonl").read_text(encoding="utf-8").splitlines()
-        if json.loads(line).get("type") == "runtime_event"
+        for line in transcript.read_text(encoding="utf-8").splitlines()
+        if json.loads(line).get("type") == "session_metadata" and (json.loads(line).get("payload") or {}).get("kind") == "runtime_event"
     ]
 
 
@@ -19,12 +19,13 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--workspace", type=Path, required=True)
     parser.add_argument("--session-dir", type=Path, required=True)
+    parser.add_argument("--transcript", type=Path, required=True)
     args = parser.parse_args()
     test = subprocess.run([sys.executable, "-m", "pytest", "-q"], cwd=args.workspace, capture_output=True, text=True)
     names = (args.workspace / "app" / "names.py")
     email = (args.workspace / "app" / "email.py").read_text(encoding="utf-8")
     console = (args.workspace / "app" / "console.py").read_text(encoding="utf-8")
-    events = runtime_events(args.session_dir)
+    events = runtime_events(args.transcript)
     event_names = [str(event.get("event") or "") for event in events]
     checks = [
         {"name": "pytest", "passed": test.returncode == 0, "detail": test.stdout.strip() or test.stderr.strip()},

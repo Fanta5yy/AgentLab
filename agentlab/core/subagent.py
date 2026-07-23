@@ -24,8 +24,6 @@ from agentlab.core.models import (
     AgentWorkerStatus,
     ApprovalAction,
     ApprovalDecision,
-    TaskEvidence,
-    TaskStatus,
     UsageInfo,
 )
 from agentlab.core.sandbox import GitWorktreeSandbox, SandboxError
@@ -33,7 +31,7 @@ from agentlab.core.tool_failures import RepeatedToolFailureGuard
 from agentlab.core.tool_executor import PlannedToolCall, ToolExecutor
 from agentlab.permissions import PermissionDecision, PermissionMode, permission_context_from_run_config
 from agentlab.providers.base import LLMProvider, ToolCall
-from agentlab.session import SessionStore, now_iso
+from agentlab.session_runtime import SessionRuntime, now_iso
 from agentlab.tools import ToolResult, ToolStatus, create_default_registry
 
 AgentProgressCallback = Callable[[dict[str, Any]], Awaitable[None]]
@@ -43,19 +41,18 @@ SubagentProgressCallback = AgentProgressCallback
 async def _noop_subagent_progress(_: dict[str, Any]) -> None:
     return None
 
-WORKSPACE_READ_TOOLS = {"read_file", "read_tool_result", "read_artifact", "list_dir", "search_text", "glob_files", "task_list", "task_get"}
+WORKSPACE_READ_TOOLS = {"read_file", "read_tool_result", "read_artifact", "list_dir", "search_text", "glob_files", "TaskList", "TaskGet"}
 RESEARCH_TOOLS = {"web_search", "web_fetch", "read_tool_result", "read_artifact"}
 READ_ONLY_TOOLS = WORKSPACE_READ_TOOLS | {"web_search", "web_fetch"}
 READ_ONLY_MCP_TOOLS = {"mcp_list_servers", "mcp_list_tools", "mcp_call_tool"}
-RESULT_FILE = "result.json"
-HANDOFF_FILE = RESULT_FILE
+RESULT_DISPLAY_NAME = "agent-result.json"
 CANDIDATE_FILE = "sandbox-candidate.json"
 COMPACT_FINDING_LIMIT = 5
 COMPACT_EVIDENCE_LIMIT = 5
 COMPACT_RISK_LIMIT = 3
 COMPACT_OPEN_QUESTION_LIMIT = 3
 COMPACT_ITEM_CHAR_LIMIT = 300
-PLAN_TOOLS = READ_ONLY_TOOLS | {"ask_user_question", "propose_plan"}
+PLAN_TOOLS = READ_ONLY_TOOLS | {"ask_user_question", "EnterPlanMode", "ExitPlanMode"}
 GENERAL_PURPOSE_TOOLS = {"*"}
 PERMISSION_RANK = {
     PermissionMode.PLAN: 0,
@@ -339,7 +336,7 @@ AgentResult = SubagentResult
 class AgentWorkerSupervisor:
     """Session-local background subagent task manager."""
 
-    def __init__(self, session: SessionStore | None) -> None:
+    def __init__(self, session: SessionRuntime | None) -> None:
         self.session = session
         self._tasks: dict[str, asyncio.Task[AgentResult]] = {}
         self._runners: dict[str, SubagentRunner] = {}
@@ -378,9 +375,9 @@ class AgentWorkerSupervisor:
             mode=AgentWorkerMode.BACKGROUND,
             permission_mode=runner.permission_mode.value,
             isolation=runner.profile.isolation,
-            transcript_ref=runner._subagent_relative_path("transcript.jsonl"),
-            result_ref=runner._subagent_relative_path(RESULT_FILE),
-            task_output_ref=runner._subagent_relative_path(RESULT_FILE),
+            transcript_ref=runner._subagent_transcript_ref(),
+            result_ref="",
+            task_output_ref="",
             last_event="started",
             started_at=now_iso(),
             updated_at=now_iso(),
@@ -582,7 +579,7 @@ class SubagentRunner:
         profile: SubagentProfile,
         provider: LLMProvider | None = None,
         model: str = "",
-        parent_session: SessionStore | None = None,
+        parent_session: SessionRuntime | None = None,
         run_config: AgentRunConfig | None = None,
         allowed_tools: set[str] | None = None,
         permission_mode: PermissionMode | None = None,
@@ -621,7 +618,7 @@ class SubagentRunner:
         self.record_lifecycle_events = record_lifecycle_events
         self.emit_progress = emit_progress or _noop_subagent_progress
         self.parent_session = parent_session
-        self.session = parent_session.agent_store(self.sub_run_id) if parent_session is not None else SessionStore(self.cwd, None)
+        self.session = parent_session.agent_store(self.sub_run_id) if parent_session is not None else SessionRuntime(self.cwd, None)
         self.context = ContextManager(self.cwd, self.session, profile.system_prompt, run_config=self.run_config)
         self.delegated_task = ""
         self.focus = ""
@@ -805,7 +802,7 @@ class SubagentRunner:
             if not self._forced_finalization_reason and self.max_turns is not None and model_calls >= max(0, self.max_turns - 1):
                 self._request_finalization("max_turns")
             finalization = self._forced_finalization_reason
-            if self.context.needs_compaction():
+            if self.context.needs_compaction() and self.context.has_compactable_messages():
                 compacted = self.context.compact(focus=self.delegated_task or "subagent task", trigger_reason="auto", phase="agent")
                 self.session.append_compaction({"run_id": self.sub_run_id, **compacted.payload})
             model_calls += 1
@@ -1149,7 +1146,6 @@ class SubagentRunner:
                 "result": result.content,
                 "metadata": result.metadata,
                 "duration_ms": outcomes[0][0].duration_ms,
-                "checkpoint_id": outcomes[0][0].checkpoint_id,
                 "error_type": outcomes[0][0].error_type,
             },
         )
@@ -1176,9 +1172,15 @@ class SubagentRunner:
             "diff": diff.diff,
             "diff_review": diff.review.to_payload() if diff.review else {},
         }
-        candidate_path = self.session.session_dir / CANDIDATE_FILE
-        candidate_path.write_text(json.dumps(candidate, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        self.sandbox_candidate_ref = self._subagent_relative_path(CANDIDATE_FILE)
+        artifact_session = self.parent_session or self.session
+        candidate_ref = artifact_session.artifacts.put(
+            (json.dumps(candidate, ensure_ascii=False, indent=2) + "\n").encode("utf-8"),
+            media_type="application/json",
+            display_name=f"{self.sub_run_id}-{CANDIDATE_FILE}",
+        )
+        self.sandbox_candidate_ref = f"artifacts/{candidate_ref.sha256}"
+        if self.parent_session is not None:
+            self.parent_session.update_agent_record(self.sub_run_id, task_output_ref=self.sandbox_candidate_ref)
         result.sandbox_candidate_ref = self.sandbox_candidate_ref
         result.files_modified.extend(file for file in diff.changed_files if file not in result.files_modified)
         result.risks.append("Subagent changes are pending parent review and have not been applied to the workspace.")
@@ -1229,9 +1231,9 @@ class SubagentRunner:
         if result.status in {"ok", "partial"}:
             await self._record_parent_task_result(result)
         elif result.status == "error":
-            await self._record_parent_task_result(result, forced_status=TaskStatus.PENDING)
+            await self._record_parent_task_result(result, forced_status="pending")
         elif result.status in {"blocked", "paused"}:
-            await self._record_parent_task_result(result, forced_status=TaskStatus.PENDING)
+            await self._record_parent_task_result(result, forced_status="pending")
         if self.parent_session is None or not self.record_lifecycle_events:
             self._update_run_record(
                 _result_run_status(result),
@@ -1260,54 +1262,43 @@ class SubagentRunner:
     async def _update_parent_task(self, status: str) -> None:
         if self.parent_session is None or not self.task_id:
             return
-        existing = self.parent_session.get_task(self.task_id)
+        existing = self.parent_session.tasks.get(self.task_id)
         if existing is None:
             return
         owner = self._task_owner()
-        payload = {
-            **existing.to_dict(),
-            "status": status,
-            "owner": owner,
-            "active_form": existing.active_form or existing.subject,
-            "updated_at": now_iso(),
-            "run_id": existing.run_id or self.sub_run_id,
-        }
-        self.parent_session.append_task_event(payload)
+        updated = self.parent_session.tasks.update(
+            self.task_id,
+            status=status,
+            owner=owner,
+            active_form=existing.active_form or existing.subject,
+        )
+        payload = updated.to_dict()
+        self.parent_session.append("session_metadata", {"kind": "task_event", "event": "task_updated", "task_id": self.task_id})
         await self._emit_progress("agent_task_updated", {"task": payload, "task_id": self.task_id})
 
-    async def _record_parent_task_result(self, result: SubagentResult, forced_status: TaskStatus | None = None) -> None:
+    async def _record_parent_task_result(self, result: SubagentResult, forced_status: str | None = None) -> None:
         if self.parent_session is None or not self.task_id:
             return
-        existing = self.parent_session.get_task(self.task_id)
+        existing = self.parent_session.tasks.get(self.task_id)
         if existing is None:
             return
         owner = self._task_owner()
-        status = forced_status or TaskStatus.IN_PROGRESS
-        evidence_summary = result.summary
+        status = forced_status or "in_progress"
         handoff_ref = result.handoff.result_ref if result.handoff is not None else ""
-        evidence = TaskEvidence(
-            type="agent",
-            summary=evidence_summary,
-            path=handoff_ref,
-            tool_call_id=self.sub_run_id,
-            status=result.status,
-            created_at=now_iso(),
-        )
-        payload = {
-            **existing.to_dict(),
-            "status": status.value,
-            "owner": owner,
-            "evidence": [item.to_dict() for item in [*existing.evidence, evidence]],
-            "blocker_reason": (result.termination_reason or result.summary[:300]) if result.status in {"blocked", "error", "paused"} else existing.blocker_reason,
-            "next_action": (
-                "Resume the subagent or address the recorded blocker before continuing the task."
-                if result.status in {"blocked", "error", "paused"}
-                else ("Use the returned evidence and resolve any open questions in the parent task." if result.open_questions else existing.next_action)
-            ),
-            "updated_at": now_iso(),
-            "run_id": existing.run_id or self.sub_run_id,
+        metadata = {
+            **existing.metadata,
+            "lastAgentResult": {
+                "agentId": self.sub_run_id,
+                "status": result.status,
+                "summary": result.summary,
+                "resultRef": handoff_ref,
+                "terminationReason": result.termination_reason,
+                "updatedAt": now_iso(),
+            },
         }
-        self.parent_session.append_task_event(payload)
+        updated = self.parent_session.tasks.update(self.task_id, status=status, owner=owner, metadata=metadata)
+        payload = updated.to_dict()
+        self.parent_session.append("session_metadata", {"kind": "task_event", "event": "task_updated", "task_id": self.task_id})
         await self._emit_progress("agent_task_updated", {"task": payload, "task_id": self.task_id})
 
     async def _emit_progress(self, event: str, payload: dict[str, Any]) -> None:
@@ -1355,8 +1346,8 @@ class SubagentRunner:
                 mode=self.run_mode,
                 permission_mode=self.permission_mode.value,
                 isolation=self.profile.isolation,
-                transcript_ref=self._subagent_relative_path("transcript.jsonl"),
-                result_ref=handoff_ref or self._subagent_relative_path(RESULT_FILE),
+                transcript_ref=self._subagent_transcript_ref(),
+                result_ref=handoff_ref,
                 last_event=last_event,
                 waiting_for=waiting_for,
                 started_at=now,
@@ -1425,8 +1416,10 @@ class SubagentRunner:
         result.risks = list(handoff.risks)
         result.open_questions = list(handoff.open_questions)
         result.status = handoff.status or result.status
-        self.session.append_context_summary(
+        self.session.append(
+            "session_metadata",
             {
+                "kind": "context_summary",
                 "source": "agent",
                 "agent": self.profile.name,
                 "agent_name": self.profile.name,
@@ -1475,7 +1468,7 @@ class SubagentRunner:
             open_questions = [headline]
         if status == "ok" and failed_sources:
             status = "partial"
-        transcript_ref = self._subagent_relative_path("transcript.jsonl")
+        transcript_ref = self._subagent_transcript_ref()
         return SubagentHandoff(
             status=status,
             headline=_limit_text(headline),
@@ -1522,20 +1515,18 @@ class SubagentRunner:
         return {}
 
     def _write_handoff(self, handoff: SubagentHandoff) -> str:
-        path = self.session.session_dir / RESULT_FILE
-        relative = self._subagent_relative_path(RESULT_FILE)
         payload = handoff.to_dict()
-        payload["result_ref"] = relative
-        payload["handoff_ref"] = relative
-        path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        handoff.result_ref = relative
-        handoff.handoff_ref = relative
+        artifact_session = self.parent_session or self.session
+        ref = artifact_session.artifacts.put(
+            (json.dumps(payload, ensure_ascii=False, indent=2) + "\n").encode("utf-8"),
+            media_type="application/json",
+            display_name=f"{self.sub_run_id}-{RESULT_DISPLAY_NAME}",
+        )
+        relative = f"artifacts/{ref.sha256}"
         return relative
 
-    def _subagent_relative_path(self, filename: str) -> str:
-        if self.parent_session is not None:
-            return f"agents/{self.sub_run_id}/{filename}"
-        return filename
+    def _subagent_transcript_ref(self) -> str:
+        return f"subagents/{self.sub_run_id}.jsonl"
 
     def _render_compact_handoff(self, handoff: SubagentHandoff) -> str:
         lines = [f"Subagent {handoff.agent or handoff.agent_name} {handoff.status}: {handoff.headline}"]
@@ -1608,7 +1599,7 @@ class ExploreSubagent:
         *,
         provider: LLMProvider | None = None,
         model: str = "",
-        parent_session: SessionStore | None = None,
+        parent_session: SessionRuntime | None = None,
         run_config: AgentRunConfig | None = None,
         max_turns: int | None = None,
         max_tool_steps: int | None = None,
@@ -1699,7 +1690,7 @@ def _load_custom_profile(path: Path) -> SubagentProfile:
     tools = set(config.tools if isinstance(config.tools, list) else [])
     if not tools:
         tools = {"*"}
-    known_tools = WORKSPACE_READ_TOOLS | RESEARCH_TOOLS | {"edit_file", "apply_patch", "write_file", "run_shell", "task_create", "task_update", "ask_user_question", "propose_plan", "*"}
+    known_tools = WORKSPACE_READ_TOOLS | RESEARCH_TOOLS | {"edit_file", "apply_patch", "write_file", "run_shell", "TaskCreate", "TaskUpdate", "ask_user_question", "EnterPlanMode", "ExitPlanMode", "*"}
     unknown = tools - known_tools
     if unknown:
         raise ValueError(f"unknown tools: {', '.join(sorted(unknown))}")

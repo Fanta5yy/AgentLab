@@ -1,0 +1,646 @@
+"""Runtime composition over the independent session v4 stores.
+
+This object owns no snapshot format.  It coordinates storage services for one
+top-level session (or one child transcript) and projects durable entries for the
+agent loop and TUI.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Any
+from uuid import uuid4
+
+from agentlab.core.models import AgentEvent, AgentRunRecord, AgentWorkerStatus
+from agentlab.storage import (
+    ArtifactStore,
+    PlanStore,
+    SessionCatalog,
+    SessionSummary,
+    StoragePaths,
+    TaskStore,
+    TransactionFile,
+    TransactionStore,
+    TranscriptEntry,
+    TranscriptReader,
+    TranscriptWriter,
+    now_iso,
+)
+from agentlab.storage.subagents import SubagentStore
+from agentlab.storage.transcript import SCHEMA_VERSION
+
+
+SESSION_SCHEMA_VERSION = SCHEMA_VERSION
+
+
+def estimate_tokens(text: str) -> int:
+    if not text:
+        return 0
+    ascii_chars = sum(1 for char in text if ord(char) < 128)
+    non_ascii = len(text) - ascii_chars
+    return max(1, (ascii_chars + 3) // 4 + non_ascii)
+
+
+@dataclass(slots=True)
+class SessionEvent:
+    type: str
+    payload: dict[str, Any]
+    created_at: str
+    entry_id: str = ""
+
+
+@dataclass(slots=True)
+class CompactionRecord:
+    compaction_id: str
+    strategy: str = "local"
+    focus: str = ""
+    summary: str = ""
+    summary_markdown: str = ""
+    recent_tail: str = ""
+    trigger_reason: str = ""
+    phase: str = ""
+    source_message_ids: list[str] = field(default_factory=list)
+    retained_message_ids: list[str] = field(default_factory=list)
+    cleared_tool_results: list[str] = field(default_factory=list)
+    before_chars: int = 0
+    after_chars: int = 0
+    before_tokens: int = 0
+    after_tokens: int = 0
+    active_tokens_before: int = 0
+    active_tokens_after: int = 0
+    model_context_window_tokens: int = 0
+    target_tokens: int = 0
+    compaction_usage: dict[str, Any] = field(default_factory=dict)
+    quality_warnings: list[str] = field(default_factory=list)
+    provider_items: list[dict[str, Any]] = field(default_factory=list)
+    opaque_state: dict[str, Any] = field(default_factory=dict)
+    created_at: str = ""
+
+
+@dataclass(slots=True)
+class ApplyTransactionFile:
+    path: str
+    before_exists: bool
+    before_content: str = ""
+    before_hash: str = ""
+    after_exists: bool = False
+    after_content: str = ""
+    after_hash: str = ""
+
+
+@dataclass(slots=True)
+class ApplyTransactionRecord:
+    transaction_id: str
+    label: str
+    files: list[ApplyTransactionFile]
+    created_at: str
+    status: str = "applied"
+    undone_at: str = ""
+
+
+@dataclass(slots=True)
+class PlanState:
+    slug: str
+    status: str
+    markdown: str = ""
+    sha256: str = ""
+    feedback: str = ""
+    approved_entry_id: str = ""
+    updated_at: str = ""
+    integrity_warning: str = ""
+
+    @property
+    def title(self) -> str:
+        for line in self.markdown.splitlines():
+            if line.startswith("#"):
+                return line.lstrip("# ").strip()
+        return self.slug
+
+class SessionRuntime:
+    """Compose v4 storage services without recreating a persistence god object."""
+
+    def __init__(
+        self,
+        cwd: Path,
+        session_id: str | None = None,
+        *,
+        storage_home: Path | None = None,
+        transcript_path: Path | None = None,
+        task_list_id: str | None = None,
+        parent_session_id: str = "",
+        provider: str = "",
+        model: str = "",
+    ) -> None:
+        self.cwd = cwd.resolve()
+        self.paths = StoragePaths(self.cwd, home=storage_home)
+        self.paths.ensure_roots()
+        self.session_id = session_id or str(uuid4())
+        self.task_list_id = task_list_id or self.session_id
+        self.parent_session_id = parent_session_id
+        self.provider_name = provider
+        self.model_name = model
+        self.transcript_path = transcript_path or self.paths.transcript_path(self.session_id)
+        existing_transcript = self.transcript_path.exists()
+        if session_id and transcript_path is None and not self.transcript_path.exists():
+            raise FileNotFoundError(f"Session not found: {session_id}")
+        self.writer = TranscriptWriter(
+            self.transcript_path,
+            self.session_id,
+            workspace=str(self.cwd),
+            task_list_id=self.task_list_id,
+            provider=provider,
+            model=model,
+            create=True,
+        )
+        self.reader = TranscriptReader(self.transcript_path, self.session_id)
+        header = next(self.reader.iter_entries(repair=True), None)
+        if header is None:
+            self.writer.close()
+            raise TranscriptIntegrityError("Session transcript is empty")
+        header_workspace = Path(str(header.payload.get("workspace") or "")).resolve(strict=False)
+        if header_workspace != self.cwd:
+            self.writer.close()
+            raise TranscriptIntegrityError("Session workspace does not match the current project")
+        self.task_list_id = str(header.payload.get("task_list_id") or self.task_list_id)
+        self.provider_name = str(header.payload.get("provider") or self.provider_name)
+        self.model_name = str(header.payload.get("model") or self.model_name)
+        self.path = self.transcript_path
+        self.session_dir = self.paths.session_root(parent_session_id or self.session_id)
+        self.session_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        try:
+            self.session_dir.chmod(0o700)
+        except OSError:
+            pass
+        self.tasks = TaskStore(self.paths, self.task_list_id)
+        self.plans = PlanStore(self.paths)
+        self.artifacts = ArtifactStore(self.paths, parent_session_id or self.session_id)
+        self.transactions = TransactionStore(self.paths, parent_session_id or self.session_id, self.artifacts)
+        self.subagents = SubagentStore(self.paths, parent_session_id or self.session_id)
+        if existing_transcript:
+            self._repair_interrupted_tool_uses()
+            if not parent_session_id:
+                self.mark_active_agents_interrupted()
+
+    @property
+    def schema_version(self) -> int:
+        return SESSION_SCHEMA_VERSION
+
+    @classmethod
+    def list_sessions(cls, cwd: Path, *, storage_home: Path | None = None) -> list[str]:
+        return [item.session_id for item in SessionCatalog(StoragePaths(cwd, home=storage_home)).list()]
+
+    @classmethod
+    def list_session_summaries(cls, cwd: Path, *, storage_home: Path | None = None):
+        return SessionCatalog(StoragePaths(cwd, home=storage_home)).list()
+
+    def append(self, event_type: str, payload: dict[str, Any], *, force_fsync: bool = False) -> SessionEvent:
+        data = dict(payload)
+        entry = self.writer.append(event_type, data, force_fsync=force_fsync)
+        return SessionEvent(event_type, data, entry.timestamp, entry.entry_id)
+
+    def append_message(self, payload: dict[str, Any], *, force_fsync: bool = False) -> SessionEvent:
+        message = dict(payload)
+        message.setdefault("id", str(uuid4()))
+        message.setdefault("created_at", now_iso())
+        message.setdefault("metadata", {})
+        message.setdefault("estimated_tokens", estimate_tokens(str(message.get("content") or "")))
+        message.setdefault("content_blocks", self._content_blocks(message))
+        return self.append("message", message, force_fsync=force_fsync)
+
+    @staticmethod
+    def _content_blocks(message: dict[str, Any]) -> list[dict[str, Any]]:
+        blocks: list[dict[str, Any]] = []
+        content = message.get("content")
+        if content not in {None, ""}:
+            if message.get("role") == "tool":
+                blocks.append(
+                    {
+                        "type": "tool_result",
+                        "tool_use_id": str(message.get("tool_call_id") or ""),
+                        "content": str(content),
+                        "is_error": bool(message.get("metadata", {}).get("is_error")),
+                    }
+                )
+            else:
+                blocks.append({"type": "text", "text": str(content)})
+        for raw in message.get("tool_calls", []) or []:
+            function = dict(raw.get("function") or {})
+            arguments = function.get("arguments") or {}
+            if isinstance(arguments, str):
+                try:
+                    arguments = json.loads(arguments)
+                except json.JSONDecodeError:
+                    arguments = {"raw": arguments}
+            blocks.append(
+                {
+                    "type": "tool_use",
+                    "id": str(raw.get("id") or ""),
+                    "name": str(function.get("name") or ""),
+                    "input": dict(arguments) if isinstance(arguments, dict) else {"value": arguments},
+                }
+            )
+        return blocks
+
+    def _repair_interrupted_tool_uses(self) -> None:
+        pending: dict[str, str] = {}
+        for entry in self.reader.iter_entries(repair=True):
+            if entry.type != "message":
+                continue
+            message = entry.payload
+            if message.get("role") == "assistant":
+                for call in message.get("tool_calls", []) or []:
+                    function = dict(call.get("function") or {})
+                    call_id = str(call.get("id") or "")
+                    if call_id:
+                        pending[call_id] = str(function.get("name") or "unknown")
+            elif message.get("role") == "tool":
+                pending.pop(str(message.get("tool_call_id") or ""), None)
+        for call_id, name in pending.items():
+            self.append_message(
+                {
+                    "role": "tool",
+                    "tool_call_id": call_id,
+                    "name": name,
+                    "content": "Tool execution was interrupted before a durable result was recorded. The tool was not retried.",
+                    "metadata": {"synthetic": True, "source": "interrupted_tool_use", "is_error": True},
+                },
+                force_fsync=True,
+            )
+
+    def append_runtime_event(self, event: AgentEvent) -> SessionEvent:
+        data = {"kind": "runtime_event", **event.to_record()}
+        entry = self.writer.append("session_metadata", data)
+        return SessionEvent("runtime_event", data, entry.timestamp, entry.entry_id)
+
+    def append_ui_event(self, payload: dict[str, Any]) -> SessionEvent:
+        data = {"kind": "ui_event", **dict(payload)}
+        entry = self.writer.append("session_metadata", data)
+        return SessionEvent("ui_event", data, entry.timestamp, entry.entry_id)
+
+    def append_steer_event(self, payload: dict[str, Any]) -> SessionEvent:
+        data = dict(payload)
+        data.setdefault("steer_id", f"steer-{uuid4().hex[:10]}")
+        data.setdefault("status", "queued")
+        stored = {"kind": "steer_event", **data}
+        entry = self.writer.append("session_metadata", stored)
+        return SessionEvent("steer_event", data, entry.timestamp, entry.entry_id)
+
+    def pending_steers(self) -> list[dict[str, Any]]:
+        state: dict[str, dict[str, Any]] = {}
+        order: list[str] = []
+        for event in self.load():
+            if event.type != "steer_event":
+                continue
+            steer_id = str(event.payload.get("steer_id") or "")
+            if steer_id not in state:
+                order.append(steer_id)
+            state[steer_id] = dict(event.payload)
+        return [state[item] for item in order if state[item].get("status") == "queued"]
+
+    def append_session_meta(self, payload: dict[str, Any]) -> SessionEvent:
+        return self.append("session_metadata", payload)
+
+    def set_title(self, title: str) -> SessionEvent:
+        title = " ".join(title.split()).strip()
+        if not title:
+            raise ValueError("Session title cannot be empty")
+        entry = self.writer.append("session_metadata", {"title": title}, force_fsync=True)
+        return SessionEvent("session_meta", {"title": title}, entry.timestamp, entry.entry_id)
+
+    def title(self) -> str:
+        latest = ""
+        for entry in self.reader.iter_entries(repair=True):
+            if entry.type == "session_metadata" and entry.payload.get("title"):
+                latest = str(entry.payload["title"])
+        if latest:
+            return latest
+        return next((str(item.get("content") or "") for item in self.messages() if item.get("role") == "user"), "")
+
+    def append_compaction(self, payload: dict[str, Any]) -> SessionEvent:
+        self.writer.flush()
+        data = dict(payload)
+        data.setdefault("compaction_id", f"compact-{uuid4().hex[:10]}")
+        entries = list(self.reader.iter_entries(repair=True))
+        by_message_id = {
+            str(entry.payload.get("id") or ""): entry.entry_id
+            for entry in entries
+            if entry.type == "message" and entry.payload.get("id")
+        }
+        retained = list(data.pop("retained_message_ids", data.get("retained_entry_ids", [])))
+        sources = list(data.get("source_message_ids", []))
+        data["retained_entry_ids"] = [by_message_id.get(str(item), str(item)) for item in retained]
+        if sources:
+            data.setdefault("compacted_through_entry_id", by_message_id.get(str(sources[-1]), str(sources[-1])))
+        entry = self.writer.append("compact_boundary", data, force_fsync=True)
+        self.append_plan_reference()
+        self.append_task_reminder(reason="compact")
+        return SessionEvent("compact_boundary", data, entry.timestamp, entry.entry_id)
+
+    def messages(self) -> list[dict[str, Any]]:
+        return self.reader.messages(repair=True)
+
+    def active_messages_after_compaction(self) -> list[dict[str, Any]]:
+        return [dict(entry.payload) for entry in self.reader.active_entries(repair=True) if entry.type == "message"]
+
+    def latest_compaction(self) -> CompactionRecord | None:
+        entry = self.reader.latest_of_type("compact_boundary", repair=True)
+        return self._compaction(entry) if entry else None
+
+    def list_compactions(self) -> list[CompactionRecord]:
+        return [self._compaction(entry) for entry in self.reader.iter_entries(repair=True) if entry.type == "compact_boundary"]
+
+    def get_compaction(self, compaction_id: str) -> CompactionRecord | None:
+        return next((item for item in self.list_compactions() if item.compaction_id == compaction_id), None)
+
+    def _compaction(self, entry: TranscriptEntry) -> CompactionRecord:
+        payload = entry.payload
+        fields = {item.name for item in CompactionRecord.__dataclass_fields__.values()}
+        values = {key: value for key, value in payload.items() if key in fields}
+        values["compaction_id"] = str(payload.get("compaction_id") or entry.entry_id)
+        values["retained_message_ids"] = [str(item) for item in payload.get("retained_entry_ids", [])]
+        values["created_at"] = entry.timestamp
+        return CompactionRecord(**values)
+
+    def load(self) -> list[SessionEvent]:
+        projected: list[SessionEvent] = []
+        for entry in self.reader.iter_entries(repair=True):
+            if entry.type == "session_start":
+                continue
+            event_type = entry.type
+            payload = dict(entry.payload)
+            if entry.type == "session_metadata" and payload.get("kind"):
+                event_type = str(payload.pop("kind"))
+            projected.append(SessionEvent(event_type, payload, entry.timestamp, entry.entry_id))
+        return projected
+
+    def load_runtime_events(self) -> list[AgentEvent]:
+        return [AgentEvent(str(event.payload.get("event") or ""), str(event.payload.get("run_id") or ""), {key: value for key, value in event.payload.items() if key not in {"event", "run_id"}}) for event in self.load() if event.type == "runtime_event"]
+
+    def latest_context_summary(self) -> str:
+        compact = self.latest_compaction()
+        return compact.summary if compact else ""
+
+    def enter_plan_mode(self) -> PlanState:
+        current = self.latest_plan()
+        if current and current.status in {"entered", "rejected"}:
+            return current
+        document = self.plans.create()
+        entry = self.writer.append("plan_state", {"state": "entered", "slug": document.slug, "sha256": document.sha256}, force_fsync=True)
+        return PlanState(document.slug, "entered", document.markdown, document.sha256, updated_at=entry.timestamp)
+
+    def review_plan(self, *, approved: bool, feedback: str = "") -> PlanState:
+        current = self.latest_plan()
+        if current is None or current.status not in {"entered", "rejected"}:
+            raise RuntimeError("Plan mode is not active")
+        document = self.plans.read(current.slug)
+        if not document.markdown.strip():
+            raise ValueError("Plan file is empty")
+        state = "approved" if approved else "rejected"
+        payload = {"state": state, "slug": document.slug, "sha256": document.sha256, "feedback": feedback, "markdown": document.markdown}
+        if approved:
+            self.plans.seal(document.slug)
+        try:
+            entry = self.writer.append("plan_state", payload, force_fsync=True)
+        except BaseException:
+            if approved:
+                self.plans.unseal(document.slug)
+            raise
+        return PlanState(document.slug, state, document.markdown, document.sha256, feedback, entry.entry_id if approved else "", entry.timestamp)
+
+    def latest_plan(self) -> PlanState | None:
+        entry = self.reader.latest_of_type("plan_state", repair=True)
+        if entry is None:
+            return None
+        slug = str(entry.payload.get("slug") or "")
+        status = str(entry.payload.get("state") or "entered")
+        expected_digest = str(entry.payload.get("sha256") or "")
+        durable_markdown = str(entry.payload.get("markdown") or "")
+        warning = ""
+        if status in {"entered", "rejected"}:
+            try:
+                document = self.plans.read(slug)
+            except FileNotFoundError as exc:
+                raise RuntimeError(f"Active plan draft is missing and cannot be recovered: {slug}") from exc
+            markdown = document.markdown
+            digest = document.sha256
+        else:
+            if not durable_markdown.strip():
+                raise RuntimeError(f"Approved plan transcript content is missing: {slug}")
+            markdown = durable_markdown
+            digest = expected_digest or hashlib.sha256(markdown.encode("utf-8")).hexdigest()
+            try:
+                document = self.plans.read(slug)
+                if document.sha256 != digest:
+                    warning = f"Approved plan file hash mismatch for {slug}; using transcript content."
+            except FileNotFoundError:
+                warning = f"Approved plan file is missing for {slug}; using transcript content."
+        return PlanState(
+            slug,
+            status,
+            markdown,
+            digest,
+            str(entry.payload.get("feedback") or ""),
+            entry.entry_id if status == "approved" else "",
+            entry.timestamp,
+            warning,
+        )
+
+    def latest_approved_plan(self) -> PlanState | None:
+        plan = self.latest_plan()
+        return plan if plan and plan.status == "approved" else None
+
+    def append_plan_reference(self) -> SessionEvent | None:
+        plan = self.latest_plan()
+        if plan is None:
+            return None
+        entry = self.writer.append("plan_file_reference", {"slug": plan.slug, "state": plan.status, "sha256": plan.sha256, "approved_entry_id": plan.approved_entry_id}, force_fsync=True)
+        return SessionEvent("plan_file_reference", dict(entry.payload), entry.timestamp, entry.entry_id)
+
+    def append_task_reminder(self, *, reason: str) -> SessionEvent | None:
+        tasks = self.tasks.reminder()
+        if not tasks:
+            return None
+        entry = self.writer.append("task_reminder", {"reason": reason, "tasks": tasks}, force_fsync=True)
+        return SessionEvent("task_reminder", dict(entry.payload), entry.timestamp, entry.entry_id)
+
+    def ensure_task_reminder(self) -> None:
+        if not self.tasks.reminder():
+            return
+        entries = list(self.reader.iter_entries(repair=True))
+        latest_reminder = max((entry.seq for entry in entries if entry.type == "task_reminder"), default=-1)
+        latest_boundary = max((entry.seq for entry in entries if entry.type == "compact_boundary"), default=-1)
+        latest_task_event = max(
+            (
+                entry.seq
+                for entry in entries
+                if entry.type == "session_metadata" and entry.payload.get("kind") == "task_event"
+            ),
+            default=-1,
+        )
+        anchor = max(latest_reminder, latest_task_event)
+        turns = sum(1 for entry in entries if entry.seq > anchor and entry.type == "message" and entry.payload.get("role") == "assistant")
+        if latest_reminder < 0 or latest_boundary > latest_reminder or turns >= 5:
+            self.append_task_reminder(reason="resume" if latest_reminder < 0 else "periodic")
+
+    def context_injections(self) -> list[dict[str, Any]]:
+        self.ensure_task_reminder()
+        entries = list(self.reader.iter_entries(repair=True))
+        boundary_seq = max((entry.seq for entry in entries if entry.type == "compact_boundary"), default=-1)
+        messages: list[dict[str, Any]] = []
+        plan = self.latest_plan()
+        if plan and plan.status in {"entered", "rejected"}:
+            document = self.plans.read(plan.slug)
+            messages.append(
+                {
+                    "role": "system",
+                    "content": (
+                        f"Plan mode is active. Edit only this plan file: {document.path}\n"
+                        "The complete current plan draft follows:\n\n"
+                        + (document.markdown or "[empty plan draft]")
+                    ),
+                    "metadata": {"synthetic": True, "source": "active_plan", "slug": plan.slug},
+                }
+            )
+        elif plan and plan.status == "approved":
+            reference = next(
+                (entry for entry in reversed(entries) if entry.type == "plan_file_reference" and entry.seq > boundary_seq),
+                None,
+            )
+            if reference is not None:
+                markdown = plan.markdown
+                try:
+                    document = self.plans.read(plan.slug)
+                    if document.sha256 == reference.payload.get("sha256"):
+                        markdown = document.markdown
+                except FileNotFoundError:
+                    pass
+                messages.append(
+                    {
+                        "role": "system",
+                        "content": (
+                            (f"Integrity warning: {plan.integrity_warning}\n\n" if plan.integrity_warning else "")
+                            + "The approved plan was reattached after compaction. Follow it as execution context:\n\n"
+                            + markdown
+                        ),
+                        "metadata": {"synthetic": True, "source": "plan_file_reference", "slug": plan.slug},
+                    }
+                )
+        reminder = next(
+            (entry for entry in reversed(entries) if entry.type == "task_reminder" and entry.seq > boundary_seq),
+            None,
+        )
+        if reminder is not None:
+            lines = ["Current durable tasks (use TaskGet for details):"]
+            for task in reminder.payload.get("tasks", []):
+                blocked = ",".join(task.get("blockedBy", []))
+                suffix = f" blockedBy={blocked}" if blocked else ""
+                lines.append(f"- [{task.get('status')}] {task.get('id')} owner={task.get('owner') or '-'}{suffix}: {task.get('subject')}")
+            messages.append({"role": "system", "content": "\n".join(lines), "metadata": {"synthetic": True, "source": "task_reminder"}})
+        return messages
+
+    def write_tool_result_artifact(self, *, tool_call_id: str, tool_name: str, content: str, metadata: dict[str, Any] | None = None) -> dict[str, Any]:
+        ref = self.artifacts.put(content.encode("utf-8"), media_type="text/plain", display_name=f"{tool_name}-{tool_call_id}.txt")
+        return {"artifact_ref": f"artifacts/{ref.sha256}", "tool_result_path": f"artifacts/{ref.sha256}", "artifact": ref.to_dict(), **dict(metadata or {})}
+
+    def record_apply_transaction(self, label: str, files: list[ApplyTransactionFile]) -> str:
+        transaction = self.transactions.record(label, [asdict(item) for item in files])
+        entry = self.writer.append(
+            "transaction_event",
+            {"event": "applied", "transaction_id": transaction.transaction_id, "label": label},
+            force_fsync=True,
+        )
+        self.transactions.set_originating_entry(transaction.transaction_id, entry.entry_id)
+        return transaction.transaction_id
+
+    def latest_apply_transaction(self) -> ApplyTransactionRecord | None:
+        transaction = self.transactions.latest_applied()
+        return self._transaction_record(transaction) if transaction else None
+
+    def get_apply_transaction(self, transaction_id: str) -> ApplyTransactionRecord | None:
+        transaction = self.transactions.get(transaction_id)
+        return self._transaction_record(transaction) if transaction else None
+
+    def undo_apply_transaction(self, transaction_id: str) -> ApplyTransactionRecord:
+        transaction = self.transactions.undo(transaction_id)
+        self.writer.append("transaction_event", {"event": "undone", "transaction_id": transaction_id}, force_fsync=True)
+        return self._transaction_record(transaction)
+
+    def _transaction_record(self, transaction) -> ApplyTransactionRecord:
+        files: list[ApplyTransactionFile] = []
+        for item in transaction.files:
+            before = self.artifacts.read(item.before_artifact).decode("utf-8", errors="replace") if item.before_exists and item.before_artifact else ""
+            files.append(ApplyTransactionFile(item.path, item.before_exists, before, item.before_digest, item.after_exists, "", item.after_digest))
+        return ApplyTransactionRecord(transaction.transaction_id, transaction.label, files, transaction.created_at, transaction.status, transaction.undone_at)
+
+    def upsert_agent_record(self, record: AgentRunRecord | dict[str, Any]) -> AgentRunRecord:
+        value = record if isinstance(record, AgentRunRecord) else AgentRunRecord.from_payload(record)
+        existing = self.subagents.get_meta(value.agent_id)
+        payload = value.to_dict()
+        if existing and not payload.get("started_at"):
+            payload["started_at"] = existing.get("started_at", "")
+        payload["started_at"] = payload.get("started_at") or now_iso()
+        if value.status in {
+            AgentWorkerStatus.COMPLETED,
+            AgentWorkerStatus.BLOCKED,
+            AgentWorkerStatus.FAILED,
+            AgentWorkerStatus.CANCELLED,
+            AgentWorkerStatus.INTERRUPTED,
+        }:
+            payload["completed_at"] = payload.get("completed_at") or now_iso()
+        elif value.status in {AgentWorkerStatus.QUEUED, AgentWorkerStatus.RUNNING, AgentWorkerStatus.WAITING_PERMISSION, AgentWorkerStatus.IDLE}:
+            payload["completed_at"] = ""
+        saved = self.subagents.put_meta(value.agent_id, payload)
+        self.writer.append("subagent_event", {"event": "updated", "agent_id": value.agent_id, "status": saved.get("status")})
+        return AgentRunRecord.from_payload(saved)
+
+    def update_agent_record(self, agent_id: str, **updates: Any) -> AgentRunRecord | None:
+        existing = self.get_agent(agent_id)
+        if existing is None:
+            return None
+        payload = existing.to_dict()
+        payload.update(updates)
+        return self.upsert_agent_record(payload)
+
+    def latest_agents(self) -> list[AgentRunRecord]:
+        return [AgentRunRecord.from_payload(item) for item in self.subagents.list_meta()]
+
+    def get_agent(self, agent_id: str) -> AgentRunRecord | None:
+        payload = self.subagents.get_meta(agent_id)
+        return AgentRunRecord.from_payload(payload) if payload else None
+
+    def mark_active_agents_interrupted(self) -> list[AgentRunRecord]:
+        records = [AgentRunRecord.from_payload(item) for item in self.subagents.mark_stale_interrupted()]
+        for record in records:
+            self.writer.append(
+                "subagent_event",
+                {"event": "interrupted", "agent_id": record.agent_id, "status": record.status.value},
+                force_fsync=True,
+            )
+        return records
+
+    def agent_store(self, agent_id: str) -> "SessionRuntime":
+        root = self.paths.session_root(self.parent_session_id or self.session_id) / "subagents"
+        root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        try:
+            root.chmod(0o700)
+        except OSError:
+            pass
+        return SessionRuntime(
+            self.cwd,
+            agent_id,
+            storage_home=self.paths.home,
+            transcript_path=root / f"{agent_id}.jsonl",
+            task_list_id=self.task_list_id,
+            parent_session_id=self.parent_session_id or self.session_id,
+            provider=self.provider_name,
+            model=self.model_name,
+        )
+
+    def subagent_store(self, agent_id: str) -> "SessionRuntime":
+        return self.agent_store(agent_id)
+
+    def close(self) -> None:
+        self.writer.close()

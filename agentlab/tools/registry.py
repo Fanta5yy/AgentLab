@@ -33,7 +33,7 @@ from agentlab.tools.mcp import (
     mcp_direct_schema,
     mcp_tool_annotations,
 )
-from agentlab.tools.planning import AskUserQuestionTool, ProposePlanTool
+from agentlab.tools.planning import AskUserQuestionTool, EnterPlanModeTool, ExitPlanModeTool
 from agentlab.tools.tasks import TaskCreateTool, TaskGetTool, TaskListTool, TaskUpdateTool
 from agentlab.tools.web import WebFetchTool, WebSearchTool
 from agentlab.web.config import WebConfig, load_web_config
@@ -116,11 +116,12 @@ def create_default_registry(cwd: Path, *, mcp_manager=None, web_config: WebConfi
             McpListToolsTool(mcp_manager),
             McpCallToolTool(mcp_manager),
             AskUserQuestionTool(cwd),
-            ProposePlanTool(cwd),
-            TaskCreateTool(cwd),
-            TaskUpdateTool(cwd),
-            TaskListTool(cwd),
-            TaskGetTool(cwd),
+            EnterPlanModeTool(cwd),
+            ExitPlanModeTool(cwd),
+            TaskCreateTool(),
+            TaskUpdateTool(),
+            TaskListTool(),
+            TaskGetTool(),
         ],
         mcp_manager=mcp_manager,
     )
@@ -157,7 +158,7 @@ class _McpDirectTool(Tool):
 def _schema_visible_in_read_path(tool: Tool, *, mode: PermissionMode) -> bool:
     annotations = tool.tool_annotations
     descriptor = describe_tool(tool_name=tool.name, tool_annotations=annotations, arguments={})
-    if mode == PermissionMode.PLAN and tool.name in {"write_file", "edit_file", "apply_patch"}:
+    if mode == PermissionMode.PLAN and tool.name in {"write_file", "edit_file"}:
         return True
     if ToolCapability.RUN_SHELL in descriptor.capabilities:
         return True

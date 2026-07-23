@@ -191,7 +191,7 @@ def test_readonly_builtin_agent_is_auto_allowed(tmp_path: Path) -> None:
     )
     outcome = decide_tool_permission_outcome(
         mode=PermissionMode.PLAN,
-        tool_name="task_create",
+        tool_name="TaskCreate",
         tool_annotations=ToolAnnotations(read_only=True, side_effects=False),
         arguments={"subject": "inspect"},
         cwd=tmp_path,
@@ -204,9 +204,9 @@ def test_plan_exit_tool_denied_outside_plan_but_question_is_general(tmp_path: Pa
     assert (
         decide_tool_permission(
             mode=PermissionMode.DEFAULT,
-            tool_name="propose_plan",
+            tool_name="ExitPlanMode",
             tool_annotations=ToolAnnotations(read_only=True, side_effects=False),
-            arguments={"title": "Plan"},
+            arguments={},
             cwd=tmp_path,
         )
         == PermissionDecision.DENY
@@ -380,25 +380,26 @@ def test_plan_mode_allows_only_plan_artifact_writes(tmp_path: Path) -> None:
     )
     assert normal.action == PermissionAction.BLOCKED_BY_MODE
 
-    plan_path = ".agentlab/sessions/session-1/plans/plan-1.md"
+    plan_path = (tmp_path / "home" / ".agentlab" / "plans" / "plan-1.md").resolve()
+    run_config = AgentRunConfig(plan_write_path=str(plan_path))
     plan_write = decide_tool_permission_outcome(
         mode=PermissionMode.PLAN,
         tool_name="write_file",
-        arguments={"path": plan_path, "content": "## Goal\nPlan"},
+        arguments={"path": str(plan_path), "content": "## Goal\nPlan"},
         cwd=tmp_path,
-        session_id="session-1",
+        run_config=run_config,
     )
     assert plan_write.action == PermissionAction.ALLOW
     assert plan_write.metadata["plan_artifact_write"] is True
 
-    other_session_write = decide_tool_permission_outcome(
+    other_plan_write = decide_tool_permission_outcome(
         mode=PermissionMode.PLAN,
         tool_name="write_file",
-        arguments={"path": ".agentlab/sessions/session-2/plans/plan-1.md", "content": "## Goal\nPlan"},
+        arguments={"path": str(plan_path.with_name("plan-2.md")), "content": "## Goal\nPlan"},
         cwd=tmp_path,
-        session_id="session-1",
+        run_config=run_config,
     )
-    assert other_session_write.action == PermissionAction.BLOCKED_BY_MODE
+    assert other_plan_write.action == PermissionAction.BLOCKED_BY_MODE
 
 
 def test_shell_rules_override_builtin_classifier(tmp_path: Path) -> None:

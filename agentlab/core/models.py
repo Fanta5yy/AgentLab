@@ -16,7 +16,7 @@ from agentlab.config import (
     MAX_PARALLEL_SUBAGENTS,
     MAX_TOOL_STEPS,
     MODEL_CONTEXT_WINDOW_TOKENS,
-    MODEL_CALL_CHECKPOINT,
+    MODEL_CALL_SEGMENT,
     RECENT_TAIL_TOKENS,
     RESERVED_OUTPUT_TOKENS,
     SINGLE_ITEM_TOKEN_LIMIT,
@@ -50,13 +50,6 @@ class RunStatus(StrEnum):
     CANCELLED = "cancelled"
 
 
-class TaskStatus(StrEnum):
-    PENDING = "pending"
-    IN_PROGRESS = "in_progress"
-    COMPLETED = "completed"
-    CANCELLED = "cancelled"
-
-
 class AgentWorkerStatus(StrEnum):
     QUEUED = "queued"
     RUNNING = "running"
@@ -67,6 +60,7 @@ class AgentWorkerStatus(StrEnum):
     FAILED = "failed"
     CANCELLED = "cancelled"
     PAUSED = "paused"
+    INTERRUPTED = "interrupted"
     DISMISSED = "dismissed"
 
 
@@ -80,22 +74,6 @@ class AgentIsolation(StrEnum):
     SHARED = "shared"
     SANDBOX = "sandbox"
     WORKTREE = "worktree"
-
-
-class TaskExecutionHint(StrEnum):
-    AUTO = "auto"
-    MAIN_SERIAL = "main_serial"
-    SUBAGENT_READONLY = "subagent_readonly"
-    SUBAGENT_ISOLATED_WRITE = "subagent_isolated_write"
-
-
-class PlanStatus(StrEnum):
-    PROPOSED = "proposed"
-    APPROVED = "approved"
-    FEEDBACK = "feedback"
-    CANCELLED = "cancelled"
-    COMPLETED = "completed"
-    SUPERSEDED = "superseded"
 
 
 class PlanDecision(StrEnum):
@@ -127,7 +105,7 @@ class UsageInfo:
     main_model_calls: int | None = None
     auxiliary_model_calls: int | None = None
     total_provider_calls: int | None = None
-    budget_checkpoint: int | None = None
+    budget_segment: int | None = None
     budget_continuations: int | None = None
 
     def merge(self, other: "UsageInfo | None") -> None:
@@ -154,8 +132,8 @@ class UsageInfo:
             self.auxiliary_model_calls = other.auxiliary_model_calls
         if other.total_provider_calls is not None:
             self.total_provider_calls = other.total_provider_calls
-        if other.budget_checkpoint is not None:
-            self.budget_checkpoint = other.budget_checkpoint
+        if other.budget_segment is not None:
+            self.budget_segment = other.budget_segment
         if other.budget_continuations is not None:
             self.budget_continuations = other.budget_continuations
 
@@ -166,7 +144,7 @@ class UsageInfo:
 @dataclass(slots=True)
 class AgentRunConfig:
     max_model_calls: int = MAX_MODEL_CALLS
-    model_call_checkpoint: int = MODEL_CALL_CHECKPOINT
+    model_call_segment: int = MODEL_CALL_SEGMENT
     max_auto_budget_continuations: int = MAX_AUTO_BUDGET_CONTINUATIONS
     max_auxiliary_model_calls: int = MAX_AUXILIARY_MODEL_CALLS
     max_tool_steps: int = MAX_TOOL_STEPS
@@ -203,6 +181,7 @@ class AgentRunConfig:
     auto_review_timeout_seconds: int = 20
     auto_review_max_context_chars: int = 12_000
     auto_review_denial_limit: int = 3
+    plan_write_path: str = ""
     web_config: WebConfig = field(default_factory=WebConfig)
 
 
@@ -266,40 +245,6 @@ class AgentEvent:
 
 
 @dataclass(slots=True)
-class TaskEvidence:
-    type: str
-    summary: str
-    command: str = ""
-    path: str = ""
-    tool_call_id: str = ""
-    status: str = ""
-    created_at: str = ""
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "type": self.type,
-            "summary": self.summary,
-            "command": self.command,
-            "path": self.path,
-            "tool_call_id": self.tool_call_id,
-            "status": self.status,
-            "created_at": self.created_at,
-        }
-
-    @classmethod
-    def from_payload(cls, payload: dict[str, Any]) -> "TaskEvidence":
-        return cls(
-            type=str(payload.get("type") or "note"),
-            summary=str(payload.get("summary") or ""),
-            command=str(payload.get("command") or ""),
-            path=str(payload.get("path") or ""),
-            tool_call_id=str(payload.get("tool_call_id") or payload.get("toolCallId") or ""),
-            status=str(payload.get("status") or ""),
-            created_at=str(payload.get("created_at") or payload.get("createdAt") or ""),
-        )
-
-
-@dataclass(slots=True)
 class AgentRunRecord:
     agent_id: str
     agent_name: str
@@ -325,7 +270,6 @@ class AgentRunRecord:
     completed_at: str = ""
     hidden_at: str = ""
     visibility: str = "visible"
-    join_group_id: str = ""
     last_activity: str = ""
     error: str = ""
     attention: str = ""
@@ -378,10 +322,6 @@ class AgentRunRecord:
             "duration_ms": self.duration_ms,
             "event_sequence": self.event_sequence,
         }
-        # Read old fan-in records for legacy detection, but do not keep
-        # emitting the retired field in current independent-worker snapshots.
-        if self.join_group_id:
-            payload["join_group_id"] = self.join_group_id
         return payload
 
     @classmethod
@@ -426,7 +366,6 @@ class AgentRunRecord:
             completed_at=str(payload.get("completed_at") or payload.get("completedAt") or ""),
             hidden_at=str(payload.get("hidden_at") or payload.get("hiddenAt") or ""),
             visibility=str(payload.get("visibility") or "visible"),
-            join_group_id=str(payload.get("join_group_id") or payload.get("joinGroupId") or ""),
             last_activity=str(payload.get("last_activity") or payload.get("lastActivity") or ""),
             error=str(payload.get("error") or ""),
             attention=str(payload.get("attention") or ""),
@@ -459,139 +398,6 @@ class AgentRunRecord:
 
 
 @dataclass(slots=True)
-class TaskItem:
-    id: str
-    subject: str
-    schema_version: int = 2
-    description: str = ""
-    status: TaskStatus = TaskStatus.PENDING
-    active_form: str = ""
-    owner: str = "main"
-    parent_id: str = ""
-    depends_on: list[str] = field(default_factory=list)
-    blocks: list[str] = field(default_factory=list)
-    execution_hint: TaskExecutionHint = TaskExecutionHint.AUTO
-    workspace_scope: list[str] = field(default_factory=list)
-    parallel_group: str = ""
-    plan_id: str = ""
-    run_id: str = ""
-    acceptance_criteria: list[str] = field(default_factory=list)
-    verify_commands: list[str] = field(default_factory=list)
-    evidence: list[TaskEvidence] = field(default_factory=list)
-    blocker_reason: str = ""
-    blocked_by: list[str] = field(default_factory=list)
-    next_action: str = ""
-    attempts: int = 0
-    supersedes: list[str] = field(default_factory=list)
-    replan_reason: str = ""
-    created_at: str = ""
-    updated_at: str = ""
-    completed_at: str = ""
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "schema_version": self.schema_version,
-            "id": self.id,
-            "subject": self.subject,
-            "description": self.description,
-            "status": self.status.value,
-            "active_form": self.active_form,
-            "owner": self.owner,
-            "parent_id": self.parent_id,
-            "depends_on": list(self.depends_on),
-            "blocks": list(self.blocks),
-            "execution_hint": self.execution_hint.value,
-            "workspace_scope": list(self.workspace_scope),
-            "parallel_group": self.parallel_group,
-            "plan_id": self.plan_id,
-            "run_id": self.run_id,
-            "acceptance_criteria": list(self.acceptance_criteria),
-            "verify_commands": list(self.verify_commands),
-            "evidence": [item.to_dict() for item in self.evidence],
-            "blocker_reason": self.blocker_reason,
-            "blocked_by": list(self.blocked_by),
-            "next_action": self.next_action,
-            "attempts": self.attempts,
-            "supersedes": list(self.supersedes),
-            "replan_reason": self.replan_reason,
-            "created_at": self.created_at,
-            "updated_at": self.updated_at,
-            "completed_at": self.completed_at,
-        }
-
-
-@dataclass(slots=True)
-class PlanArtifact:
-    plan_id: str
-    run_id: str
-    prompt: str
-    title: str
-    markdown: str
-    schema_version: int = 1
-    status: PlanStatus = PlanStatus.PROPOSED
-    decision: PlanDecision | None = None
-    feedback: str = ""
-    file_path: str = ""
-    file_hash: str = ""
-    source: str = "model"
-    supersedes: list[str] = field(default_factory=list)
-    created_at: str = ""
-    updated_at: str = ""
-    completed_at: str = ""
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "schema_version": self.schema_version,
-            "plan_id": self.plan_id,
-            "run_id": self.run_id,
-            "prompt": self.prompt,
-            "title": self.title,
-            "markdown": self.markdown,
-            "status": self.status.value,
-            "decision": self.decision.value if self.decision else "",
-            "feedback": self.feedback,
-            "file_path": self.file_path,
-            "file_hash": self.file_hash,
-            "source": self.source,
-            "supersedes": list(self.supersedes),
-            "created_at": self.created_at,
-            "updated_at": self.updated_at,
-            "completed_at": self.completed_at,
-        }
-
-    @classmethod
-    def from_payload(cls, payload: dict[str, Any]) -> "PlanArtifact":
-        status_value = str(payload.get("status") or PlanStatus.PROPOSED.value)
-        try:
-            status = PlanStatus(status_value)
-        except ValueError:
-            status = PlanStatus.PROPOSED
-        decision_value = str(payload.get("decision") or "")
-        try:
-            decision = PlanDecision(decision_value) if decision_value else None
-        except ValueError:
-            decision = None
-        return cls(
-            plan_id=str(payload.get("plan_id") or payload.get("id") or ""),
-            run_id=str(payload.get("run_id") or ""),
-            prompt=str(payload.get("prompt") or ""),
-            title=str(payload.get("title") or ""),
-            markdown=str(payload.get("markdown") or ""),
-            schema_version=int(payload.get("schema_version") or payload.get("schemaVersion") or 1),
-            status=status,
-            decision=decision,
-            feedback=str(payload.get("feedback") or ""),
-            file_path=str(payload.get("file_path") or payload.get("filePath") or ""),
-            file_hash=str(payload.get("file_hash") or payload.get("fileHash") or ""),
-            source=str(payload.get("source") or "model"),
-            supersedes=[str(item) for item in payload.get("supersedes", []) or []],
-            created_at=str(payload.get("created_at") or ""),
-            updated_at=str(payload.get("updated_at") or payload.get("created_at") or ""),
-            completed_at=str(payload.get("completed_at") or payload.get("completedAt") or ""),
-        )
-
-
-@dataclass(slots=True)
 class ToolStepState:
     run_id: str
     tool_call_id: str
@@ -600,7 +406,6 @@ class ToolStepState:
     status: str = "requested"
     permission_decision: str = "unknown"
     result: str = ""
-    checkpoint_id: str | None = None
     duration_ms: int | None = None
     error_type: str | None = None
     metadata: dict[str, Any] = field(default_factory=dict)

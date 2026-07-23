@@ -3,20 +3,33 @@
 from __future__ import annotations
 
 import json
+from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field, ValidationError
 
-from agentlab.core.models import PlanStatus, TaskStatus, UsageInfo
+from agentlab.core.models import UsageInfo
 from agentlab.core.context import ContextManager
 from agentlab.providers.base import LLMProvider
-from agentlab.session import SessionStore
+from agentlab.session_runtime import SessionRuntime
 
 
 VerificationStatus = Literal["complete", "continue", "needs_input", "blocked"]
 VerificationMode = Literal["auto", "always", "off"]
 VerificationGateAction = Literal["finish", "verify", "continue"]
-_OPEN_TASK_STATUSES = {TaskStatus.PENDING, TaskStatus.IN_PROGRESS}
+_OPEN_TASK_STATUSES = {"pending", "in_progress"}
+
+
+@dataclass(slots=True)
+class SessionProjection:
+    messages: list[dict[str, Any]] = field(default_factory=list)
+    approved_plan: str = ""
+
+
+@dataclass(slots=True)
+class RunEvidence:
+    tool_results: list[dict[str, Any]] = field(default_factory=list)
+    changed_files: list[str] = field(default_factory=list)
 
 
 class VerificationDecision(BaseModel):
@@ -35,7 +48,7 @@ class VerificationGateDecision(BaseModel):
 class VerificationGate:
     """Decide whether a candidate stop needs the heavier verifier."""
 
-    def __init__(self, *, session: SessionStore) -> None:
+    def __init__(self, *, session: SessionRuntime) -> None:
         self.session = session
 
     def decide(
@@ -56,16 +69,17 @@ class VerificationGate:
         return VerificationGateDecision(action="finish", reason="no_durable_objective")
 
     def has_unfinished_tasks(self) -> bool:
-        return any(task.status in _OPEN_TASK_STATUSES for task in self.session.latest_tasks())
+        return any(task.status in _OPEN_TASK_STATUSES for task in self.session.tasks.list())
 
     def has_actionable_tasks(self) -> bool:
-        return any(task.status == TaskStatus.IN_PROGRESS for task in self.session.latest_tasks())
+        return any(task.status == "in_progress" for task in self.session.tasks.list())
 
     def has_in_progress_tasks(self) -> bool:
-        return any(task.status == TaskStatus.IN_PROGRESS for task in self.session.latest_tasks())
+        return any(task.status == "in_progress" for task in self.session.tasks.list())
 
     def has_approved_plan_for_run(self, run_id: str) -> bool:
-        return any(plan.run_id == run_id and plan.status == PlanStatus.APPROVED for plan in self.session.latest_plans())
+        plan = self.session.latest_approved_plan()
+        return plan is not None
 
     def has_active_approved_plan(self) -> bool:
         return self.session.latest_approved_plan() is not None
@@ -82,16 +96,12 @@ class VerificationGate:
 
     def unfinished_task_summary(self) -> str:
         lines: list[str] = []
-        for task in self.session.latest_tasks():
+        for task in self.session.tasks.list():
             if task.status not in _OPEN_TASK_STATUSES:
                 continue
-            label = task.active_form if task.status.value == "in_progress" and task.active_form else task.subject
-            suffix = ""
-            if task.next_action:
-                suffix = f" | next: {task.next_action}"
-            elif task.blocker_reason:
-                suffix = f" | blocked: {task.blocker_reason}"
-            lines.append(f"- [{task.status.value}] {task.id}: {label}{suffix}")
+            label = task.active_form if task.status == "in_progress" and task.active_form else task.subject
+            blocked = f" | blockedBy={','.join(task.blocked_by)}" if task.blocked_by else ""
+            lines.append(f"- [{task.status}] {task.id}: {label}{blocked}")
         return "\n".join(lines)
 
 
@@ -103,7 +113,7 @@ class RunVerifier:
         *,
         provider: LLMProvider,
         model: str,
-        session: SessionStore,
+        session: SessionRuntime,
         context: ContextManager,
     ) -> None:
         self.provider = provider
@@ -120,6 +130,8 @@ class RunVerifier:
         max_model_calls: int,
         tool_steps: int,
         max_tool_steps: int,
+        projection: SessionProjection | None = None,
+        evidence: RunEvidence | None = None,
     ) -> tuple[VerificationDecision, UsageInfo | None, str | None]:
         messages = [
             {
@@ -134,25 +146,34 @@ class RunVerifier:
                     "Do not call tools."
                 ),
             },
-            {"role": "user", "content": self._prompt(objective, candidate_final, model_calls, max_model_calls, tool_steps, max_tool_steps)},
+            {"role": "user", "content": self._prompt(objective, candidate_final, model_calls, max_model_calls, tool_steps, max_tool_steps, projection=projection, evidence=evidence)},
         ]
         response = await self.provider.complete(messages=messages, tools=[], model=self.model)
         decision = self._parse_decision(response.content)
+        self.session.writer.append(
+            "verification",
+            {
+                "objective": objective,
+                "decision": decision.model_dump(),
+                "tool_results": list((evidence or RunEvidence()).tool_results),
+                "changed_files": list((evidence or RunEvidence()).changed_files),
+            },
+        )
         return decision, response.usage, response.content
 
     def fallback(self, *, candidate_final: str, error: str = "") -> VerificationDecision:
         return VerificationDecision(status="complete", reason=error or "verifier unavailable; no unfinished tasks remain", final_text=candidate_final)
 
     def has_unfinished_tasks(self) -> bool:
-        return any(task.status in _OPEN_TASK_STATUSES for task in self.session.latest_tasks())
+        return any(task.status in _OPEN_TASK_STATUSES for task in self.session.tasks.list())
 
     def unfinished_task_summary(self) -> str:
         lines: list[str] = []
-        for task in self.session.latest_tasks():
+        for task in self.session.tasks.list():
             if task.status not in _OPEN_TASK_STATUSES:
                 continue
-            label = task.active_form if task.status.value == "in_progress" and task.active_form else task.subject
-            lines.append(f"- [{task.status.value}] {task.id}: {label}")
+            label = task.active_form if task.status == "in_progress" and task.active_form else task.subject
+            lines.append(f"- [{task.status}] {task.id}: {label}")
         return "\n".join(lines)
 
     def continuation_message(self, decision: VerificationDecision) -> str:
@@ -193,9 +214,17 @@ class RunVerifier:
         max_model_calls: int,
         tool_steps: int,
         max_tool_steps: int,
+        *,
+        projection: SessionProjection | None = None,
+        evidence: RunEvidence | None = None,
     ) -> str:
-        task_snapshot = self.context._format_task_snapshot()
-        plan_snapshot = self.context._format_plan_snapshot()
+        projection = projection or SessionProjection(
+            messages=self.session.active_messages_after_compaction(),
+            approved_plan=(self.session.latest_approved_plan().markdown if self.session.latest_approved_plan() else ""),
+        )
+        evidence = evidence or RunEvidence(tool_results=self._recent_tool_results())
+        task_snapshot = self._task_snapshot()
+        plan_snapshot = projection.approved_plan
         recent_tools = self._recent_tool_summary()
         compaction = self.session.latest_compaction()
         parts = [
@@ -213,7 +242,7 @@ class RunVerifier:
         if task_snapshot:
             parts.append(task_snapshot)
         if plan_snapshot:
-            parts.append(plan_snapshot)
+            parts.append("Approved plan:\n" + plan_snapshot)
         if recent_tools:
             parts.append("Recent tool results:\n" + recent_tools)
         if compaction and compaction.summary:
@@ -224,6 +253,23 @@ class RunVerifier:
             "For needs_input or blocked, final_text should explain the pause clearly."
         )
         return "\n\n".join(parts)
+
+    def _task_snapshot(self) -> str:
+        tasks = self.session.tasks.list()
+        if not tasks:
+            return ""
+        return "Current tasks:\n" + "\n".join(
+            f"- [{task.status}] {task.id}: {task.active_form if task.status == 'in_progress' and task.active_form else task.subject}"
+            for task in tasks
+            if task.status != "completed"
+        )
+
+    def _recent_tool_results(self) -> list[dict[str, Any]]:
+        return [
+            {"name": message.get("name") or "tool", "content": str(message.get("content") or "")[:1000]}
+            for message in self.session.active_messages_after_compaction()
+            if message.get("role") == "tool"
+        ][-6:]
 
     def _recent_tool_summary(self) -> str:
         lines: list[str] = []

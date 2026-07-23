@@ -9,7 +9,7 @@ import pytest
 
 from agentlab.mcp import McpToolInfo
 from agentlab.permissions import PermissionMode
-from agentlab.session import SessionStore
+from agentlab.session_runtime import SessionRuntime
 from agentlab.tools import create_default_registry
 from agentlab.tools.base import ToolExecutionContext, ToolStatus
 from agentlab.web.config import DEFAULT_SEARCH_PROVIDERS, WebConfig, WebDomainPolicy, load_web_config
@@ -199,15 +199,16 @@ async def test_fetch_writes_full_artifact_and_preview(tmp_path: Path, monkeypatc
         return FetchResponse(url="https://example.com/page", status=200, reason="OK", headers={"content-type": "text/html"}, body=(b"<html><main><h1>Page</h1><p>" + b"x" * 400 + b"</p></main></html>"))
 
     monkeypatch.setattr(web_module, "fetch_public_url", fake_fetch)
-    session = SessionStore(tmp_path)
+    session = SessionRuntime(tmp_path)
     config = WebConfig(domain_policy=WebDomainPolicy(allow_hosts=["example.com"], config_path=tmp_path / "config.toml"))
     result = await create_default_registry(tmp_path, web_config=config).run_validated(
         "web_fetch", {"url": "https://example.com/page"}, ToolExecutionContext(session=session, artifact_session=session, tool_call_id="fetch-1", output_limit=80)
     )
     assert result.status == ToolStatus.OK
-    assert result.metadata["artifact_ref"] == "tool-results/fetch-1.txt"
+    assert result.metadata["artifact_ref"].startswith("artifacts/")
     assert result.metadata["truncated_for_model"] is True
-    assert "Page" in (session.session_dir / result.metadata["artifact_ref"]).read_text(encoding="utf-8")
+    digest = result.metadata["artifact_ref"].split("/", 1)[1]
+    assert "Page" in session.artifacts.read(digest).decode()
 
 
 @pytest.mark.asyncio
