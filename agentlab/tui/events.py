@@ -95,6 +95,8 @@ def adapt_session_event(event: SessionEvent, *, fallback_index: int = 0) -> UiEv
         return None
     if event.type == "compaction":
         return adapt_runtime_event("compaction_finished", {"run_id": str(event.payload.get("run_id") or ""), **event.payload})
+    if event.type == "run_checkpoint":
+        return adapt_runtime_event("run_checkpointed", dict(event.payload))
     if event.type == "plan_event":
         return adapt_runtime_event("plan_replayed", dict(event.payload))
     return None
@@ -128,6 +130,13 @@ def reduce_event(state: AppState, event: UiEvent) -> Region:
         state.live.label = "Starting run..."
         state.footer.busy = True
         return Region.TRANSCRIPT | Region.LIVE | Region.FOOTER
+
+    if event_type in {"run_checkpointed", "run_auto_continued"}:
+        state.footer.main_model_calls = int(payload.get("main_model_calls") or payload.get("model_calls") or state.footer.main_model_calls)
+        state.footer.auxiliary_model_calls = int(payload.get("auxiliary_model_calls") or state.footer.auxiliary_model_calls)
+        state.footer.budget_continuations = int(payload.get("budget_continuations") or state.footer.budget_continuations)
+        state.footer.checkpoint_status = str(payload.get("status") or ("continued" if event_type == "run_auto_continued" else ""))
+        return Region.FOOTER
 
     if event_type in {"model_started", "model_context_prepared"}:
         item_id = f"{run_id}:model:{event.model_call or payload.get('model_call', 0)}"

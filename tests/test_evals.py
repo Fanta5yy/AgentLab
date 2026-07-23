@@ -27,7 +27,7 @@ def test_catalog_loads_v1_cases() -> None:
 
     cases = catalog.list_cases()
 
-    assert [case.manifest.id for case in cases] == ["bugfix_verify", "permission_recovery", "plan_then_execute"]
+    assert [case.manifest.id for case in cases] == ["bugfix_verify", "permission_recovery", "plan_then_execute", "test_command_fallback"]
     assert all(case.task and case.fixture_dir.is_dir() and case.verifier_path.is_file() for case in cases)
 
 

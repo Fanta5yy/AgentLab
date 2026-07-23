@@ -494,6 +494,12 @@ class AgentLabApp(App[None]):
         if event_type == "model_context_prepared":
             self.state.footer.context_tokens = int(payload.get("estimated_input_tokens") or 0)
             self.state.footer.context_window = int(payload.get("context_window_tokens") or 0)
+        if event_type in {"run_auto_continued", "run_checkpointed", "run_paused", "run_finished"}:
+            usage = dict(payload.get("usage") or {})
+            self.state.footer.main_model_calls = int(usage.get("main_model_calls") or payload.get("main_model_calls") or payload.get("model_calls") or 0)
+            self.state.footer.auxiliary_model_calls = int(usage.get("auxiliary_model_calls") or payload.get("auxiliary_model_calls") or 0)
+            self.state.footer.budget_continuations = int(usage.get("budget_continuations") or payload.get("budget_continuations") or 0)
+            self.state.footer.checkpoint_status = str(payload.get("status") or "paused" if event_type == "run_paused" else "")
         if event_type == "run_started":
             self.state.footer.busy = True
         if event_type in {"run_finished", "run_failed", "run_cancelled", "run_paused"}:
@@ -1125,7 +1131,7 @@ class AgentLabApp(App[None]):
             items = [
                 {
                     "label": summary.title,
-                    "detail": f"{'Legacy' if summary.is_legacy else 'v2'} · {summary.session_id}",
+                    "detail": f"{'Legacy' if summary.is_legacy else f'v{summary.schema_version}'} · {summary.session_id}",
                     "value": f"/resume {summary.session_id}",
                 }
                 for summary in self.runtime.list_sessions()
@@ -1458,7 +1464,7 @@ class AgentLabApp(App[None]):
         if not rest:
             lines = ["Sessions:"]
             for summary in [item for item in self.runtime.list_sessions() if item.session_id != self.store.session_id][:30]:
-                marker = "Legacy" if summary.is_legacy else "v2"
+                marker = "Legacy" if summary.is_legacy else f"v{summary.schema_version}"
                 lines.append(f"- [{marker}] {summary.session_id}  {summary.title}")
             await self._add_system("\n".join(lines) if len(lines) > 1 else "No previous sessions.")
             editor = self.query_one(PromptEditor)

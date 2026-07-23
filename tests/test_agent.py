@@ -9,7 +9,7 @@ import pytest
 from pydantic import BaseModel
 
 from agentlab.core.agent import CodingAgent, SYSTEM_PROMPT
-from agentlab.core.models import AgentRunConfig, ApprovalDecision, PlanDecision, PlanReviewResult, SandboxReviewDecision, StopReason
+from agentlab.core.models import AgentRunConfig, ApprovalDecision, PlanDecision, PlanReviewResult, SandboxReviewDecision, StopReason, UsageInfo
 from agentlab.permissions import PermissionMode
 from agentlab.providers import ProviderCompaction, ToolCall
 from agentlab.providers.base import LLMProvider, ProviderEvent, ProviderResponse
@@ -115,6 +115,92 @@ async def test_agent_reads_file_with_tool_call(tmp_path: Path) -> None:
     assert result.model_calls == 2
     assert result.verifications == 0
     assert not provider.verification_requests
+
+
+@pytest.mark.asyncio
+async def test_budget_checkpoints_auto_continue_after_successful_evidence(tmp_path: Path) -> None:
+    (tmp_path / "README.md").write_text("hello", encoding="utf-8")
+    events: list[tuple[str, dict]] = []
+
+    async def capture(event: str, payload: dict) -> None:
+        events.append((event, payload))
+
+    provider = FakeProvider(
+        [
+            FakeTurn(tool_calls=[ToolCall("read-1", "read_file", {"path": "README.md"})]),
+            FakeTurn(tool_calls=[ToolCall("read-2", "read_file", {"path": "README.md"})]),
+            FakeTurn(content="Completed after budget continuations."),
+        ]
+    )
+    config = AgentRunConfig(max_model_calls=4, model_call_checkpoint=1, max_auto_budget_continuations=2)
+
+    result = await make_agent(tmp_path, provider, emit=capture, run_config=config).run("inspect README")
+
+    assert result.stop_reason == StopReason.SUCCESS
+    continued = [payload for event, payload in events if event == "run_auto_continued"]
+    assert len(continued) == 2
+    checkpoint = next(payload for event, payload in events if event == "run_checkpointed")
+    assert checkpoint["evidence"]
+    assert result.usage.main_model_calls == 3
+    assert result.usage.budget_continuations == 2
+
+
+@pytest.mark.asyncio
+async def test_budget_pauses_after_two_no_progress_segments(tmp_path: Path) -> None:
+    provider = FakeProvider(
+        [
+            FakeTurn(tool_calls=[ToolCall("bad-1", "unknown_tool", {})]),
+            FakeTurn(tool_calls=[ToolCall("bad-2", "unknown_tool", {})]),
+        ]
+    )
+    config = AgentRunConfig(max_model_calls=4, model_call_checkpoint=1, max_auto_budget_continuations=2)
+    agent = make_agent(tmp_path, provider, run_config=config)
+
+    result = await agent.run("attempt an unavailable tool")
+
+    assert result.stop_reason == StopReason.BLOCKED
+    checkpoint = agent.session.latest_run_checkpoint()
+    assert checkpoint is not None
+    assert checkpoint.status == "paused"
+    assert checkpoint.stop_reason == StopReason.BLOCKED.value
+
+
+@pytest.mark.asyncio
+async def test_continue_injects_latest_paused_checkpoint(tmp_path: Path) -> None:
+    session = SessionStore(tmp_path)
+    session.append_run_checkpoint(
+        {
+            "run_id": "old-run",
+            "objective": "Fix pricing",
+            "status": "paused",
+            "stop_reason": "paused_model_budget",
+            "next_action": "Run the focused test.",
+            "evidence": ["edit_file succeeded (shop/pricing.py)"],
+        }
+    )
+    provider = FakeProvider([FakeTurn(content="Resumed and completed.")])
+
+    result = await make_agent(tmp_path, provider, session=session).run("继续")
+
+    assert result.stop_reason == StopReason.SUCCESS
+    contents = [str(message.get("content") or "") for message in provider.requests[0]["messages"]]
+    assert any("Resume checkpoint from a prior AgentLab run" in content for content in contents)
+    assert any("Fix pricing" in content for content in contents)
+
+
+@pytest.mark.asyncio
+async def test_auxiliary_budget_blocks_verification_and_records_completion_event(tmp_path: Path) -> None:
+    events: list[str] = []
+
+    async def capture(event: str, _: dict) -> None:
+        events.append(event)
+
+    config = AgentRunConfig(max_model_calls=3, max_auxiliary_model_calls=0, verification_mode="always")
+    result = await make_agent(tmp_path, FakeProvider([FakeTurn(content="candidate")]), emit=capture, run_config=config).run("verify work")
+
+    assert result.stop_reason == StopReason.BLOCKED
+    assert "verification_started" in events
+    assert "verification_finished" in events
 
 
 @pytest.mark.asyncio
@@ -1616,12 +1702,12 @@ async def test_auto_compaction_writes_boundary_and_excludes_old_messages(tmp_pat
     assert not any(content == "old " * 800 for content in sent_contents)
 
 
-def test_default_context_budget_is_token_native_200k(tmp_path: Path) -> None:
+def test_default_context_budget_uses_deepseek_long_task_profile(tmp_path: Path) -> None:
     provider = FakeProvider([])
     agent = make_agent(tmp_path, provider)
-    assert agent.context.context_token_budget() == 200_000
-    assert agent.context.window_status().trigger_tokens == 140_000
-    assert agent.context.compact_target_tokens() == 40_000
+    assert agent.context.context_token_budget() == 800_000
+    assert agent.context.window_status().trigger_tokens == 640_000
+    assert agent.context.compact_target_tokens() == 280_000
 
 
 def test_deepseek_v4_profile_uses_1m_provider_window_without_api_key(monkeypatch) -> None:
@@ -1629,7 +1715,7 @@ def test_deepseek_v4_profile_uses_1m_provider_window_without_api_key(monkeypatch
     provider = DeepSeekProvider(api_key="test-key")
     profile = provider.model_context_profile("deepseek-v4-flash", AgentRunConfig())
     assert profile.provider_max_context_tokens == 1_000_000
-    assert profile.effective_context_window_tokens == 200_000
+    assert profile.effective_context_window_tokens == 800_000
     assert profile.max_output_tokens == 384_000
 
 
@@ -1649,7 +1735,11 @@ async def test_deepseek_stream_normalizes_thinking_and_tool_call_deltas() -> Non
                 raise StopAsyncIteration from exc
 
     class Completions:
-        async def create(self, **_: object):
+        def __init__(self) -> None:
+            self.request: dict[str, object] = {}
+
+        async def create(self, **kwargs: object):
+            self.request = kwargs
             first = SimpleNamespace(
                 reasoning_content="inspect ",
                 content="I will ",
@@ -1660,10 +1750,17 @@ async def test_deepseek_stream_normalizes_thinking_and_tool_call_deltas() -> Non
                 content="read it.",
                 tool_calls=[SimpleNamespace(index=0, id="1", function=SimpleNamespace(name="file", arguments='th":"README.md"}'))],
             )
-            return Stream([SimpleNamespace(choices=[SimpleNamespace(delta=first)]), SimpleNamespace(choices=[SimpleNamespace(delta=second)])])
+            return Stream(
+                [
+                    SimpleNamespace(choices=[SimpleNamespace(delta=first)], usage=None),
+                    SimpleNamespace(choices=[SimpleNamespace(delta=second)], usage=None),
+                    SimpleNamespace(choices=[], usage=SimpleNamespace(prompt_tokens=123, completion_tokens=45)),
+                ]
+            )
 
     provider = DeepSeekProvider(api_key="test-key")
-    provider._client = SimpleNamespace(chat=SimpleNamespace(completions=Completions()))
+    completions = Completions()
+    provider._client = SimpleNamespace(chat=SimpleNamespace(completions=completions))
 
     events = [event async for event in provider.stream(messages=[], tools=[], model="fake")]
 
@@ -1681,6 +1778,8 @@ async def test_deepseek_stream_normalizes_thinking_and_tool_call_deltas() -> Non
     assert events[-1].thinking == "inspect README"
     assert events[-1].content == "I will read it."
     assert events[-1].tool_calls == [ToolCall("call-1", "read_file", {"path": "README.md"})]
+    assert events[-1].usage == UsageInfo(input_tokens=123, output_tokens=45)
+    assert completions.request["stream_options"] == {"include_usage": True}
 
 
 @pytest.mark.asyncio

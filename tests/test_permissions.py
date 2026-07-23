@@ -284,8 +284,26 @@ def test_shell_classification() -> None:
     assert classify_plan_shell_command("rg hello .") == PermissionDecision.ALLOW
     assert classify_plan_shell_command("git diff") == PermissionDecision.ALLOW
     assert classify_plan_shell_command("pytest") == PermissionDecision.ALLOW
+    assert classify_shell_command("pytest -q 2>&1 || python -m pytest -q 2>&1") == PermissionDecision.ALLOW
+    assert classify_plan_shell_command("uv run pytest tests/unit 2>&1") == PermissionDecision.ALLOW
     assert classify_plan_shell_command("pytest > out.txt") == PermissionDecision.DENY
     assert classify_plan_shell_command("npm install") == PermissionDecision.DENY
+
+
+def test_verification_shell_commands_are_narrow_and_sandboxed(tmp_path: Path) -> None:
+    report = shell_policy_report(
+        command="pytest -q 2>&1 || python -m pytest -q 2>&1",
+        mode=PermissionMode.DEFAULT,
+        cwd=tmp_path,
+    )
+    assert report.risk == "verification"
+    assert report.workspace_write is True
+    assert report.needs_worktree is True
+    assert report.permission_decision == (PermissionDecision.ALLOW if report.sandbox_available else PermissionDecision.ASK)
+
+    assert shell_policy_report(command="pytest -q > result.txt", mode=PermissionMode.DEFAULT, cwd=tmp_path).risk != "verification"
+    assert shell_policy_report(command="pytest -q | tee result.txt", mode=PermissionMode.DEFAULT, cwd=tmp_path).risk != "verification"
+    assert shell_policy_report(command="pytest -q; rm -rf /", mode=PermissionMode.DEFAULT, cwd=tmp_path).permission_decision == PermissionDecision.DENY
 
 
 def test_shell_policy_mode_semantics(tmp_path: Path) -> None:

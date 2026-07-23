@@ -347,7 +347,7 @@ def classify_shell_command(command: str) -> PermissionDecision:
     risk, _, _, _ = classify_shell_risk(command)
     if risk == "dangerous":
         return PermissionDecision.DENY
-    if risk == "read_only":
+    if risk in {"read_only", "verification"}:
         return PermissionDecision.ALLOW
     return PermissionDecision.ASK
 

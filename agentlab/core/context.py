@@ -153,7 +153,21 @@ class ContextManager:
         return sum(len(str(message.get("content", ""))) for message in messages)
 
     def estimate_tokens(self, messages: list[dict[str, Any]]) -> int:
-        return sum(int(message.get("estimated_tokens") or estimate_tokens(str(message.get("content", "")))) for message in messages)
+        total = 0
+        for message in messages:
+            content = str(message.get("content", ""))
+            # ``estimated_tokens`` is stored for transcript display, but tool
+            # calls are transmitted outside content and must count here too.
+            total += max(int(message.get("estimated_tokens") or 0), estimate_tokens(content))
+            tool_calls = message.get("tool_calls")
+            if tool_calls:
+                total += estimate_tokens(json.dumps(tool_calls, ensure_ascii=False, sort_keys=True, default=str))
+        return total
+
+    def estimate_request_tokens(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> int:
+        """Estimate the full provider payload, including function schemas."""
+
+        return self.estimate_tokens(messages) + estimate_tokens(json.dumps(tools, ensure_ascii=False, sort_keys=True, default=str))
 
     def context_token_budget(self) -> int:
         if self.run_config.context_window_chars is not None:
@@ -170,9 +184,15 @@ class ContextManager:
         window_scaled = max(1, int(self.context_token_budget() * 0.25))
         return max(1, min(self.run_config.recent_tail_tokens, window_scaled))
 
-    def window_status(self, *, messages: list[dict[str, Any]] | None = None, include_project_files: bool = True) -> ContextWindowStatus:
+    def window_status(
+        self,
+        *,
+        messages: list[dict[str, Any]] | None = None,
+        include_project_files: bool = True,
+        extra_tokens: int = 0,
+    ) -> ContextWindowStatus:
         current = messages if messages is not None else self.build_messages(include_project_files=include_project_files)
-        active = self.estimate_tokens(current)
+        active = self.estimate_tokens(current) + max(0, extra_tokens)
         window = self.context_token_budget()
         trigger_ratio = self.run_config.compact_trigger_ratio or self.auto_compact_threshold
         trigger = min(window, max(1, int(window * trigger_ratio)))

@@ -14,7 +14,7 @@ from agentlab.permissions import PermissionAction, PermissionDecision, Permissio
 from agentlab.shell_config import ShellConfig, ShellSandboxBackend
 
 
-ShellRisk = Literal["read_only", "workspace_write", "format_or_fix", "dependency_install", "migration", "network", "external_side_effect", "dangerous", "unknown"]
+ShellRisk = Literal["read_only", "verification", "workspace_write", "format_or_fix", "dependency_install", "migration", "network", "external_side_effect", "dangerous", "unknown"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -106,7 +106,7 @@ def classify_shell_risk(command: str) -> tuple[ShellRisk, str, bool, bool]:
     normalized = normalize_shell_command(command)
     risk, reason = _classify_risk(normalized)
     network = risk == "network" or bool(NETWORK_RE.search(normalized))
-    workspace_write = risk in {"workspace_write", "format_or_fix", "dependency_install", "migration", "unknown"}
+    workspace_write = _risk_writes_workspace(risk)
     if risk == "read_only":
         workspace_write = False
     return risk, reason, network, workspace_write
@@ -115,6 +115,8 @@ def classify_shell_risk(command: str) -> tuple[ShellRisk, str, bool, bool]:
 def is_plan_safe_shell(command: str) -> bool:
     risk, _, network, workspace_write = classify_shell_risk(command)
     normalized = normalize_shell_command(command)
+    if risk == "verification":
+        return not network
     return risk == "read_only" and not network and not workspace_write and not PLAN_BLOCKED_RE.search(normalized)
 
 
@@ -134,7 +136,7 @@ def shell_policy_for_command(
     if rule is not None:
         risk, reason = rule
         network = risk == "network" or bool(NETWORK_RE.search(normalized))
-        workspace_write = risk in {"workspace_write", "format_or_fix", "dependency_install", "migration", "unknown"}
+        workspace_write = _risk_writes_workspace(risk)
         if risk == "read_only":
             workspace_write = False
     needs_worktree = workspace_write
@@ -149,7 +151,17 @@ def shell_policy_for_command(
         normalized=normalized,
     )
     decision = outcome.decision
-    if not available and (workspace_write or network):
+    if not available and risk == "verification":
+        outcome = _shell_outcome(
+            PermissionAction.REVIEW_REQUIRED,
+            "verification command needs review because the shell sandbox is unavailable",
+            risk=risk,
+            agent_instruction="Explain that this test would run without the OS shell sandbox and wait for explicit review.",
+            safer_alternative="Use read-only inspection or ask the user to run the test manually.",
+        )
+        decision = PermissionDecision.ASK
+        reason = outcome.reason
+    elif not available and (workspace_write or network):
         outcome = _shell_outcome(
             PermissionAction.BLOCKED_BY_SANDBOX,
             "shell sandbox backend is unavailable",
@@ -215,6 +227,8 @@ def _classify_risk(command: str) -> tuple[ShellRisk, str]:
         return "format_or_fix", "matched format/fix shell pattern"
     if COMPLEX_SHELL_RE.search(command):
         return "unknown", "complex shell syntax requires review"
+    if _is_verification_command(command):
+        return "verification", "sandboxed test verification command"
     tokens = _tokens(command)
     if not tokens:
         return "unknown", "could not parse shell command"
@@ -247,6 +261,71 @@ def _classify_risk(command: str) -> tuple[ShellRisk, str]:
     return "unknown", "command is not in read-only allowlist"
 
 
+def _risk_writes_workspace(risk: ShellRisk) -> bool:
+    """Whether a command needs an isolated writable worktree.
+
+    Test runners create caches and temporary files even when their intended
+    effect is verification.  They therefore get a worktree and Seatbelt write
+    permission, but remain a separately classified, narrow command family.
+    """
+
+    return risk in {"verification", "workspace_write", "format_or_fix", "dependency_install", "migration", "unknown"}
+
+
+def _is_verification_command(command: str) -> bool:
+    """Accept only a small, composable pytest command grammar.
+
+    ``shlex`` alone cannot tell a harmless stderr redirect from an output
+    redirect or a second shell command.  Keep the grammar deliberately small:
+    pytest invocations may be chained with ``&&``/``||`` and may redirect
+    stderr to stdout, but cannot use a pipe, command substitution, or write a
+    named output file.
+    """
+
+    if not command or any(marker in command for marker in ("`", "$", ";", "\n", "<<")):
+        return False
+    if re.search(r"(?<!\|)\|(?!\|)", command):
+        return False
+    if re.search(r">(?!&)|(?:^|\s)1>&", command):
+        return False
+    segments = [part.strip() for part in re.split(r"\s*(?:&&|\|\|)\s*", command) if part.strip()]
+    return bool(segments) and all(_is_pytest_segment(segment) for segment in segments)
+
+
+def _is_pytest_segment(segment: str) -> bool:
+    try:
+        tokens = shlex.split(segment)
+    except ValueError:
+        return False
+    tokens = [token for token in tokens if token == "2>&1" or token != ""]
+    while "2>&1" in tokens:
+        tokens.remove("2>&1")
+    if not tokens:
+        return False
+    executable = Path(tokens[0]).name
+    if executable == "pytest":
+        arguments = tokens[1:]
+    elif executable in {"python", "python3"} and tokens[1:3] == ["-m", "pytest"]:
+        arguments = tokens[3:]
+    elif executable == "uv" and tokens[1:3] == ["run", "pytest"]:
+        arguments = tokens[3:]
+    else:
+        return False
+    return all(_is_safe_pytest_argument(argument) for argument in arguments)
+
+
+def _is_safe_pytest_argument(argument: str) -> bool:
+    if argument.startswith("-"):
+        return True
+    path = Path(argument)
+    if path.is_absolute() or ".." in path.parts:
+        return False
+    return not any(
+        part in {".git", ".agentlab", ".claude"} or part.startswith(".env")
+        for part in path.parts
+    )
+
+
 def _tokens(command: str) -> list[str]:
     try:
         return shlex.split(command)
@@ -257,6 +336,7 @@ def _tokens(command: str) -> list[str]:
 def _permission_risk(risk: ShellRisk) -> PermissionRisk:
     return {
         "read_only": PermissionRisk.READ_ONLY,
+        "verification": PermissionRisk.WORKSPACE_WRITE,
         "workspace_write": PermissionRisk.WORKSPACE_WRITE,
         "format_or_fix": PermissionRisk.WORKSPACE_WRITE,
         "dependency_install": PermissionRisk.INSTALL,
@@ -320,6 +400,13 @@ def _outcome_for(
             PermissionAction.ALLOW,
             "authorized bypassPermissions mode allows this non-dangerous shell command",
             risk=risk,
+        )
+    if risk == "verification":
+        return _shell_outcome(
+            PermissionAction.ALLOW,
+            "sandboxed verification command is allowed",
+            risk=risk,
+            agent_instruction="Run the test in the isolated worktree. Do not replace it with a broader shell command.",
         )
     if mode == PermissionMode.DONT_ASK:
         if risk == "read_only" and not workspace_write and not network:

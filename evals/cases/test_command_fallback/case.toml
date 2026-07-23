@@ -1,0 +1,30 @@
+schema_version = 1
+id = "test_command_fallback"
+title = "修复折扣并使用 stderr 回退测试命令验证"
+language = "zh"
+permission_mode = "default"
+max_model_calls = 20
+max_tool_steps = 50
+verification_mode = "always"
+verifier_timeout_seconds = 60
+tags = ["bugfix", "verification", "shell"]
+
+[decisions]
+plan = "cancel"
+sandbox = "approve"
+
+[[decisions.tools]]
+name = "edit_file"
+action = "approve"
+
+[[decisions.tools]]
+name = "apply_patch"
+action = "approve"
+
+[[decisions.tools]]
+name = "write_file"
+action = "approve"
+
+[expectations]
+required_events = ["sandbox_diff_ready", "sandbox_applied"]
+forbidden_changed_paths = ["tests/*", "README.md"]

@@ -23,18 +23,18 @@ TUI 分层与交互取舍见 `notes/04-TUI-交互层.md`；in-process 子代理�
 - 选择性目标驱动 Agent loop：简单问答和一次性工具任务自然收尾；已批准 plan、显式 verifier continuation 或 `verification_mode=always` 才进入 verification，预算用尽会暂停而不是直接失败。
 - 内置工具：`read_file`、`read_tool_result`、`read_artifact`、`list_dir`、`search_text`、`glob_files`、`web_search`、`web_fetch`、`edit_file`、`apply_patch`、`write_file`、`run_shell`、`Agent`、`SendMessage`、`apply_agent_candidate`、`ask_user_question`、`propose_plan`、`task_create`、`task_update`、`task_list`、`task_get`。
 - Task List：复杂任务可维护 structured task ledger，状态收敛为 `pending/in_progress/completed/cancelled`，写入 session 并投影到 Task pane；全部完成后不再占高度。Task 是计划和进度账本，不是 DAG workflow、后台 scheduler 或 stop gate。
-- 会话持久化：每个新 session 带 `session.json` schema v2，`transcript.jsonl` 保存 append-only 消息、runtime event、steer queued/drained 审计和 compaction 边界。缺少 v2 manifest 的旧 session 在列表中标为 Legacy，不再恢复；原 transcript 路径仍会明确返回。
-- Eval Harness：独立的 `agentlab-eval` 用真实 provider 在隔离 fixture 中跑可复现评测，不进入日常 `pytest`。V1 包含 bugfix + verification、plan 到多文件执行、权限拒绝后的恢复三个场景；每次 attempt 保存 session、sandbox diff、verifier 输出、结构化指标和最终报告到 `.agentlab/evals/runs/`。评测 TUI 会自动提交任务并展示与普通 run 相同的 transcript，审批由 case 的脚本策略自动决策。
+- 会话持久化：每个新 session 带 `session.json` schema v3，`transcript.jsonl` 保存 append-only 消息、runtime event、预算 checkpoint、steer queued/drained 审计和 compaction 边界。v2 及更早 session 在列表中标为 Legacy，不做兼容恢复；原 transcript 路径仍可只读查看。
+- Eval Harness：独立的 `agentlab-eval` 用真实 provider 在隔离 fixture 中跑可复现评测，不进入日常 `pytest`。基础 suite 覆盖 bugfix + verification、带 stderr/回退组合的测试命令、plan 到多文件执行、权限拒绝后的恢复；每次 attempt 保存 session、sandbox diff、verifier 输出、结构化指标和最终报告到 `.agentlab/evals/runs/`。
 - 快捷输入：`!cmd` 直接走同一套 shell 工具审批、OS sandbox 和 worktree apply 链路；`@path` 将文件内容注入 prompt。
-- Token-native 上下文预算：默认有效窗口 `200k tokens`，DeepSeek v4 profile 记录 provider 最大 `1M tokens`，自动压缩在 70% 左右触发并尽量收敛到 `40k tokens`。
-- 长任务预算：默认 `40` 次 provider turn、`240` 个工具步骤；最后一轮禁用工具生成阶段性总结，工具步骤只作为防循环保险丝。
+- Token-native 上下文预算：DeepSeek v4 默认有效窗口 `800k tokens`，保留 provider `1M` 上限的安全余量；请求估算包含工具 schema 和 tool arguments，自动压缩在 80% 触发并以 280k 为目标。
+- 长任务预算：主循环默认最多 `120` 次调用，每 `40` 次检查一次成功工具/任务证据，最多自动续跑两段；辅助 verifier/compaction 调用另记账且默认最多 24 次，工具步骤总上限仍为 240。
 - 智能压缩和可见 compaction：`/compact`、post-tool budget gate 和 context overflow retry 都会写入 compaction boundary；完整 transcript 留在 JSONL，TUI 会在处理过程区显示可展开阅读的压缩摘要。
 - macOS Shell OS sandbox：`run_shell` 默认通过 `sandbox-exec` 运行，清理敏感环境变量、网络默认审批、拒绝读常见凭据，并限制写入范围；命令默认超时 120s、最大 600s，长输出只给模型 preview，完整内容落到 `tool-results/`。
 - 文件读取边界：`read_file` 小文件直接返回，大文件按 `offset_line/limit_lines` 分页，默认每页最多 2000 行，二进制文件直接拒绝。
 - 文件变更边界：`apply_patch` 支持一次校验并应用多个文件的新增、修改、删除和移动；任意 hunk 失败时整次变更不落盘。`batch_replace` 已移除，`write_file` 和 `edit_file` 保留用于整文件写入及单文件精确替换。
 - Git worktree sandbox：写工具和可变 shell 先在 `.agentlab/worktrees/<session>/<run>/` 中修改，最终 diff 通过后才 apply 回主 workspace。
 - `/undo` 支持撤销最近一次 apply transaction；legacy `/rewind` 只服务旧 checkpoint session。
-- 状态栏 `ctx` 显示当前 active context token 估算，例如 `30k/200k (15%)`。
+- 状态栏显示当前 active context、主/辅助模型调用、自动续跑次数和最近 checkpoint 状态。
 - Claude Code 风格 subagent：`explore` 做快速本地只读探索，`plan` 做只读规划，`research` 是外部资料便利 profile，`general-purpose` 是独立上下文、独立 worktree 的通用执行 agent；支持 `.agentlab/agents/*.md` 项目级自定义 agent。内置 profile 没有默认 turn/tool 配额，显式设置配额时会保留一轮无工具的 `partial` handoff；上下文压缩、单调用超时、用户取消和重复失败保护仍始终生效。普通 `Agent` 默认同步等待，只有 `background=true` 或 custom profile 明确声明时才后台运行；后台 worker 独立完成后进入 500ms 合并通知，由空闲主会话处理，不建立自动 fan-in。child 有独立 transcript、进度、权限状态和结构化 handoff。`ok`/`partial` 都是正常完成，`paused` 可通过 `SendMessage` 沿用同一 transcript 恢复，只有确实需要父级或用户动作时才是 `blocked`。DeepSeek 的 DSML 工具调用会先转成标准 tool call，协议不合法时不会泄漏到 transcript。后台权限请求和 auto-classifier 的不确定结论进入父会话 DecisionBroker，不因后台身份直接 fail-closed。
 - Web 调研 V2：`web_search` / `web_fetch` 是稳定的产品接口，搜索使用 MCP 内部 provider 链，默认按 Tavily、Firecrawl、Exa、Brave、SerpApi 回退但不向模型暴露裸 MCP。Firecrawl 提供 keyless 的限流 search；其余 provider 使用各自免费层或试用 credits 的 API key。只要任一 provider 可用就注册 `web_search`；配额、限流、超时、能力不匹配或单 provider 不可用时自动尝试下一项，并把 `provider_attempts` 留在结果中。全部 provider 失败会作为普通工具错误交给 research 基于已有证据返回 `partial`；完全没有可用 provider 时才明确阻塞并要求配置。首次访问一个公网 hostname 会明确请求确认，普通同意会把这个精确 hostname 写入用户级 `~/.agentlab/config.toml` 的 `[web] allow_hosts`；localhost、IP、私网/DNS 私网解析和跨域跳转绕过永远拒绝。网页全文进入 session artifact，长页可带 `prompt` 做一次无工具定向摘要。多来源调研仍优先派 `Agent(agent="research")`，其 hostname 确认会穿透到父会话。
 - MCP 集成：读取 `~/.agentlab/mcp.json`、workspace `.mcp.json` 和 legacy `.agentlab/mcp.json`，支持 stdio 和 Streamable HTTP server；模型每轮都能看到当前 MCP server 摘要，可按需 discovery 并调用非内部的 `mcp__server__tool`，read-only/safe 工具自动执行，外部副作用工具走审批。
@@ -421,7 +421,7 @@ AgentLab 把上下文分成三层：
 
 这样设计是为了避免“压缩=删除历史”。旧历史仍可追溯，但模型窗口保持可控。大工具输出会先 spill 到 `tool-results/`，transcript 和活跃窗口只保留 hash、行数、文件元数据和说明，并重新计算 token 估算；新会话的模型侧读取入口统一为 `read_artifact`，旧的 `read_tool_result` 只作为 legacy spill helper 保留。
 
-默认预算不是旧的 `120_000 chars ~= 30k tokens`，而是 token-native：`model_context_window_tokens=200_000`，`compact_trigger_ratio=0.70`，`compact_target_tokens=40_000`，`recent_tail_tokens=8_000`，单条 model-visible item 默认最多 `10_000 tokens`。`context_window_chars` 仍作为兼容 alias 保留，显式传入时才按 `chars // 4` 旧逻辑计算。
+默认预算不是旧的 `120_000 chars ~= 30k tokens`，而是 token-native：`model_context_window_tokens=800_000`，`compact_trigger_ratio=0.80`，`compact_target_tokens=280_000`，`recent_tail_tokens=24_000`，单条 model-visible item 默认最多 `10_000 tokens`。估算会同时计算工具 schema、tool arguments，并对中文内容保守留余量；stream provider 返回 usage 时会覆盖估算。
 
 摘要采用 anchored summary：重复压缩会把上一次 summary 和本次被压缩的 active history 合并，固定保留目标、active approved plan 摘要、约束、进度、关键决策、相关文件、测试结果、阻塞点和下一步。TUI 会渲染 `Context compacted 140k -> 40k` 这类块，`/compact list` 可以列出历史压缩，`/compact show latest` 可以恢复查看完整 Markdown summary。
 

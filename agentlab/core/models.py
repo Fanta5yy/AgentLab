@@ -10,10 +10,13 @@ from agentlab.config import (
     AUTO_COMPACT_THRESHOLD,
     COMPACT_TARGET_TOKENS,
     MAX_MODEL_CALLS,
+    MAX_AUTO_BUDGET_CONTINUATIONS,
+    MAX_AUXILIARY_MODEL_CALLS,
     MAX_PARALLEL_READ_TOOLS,
     MAX_PARALLEL_SUBAGENTS,
     MAX_TOOL_STEPS,
     MODEL_CONTEXT_WINDOW_TOKENS,
+    MODEL_CALL_CHECKPOINT,
     RECENT_TAIL_TOKENS,
     RESERVED_OUTPUT_TOKENS,
     SINGLE_ITEM_TOKEN_LIMIT,
@@ -121,6 +124,11 @@ class UsageInfo:
     remaining_tokens: int | None = None
     compact_trigger_tokens: int | None = None
     compact_target_tokens: int | None = None
+    main_model_calls: int | None = None
+    auxiliary_model_calls: int | None = None
+    total_provider_calls: int | None = None
+    budget_checkpoint: int | None = None
+    budget_continuations: int | None = None
 
     def merge(self, other: "UsageInfo | None") -> None:
         if other is None:
@@ -140,6 +148,16 @@ class UsageInfo:
             self.compact_trigger_tokens = other.compact_trigger_tokens
         if other.compact_target_tokens is not None:
             self.compact_target_tokens = other.compact_target_tokens
+        if other.main_model_calls is not None:
+            self.main_model_calls = other.main_model_calls
+        if other.auxiliary_model_calls is not None:
+            self.auxiliary_model_calls = other.auxiliary_model_calls
+        if other.total_provider_calls is not None:
+            self.total_provider_calls = other.total_provider_calls
+        if other.budget_checkpoint is not None:
+            self.budget_checkpoint = other.budget_checkpoint
+        if other.budget_continuations is not None:
+            self.budget_continuations = other.budget_continuations
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -148,6 +166,9 @@ class UsageInfo:
 @dataclass(slots=True)
 class AgentRunConfig:
     max_model_calls: int = MAX_MODEL_CALLS
+    model_call_checkpoint: int = MODEL_CALL_CHECKPOINT
+    max_auto_budget_continuations: int = MAX_AUTO_BUDGET_CONTINUATIONS
+    max_auxiliary_model_calls: int = MAX_AUXILIARY_MODEL_CALLS
     max_tool_steps: int = MAX_TOOL_STEPS
     max_parallel_read_tools: int = MAX_PARALLEL_READ_TOOLS
     max_parallel_subagents: int = MAX_PARALLEL_SUBAGENTS

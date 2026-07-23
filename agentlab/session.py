@@ -34,7 +34,7 @@ APPLY_TRANSACTION_DIR = "apply-transactions"
 AGENTS_DIR = "agents"
 AGENTS_FILE = "agents.json"
 TOOL_RESULTS_DIR = "tool-results"
-SESSION_SCHEMA_VERSION = 2
+SESSION_SCHEMA_VERSION = 3
 TASK_SNAPSHOT_SCHEMA_VERSION = 1
 PLAN_SNAPSHOT_SCHEMA_VERSION = 1
 AGENT_SNAPSHOT_SCHEMA_VERSION = 1
@@ -120,6 +120,25 @@ class CompactionRecord:
     quality_warnings: list[str] = field(default_factory=list)
     provider_items: list[dict[str, Any]] = field(default_factory=list)
     opaque_state: dict[str, Any] = field(default_factory=dict)
+    created_at: str = ""
+
+
+@dataclass(slots=True)
+class RunCheckpoint:
+    """Durable handoff state for a paused or budget-continued main run."""
+
+    checkpoint_id: str
+    run_id: str
+    objective: str
+    status: str
+    stop_reason: str = ""
+    next_action: str = ""
+    main_model_calls: int = 0
+    auxiliary_model_calls: int = 0
+    tool_steps: int = 0
+    budget_continuations: int = 0
+    active_context_tokens: int = 0
+    evidence: list[str] = field(default_factory=list)
     created_at: str = ""
 
 
@@ -299,6 +318,44 @@ class SessionStore:
 
     def append_context_summary(self, payload: dict[str, Any]) -> SessionEvent:
         return self.append("context_summary", payload)
+
+    def append_run_checkpoint(self, payload: dict[str, Any]) -> SessionEvent:
+        data = dict(payload)
+        data.setdefault("checkpoint_id", f"run-cp-{uuid4().hex[:12]}")
+        data.setdefault("run_id", "")
+        data.setdefault("objective", "")
+        data.setdefault("status", "paused")
+        data.setdefault("stop_reason", "")
+        data.setdefault("next_action", "")
+        data.setdefault("main_model_calls", 0)
+        data.setdefault("auxiliary_model_calls", 0)
+        data.setdefault("tool_steps", 0)
+        data.setdefault("budget_continuations", 0)
+        data.setdefault("active_context_tokens", 0)
+        data.setdefault("evidence", [])
+        return self.append("run_checkpoint", data)
+
+    def latest_run_checkpoint(self) -> RunCheckpoint | None:
+        for event in reversed(self.load()):
+            if event.type != "run_checkpoint":
+                continue
+            payload = dict(event.payload)
+            return RunCheckpoint(
+                checkpoint_id=str(payload.get("checkpoint_id") or ""),
+                run_id=str(payload.get("run_id") or ""),
+                objective=str(payload.get("objective") or ""),
+                status=str(payload.get("status") or "paused"),
+                stop_reason=str(payload.get("stop_reason") or ""),
+                next_action=str(payload.get("next_action") or ""),
+                main_model_calls=int(payload.get("main_model_calls") or 0),
+                auxiliary_model_calls=int(payload.get("auxiliary_model_calls") or 0),
+                tool_steps=int(payload.get("tool_steps") or 0),
+                budget_continuations=int(payload.get("budget_continuations") or 0),
+                active_context_tokens=int(payload.get("active_context_tokens") or 0),
+                evidence=[str(item) for item in payload.get("evidence") or []],
+                created_at=event.created_at,
+            )
+        return None
 
     def append_message(self, payload: dict[str, Any]) -> SessionEvent:
         return self.append("message", self._normalize_message(payload))
@@ -1252,7 +1309,11 @@ class SessionStore:
 def estimate_tokens(text: str) -> int:
     if not text:
         return 0
-    return max(1, (len(text) + 3) // 4)
+    # A flat chars/4 estimate materially undercounts CJK-heavy sessions.  This
+    # remains a provider-neutral fallback, so deliberately prefer headroom.
+    cjk = sum(1 for char in text if "\u3400" <= char <= "\u9fff")
+    other = len(text) - cjk
+    return max(1, cjk + (other + 3) // 4)
 
 
 def _one_line(text: str, limit: int = 80) -> str:

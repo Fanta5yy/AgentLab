@@ -99,6 +99,9 @@ class DeepSeekProvider(LLMProvider):
             "model": model,
             "messages": messages,
             "stream": True,
+            # OpenAI-compatible providers emit prompt/completion usage on the
+            # final usage-only chunk when this option is enabled.
+            "stream_options": {"include_usage": True},
         }
         request.update(self.context_management_request(run_config))
         if tools:
@@ -111,9 +114,15 @@ class DeepSeekProvider(LLMProvider):
             thinking_parts: list[str] = []
             tool_buffers: dict[int, dict[str, Any]] = {}
             tool_preview_bytes: dict[int, int] = {}
+            stream_usage = UsageInfo()
+            has_stream_usage = False
             content_mode = "probe"
             emitted_content_length = 0
             async for chunk in stream:
+                chunk_usage = _usage_from_response(chunk)
+                if chunk_usage is not None:
+                    stream_usage.merge(chunk_usage)
+                    has_stream_usage = True
                 choice = chunk.choices[0] if chunk.choices else None
                 if choice is None:
                     continue
@@ -179,6 +188,7 @@ class DeepSeekProvider(LLMProvider):
                 content=content,
                 thinking="".join(thinking_parts),
                 tool_calls=tool_calls,
+                usage=stream_usage if has_stream_usage else None,
                 protocol_error=protocol_error,
             )
         except Exception:

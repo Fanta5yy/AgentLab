@@ -825,14 +825,24 @@ class TwoLineFooter(Vertical):
         if footer.context_window:
             percentage = min(100, round(footer.context_tokens / footer.context_window * 100))
             context = f"context: {percentage}% ({_format_tokens(footer.context_tokens)}/{_format_tokens(footer.context_window)})"
+        budget = ""
+        if footer.main_model_calls or footer.auxiliary_model_calls:
+            budget = f"calls: {footer.main_model_calls}+{footer.auxiliary_model_calls}"
+            if footer.budget_continuations:
+                budget += f" | continued: {footer.budget_continuations}"
+            if footer.checkpoint_status:
+                budget += f" | {footer.checkpoint_status}"
         second = Text()
         notice = footer.notice
         if notice:
             second.append(_one_line(notice, width), style=f"bold {colors.warning}")
         if context:
-            available = max(0, width - second.cell_len - len(context))
+            available = max(0, width - second.cell_len - len(context) - (len(budget) + 3 if budget else 0))
             second.append(" " * available)
             second.append(context, style=colors.text)
+        if budget and second.cell_len + len(budget) + 3 <= width:
+            second.append(" | ", style=colors.text_muted)
+            second.append(budget, style=colors.text_dim)
         second.truncate(width, overflow="ellipsis")
         self.query_one("#footer-primary", Static).update(first)
         self.query_one("#footer-secondary", Static).update(second)

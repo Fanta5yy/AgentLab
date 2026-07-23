@@ -196,11 +196,36 @@ class CodingAgent:
         self._active_user_text = ""
         self._active_run_id = ""
         self._active_sandbox: GitWorktreeSandbox | None = None
+        self._active_auxiliary_model_calls = 0
+        self._active_budget_continuations = 0
+        self._active_progress_evidence: list[str] = []
 
     def request_cancel(self) -> None:
         """Ask the current run to stop at the next safe await/checkpoint."""
 
         self._cancel_requested = True
+
+    @staticmethod
+    def _is_resume_instruction(text: str) -> bool:
+        return text.strip().lower() in {"continue", "resume", "继续"}
+
+    @staticmethod
+    def _resume_checkpoint_message(checkpoint) -> str:
+        evidence = "\n".join(f"- {item}" for item in checkpoint.evidence[-6:]) or "- none recorded"
+        return "\n".join(
+            [
+                "Resume checkpoint from a prior AgentLab run:",
+                f"- objective: {checkpoint.objective}",
+                f"- stop_reason: {checkpoint.stop_reason or 'cancelled'}",
+                f"- main_model_calls: {checkpoint.main_model_calls}",
+                f"- auxiliary_model_calls: {checkpoint.auxiliary_model_calls}",
+                f"- tool_steps: {checkpoint.tool_steps}",
+                f"- next_action: {checkpoint.next_action or 'Inspect the latest task and tool evidence before acting.'}",
+                "Recent durable evidence:",
+                evidence,
+                "Continue the original objective from this state. Do not repeat completed work unless the evidence requires verification.",
+            ]
+        )
 
     def request_steer(self, display_text: str, model_text: str | None = None) -> bool:
         """Buffer user guidance for the next model-call boundary."""
@@ -271,11 +296,28 @@ class CodingAgent:
         self._cancel_requested = False
         self._active_user_text = user_text
         self._active_run_id = run_id
+        self._active_auxiliary_model_calls = 0
+        self._active_budget_continuations = 0
+        self._active_progress_evidence = []
         await self._emit_event(
             "run_started",
             run_state,
             {"user_text": visible_user_text, "model": self.model, "internal_notification": is_background_notification},
         )
+        resume_checkpoint = self.session.latest_run_checkpoint()
+        if (
+            not is_background_notification
+            and self._is_resume_instruction(user_text)
+            and resume_checkpoint is not None
+            and resume_checkpoint.status in {"paused", "cancelled"}
+        ):
+            self.session.append_message(
+                {
+                    "role": "system",
+                    "content": self._resume_checkpoint_message(resume_checkpoint),
+                    "metadata": {"synthetic": True, "source": "run_checkpoint_resume", "checkpoint_id": resume_checkpoint.checkpoint_id},
+                }
+            )
         if is_background_notification:
             self.session.append_message(
                 {
@@ -306,19 +348,66 @@ class CodingAgent:
         research_error_counts: dict[str, int] = {}
         repeated_tool_failures = RepeatedToolFailureGuard()
         protocol_error_count = 0
+        no_progress_segments = 0
 
         try:
             while model_calls < self.max_model_calls or protocol_error_count == 1:
                 self._raise_if_cancelled()
+                checkpoint = max(1, self.run_config.model_call_checkpoint)
+                if model_calls and model_calls % checkpoint == 0:
+                    if self._active_progress_evidence:
+                        no_progress_segments = 0
+                    else:
+                        no_progress_segments += 1
+                    if no_progress_segments >= 2:
+                        blocked = VerificationDecision(
+                            status="blocked",
+                            reason="Two budget segments completed without successful tool or task evidence.",
+                            final_text="Paused because two consecutive execution segments made no durable progress.",
+                            next_action="Review the latest permission, provider, or tool failure and provide guidance before continuing.",
+                        )
+                        return await self._pause_run(run_state, blocked, StopReason.BLOCKED, tool_steps, usage)
+                    if self._active_budget_continuations >= self.run_config.max_auto_budget_continuations:
+                        paused = VerificationDecision(
+                            status="continue",
+                            reason="Automatic budget continuation limit reached.",
+                            final_text="Paused after the configured automatic continuation limit.",
+                            next_action="Resume the session with focused guidance or increase the run budget explicitly.",
+                        )
+                        return await self._pause_run(run_state, paused, StopReason.PAUSED_MODEL_BUDGET, tool_steps, usage, summarize_budget=True)
+                    self._active_budget_continuations += 1
+                    await self._record_run_checkpoint(
+                        run_state,
+                        status="continued",
+                        stop_reason="",
+                        next_action="Continue from the latest successful tool evidence.",
+                        tool_steps=tool_steps,
+                        usage=usage,
+                    )
+                    await self._emit_event(
+                        "run_auto_continued",
+                        run_state,
+                        {
+                            "model_calls": model_calls,
+                            "tool_steps": tool_steps,
+                            "checkpoint": checkpoint,
+                            "budget_continuations": self._active_budget_continuations,
+                            "progress_evidence": list(self._active_progress_evidence[-4:]),
+                        },
+                    )
+                    self._active_progress_evidence.clear()
                 model_calls += 1
                 run_state.status = RunStatus.MODEL_STARTED
                 run_state.model_calls = model_calls
                 run_state.verifications = verifications
+                self._refresh_budget_usage(usage, model_calls)
                 await self._emit_event("model_started", run_state, {"user_text": visible_user_text, "model_call": model_calls, "model": self.model})
                 messages = await self._messages_for_model(run_id, run_state, usage, trigger_reason="auto", phase="pre_model")
                 if await self._drain_pending_steers(run_state):
                     messages = self.context.build_messages()
-                context_status = self.context.window_status(messages=messages)
+                protocol_retry_turn = protocol_error_count == 1
+                final_budget_turn = model_calls >= self.max_model_calls and not protocol_retry_turn
+                context_status = self._request_context_status(messages, tools_enabled=not final_budget_turn)
                 await self._emit_event(
                     "model_context_prepared",
                     run_state,
@@ -330,8 +419,6 @@ class CodingAgent:
                         "compact_trigger_tokens": context_status.trigger_tokens,
                     },
                 )
-                protocol_retry_turn = protocol_error_count == 1
-                final_budget_turn = model_calls >= self.max_model_calls and not protocol_retry_turn
                 if final_budget_turn:
                     messages = self._messages_with_budget_final_prompt(messages, StopReason.PAUSED_MODEL_BUDGET)
                 self._raise_if_cancelled()
@@ -347,7 +434,7 @@ class CodingAgent:
                     raise
                 self._raise_if_cancelled()
                 usage.merge(provider_event.usage)
-                usage.merge(self.context.window_status(messages=messages).usage())
+                usage.merge(self._request_context_status(messages, tools_enabled=not final_budget_turn).usage())
                 if provider_event.protocol_error:
                     protocol_error_count += 1
                     self.session.append_message(
@@ -712,7 +799,7 @@ class CodingAgent:
                     repeated_tool_failures.record(
                         tool_call.name,
                         tool_call.arguments,
-                        failed=result.status in {ToolStatus.ERROR, ToolStatus.DENIED, ToolStatus.CANCELLED},
+                        failed=self._is_deterministic_tool_failure(result),
                     )
                     tool_steps += 1
                     run_state.tool_steps = tool_steps
@@ -731,6 +818,8 @@ class CodingAgent:
                     await self._emit_event("tool_finished", run_state, finished_payload)
                     await self._emit_task_event_if_needed(run_state, result)
                     await self._emit_plan_event_if_needed(run_state, result, visible_user_text)
+                    if result.status == ToolStatus.OK:
+                        self._active_progress_evidence.append(self._tool_progress_evidence(tool_call.name, result))
                     if tool_call.name == "run_shell" and result.metadata.get("error_code") == SHELL_UNAVAILABLE_CODE:
                         shell_workspace_unavailable = True
                     self._record_research_tool_error(tool_call.name, result, research_error_counts)
@@ -746,13 +835,13 @@ class CodingAgent:
                     if self._is_approved_plan_result(result):
                         self._append_approved_plan_execution_message(result)
 
-                    if not self._cancel_requested and self.context.window_status(include_project_files=False).needs_compaction and self.context.has_compactable_messages():
+                    if not self._cancel_requested and self._request_context_status(self.context.build_messages()).needs_compaction and self.context.has_compactable_messages():
                         compacted = await self._compact_context(
                             focus="",
                             trigger_reason="auto",
                             phase="post_tool",
                         )
-                        usage.merge(self.context.window_status(messages=compacted.messages).usage())
+                        usage.merge(self._request_context_status(compacted.messages).usage())
                         await self._record_compaction(run_id, run_state, compacted)
 
                 self._raise_if_cancelled()
@@ -769,6 +858,14 @@ class CodingAgent:
             self._cancel_requested = True
             run_state.status = RunStatus.CANCELLED
             run_state.stop_reason = StopReason.CANCELLED
+            await self._record_run_checkpoint(
+                run_state,
+                status="cancelled",
+                stop_reason=StopReason.CANCELLED.value,
+                next_action="Resume the session when ready; the latest tool and task state are preserved.",
+                tool_steps=tool_steps,
+                usage=usage,
+            )
             await self._emit_event(
                 "run_cancelled",
                 run_state,
@@ -784,6 +881,14 @@ class CodingAgent:
                 await sandbox.discard()
             raise
         except Exception as exc:
+            if self._is_context_overflow(exc):
+                paused = VerificationDecision(
+                    status="continue",
+                    reason="Context recovery exhausted after an overflow response.",
+                    final_text="Paused because the provider still rejected the compacted context.",
+                    next_action="Resume with a narrower task or run /compact before continuing.",
+                )
+                return await self._pause_run(run_state, paused, StopReason.PAUSED_MODEL_BUDGET, tool_steps, usage)
             if sandbox.active:
                 try:
                     await sandbox.discard()
@@ -829,20 +934,30 @@ class CodingAgent:
         }
         await self._emit_event("verification_started", run_state, payload)
         warning = ""
-        try:
-            decision, verification_usage, raw = await self.run_verifier.verify(
-                objective=user_text,
-                candidate_final=candidate_final,
-                model_calls=model_calls,
-                max_model_calls=self.max_model_calls,
-                tool_steps=tool_steps,
-                max_tool_steps=self.max_tool_steps,
+        if not self._reserve_auxiliary_model_call():
+            decision = VerificationDecision(
+                status="blocked",
+                reason="Auxiliary model-call budget reached before verification.",
+                final_text="Paused because verification budget was exhausted.",
+                next_action="Resume with focused guidance or increase the auxiliary model-call budget.",
             )
-            usage.merge(verification_usage)
-        except Exception as exc:
-            warning = str(exc)
-            decision = self.run_verifier.fallback(candidate_final=candidate_final, error=warning)
             raw = ""
+        else:
+            try:
+                decision, verification_usage, raw = await self.run_verifier.verify(
+                    objective=user_text,
+                    candidate_final=candidate_final,
+                    model_calls=model_calls,
+                    max_model_calls=self.max_model_calls,
+                    tool_steps=tool_steps,
+                    max_tool_steps=self.max_tool_steps,
+                )
+                usage.merge(verification_usage)
+                self._refresh_budget_usage(usage, model_calls)
+            except Exception as exc:
+                warning = str(exc)
+                decision = self.run_verifier.fallback(candidate_final=candidate_final, error=warning)
+                raw = ""
         await self._emit_event(
             "verification_finished",
             run_state,
@@ -884,6 +999,7 @@ class CodingAgent:
 
     async def _finish_run(self, run_state: RunState, final_text: str, tool_steps: int, usage: UsageInfo) -> AgentRunResult:
         final_text = await self._finalize_sandbox(run_state, final_text)
+        self._refresh_budget_usage(usage, run_state.model_calls)
         self._complete_approved_plan_if_done(run_state)
         run_state.status = RunStatus.FINISHED
         run_state.final_text = final_text
@@ -956,7 +1072,16 @@ class CodingAgent:
         run_state.final_text = pause_text
         run_state.tool_steps = tool_steps
         run_state.stop_reason = stop_reason
+        self._refresh_budget_usage(usage, run_state.model_calls)
         run_state.usage = usage
+        await self._record_run_checkpoint(
+            run_state,
+            status="paused",
+            stop_reason=stop_reason.value,
+            next_action=decision.next_action,
+            tool_steps=tool_steps,
+            usage=usage,
+        )
         await self._emit_event(
             "run_paused",
             run_state,
@@ -972,6 +1097,83 @@ class CodingAgent:
             },
         )
         return AgentRunResult(pause_text, tool_steps, run_state.model_calls, run_state.verifications, stop_reason, usage)
+
+    def _refresh_budget_usage(self, usage: UsageInfo, main_model_calls: int) -> None:
+        usage.main_model_calls = main_model_calls
+        usage.auxiliary_model_calls = self._active_auxiliary_model_calls
+        usage.total_provider_calls = main_model_calls + self._active_auxiliary_model_calls
+        usage.budget_checkpoint = max(1, self.run_config.model_call_checkpoint)
+        usage.budget_continuations = self._active_budget_continuations
+
+    def _reserve_auxiliary_model_call(self) -> bool:
+        if self._active_auxiliary_model_calls >= self.run_config.max_auxiliary_model_calls:
+            return False
+        self._active_auxiliary_model_calls += 1
+        return True
+
+    async def _record_run_checkpoint(
+        self,
+        run_state: RunState,
+        *,
+        status: str,
+        stop_reason: str,
+        next_action: str,
+        tool_steps: int,
+        usage: UsageInfo,
+    ) -> None:
+        self._refresh_budget_usage(usage, run_state.model_calls)
+        self.session.append_run_checkpoint(
+            {
+                "run_id": run_state.run_id,
+                "objective": self._active_user_text or run_state.user_text,
+                "status": status,
+                "stop_reason": stop_reason,
+                "next_action": next_action,
+                "main_model_calls": run_state.model_calls,
+                "auxiliary_model_calls": self._active_auxiliary_model_calls,
+                "tool_steps": tool_steps,
+                "budget_continuations": self._active_budget_continuations,
+                "active_context_tokens": usage.active_tokens or 0,
+                "evidence": list(self._active_progress_evidence[-8:]),
+            }
+        )
+        await self._emit_event(
+            "run_checkpointed",
+            run_state,
+            {
+                "status": status,
+                "stop_reason": stop_reason,
+                "next_action": next_action,
+                "main_model_calls": run_state.model_calls,
+                "auxiliary_model_calls": self._active_auxiliary_model_calls,
+                "tool_steps": tool_steps,
+                "budget_continuations": self._active_budget_continuations,
+                "active_context_tokens": usage.active_tokens or 0,
+                "evidence": list(self._active_progress_evidence[-4:]),
+            },
+        )
+
+    @staticmethod
+    def _is_deterministic_tool_failure(result: ToolResult) -> bool:
+        if result.status != ToolStatus.ERROR:
+            return False
+        error_type = str(result.metadata.get("error_type") or "")
+        return error_type not in {
+            "cancelled",
+            "user_denied",
+            "needs_user_guidance",
+            "permission_denied",
+            "blocked_by_mode",
+            "blocked_by_sandbox",
+            "tool_timeout",
+            "web_provider_timeout",
+        }
+
+    @staticmethod
+    def _tool_progress_evidence(tool_name: str, result: ToolResult) -> str:
+        files = [str(path) for path in result.metadata.get("files_modified") or result.metadata.get("files_read") or []]
+        suffix = f" ({', '.join(files[:3])})" if files else ""
+        return f"{tool_name} succeeded{suffix}"
 
     async def _budget_summary(
         self,
@@ -1010,7 +1212,7 @@ class CodingAgent:
         messages = self._messages_with_budget_final_prompt(messages, stop_reason)
         provider_event = await self._consume_with_context_retry(run_id, run_state, messages, usage, tools_enabled=False)
         usage.merge(provider_event.usage)
-        usage.merge(self.context.window_status(messages=messages).usage())
+        usage.merge(self._request_context_status(messages, tools_enabled=False).usage())
         content = self._normalize_budget_summary(provider_event.content) or provider_event.content.strip()
         if content:
             self.session.append_message({"role": "assistant", "content": content, "metadata": {"synthetic": True, "source": "budget_final"}})
@@ -1486,7 +1688,7 @@ class CodingAgent:
                 phase="on_context_overflow",
             )
             await self._record_compaction(run_id, run_state, compacted)
-            usage.merge(self.context.window_status(messages=compacted.messages).usage())
+            usage.merge(self._request_context_status(compacted.messages, tools_enabled=tools_enabled).usage())
             return await self._consume_provider_stream(
                 run_id,
                 compacted.messages,
@@ -1527,7 +1729,7 @@ class CodingAgent:
         phase: str,
     ) -> list[dict]:
         messages = self.context.build_messages()
-        status = self.context.window_status(messages=messages)
+        status = self._request_context_status(messages)
         usage.merge(status.usage())
         if status.needs_compaction and self.context.has_compactable_messages():
             compacted = await self._compact_context(
@@ -1537,9 +1739,14 @@ class CodingAgent:
                 phase=phase,
             )
             await self._record_compaction(run_id, run_state, compacted)
-            usage.merge(self.context.window_status(messages=compacted.messages).usage())
+            usage.merge(self._request_context_status(compacted.messages).usage())
             return compacted.messages
         return messages
+
+    def _request_context_status(self, messages: list[dict], *, tools_enabled: bool = True):
+        tools = self.registry.schemas(self.permission_mode, run_config=self.run_config) if tools_enabled else []
+        extra = self.context.estimate_request_tokens([], tools)
+        return self.context.window_status(messages=messages, extra_tokens=extra)
 
     async def _compact_context(
         self,
@@ -1550,6 +1757,8 @@ class CodingAgent:
         phase: str = "standalone",
     ) -> CompactedContext:
         if self.run_config.compaction_strategy in {"openai_responses", "anthropic_context_editing"}:
+            if not self._reserve_auxiliary_model_call():
+                return self.context.compact(focus, trigger_reason=trigger_reason, phase=phase)
             provider_compaction = await self.provider.compact_context(
                 messages or self.context.build_messages(),
                 model=self.model,
@@ -1596,6 +1805,8 @@ class CodingAgent:
         prompt = self._compaction_prompt(source, previous.summary if previous else "", focus)
         request = [{"role": "system", "content": "You summarize coding-agent sessions into anchored Markdown context."}, {"role": "user", "content": prompt}]
         if self.context.estimate_tokens(request) > max(1, self.context.context_token_budget() - self.run_config.reserved_output_tokens):
+            return None, None
+        if not self._reserve_auxiliary_model_call():
             return None, None
         try:
             response = await self.provider.complete(messages=request, tools=[], model=self.model)
