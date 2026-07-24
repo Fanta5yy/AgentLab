@@ -183,6 +183,9 @@ class AgentRunConfig:
     auto_review_denial_limit: int = 3
     plan_write_path: str = ""
     web_config: WebConfig = field(default_factory=WebConfig)
+    # A slash workflow can narrow the tools available for one run.  It never
+    # replaces the normal permission rules or widens them.
+    tool_allowlist: tuple[Any, ...] = ()
 
 
 @dataclass(slots=True)

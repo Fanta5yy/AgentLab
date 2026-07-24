@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any
 
 from rich.text import Text
@@ -10,7 +11,7 @@ from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, VerticalScroll
 from textual.screen import Screen
-from textual.widgets import Static
+from textual.widgets import Input, Static
 
 from agentlab.core.diff import DiffFile, DiffSet, unified_file
 from agentlab.tui.clipboard import copy_to_system_clipboard
@@ -19,6 +20,145 @@ from agentlab.tui.events import entry_is_hidden_by_group
 from agentlab.tui.palette import palette_for
 from agentlab.tui.renderers import default_tool_renderers
 from agentlab.tui.state import AgentViewState, AppState, SubagentDetail
+
+
+@dataclass(frozen=True, slots=True)
+class CommandPanelItem:
+    label: str
+    value: str = ""
+    detail: str = ""
+    disabled: bool = False
+
+
+class CommandPanelScreen(Screen[str | None]):
+    """Small reusable keyboard menu for slash-command secondary actions."""
+
+    BINDINGS = [
+        Binding("escape", "dismiss", "Close"),
+        Binding("up", "previous", "Previous", show=False),
+        Binding("down", "next", "Next", show=False),
+        Binding("enter", "select", "Select"),
+    ]
+
+    def __init__(self, title: str, items: list[CommandPanelItem], *, footer: str = "Enter select  Esc close") -> None:
+        super().__init__()
+        self.title_text = title
+        self.items = items
+        self.footer = footer
+        self.selected = 0
+
+    def compose(self) -> ComposeResult:
+        yield Static("", id="command-panel-title", classes="screen-title")
+        with VerticalScroll(id="command-panel-scroll", classes="screen-body"):
+            yield Static("", id="command-panel-items")
+        yield Static("", id="command-panel-footer", classes="screen-footer")
+
+    def on_mount(self) -> None:
+        self._sync()
+
+    def action_previous(self) -> None:
+        if self.items:
+            self.selected = (self.selected - 1) % len(self.items)
+            self._sync()
+
+    def action_next(self) -> None:
+        if self.items:
+            self.selected = (self.selected + 1) % len(self.items)
+            self._sync()
+
+    def action_select(self) -> None:
+        if not self.items:
+            return
+        item = self.items[self.selected]
+        if item.disabled:
+            self.query_one("#command-panel-footer", Static).update(item.detail or "This command is not available yet.")
+            return
+        self.dismiss(item.value or None)
+
+    def _sync(self) -> None:
+        title = Text(self.title_text, style="bold cyan")
+        self.query_one("#command-panel-title", Static).update(title)
+        body = Text()
+        for index, item in enumerate(self.items):
+            if index:
+                body.append("\n")
+            marker = "❯ " if index == self.selected else "  "
+            style = "reverse" if index == self.selected else ""
+            if item.disabled:
+                style = "dim"
+            body.append(marker + item.label, style=style)
+            if item.detail:
+                body.append(f"  {item.detail}", style="dim")
+        self.query_one("#command-panel-items", Static).update(body or Text("No entries", style="dim"))
+        self.query_one("#command-panel-footer", Static).update(Text(self.footer, style="dim"))
+
+
+class ResumeSessionScreen(Screen[str | None]):
+    """Searchable session picker used by the in-session /resume command."""
+
+    BINDINGS = [
+        Binding("escape", "dismiss", "Close", priority=True),
+        Binding("up", "previous", "Previous", show=False, priority=True),
+        Binding("down", "next", "Next", show=False, priority=True),
+        Binding("enter", "select", "Resume", priority=True),
+    ]
+
+    def __init__(self, items: list[CommandPanelItem]) -> None:
+        super().__init__()
+        self.items = items
+        self.filtered_items = items
+        self.selected = 0
+
+    def compose(self) -> ComposeResult:
+        yield Static("Resume conversation", id="resume-session-title", classes="screen-title")
+        yield Input(placeholder="Search by title or session ID", id="resume-session-search")
+        with VerticalScroll(id="resume-session-scroll", classes="screen-body"):
+            yield Static("", id="resume-session-items")
+        yield Static("Type to filter  Up/Down select  Enter resume  Esc close", id="resume-session-footer", classes="screen-footer")
+
+    def on_mount(self) -> None:
+        self._sync()
+        self.query_one(Input).focus()
+
+    def on_input_changed(self, event: Input.Changed) -> None:
+        if event.input.id != "resume-session-search":
+            return
+        query = event.value.casefold().strip()
+        self.filtered_items = [
+            item
+            for item in self.items
+            if query in f"{item.label} {item.value} {item.detail}".casefold()
+        ]
+        self.selected = 0
+        self._sync()
+
+    def action_previous(self) -> None:
+        if self.filtered_items:
+            self.selected = (self.selected - 1) % len(self.filtered_items)
+            self._sync()
+
+    def action_next(self) -> None:
+        if self.filtered_items:
+            self.selected = (self.selected + 1) % len(self.filtered_items)
+            self._sync()
+
+    def action_select(self) -> None:
+        if not self.filtered_items:
+            self.query_one("#resume-session-footer", Static).update("No matching conversation. Edit the filter or press Esc.")
+            return
+        self.dismiss(self.filtered_items[self.selected].value)
+
+    def _sync(self) -> None:
+        body = Text()
+        for index, item in enumerate(self.filtered_items):
+            if index:
+                body.append("\n")
+            selected = index == self.selected
+            body.append("❯ " if selected else "  ", style="cyan" if selected else "")
+            body.append(item.label, style="reverse" if selected else "")
+            if item.detail:
+                body.append(f"\n    {item.detail}", style="dim")
+        self.query_one("#resume-session-items", Static).update(body or Text("No conversations match this filter.", style="dim"))
 
 
 class DiffScreen(Screen[None]):

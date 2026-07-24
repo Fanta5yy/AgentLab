@@ -16,6 +16,7 @@ from agentlab.tui.app import AgentLabApp
 from agentlab.tui.components import AgentPanel, ActivityPane, CompletionMenu, PromptEditor, PromptFrame, TranscriptEntryWidget, TranscriptView, TwoLineFooter, WorkspacePane
 from agentlab.tui.decisions import DecisionKind
 from agentlab.tui.events import Region
+from agentlab.tui.screens import ResumeSessionScreen
 from agentlab.tui.state import AgentViewState, PromptSubmission, QueueItem, TranscriptKind
 from tests.conftest import FakeProvider, FakeTurn
 
@@ -39,6 +40,22 @@ async def test_app_mounts_kimi_ordered_shell_and_submits_prompt(tmp_path: Path) 
         entries = list(app.state.transcript.entries.values())
         assert any(entry.kind == TranscriptKind.USER and entry.content == "say hi" for entry in entries)
         assert any(entry.kind == TranscriptKind.ASSISTANT and entry.content == "hello" for entry in entries)
+
+
+@pytest.mark.asyncio
+async def test_missing_provider_key_is_reported_inside_tui(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    class MissingProvider:
+        def __init__(self) -> None:
+            raise RuntimeError("DEEPSEEK_API_KEY is required to use the DeepSeek provider.")
+
+    monkeypatch.setattr("agentlab.tui.runtime.DeepSeekProvider", MissingProvider)
+    app = AgentLabApp(cwd=tmp_path)
+
+    async with app.run_test(size=(80, 24)) as pilot:
+        await pilot.pause()
+        messages = [entry.content for entry in app.state.transcript.entries.values()]
+        assert any("Provider is not configured" in message for message in messages)
+        assert "DEEPSEEK_API_KEY" in app._provider_startup_error
 
 
 @pytest.mark.asyncio
@@ -608,18 +625,51 @@ async def test_session_switch_clears_old_background_completion_mailbox(tmp_path:
 
 
 @pytest.mark.asyncio
-async def test_resume_without_id_opens_filterable_session_completion(tmp_path: Path) -> None:
+async def test_resume_panel_switches_to_selected_session_and_replays_its_history(tmp_path: Path) -> None:
     previous = SessionRuntime(tmp_path)
     previous.append_message({"role": "user", "content": "previous work"})
+    previous.append_message({"role": "assistant", "content": "previous answer"})
+    previous.close()
     app = AgentLabApp(cwd=tmp_path, provider=FakeProvider([]))
 
     async with app.run_test() as pilot:
-        await app._cmd_resume("")
-        await pilot.pause()
+        app.store.append_message({"role": "user", "content": "current work"})
         editor = app.query_one(PromptEditor)
+        editor.load_text("/resume")
+        await pilot.press("enter")
+        await pilot.pause()
+        assert isinstance(app.screen, ResumeSessionScreen)
 
-        assert editor.text == "/resume "
-        assert any(previous.session_id in item["detail"] for item in app.state.composer.completion_items)
+        await pilot.press("enter")
+        for _ in range(20):
+            await pilot.pause(0.05)
+            if app.store.session_id == previous.session_id:
+                break
+
+        entries = list(app.state.transcript.entries.values())
+        assert app.store.session_id == previous.session_id
+        assert any(entry.kind == TranscriptKind.USER and entry.content == "previous work" for entry in entries)
+        assert any(entry.kind == TranscriptKind.ASSISTANT and entry.content == "previous answer" for entry in entries)
+        assert not any(entry.kind == TranscriptKind.USER and entry.content == "current work" for entry in entries)
+
+
+@pytest.mark.asyncio
+async def test_new_alias_creates_a_fresh_session_without_completion_enter(tmp_path: Path) -> None:
+    app = AgentLabApp(cwd=tmp_path, provider=FakeProvider([]))
+
+    async with app.run_test() as pilot:
+        old_session_id = app.store.session_id
+        app.store.append_message({"role": "user", "content": "old conversation"})
+        editor = app.query_one(PromptEditor)
+        editor.load_text("/new")
+        await pilot.press("enter")
+        for _ in range(20):
+            await pilot.pause(0.05)
+            if app.store.session_id != old_session_id:
+                break
+
+        assert app.store.session_id != old_session_id
+        assert not any(entry.kind == TranscriptKind.USER and entry.content == "old conversation" for entry in app.state.transcript.entries.values())
 
 
 @pytest.mark.asyncio

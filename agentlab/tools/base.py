@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from enum import StrEnum
+from pathlib import Path
 from typing import Any, Generic, TypeVar
 
 from pydantic import BaseModel
@@ -57,6 +58,7 @@ class ToolAnnotations:
 
 @dataclass(slots=True)
 class ToolExecutionContext:
+    cwd: Path | None = None
     run_id: str = ""
     tool_call_id: str = ""
     session_id: str = ""

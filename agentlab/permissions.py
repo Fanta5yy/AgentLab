@@ -260,6 +260,48 @@ class PermissionRules:
         return None
 
 
+def tool_allowlist_allows(
+    rules: tuple[PermissionRule, ...] | list[PermissionRule],
+    *,
+    tool_name: str,
+    tool_annotations: object | None,
+    arguments: dict,
+    cwd: Path,
+) -> bool:
+    """Whether a run-local workflow allowlist permits this exact invocation.
+
+    This is deliberately separate from user permission rules: matching here is
+    an additional ceiling and never turns a normal review into an allow.
+    """
+
+    if not rules:
+        return True
+    descriptor = describe_tool(tool_name=tool_name, tool_annotations=tool_annotations, arguments=arguments)
+    return PermissionRules(allow=tuple(rules)).match(descriptor=descriptor, arguments=arguments, cwd=cwd) is not None
+
+
+def tool_allowlist_may_expose(
+    rules: tuple[PermissionRule, ...] | list[PermissionRule],
+    *,
+    tool_name: str,
+    tool_annotations: object | None,
+) -> bool:
+    """Conservative schema filter for a run-local workflow allowlist."""
+
+    if not rules:
+        return True
+    descriptor = describe_tool(tool_name=tool_name, tool_annotations=tool_annotations, arguments={})
+    subject_tool, _ = _split_subject(descriptor.permission_subject)
+    for rule in rules:
+        if rule.tool in {"Read", "Edit", "Bash", "Agent"} and rule.tool == subject_tool:
+            return True
+        if rule.tool.startswith("mcp__") and (tool_name.startswith("mcp__") or tool_name == "mcp_call_tool"):
+            return True
+        if fnmatch(tool_name, rule.tool):
+            return True
+    return False
+
+
 READ_TOOL_DEFAULTS = {
     "read_file",
     "read_tool_result",

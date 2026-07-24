@@ -263,7 +263,11 @@ class CodingAgent:
         *,
         display_text: str | None = None,
         background_notification: dict[str, Any] | None = None,
+        message_metadata: dict[str, Any] | None = None,
+        tool_allowlist: tuple[Any, ...] = (),
     ) -> AgentRunResult:
+        previous_allowlist = self.run_config.tool_allowlist
+        self.run_config.tool_allowlist = tuple(tool_allowlist)
         is_background_notification = background_notification is not None
         visible_user_text = "" if is_background_notification else (display_text if display_text is not None else user_text).strip()
         run_id = uuid4().hex
@@ -297,13 +301,10 @@ class CodingAgent:
                 }
             )
         else:
-            self.session.append_message(
-                {
-                    "role": "user",
-                    "content": user_text,
-                    "metadata": {"display_text": visible_user_text} if visible_user_text != user_text else {},
-                }
-            )
+            metadata = dict(message_metadata or {})
+            if visible_user_text != user_text:
+                metadata["display_text"] = visible_user_text
+            self.session.append_message({"role": "user", "content": user_text, "metadata": metadata})
         await self._preload_mcp_always_load()
 
         model_calls = 0
@@ -879,6 +880,7 @@ class CodingAgent:
             self.session.writer.flush()
             return AgentRunResult(str(exc), tool_steps, model_calls, verifications, StopReason.ERROR, usage)
         finally:
+            self.run_config.tool_allowlist = previous_allowlist
             self._active_run_id = ""
             self.executor.sandbox = None
             self._active_sandbox = None

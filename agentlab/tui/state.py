@@ -45,6 +45,8 @@ class PromptSubmission:
     display_text: str
     model_text: str
     shell: bool = False
+    message_metadata: dict[str, Any] = field(default_factory=dict)
+    tool_allowlist: tuple[Any, ...] = ()
     submission_id: str = field(default_factory=lambda: f"prompt-{uuid4().hex[:12]}")
 
 

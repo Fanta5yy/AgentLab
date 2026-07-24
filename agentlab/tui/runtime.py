@@ -174,13 +174,22 @@ class AgentLabRuntime:
             )
         return self.agent
 
-    async def run_prompt(self, display_text: str, model_text: str | None = None) -> AgentRunResult:
+    async def run_prompt(
+        self,
+        display_text: str,
+        model_text: str | None = None,
+        *,
+        message_metadata: dict[str, Any] | None = None,
+        tool_allowlist: tuple[Any, ...] = (),
+    ) -> AgentRunResult:
         if self.busy:
             raise RuntimeBusyError("AgentLab is already running.")
         async with self._run_lock:
             return await self.ensure_agent().run(
                 model_text if model_text is not None else display_text,
                 display_text=display_text,
+                message_metadata=message_metadata,
+                tool_allowlist=tool_allowlist,
             )
 
     async def run_background_notification(self, notification: dict[str, Any]) -> AgentRunResult:
@@ -250,6 +259,30 @@ class AgentLabRuntime:
         )
         return self.set_permission_mode(next_mode)
 
+    def reload_configuration(self) -> None:
+        """Hot-reload AgentLab-owned permission, shell, and web settings."""
+
+        if self.busy:
+            raise RuntimeBusyError("Cannot reload configuration while a run is active.")
+        current_mode = self.permission_mode
+        self.run_config = self._load_run_config(None, None, None)
+        context = self.run_config.permission_context
+        if isinstance(context, PermissionContext):
+            self.run_config.permission_context = replace(
+                context,
+                mode=current_mode,
+                bypass_authorized=self.dangerously_skip_permissions,
+            )
+        self.registry = create_default_registry(self.cwd, mcp_manager=self.mcp_manager, web_config=self.run_config.web_config)
+        if self.agent is not None:
+            self.agent.registry = self.registry
+            self.agent.run_config = self.run_config
+            self.agent.context.run_config = self.run_config
+            self.agent.context.auto_compact_threshold = self.run_config.auto_compact_threshold
+            self.agent.executor.registry = self.registry
+            self.agent.executor.run_config = self.run_config
+            self.agent.set_permission_mode(current_mode)
+
     def list_sessions(self) -> list[SessionSummary]:
         return SessionRuntime.list_session_summaries(self.cwd)
 
@@ -259,6 +292,29 @@ class AgentLabRuntime:
         if session_id == self.store.session_id:
             return self.store.load()
         store = SessionRuntime(self.cwd, session_id, provider=type(self.provider).__name__ if self.provider is not None else "DeepSeekProvider", model=self.model)
+        try:
+            if self.agent is not None:
+                await self.agent.subagent_supervisor.pause_all()
+        except BaseException:
+            store.close()
+            raise
+        previous = self.store
+        self.store = store
+        self.agent = None
+        previous.close()
+        self.ensure_agent()
+        return self.store.load()
+
+    async def start_new_session(self) -> list[SessionEvent]:
+        """Start a fresh transcript without deleting resumable history."""
+
+        if self.busy:
+            raise RuntimeBusyError("Cannot start a new session while a run is active.")
+        store = SessionRuntime(
+            self.cwd,
+            provider=type(self.provider).__name__ if self.provider is not None else "DeepSeekProvider",
+            model=self.model,
+        )
         try:
             if self.agent is not None:
                 await self.agent.subagent_supervisor.pause_all()

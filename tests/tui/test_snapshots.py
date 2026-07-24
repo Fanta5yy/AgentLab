@@ -56,6 +56,10 @@ async def test_tui_svg_snapshot(
     monkeypatch.setattr("agentlab.tui.components.monotonic", lambda: 10.0)
     monkeypatch.setattr("agentlab.tui.events.monotonic", lambda: 10.0)
     app = AgentLabApp(cwd=tmp_path, provider=FakeProvider([]))
+    # Slash completion normally incorporates user-local recency. Snapshots
+    # must describe a stable base command catalog; ordering itself is
+    # covered by command-registry tests.
+    app.tui_config.recent_commands = []
     async with app.run_test(size=size) as pilot:
         app.theme = theme
         app.state.theme.resolved = ThemeMode.LIGHT if theme == "agentlab-light" else ThemeMode.DARK

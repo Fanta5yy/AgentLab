@@ -11,7 +11,7 @@ import termios
 import time
 import tomllib
 import tty
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TextIO
 
@@ -25,6 +25,7 @@ OSC_11_PATTERN = re.compile(r"\x1b\]11;(?:rgb:)?([0-9a-fA-F]{1,4})/([0-9a-fA-F]{
 class TuiConfig:
     theme: ThemeMode = ThemeMode.AUTO
     editor: str = ""
+    recent_commands: list[str] = field(default_factory=list)
 
     @classmethod
     def load(cls, path: Path | None = None) -> "TuiConfig":
@@ -38,16 +39,38 @@ class TuiConfig:
             theme = ThemeMode(raw_theme)
         except ValueError:
             theme = ThemeMode.AUTO
-        return cls(theme=theme, editor=str(data.get("editor") or ""))
+        recent = data.get("recent_commands") or []
+        if not isinstance(recent, list):
+            recent = []
+        return cls(
+            theme=theme,
+            editor=str(data.get("editor") or ""),
+            recent_commands=[str(item) for item in recent if str(item).strip()][:8],
+        )
 
     def save(self, path: Path | None = None) -> Path:
         path = path or default_config_path()
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(
-            f"theme = {json.dumps(self.theme.value)}\neditor = {json.dumps(self.editor)}\n",
+            "\n".join(
+                (
+                    f"theme = {json.dumps(self.theme.value)}",
+                    f"editor = {json.dumps(self.editor)}",
+                    f"recent_commands = {json.dumps(self.recent_commands)}",
+                    "",
+                )
+            ),
             encoding="utf-8",
         )
         return path
+
+    def remember_command(self, name: str) -> None:
+        canonical = name.strip().lower()
+        if not canonical:
+            return
+        self.recent_commands = [item for item in self.recent_commands if item != canonical]
+        self.recent_commands.insert(0, canonical)
+        del self.recent_commands[8:]
 
 
 def default_config_path() -> Path:

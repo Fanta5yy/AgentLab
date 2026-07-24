@@ -1,293 +1,297 @@
 # AgentLab
 
-AgentLab 是一个用 Python 实现的 Claude Code 风格终端编码代理。这个项目主要用于学习和展示 agent 工程：代码规模保持可读，同时覆盖 agent loop、工具调用、权限、上下文压缩、会话恢复、Plan、Task、subagent、MCP 和 TUI。
+**一个用 Python 从零实现的终端 AI 编码代理（Claude Code 风格），跑在你自己的终端里。**
 
-当前架构的重点是 Session v4。会话不再依赖一个聚合快照，而是把“聊天事件”“任务”“计划”“大内容”“可撤销事务”拆成各自的持久化边界。关闭 AgentLab 后重新打开，运行时从 transcript 和各个独立 store 确定性恢复，而不是要求模型从一段摘要里猜当前状态。
+AgentLab 提供一个全屏 Textual TUI：在里面对话、改代码、跑 shell、做计划（Plan）、拆任务（Task）、派发子代理（Subagent）、接入 MCP 工具、做网络调研，并把整个会话可靠地持久化到磁盘，支持随时中断、恢复、压缩上下文。
 
-## 当前能力
+Agent Loop、工具系统、权限模型、Session 持久化、上下文压缩、Plan/Task、Subagent、MCP、Sandbox —— 每一块都是独立、可读的模块，架构边界清晰，既能直接使用，也适合作为学习或二次开发的参考实现。
 
-- Textual fullscreen TUI：transcript、活动状态、Task pane、输入队列、composer、subagent panel 和两行 footer。
-- Provider-neutral agent loop：流式文本只用于 UI，finalized assistant message 才进入 durable transcript；tool-use 先持久化再执行。
-- Session v4：append-only JSONL transcript 是会话恢复的权威事件流，Task、Plan、Artifact、Transaction 和 Subagent 分层保存。
-- 项目隔离：session 只在当前 workspace 对应的 project-key 下枚举，`--resume` 精确恢复，`--continue` 恢复当前项目最近会话。
-- 长上下文：自动和手动 compact 都追加 boundary，不改写旧 transcript；恢复只认最新 boundary。
-- Plan 协议：`EnterPlanMode` 创建独立 Markdown，`ExitPlanMode` 读取磁盘正文并进入用户审批。
-- Task 协议：`TaskCreate`、`TaskGet`、`TaskUpdate`、`TaskList` 操作每项独立 JSON，支持 owner 和双向依赖。
-- Artifact：长工具结果和 subagent handoff 按 SHA-256 去重保存，transcript 只持有引用。
-- Git worktree sandbox：写入先发生在隔离 worktree，审核后 apply 回主 workspace。
-- `/undo`：根据 apply transaction 校验 after digest 后恢复 before artifact，不覆盖用户后续修改。
-- Claude Code 风格 subagent：主 agent 和子 agent 共享 Task List，但各自使用独立 transcript 和 lifecycle metadata。
-- 权限模式：`default`、`acceptEdits`、`plan`、`auto`、`dontAsk` 和显式启用的 `bypassPermissions`。
-- MCP 和 Web：支持 stdio/HTTP MCP、direct MCP tool、`web_search`、`web_fetch` 和 research subagent。
-- Eval Harness：`agentlab-eval` 在隔离 fixture 中运行真实 provider 评测，与日常 pytest 分开。
+---
 
-## 安装和运行
+## 目录
+
+- [核心能力](#核心能力)
+- [快速开始](#快速开始)
+- [基本用法](#基本用法)
+- [斜杠命令](#斜杠命令)
+- [工具（Tools）](#工具tools)
+- [权限模型](#权限模型)
+- [Skills：自定义斜杠工作流](#skills自定义斜杠工作流)
+- [Plan / Task / Subagent](#plan--task--subagent)
+- [Session 与上下文压缩](#session-与上下文压缩)
+- [MCP 支持](#mcp-支持)
+- [项目结构](#项目结构)
+- [配置](#配置)
+- [开发与测试](#开发与测试)
+- [许可证](#许可证)
+
+---
+
+## 核心能力
+
+- **全屏终端 UI**：基于 [Textual](https://github.com/Textualize/textual)，包含对话区、任务面板、子代理面板、输入队列、composer，支持 `@path` 引用文件、`!command` 直接跑 shell。
+- **完整的工具集**：文件读写、精确编辑、原子多文件 patch、目录/正则/glob 搜索、shell 执行、Web 搜索与抓取、任务列表、MCP 工具调用等，见下方[工具列表](#工具tools)。
+- **分层权限模型**：`default` / `acceptEdits` / `plan` / `auto` / `dontAsk` / `bypassPermissions` 六种模式，配合 workspace 路径守卫、危险命令硬拒绝、Shell Sandbox、SSRF 防护，权限判定全部集中在一个模块里，不散落在各个工具中。
+- **Plan Mode**：先只读探索、写计划文件，经用户确认后再进入可写执行，避免代理边想边改。
+- **Task List**：结构化的任务拆分与验收跟踪，长任务不再靠一条隐形的待办清单。
+- **Subagent（子代理）**：可以派发只读或沙盒可写的子代理去并行调研/试验，主代理审核后再决定是否采纳子代理的改动。
+- **MCP 客户端**：可接入任意 MCP Server，工具会作为 `mcp__<server>__<tool>` 动态出现在工具列表里。
+- **Session v4 持久化**：对话、Task、Plan、Artifact、Transaction、Subagent 分层落盘，append-only transcript，崩溃后可确定性重建会话状态，支持 `--resume` / `--continue`。
+- **上下文压缩**：达到阈值后自动/手动压缩历史消息，压缩边界可追溯，不改写原始记录。
+- **Skills**：用一份 Markdown（`SKILL.md`）就能定义项目级或用户级的自定义斜杠工作流。
+
+---
+
+## 快速开始
+
+依赖 [uv](https://github.com/astral-sh/uv) 管理环境，Python 版本要求 `>=3.11`。
 
 ```bash
+# 克隆仓库
+git clone https://github.com/<your-org>/AgentLab.git
+cd AgentLab
+
+# 安装依赖（含测试用的 dev extra）
 uv sync --extra dev
-export DEEPSEEK_API_KEY="..."
+
+# 配置 API Key
+cp .env.example .env
+# 编辑 .env，填入你的 DEEPSEEK_API_KEY
+
+# 启动
 uv run agentlab
 ```
 
-常用入口：
+`.env` 支持放在工作区根目录、AgentLab 源码根目录或 `~/.agentlab/.env`，按此顺序查找，不会覆盖你已经在 shell 里导出的同名环境变量。
+
+---
+
+## 基本用法
 
 ```bash
-uv run agentlab --cwd .
-uv run agentlab --model deepseek-v4-flash
-uv run agentlab --permission-mode default
-uv run agentlab --resume SESSION_ID
-uv run agentlab --continue
-uv run agentlab --debug
-uv run agentlab --help
+uv run agentlab                              # 在当前目录启动
+uv run agentlab --cwd /path/to/project       # 指定工作目录
+uv run agentlab --model deepseek-v4-flash    # 指定模型
+uv run agentlab --permission-mode plan       # 以 Plan 模式启动
+uv run agentlab --resume <SESSION_ID>        # 恢复指定会话
+uv run agentlab --continue                   # 恢复当前工作区最近一次会话
+uv run agentlab --debug                      # 在对话流中显示 provider/工具调试信息
+uv run agentlab --help                       # 查看全部参数
 ```
 
-`--resume` 和 `--continue` 不能同时使用。`--resume` 只接受当前 workspace 下可见的 v4 session ID；`--continue` 按最后一个有效 transcript entry 的时间选择最近会话。
+TUI 内的基本交互：
 
-## TUI 使用
+- 直接输入文字 → 发给代理
+- `@path/to/file` → 把文件内容注入到当前输入
+- `!ls -la` → 直接以 shell 权限链路执行命令
+- `Shift+Tab` → 在权限模式之间循环切换
+- `Ctrl+T` → 打开/收起任务面板
+- `Ctrl+X` → 打开子代理面板
+- `Ctrl+E` → 打开最近一次改动的 diff
+- `Ctrl+G` → 唤起外部编辑器编辑当前输入
+- `Ctrl+-` → 撤销最近一次 apply 的改动
+- `Ctrl+C` → 取消当前运行
 
-普通输入直接交给 agent。`!cmd` 走相同的 shell 权限、OS sandbox 和 worktree apply 链路；`@path` 会把 workspace 文件注入 prompt。
+---
 
-主要 slash command：
+## 斜杠命令
+
+在输入框输入 `/` 会弹出命令菜单，按最近使用 / 内置命令 / 项目 Skill / 用户 Skill 分组，方向键选择、`Enter` 确认、`Esc` 回到草稿。
+
+| 命令 | 作用 |
+|---|---|
+| `/help` | 浏览全部可用命令 |
+| `/clear`（`/reset`, `/new`） | 开启新会话（不删除旧会话） |
+| `/resume`（`/continue`） | 恢复指定或最近的会话 |
+| `/rename TITLE` | 重命名当前会话 |
+| `/status` | 查看运行时状态 |
+| `/config`（`/settings`） | 打开配置面板 |
+| `/model [NAME]` | 查看或切换模型 |
+| `/theme [auto\|dark\|light]` | 切换主题 |
+| `/permissions`（`/allowed-tools`） | 查看/设置权限模式与规则 |
+| `/mcp [refresh\|tools]` | 管理 MCP 连接 |
+| `/doctor` | 检查本地配置是否正常 |
+| `/plan [show\|open]` | 查看或打开当前 Plan |
+| `/context` | 查看当前上下文占用情况 |
+| `/compact [list\|show\|FOCUS]` | 触发或查看上下文压缩 |
+| `/memory [AGENTS.md\|CLAUDE.md]` | 查看/编辑项目指令文件 |
+| `/diff [latest]` | 打开改动 diff |
+| `/init` | 创建或更新项目指令文件 |
+| `/tasks`（`/bashes`） | 查看任务列表 |
+| `/agents [show\|stop\|run]` | 管理子代理 |
+| `/skills [reload]` | 查看/重新加载 Skills |
+| `/undo [latest\|ID]` | 撤销某次 apply |
+| `/parallel research ...` | 派发并行调研子代理 |
+| `/exit` | 退出 |
+
+---
+
+## 工具（Tools）
+
+代理可以调用的内置工具，全部使用 Pydantic 校验参数，并且必须经过 workspace 路径守卫和权限判定后才能执行：
+
+| 工具 | 作用 |
+|---|---|
+| `read_file` / `list_dir` / `search_text` / `glob_files` | 读文件、列目录、正则搜索（ripgrep）、glob 查找 |
+| `edit_file` | 精确文本替换 |
+| `write_file` | 创建/覆盖文件 |
+| `apply_patch` | 原子化的多文件 patch |
+| `run_shell` | 在工作区内执行 shell 命令（受 Sandbox / 权限约束） |
+| `web_search` / `web_fetch` | 公网搜索与抓取已批准的 URL |
+| `Agent` / `SendMessage` / `apply_agent_candidate` | 派发子代理、与后台子代理通信、审核并采纳子代理的沙盒改动 |
+| `mcp_list_servers` / `mcp_list_tools` / `mcp_call_tool` | 发现与调用 MCP 工具 |
+| `ask_user_question` | 在需要人工决策时向用户提问 |
+| `EnterPlanMode` / `ExitPlanMode` | 进入/退出 Plan 模式 |
+| `TaskCreate` / `TaskGet` / `TaskUpdate` / `TaskList` | 结构化任务列表的增删查改 |
+| `read_tool_result` / `read_artifact` | 读取历史工具结果或内容寻址的 artifact |
+
+---
+
+## 权限模型
+
+权限判定全部集中在 `agentlab/permissions.py`，不会散落在各个工具实现里。支持六种模式：
+
+| 模式 | 行为 |
+|---|---|
+| `default` | 只读操作直接执行；写入、危险 shell、网络请求等需要人工审批 |
+| `acceptEdits` | 工作区内的普通文件编辑自动执行；敏感路径/安装/迁移/网络仍需审批 |
+| `plan` | 只读探索 + 仅允许写入当前 Plan 文件，其余写操作被模式本身阻断 |
+| `auto` | 普通编辑自动执行，危险 shell 命令仍经审核/沙盒 |
+| `dontAsk` | 本该询问的操作直接拒绝，不弹窗打断 |
+| `bypassPermissions` | 需要显式传入 `--dangerously-skip-permissions` 并二次确认；仍不能越过 workspace 路径守卫、SSRF 防护等硬性安全边界 |
+
+`Shift+Tab` 可以在 `default → acceptEdits → plan → auto`（以及可选的 `bypass`）之间循环切换。
+
+权限规则支持从以下位置加载并合并（不读取 `.claude` 目录，这是 AgentLab 自己的配置体系）：
 
 ```text
-/help
-/clear
-/mode [MODE]
-/plan [show|open|PROMPT]
-/model [NAME]
-/resume [SESSION_ID]
-/rename TITLE
-/status
-/diff [latest]
-/tasks
-/dock [tasks|all|none|toggle]
-/parallel research ...
-/compact [list|show|FOCUS]
-/undo [latest|TRANSACTION_ID]
-/agents [show|stop]
-/mcp [refresh|tools]
-/doctor
-/theme [auto|dark|light]
-/editor [COMMAND]
-/config [theme|editor] VALUE
-/exit
+~/.agentlab/settings.json                 # 用户级
+<workspace>/.agentlab/settings.json       # 项目级
+<workspace>/.agentlab/settings.local.json # 项目本地（不建议提交）
+managed-settings.json                     # 组织托管配置
 ```
 
-`/memory`、`/hooks` 和 `/statusline` 目前只是占位入口。
+---
 
-常用快捷键：
+## Skills：自定义斜杠工作流
 
-- `Enter` 提交，`Shift+Enter` / `Ctrl+J` 换行。
-- `Ctrl+S` 把非 shell 队列项和当前草稿 steer 到活跃 run。
-- `Ctrl+O` 展开或折叠 thinking、tool output、group 和 compact 详情。
-- `Ctrl+G` 使用外部编辑器编辑草稿。
-- `Ctrl+T` / `Ctrl+B` 控制 Task pane。
-- `Ctrl+-` 执行 `/undo latest`。
-- `Ctrl+E` 打开最新 diff。
-- `Ctrl+X` 打开最近的 subagent detail。
-- `Shift+Tab` 循环权限模式。
-- `Ctrl+C` 取消活跃 run；空闲时退出。
+Skills 是 AgentLab 自有的、用一份 Markdown 文件定义的斜杠命令工作流（**不兼容 Claude Code 的 `.claude` Skills**，路径和 frontmatter 格式都不同）。
 
-## Session v4
-
-所有新会话数据都位于用户目录：
+放置位置：
 
 ```text
-~/.agentlab/
-  projects/<project-key>/
-    <session-id>.jsonl
-    <session-id>/
-      subagents/<agent-id>.jsonl
-      subagents/<agent-id>.meta.json
-      artifacts/<sha256>
-      transactions/<transaction-id>.json
-  plans/<plan-slug>.md
-  tasks/<task-list-id>/<task-id>.json
+~/.agentlab/skills/<name>/SKILL.md              # 用户级
+<workspace>/.agentlab/skills/<name>/SKILL.md    # 项目级（同名时覆盖用户级）
 ```
 
-`project-key` 由规范化 workspace basename 和路径 SHA-256 前 16 位组成。`session_start` 同时记录完整 workspace 路径，恢复时会再次校验。项目内 `.agentlab/` 仍可保存 settings、agent profile 和 worktree，但不会保存或参与枚举 session 历史。
+`SKILL.md` 需要一个 YAML frontmatter：
 
-旧磁盘数据不会被删除，但运行时不扫描、不迁移、不双写，也不会出现在 session list。历史格式说明见 `notes/35-Legacy-Session-格式说明.md`。
+```markdown
+---
+description: 一句话描述这个 Skill 是做什么的
+argument-hint: <可选，参数提示文案>
+allowed-tools: [read_file, search_text]   # 可选，收窄本次调用可用的工具
+user-invocable: true                       # 可选，false 则不注册为斜杠命令
+---
 
-### Transcript
-
-顶层 JSONL 每行都是 schema v4 envelope：
-
-```json
-{
-  "schema_version": 4,
-  "session_id": "uuid",
-  "entry_id": "uuid",
-  "parent_id": "previous-entry-id-or-null",
-  "seq": 0,
-  "timestamp": "RFC3339 UTC",
-  "type": "session_start",
-  "payload": {}
-}
+在这里写实际下发给模型的 prompt 正文，支持 `$ARGUMENTS`、`$1`…`$9` 占位符。
 ```
 
-首版保持单一线性 head。文件位置和递增 `seq` 决定顺序，`parent_id` 用于检查链完整性并为后续 fork 留接口。主要 record type 包括：
+嵌套目录会被拼成带 `:` 的命令名，例如 `.agentlab/skills/review/security/SKILL.md` 会注册为 `/review:security`。`allowed-tools` 只能收窄工具可见范围，不能用来绕过权限模式或路径守卫。
 
-- `session_start`：workspace、task-list ID、provider/model、版本和初始标题。
-- `message`：规范化 user/assistant/tool content blocks。
-- `session_metadata`：标题等可变展示信息。
-- `compact_boundary`：摘要、压缩范围、保留 entry IDs 和 token 统计。
-- `plan_state` / `plan_file_reference`：Plan 生命周期和 compact 后重挂载。
-- `task_reminder`：未完成任务的精简注入。
-- `verification`：独立 verifier 报告。
-- `transaction_event` / `subagent_event`：事务和子 agent 生命周期引用。
+---
 
-assistant tool-use 必须先写入并 flush，工具才会执行。恢复时若发现没有对应 tool-result 的 tool-use，运行时追加确定性的 interrupted tool-result，不自动重跑可能有副作用的工具。
+## Plan / Task / Subagent
 
-每个 transcript 使用 session 生命周期独占锁。`TranscriptWriter` 通过有界队列和单 writer task 保证顺序；关键边界会 fsync。最后一行如果是崩溃留下的不完整 JSON，会先隔离到同 session 的 `.corrupt/` 再截断；中间损坏、seq 断裂或 parent 不匹配会直接报完整性错误。
+- **Plan Mode**：进入后代理只能只读探索，并把方案写入一个专属的 Plan 文件，你确认后再退出 Plan Mode 进入正常执行，避免代理在没有共识的情况下直接开始改代码。
+- **Task List**：把长任务拆成结构化的、带状态的子任务，代理和你都能随时用 `/tasks` 查看进度，而不是靠一条隐藏在上下文里的待办列表。
+- **Subagent**：主代理可以派发子代理去并行做只读调研，或者在隔离的 sandbox / git worktree 里做可写试验；子代理的改动需要主代理显式审核（`apply_agent_candidate`）后才会真正落到工作区。
 
-### Catalog 和恢复
+---
 
-`SessionCatalog` 不维护全局索引。它只枚举当前 project-key 顶层的 `*.jsonl`，读第一条 header，再从文件尾部反向寻找最新 metadata/message。子 agent transcript 位于 session 子目录，不会混入顶层列表。
+## Session 与上下文压缩
 
-恢复时会生成两个 projection：
+- 会话记录默认存放在用户目录 `~/.agentlab/`，与项目工作区里的 `.agentlab/`（仅存配置）是分开的两套体系。
+- 每个「工作区 + 会话」对应一份 append-only 的 JSONL transcript，配合独立的 artifact、transaction、subagent、plan、task 存储分层落盘，即使中途崩溃也能从 transcript 确定性地重建状态，不依赖某个聚合快照。
+- 工具调用会先持久化「即将执行」再真正执行；如果进程在执行途中崩溃，恢复时会把这类调用标记为 interrupted，不会自动重跑一遍。
+- 上下文接近预算上限时会触发压缩，压缩会追加一条 `compact_boundary` 记录，不会改写或删除原始历史，`/compact` 可以手动触发或查看压缩详情。
+- 可以用 `--resume <SESSION_ID>` 恢复指定会话，或用 `--continue` 恢复当前工作区最近一次更新的会话。
 
-- active model context：最新 compact summary、retained messages、boundary 后消息，以及需要注入的 Plan/Task 状态。
-- TUI history：从 durable message 懒加载完整历史，不把 streaming delta 重复显示成消息。
+---
 
-## 上下文压缩
+## MCP 支持
 
-compact 是追加事件，不是重写历史：
+AgentLab 内置 MCP（Model Context Protocol）客户端，可以配置任意 MCP Server：
 
-1. flush transcript，固定参与压缩的 entry IDs。
-2. 按完整回合选择较老 source 和紧邻 boundary 的 retained suffix，不拆开 tool-use/tool-result。
-3. 摘要成功后追加 `compact_boundary`。
-4. 新 entry 的 parent 指向 boundary，旧 retained entry 不复制、不改 parent。
-5. 有 Plan 时追加 `plan_file_reference`；有未完成 Task 时追加 `task_reminder`。
-6. active context 从最新 boundary 重建。
+- `/mcp` 查看已连接的 Server 与工具，`/mcp refresh` 重新连接，`/mcp tools` 列出可用工具。
+- 接入后的工具会以 `mcp__<server>__<tool>` 的形式动态出现在工具列表中，和内置工具走同一套权限判定。
+- 也可以通过 `mcp_list_servers` / `mcp_list_tools` / `mcp_call_tool` 让代理自行发现和调用。
 
-只有一个必须保留的活跃回合时不会写空 boundary。连续多次 compact 只认最新 boundary；旧摘要继续留在 transcript 供审计。摘要生成失败不会改变 durable 或内存状态。
+---
 
-详细设计见 `notes/11-上下文压缩设计.md` 和 `notes/34-Session-v4-分层持久化设计.md`。
-
-## Plan
-
-模型通过 `EnterPlanMode` 进入规划：
-
-1. `PlanStore` 创建全局唯一 slug 和 `~/.agentlab/plans/<slug>.md`。
-2. transcript 追加 `plan_state=entered`。
-3. 每次模型调用前从磁盘读取完整草稿。
-4. 权限服务只给当前精确 plan path 发写 capability，不放宽 workspace path guard。
-
-`ExitPlanMode` 会重新读取 Markdown，空文件不能提交。等待用户审批时 durable state 仍是 entered；批准后完整正文进入 tool-result，transcript 追加 approved state，文件改成只读。拒绝后保留文件和 plan mode 继续修改。approved Plan 不再每轮注入，compact 后通过 plan reference 重新附加。
-
-approved 文件缺失或 hash 不一致时，可以从批准时的 transcript 正文恢复并显示完整性警告；active draft 缺失时会停止恢复，不用摘要猜计划。
-
-## Task
-
-工具面只保留：
-
-```text
-TaskCreate(subject, description?, activeForm?, metadata?)
-TaskGet(taskId)
-TaskUpdate(taskId, subject?, description?, activeForm?, owner?, status?, addBlocks?, addBlockedBy?, metadata?)
-TaskList()
-```
-
-每个 Task 固定保存 `id`、`subject`、`description`、`activeForm`、`owner`、`status`、`blocks`、`blockedBy` 和 `metadata`。状态只有 `pending`、`in_progress`、`completed`。
-
-Task ID 在一个 task-list 内单调递增，`.high-water` 防止删除后复用。依赖更新在 list 级锁内双向维护，通过小型 journal 保证多文件写入可恢复；不存在的依赖、自引用和依赖环都会被拒绝。有未完成 `blockedBy` 的 Task 不能进入 `in_progress` 或 `completed`。
-
-Task 不会每轮塞进模型上下文。新建/恢复后的首次调用、compact 完成后，以及距上次 reminder 或 Task 工具调用满 5 个 assistant 回合时，系统只注入未完成任务的 ID、subject、owner、status 和 blockedBy；详情由 `TaskGet` 按需读取。
-
-## Artifact、Transaction 和 Subagent
-
-`ArtifactStore.put(bytes)` 以 SHA-256 为文件名，相同内容只保存一次。读取时重新校验 hash。v4 暂不做垃圾回收。
-
-`TransactionStore` 只保存 sandbox apply 的 before artifact、before/after digest、路径、状态和 transcript entry 引用。`/undo` 先检查当前文件仍匹配 after digest；文件被用户或其他进程继续修改后会拒绝覆盖。
-
-主 agent 与子 agent 共享 `task-list-id`，所以能通过 Task owner 协作；每个子 agent 仍有自己的 transcript 和 `.meta.json`。主进程重启后，磁盘上仍处于 running 的子 agent 会标成 interrupted，不自动复活或重跑。
-
-## 权限和 Sandbox
-
-- `default`：只读直接执行，写入、可变 shell、网络和外部副作用请求审批。
-- `acceptEdits`：普通 workspace 编辑可直接执行，敏感路径、安装、迁移、网络仍审批。
-- `plan`：允许只读探索和精确 active plan path 编辑，普通 workspace 写入被模式阻断。
-- `auto`：普通编辑自动执行，可变 shell 仍经过 reviewer 和 sandbox。
-- `dontAsk`：需要询问的动作直接拒绝。
-- `bypassPermissions`：只能通过危险开关和二次确认启用，仍不能越过 protected path、SSRF 和 OS sandbox 等硬边界。
-
-所有工具参数使用 Pydantic 校验；workspace 文件路径经过 path guard。Plan 文件是唯一允许通过精确 capability 写入的 workspace 外路径。权限规则集中在 `permissions.py`，provider 差异集中在 `providers/`。
-
-配置优先读取：
-
-```text
-~/.agentlab/settings.json
-<workspace>/.agentlab/settings.json
-<workspace>/.agentlab/settings.local.json
-```
-
-macOS shell 默认使用 Seatbelt。写工具和可变 shell 的工作结果先进入 `.agentlab/worktrees/<session>/<run>/`，通过 diff 审批和冲突检查后才 apply。
-
-## MCP 和 Web
-
-MCP 配置可放在 `~/.agentlab/mcp.json` 或 workspace `.mcp.json`。支持 stdio 和 Streamable HTTP server。read-only/safe direct tool 可自动执行，外部副作用仍走权限审批。
-
-`web_search` 和 `web_fetch` 通过内部 provider 链提供稳定工具接口。公网 hostname 首次访问需要确认；localhost、IP、私网解析和跨域绕过会拒绝。多来源调研可交给 `Agent(agent="research")`，主上下文只接收 compact handoff 和 artifact refs。
-
-## 代码结构
+## 项目结构
 
 ```text
 agentlab/
-  cli.py                    Typer 入口、resume/continue
-  session_runtime.py        组合 v4 stores 并提供运行时 projection
-  core/
-    agent.py                主 agent loop
-    context.py              上下文组装和 compact
-    subagent.py             子 agent runtime
-    verification.py         run-level verifier
-    sandbox.py              Git worktree sandbox
-  storage/
-    paths.py                用户级路径和 project-key
-    transcript.py           reader/writer、锁、损坏恢复
-    catalog.py              无索引 session 枚举
-    tasks.py                per-task JSON 和依赖 journal
-    plans.py                Markdown Plan
-    artifacts.py            内容寻址 artifact
-    transactions.py         apply/undo transaction
-    subagents.py            child transcript 和 lifecycle metadata
-  providers/                Provider 适配
-  tools/                    工具、Pydantic 参数和 registry
-  tui/                      Textual state、reducer、widgets、runtime
-  permissions.py            集中权限策略
-tests/                      单元和集成测试
-evals/                      真实 provider 评测场景
-notes/                      中文设计笔记
+  cli.py                # Typer 入口，负责启动 TUI
+  session_runtime.py     # 组合 Session v4 存储，提供运行时视图
+  env.py                 # .env 多路径加载
+  config.py              # 默认模型、上下文窗口等全局常量
+  permissions.py         # 集中式权限判定
+  permission_settings.py # settings.json 加载与合并
+  skills.py               # Skill 发现、校验、渲染
+  hooks.py                # Hooks 扩展占位
+  shell_*.py              # Shell 策略、配置与执行
+  core/                    # Agent Loop、上下文压缩、工具执行、Subagent、Sandbox
+  storage/                 # Session v4：transcript、task、plan、artifact、transaction
+  providers/               # LLM Provider 抽象与实现（当前：DeepSeek）
+  tools/                   # 内置工具与 ToolRegistry
+  tui/                     # Textual 全屏界面：state / reducer / widgets / commands
+  mcp/                     # MCP 配置与连接管理
+  web/                     # web_search / web_fetch 的底层实现
+  evals/                   # 面向真实 provider 的评测 harness
+
+tests/                     # pytest 测试套件
+notes/                     # 中文设计笔记（本地保留，默认不提交）
 ```
 
-依赖方向保持为：CLI/TUI 组合 runtime，agent loop 依赖抽象 store 和 tool registry，storage 不反向依赖 TUI 或 provider。
+依赖方向大致是：`CLI/TUI → SessionRuntime + CodingAgent → ContextManager / ToolRegistry / PermissionService / Provider / Storage`，`storage` 不反向依赖 `tui` 或 `providers`。
 
-## 测试
+---
+
+## 配置
+
+| 环境变量 | 说明 |
+|---|---|
+| `DEEPSEEK_API_KEY` | DeepSeek API Key，必填 |
+
+其余运行时行为（默认模型、上下文窗口、权限规则、Shell Sandbox 策略等）通过 CLI 参数和 `.agentlab/settings.json` 配置，详见 `--help` 输出与[权限模型](#权限模型)一节。
+
+---
+
+## 开发与测试
 
 ```bash
-uv run pytest tests/test_storage_v4.py -q
-uv run pytest tests/test_session.py -q
-uv run pytest tests/test_context.py -q
+uv sync --extra dev
+
+# 按改动范围跑对应测试，比全量测试反馈更快
 uv run pytest tests/test_agent.py -q
 uv run pytest tests/test_tools.py -q
+uv run pytest tests/test_permissions.py -q
+
+# 全量测试
 uv run pytest -q
+
+# CLI/TUI 相关改动后确认入口仍正常
 uv run agentlab --help
 ```
 
-Session v4 的重点测试覆盖 transcript chain、锁和写入顺序、尾行修复、中间损坏拒绝、catalog 项目隔离、compact 恢复、Plan hash fallback、Task 高水位/依赖/journal、interrupted tool-use、subagent 恢复和 transaction undo。
+测试基于 `pytest` + `pytest-asyncio`（`asyncio_mode = auto`），TUI 部分包含基于 SVG 的界面快照测试（`tests/tui/`、`tests/snapshots/`）。
 
-真实模型评测独立运行：
+欢迎提 Issue 和 PR。这个项目的代码风格偏向「模块边界清晰、职责单一」：新增能力优先扩展现有抽象（`core` / `providers` / `tools` / `tui` / `permissions`），而不是直接在 TUI 或 CLI 里堆业务逻辑。
 
-```bash
-uv run agentlab-eval
-uv run agentlab-eval list
-uv run agentlab-eval run bugfix_verify --headless
-uv run agentlab-eval run --suite smoke --headless
-uv run agentlab-eval report latest
-```
+---
 
-## 当前取舍
+## 许可证
 
-本项目还未投入日常生产使用，因此 Session v4 优先保证当前架构清晰，没有为历史数据增加迁移层。当前也不实现 session fork、多 leaf、跨设备同步、Artifact GC、Task 历史版本和跨进程后台 supervisor；`entry_id`、`parent_id` 和分层 store 已为这些方向保留演进空间。
-
-设计总览见 `notes/00-架构总览.md`。Session v4 的完整取舍见 `notes/34-Session-v4-分层持久化设计.md`。
+MIT License，见 [`LICENSE`](./LICENSE)。

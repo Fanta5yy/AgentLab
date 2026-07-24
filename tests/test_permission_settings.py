@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from agentlab.core.models import AgentRunConfig
-from agentlab.permission_settings import load_permission_settings, persist_permission_rule
+from agentlab.permission_settings import load_permission_settings, persist_permission_rule, remove_permission_rule
 from agentlab.permissions import (
     PermissionAction,
     PermissionContext,
@@ -69,6 +69,16 @@ def test_persist_permission_rule_only_writes_agentlab_scope(tmp_path: Path) -> N
     assert path == tmp_path / ".agentlab" / "settings.json"
     assert json.loads(path.read_text(encoding="utf-8"))["permissions"]["allow"] == ["Edit(src/**)"]
     assert not (tmp_path / ".claude" / "settings.json").exists()
+
+
+def test_remove_permission_rule_only_removes_exact_rule(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    persist_permission_rule(tmp_path, scope="local", action=PermissionRuleAction.ALLOW, rule="Read(src/**)", home=home)
+    persist_permission_rule(tmp_path, scope="local", action=PermissionRuleAction.ALLOW, rule="Read(tests/**)", home=home)
+
+    assert remove_permission_rule(tmp_path, scope="local", action=PermissionRuleAction.ALLOW, rule="Read(src/**)", home=home)
+    data = json.loads((tmp_path / ".agentlab" / "settings.local.json").read_text(encoding="utf-8"))
+    assert data["permissions"]["allow"] == ["Read(tests/**)"]
 
 
 def test_bypass_requires_authorization_and_keeps_protected_paths_reviewable(tmp_path: Path) -> None:

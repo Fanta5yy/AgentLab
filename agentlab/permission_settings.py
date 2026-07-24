@@ -163,6 +163,27 @@ def persist_permission_rule(cwd: Path, *, scope: Literal["user", "project", "loc
     return path
 
 
+def remove_permission_rule(cwd: Path, *, scope: Literal["user", "project", "local"], action: PermissionRuleAction, rule: str, home: Path | None = None) -> bool:
+    """Remove one exact AgentLab-owned rule without touching managed settings."""
+
+    path = settings_path_for_scope(cwd, scope, home=home)
+    if not path.exists():
+        return False
+    try:
+        loaded = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return False
+    if not isinstance(loaded, dict) or not isinstance(loaded.get("permissions"), dict):
+        return False
+    permissions = loaded["permissions"]
+    values = permissions.get(action.value)
+    if not isinstance(values, list) or rule not in values:
+        return False
+    permissions[action.value] = [item for item in values if item != rule]
+    path.write_text(json.dumps(loaded, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return True
+
+
 def _load_one(path: Path, scope: PermissionSettingsScope, *, cwd: Path) -> tuple[PermissionSettings | None, list[str]]:
     if not path.exists():
         return None, []

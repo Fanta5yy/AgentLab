@@ -9,6 +9,7 @@ dist/
 build/
 *.egg-info/
 .agentlab/
+agentlab/.workbuddy/
 AGENTS.md
 .gitignore
 notes/

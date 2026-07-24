@@ -10,7 +10,7 @@ from typing import Any
 from agentlab.core.models import AgentRunConfig, ApprovalDecision, ToolStepState
 from agentlab.core.auto_reviewer import AutoClassifierAudit, AutoReviewAction, AutoReviewResult, ProviderAutoReviewer, RuleBasedAutoReviewer
 from agentlab.core.sandbox import WRITE_TOOLS, GitWorktreeSandbox, SandboxError
-from agentlab.permissions import PermissionAction, PermissionDecision, PermissionMode, PermissionOutcome, PermissionRisk, describe_tool, decide_tool_permission_outcome, permission_context_from_run_config, shell_policy_report
+from agentlab.permissions import PermissionAction, PermissionDecision, PermissionMode, PermissionOutcome, PermissionRisk, describe_tool, decide_tool_permission_outcome, permission_context_from_run_config, shell_policy_report, tool_allowlist_allows
 from agentlab.shell_errors import is_shell_unavailable_error, is_worktree_head_missing_error, shell_unavailable_message, shell_unavailable_metadata
 from agentlab.session_runtime import SessionRuntime
 from agentlab.tools import ToolRegistry, ToolResult, ToolStatus
@@ -118,15 +118,32 @@ class ToolExecutor:
     def plan(self, run_id: str, tool_call) -> tuple[ToolStepState, PermissionDecision, PermissionOutcome]:
         step = ToolStepState(run_id=run_id, tool_call_id=tool_call.id, name=tool_call.name, arguments=tool_call.arguments)
         tool = self.registry.get(tool_call.name)
-        outcome = decide_tool_permission_outcome(
-            mode=self.permission_mode,
+        annotations = tool.tool_annotations if tool is not None else None
+        rules = tuple(getattr(self.run_config, "tool_allowlist", ()) or ())
+        if not tool_allowlist_allows(
+            rules,
             tool_name=tool_call.name,
-            tool_annotations=tool.tool_annotations if tool is not None else None,
+            tool_annotations=annotations,
             arguments=tool_call.arguments,
             cwd=self.cwd,
-            run_config=self.run_config,
-            session_id=self.session.session_id,
-        )
+        ):
+            outcome = PermissionOutcome(
+                PermissionAction.HARD_DENY,
+                f"{tool_call.name} is outside this workflow's allowed-tools policy",
+                risk=PermissionRisk.DANGEROUS,
+                agent_instruction="Use only the tools declared by the active workflow.",
+                metadata={"workflow_tool_denied": True},
+            )
+        else:
+            outcome = decide_tool_permission_outcome(
+                mode=self.permission_mode,
+                tool_name=tool_call.name,
+                tool_annotations=annotations,
+                arguments=tool_call.arguments,
+                cwd=self.cwd,
+                run_config=self.run_config,
+                session_id=self.session.session_id,
+            )
         if tool_call.name == "mcp_call_tool":
             outcome = self._mcp_call_permission_outcome(tool_call.arguments, fallback=outcome)
         elif str(tool_call.name).startswith("mcp__"):
@@ -361,6 +378,7 @@ class ToolExecutor:
         started_at = monotonic()
         tool = self.registry.get(tool_call.name)
         ctx = ToolExecutionContext(
+            cwd=self.cwd,
             run_id=step.run_id,
             tool_call_id=tool_call.id,
             session_id=self.session.session_id,

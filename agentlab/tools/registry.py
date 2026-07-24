@@ -8,7 +8,14 @@ from pathlib import Path
 from pydantic import ValidationError
 
 from agentlab.mcp.config import is_internal_mcp_server
-from agentlab.permissions import PermissionMode, PermissionRuleAction, ToolCapability, describe_tool
+from agentlab.permissions import (
+    PermissionMode,
+    PermissionRuleAction,
+    ToolCapability,
+    describe_tool,
+    tool_allowlist_allows,
+    tool_allowlist_may_expose,
+)
 from agentlab.tools.base import Tool, ToolExecutionContext, ToolResult, ToolStatus
 from agentlab.tools.filesystem import (
     AgentTool,
@@ -60,6 +67,7 @@ class ToolRegistry:
             tool.schema()
             for tool in tools
             if not _schema_denied(tool.name, run_config)
+            and _schema_allowed_by_workflow(tool.name, tool.tool_annotations, run_config)
             and not (tool.name == "web_search" and hasattr(tool, "available") and not tool.available())
         ]
         if self.mcp_manager is not None:
@@ -68,18 +76,24 @@ class ToolRegistry:
                     continue
                 if _schema_denied(tool.direct_name, run_config):
                     continue
+                if not _schema_allowed_by_workflow(tool.direct_name, mcp_tool_annotations(tool), run_config):
+                    continue
                 if mode not in {PermissionMode.PLAN, PermissionMode.DONT_ASK} or (tool.plan_safe and not tool.destructive):
                     schemas.append(mcp_direct_schema(tool))
         return schemas
 
     async def run_validated(self, name: str, arguments: dict, ctx: ToolExecutionContext | None = None) -> ToolResult:
+        context = ctx or ToolExecutionContext()
         if self._is_mcp_direct_name(name):
             if self.mcp_manager is None:
                 return ToolResult(ToolStatus.ERROR, "MCP manager is not configured.", {"error_type": "tool_error", "mcp": True})
+            direct = self.get(name)
+            if direct is not None and not _workflow_allows(name, direct.tool_annotations, arguments, context):
+                return ToolResult(ToolStatus.DENIED, f"Tool {name} is outside this workflow's allowed-tools policy.", {"error_type": "workflow_tool_denied"})
             server = _direct_mcp_server(name)
             if is_internal_mcp_server(server):
                 return _internal_mcp_provider_result(server)
-            return await call_mcp_direct_tool(self.mcp_manager, name, arguments, ctx or ToolExecutionContext())
+            return await call_mcp_direct_tool(self.mcp_manager, name, arguments, context)
         tool = self.get(name)
         if tool is None:
             return ToolResult(ToolStatus.ERROR, f"Unknown tool: {name}", {"error_type": "tool_error"})
@@ -87,7 +101,14 @@ class ToolRegistry:
             args = tool.args_model.model_validate(arguments)
         except ValidationError as exc:
             return ToolResult(ToolStatus.ERROR, f"Invalid arguments for {name}: {exc}", {"error_type": "validation_error"})
-        return await tool.run(args, ctx or ToolExecutionContext())
+        validated = args.model_dump(by_alias=True) if hasattr(args, "model_dump") else arguments
+        if not _workflow_allows(name, tool.tool_annotations, validated, context):
+            return ToolResult(
+                ToolStatus.DENIED,
+                f"Tool {name} is outside this workflow's allowed-tools policy.",
+                {"error_type": "workflow_tool_denied"},
+            )
+        return await tool.run(args, context)
 
     def _is_mcp_direct_name(self, name: str) -> bool:
         return name.startswith("mcp__") and name not in self._tools
@@ -188,6 +209,22 @@ def _schema_denied(name: str, run_config: object | None) -> bool:
         if _bare_rule_hides_name(str(tool), name):
             return True
     return False
+
+
+def _schema_allowed_by_workflow(name: str, annotations: object | None, run_config: object | None) -> bool:
+    rules = tuple(getattr(run_config, "tool_allowlist", ()) or ())
+    return tool_allowlist_may_expose(rules, tool_name=name, tool_annotations=annotations)
+
+
+def _workflow_allows(name: str, annotations: object | None, arguments: dict, context: ToolExecutionContext) -> bool:
+    rules = tuple(getattr(context.run_config, "tool_allowlist", ()) or ())
+    return tool_allowlist_allows(
+        rules,
+        tool_name=name,
+        tool_annotations=annotations,
+        arguments=arguments,
+        cwd=getattr(context.session, "cwd", None) or getattr(context, "cwd", None) or Path.cwd(),
+    )
 
 
 def _bare_rule_hides_name(tool: str, name: str) -> bool:

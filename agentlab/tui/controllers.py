@@ -145,6 +145,16 @@ class SubmissionController:
         await self.launch(submission)
         return "launched"
 
+    async def submit_submission(self, submission: PromptSubmission) -> str:
+        """Queue an already-expanded submission (used by slash workflows)."""
+        if not submission.display_text.strip():
+            return "empty"
+        if self.runtime.busy:
+            self.state.queue.items.append(QueueItem(submission))
+            return "queued"
+        await self.launch(submission)
+        return "launched"
+
     async def schedule_next(self) -> bool:
         if self.runtime.busy or not self.state.queue.items:
             return False
