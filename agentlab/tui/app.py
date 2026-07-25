@@ -23,7 +23,6 @@ from textual.widgets import TextArea
 from agentlab import __version__
 from agentlab.config import DEFAULT_MODEL
 from agentlab.core.agent import AgentRunResult, ApprovalCallback, PlanReviewCallback, SandboxReviewCallback, UserInputCallback
-from agentlab.core.context import DEFAULT_PROJECT_FILES
 from agentlab.core.models import (
     AgentRunConfig,
     ApprovalDecision,
@@ -54,12 +53,12 @@ from agentlab.tui.components import (
     TwoLineFooter,
     WorkspacePane,
 )
-from agentlab.tui.config import TuiConfig, configured_editor, default_config_path, resolve_theme
+from agentlab.tui.config import TuiConfig, configured_editor, default_config_path, parse_theme_name, resolve_theme
 from agentlab.tui.controllers import StreamingController, SubmissionController
 from agentlab.tui.decisions import DecisionBroker, DecisionKind, DecisionRequest
 from agentlab.tui.events import Region, adapt_session_event
 from agentlab.tui.mentions import quote_mention, workspace_candidates
-from agentlab.tui.palette import DARK_PALETTE, LIGHT_PALETTE
+from agentlab.tui.palette import PALETTES, palette_for_name
 from agentlab.tui.runtime import AgentLabRuntime
 from agentlab.tui.screens import CommandPanelItem, CommandPanelScreen, DiffScreen, ResumeSessionScreen, SubagentScreen
 from agentlab.tui.state import (
@@ -71,6 +70,7 @@ from agentlab.tui.state import (
     PromptSubmission,
     QueueItem,
     ThemeMode,
+    ThemeName,
     TranscriptEntry,
     TranscriptKind,
     TranscriptState,
@@ -80,35 +80,39 @@ from agentlab.tui.state import (
 RunCompletedCallback = Callable[[AgentRunResult], Awaitable[str | None]]
 
 
-DARK_THEME = Theme(
-    name="agentlab-dark",
-    primary=DARK_PALETTE.primary,
-    secondary=DARK_PALETTE.shell_mode,
-    warning=DARK_PALETTE.warning,
-    error=DARK_PALETTE.error,
-    success=DARK_PALETTE.success,
-    accent=DARK_PALETTE.accent,
-    foreground=DARK_PALETTE.text,
-    background=DARK_PALETTE.background,
-    surface=DARK_PALETTE.surface,
-    panel=DARK_PALETTE.border,
-    dark=True,
-)
+THEME_DETAILS: dict[ThemeName, tuple[str, str]] = {
+    ThemeName.CLAUDE: ("Absolutely", "warm graphite with a restrained terracotta accent"),
+    ThemeName.CODEX: ("Gippity", "near-black with OpenAI green"),
+    ThemeName.OPENCODE: ("Sesame", "neutral charcoal with amber and blue"),
+    ThemeName.DRACULA: ("Dracula", "the familiar violet, cyan, and pink palette"),
+    ThemeName.KIMI: ("Moonlit", "midnight blue with cool cyan highlights"),
+}
 
-LIGHT_THEME = Theme(
-    name="agentlab-light",
-    primary=LIGHT_PALETTE.primary,
-    secondary=LIGHT_PALETTE.shell_mode,
-    warning=LIGHT_PALETTE.warning,
-    error=LIGHT_PALETTE.error,
-    success=LIGHT_PALETTE.success,
-    accent=LIGHT_PALETTE.accent,
-    foreground=LIGHT_PALETTE.text,
-    background=LIGHT_PALETTE.background,
-    surface=LIGHT_PALETTE.surface,
-    panel=LIGHT_PALETTE.border,
-    dark=False,
-)
+
+def _theme_id(name: ThemeName, resolved: ThemeMode) -> str:
+    suffix = "-light" if name == ThemeName.CLAUDE and resolved == ThemeMode.LIGHT else ""
+    return f"agentlab-{name.value}{suffix}"
+
+
+def _textual_theme(name: ThemeName, resolved: ThemeMode = ThemeMode.DARK) -> Theme:
+    colors = palette_for_name(name, resolved)
+    return Theme(
+        name=_theme_id(name, resolved),
+        primary=colors.primary,
+        secondary=colors.shell_mode,
+        warning=colors.warning,
+        error=colors.error,
+        success=colors.success,
+        accent=colors.accent,
+        foreground=colors.text,
+        background=colors.background,
+        surface=colors.surface,
+        panel=colors.border,
+        dark=resolved != ThemeMode.LIGHT,
+    )
+
+
+TEXTUAL_THEMES = tuple(_textual_theme(name) for name in PALETTES) + (_textual_theme(ThemeName.CLAUDE, ThemeMode.LIGHT),)
 
 
 class AgentLabApp(App[None]):
@@ -374,10 +378,11 @@ class AgentLabApp(App[None]):
         run_completed_callback: RunCompletedCallback | None = None,
     ) -> None:
         self.tui_config = TuiConfig.load()
-        resolved_theme = resolve_theme(self.tui_config.theme)
+        resolved_theme = self._resolved_theme_mode(self.tui_config.theme, query_osc=True)
         super().__init__()
         self.state = AppState()
-        self.state.theme.configured = self.tui_config.theme
+        self.state.theme.name = self.tui_config.theme
+        self.state.theme.configured = self.tui_config.appearance
         self.state.theme.resolved = resolved_theme
         self.state.footer = FooterState(
             mode=PermissionMode.normalize(permission_mode).value,
@@ -458,6 +463,11 @@ class AgentLabApp(App[None]):
     def busy(self) -> bool:
         return self.runtime.busy
 
+    def _resolved_theme_mode(self, name: ThemeName, *, query_osc: bool = False) -> ThemeMode:
+        if name != ThemeName.CLAUDE:
+            return ThemeMode.DARK
+        return resolve_theme(self.tui_config.appearance, query_osc=query_osc)
+
     def compose(self) -> ComposeResult:
         yield TranscriptView(self.state)
         with Vertical(id="lower-chrome"):
@@ -470,9 +480,9 @@ class AgentLabApp(App[None]):
         yield CompletionMenu(self.state)
 
     async def on_mount(self) -> None:
-        self.register_theme(DARK_THEME)
-        self.register_theme(LIGHT_THEME)
-        self.theme = "agentlab-light" if self.state.theme.resolved == ThemeMode.LIGHT else "agentlab-dark"
+        for theme in TEXTUAL_THEMES:
+            self.register_theme(theme)
+        self.theme = _theme_id(self.state.theme.name, self.state.theme.resolved)
         try:
             self.runtime.ensure_agent()
         except RuntimeError as exc:
@@ -1399,6 +1409,7 @@ class AgentLabApp(App[None]):
         """Rebuild the visual projection after swapping the runtime session."""
         theme = self.state.theme
         self.state = AppState()
+        self.state.theme.name = theme.name
         self.state.theme.configured = theme.configured
         self.state.theme.resolved = theme.resolved
         self.state.footer = FooterState(
@@ -1457,9 +1468,15 @@ class AgentLabApp(App[None]):
         await self._cmd_model(value)
 
     async def _select_config(self, value: str) -> None:
+        if value == "theme":
+            await self._cmd_theme("")
+            return
         editor = self.query_one(PromptEditor)
         editor.load_text(f"/{value} ")
         editor.focus()
+
+    async def _select_theme(self, value: str) -> None:
+        await self._cmd_theme(value)
 
     async def _select_mcp(self, value: str) -> None:
         action, _, server = value.partition(":")
@@ -1509,14 +1526,14 @@ class AgentLabApp(App[None]):
         register("exit", "Exit AgentLab", self._cmd_exit, category="Session")
         register("config", "Open configuration controls", self._cmd_config, aliases=("settings",), category="Configuration", kind=CommandKind.PANEL)
         register("model", "Show or set the session model", self._cmd_model, argument_hint="[NAME]", category="Configuration", kind=CommandKind.PANEL)
-        register("theme", "Set auto, dark, or light theme", self._cmd_theme, argument_hint="[auto|dark|light]", category="Configuration")
+        register("theme", "Choose a visual color theme", self._cmd_theme, argument_hint="[claude|codex|opencode|dracula|kimi]", category="Configuration", kind=CommandKind.PANEL)
         register("permissions", "Manage permission mode and rules", self._cmd_permissions, aliases=("allowed-tools",), category="Configuration", kind=CommandKind.PANEL)
         register("mcp", "Inspect MCP servers and tools", self._cmd_mcp, argument_hint="[refresh|tools]", category="Configuration", kind=CommandKind.PANEL)
         register("doctor", "Run local configuration checks", self._cmd_doctor, category="Configuration")
         register("plan", "Enter plan mode or inspect the current plan", self._cmd_plan, argument_hint="[show|open]", category="Context")
         register("context", "Inspect context usage and compaction", self._cmd_context, category="Context", kind=CommandKind.PANEL)
         register("compact", "Compact or inspect context", self._cmd_compact, argument_hint="[list|show|FOCUS]", category="Context")
-        register("memory", "Manage project instruction files", self._cmd_memory, argument_hint="[AGENTS.md|CLAUDE.md]", category="Context", kind=CommandKind.PANEL)
+        register("memory", "Manage project instruction files", self._cmd_memory, argument_hint="[AGENTS.md]", category="Context", kind=CommandKind.PANEL)
         register("diff", "Open the latest diff", self._cmd_diff, argument_hint="[latest]", category="Context", kind=CommandKind.PANEL)
         register("init", "Create or update project instructions", self._cmd_init, category="Work")
         register("tasks", "List backend tasks", self._cmd_tasks, aliases=("bashes",), category="Work", kind=CommandKind.PANEL)
@@ -1690,11 +1707,11 @@ class AgentLabApp(App[None]):
         )
 
     async def _cmd_memory(self, rest: str) -> None:
-        allowed = tuple(name for name in DEFAULT_PROJECT_FILES if name in {"AGENTS.md", "CLAUDE.md"})
+        allowed = ("AGENTS.md",)
         create, _, requested = rest.partition(" ")
         if create == "create":
             if requested not in allowed:
-                await self._add_system("usage: /memory create AGENTS.md|CLAUDE.md")
+                await self._add_system("usage: /memory create AGENTS.md")
                 return
             path = resolve_workspace_path(self.cwd, requested)
             if path.exists():
@@ -1718,7 +1735,7 @@ class AgentLabApp(App[None]):
             return
         if rest:
             if rest not in allowed:
-                await self._add_system("usage: /memory AGENTS.md|CLAUDE.md | /memory create AGENTS.md|CLAUDE.md")
+                await self._add_system("usage: /memory AGENTS.md | /memory create AGENTS.md")
                 return
             path = resolve_workspace_path(self.cwd, rest)
             if not path.exists():
@@ -1919,24 +1936,33 @@ class AgentLabApp(App[None]):
 
     async def _cmd_theme(self, rest: str) -> None:
         if not rest:
-            await self._add_system(f"theme {self.tui_config.theme.value} (resolved {self.state.theme.resolved.value})")
+            self._open_command_panel(
+                "Theme",
+                [
+                    CommandPanelItem(
+                        ("● " if name == self.tui_config.theme else "  ") + THEME_DETAILS[name][0],
+                        value=name.value,
+                        detail=THEME_DETAILS[name][1],
+                    )
+                    for name in ThemeName
+                ],
+                self._select_theme,
+            )
             return
-        try:
-            configured = ThemeMode(rest)
-        except ValueError:
-            await self._add_system("usage: /theme auto|dark|light")
+        configured = parse_theme_name(rest)
+        if configured is None:
+            await self._add_system("usage: /theme absolutely|gippity|sesame|dracula|moonlit")
             return
         self.tui_config.theme = configured
         self.tui_config.save()
-        resolved = resolve_theme(configured, query_osc=False)
-        self.state.theme.configured = configured
-        self.state.theme.resolved = resolved
-        self.theme = "agentlab-light" if resolved == ThemeMode.LIGHT else "agentlab-dark"
+        self.state.theme.name = configured
+        self.state.theme.resolved = self._resolved_theme_mode(configured)
+        self.theme = _theme_id(configured, self.state.theme.resolved)
         for entry in self.state.transcript.entries.values():
             entry.touch()
-        self.state.footer.notice = f"Theme {configured.value}"
+        self.state.footer.notice = f"Theme {THEME_DETAILS[configured][0]}"
         await self._refresh_regions(
-            Region.TRANSCRIPT | Region.LIVE | Region.WORKSPACE | Region.QUEUE | Region.COMPOSER | Region.FOOTER
+            Region.TRANSCRIPT | Region.LIVE | Region.WORKSPACE | Region.QUEUE | Region.COMPOSER | Region.FOOTER | Region.AGENT_PANEL
         )
 
     async def _cmd_editor(self, rest: str) -> None:
@@ -1952,7 +1978,7 @@ class AgentLabApp(App[None]):
             self._open_command_panel(
                 "Configuration",
                 [
-                    CommandPanelItem("Theme", value="theme", detail=self.tui_config.theme.value),
+                    CommandPanelItem("Theme", value="theme", detail=THEME_DETAILS[self.tui_config.theme][0]),
                     CommandPanelItem("External editor", value="editor", detail=configured_editor(self.tui_config) or "environment default"),
                 ],
                 self._select_config,

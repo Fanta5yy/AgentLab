@@ -6,7 +6,6 @@ from time import monotonic
 from typing import Any
 
 from rich import box
-from rich.markdown import Markdown
 from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
@@ -18,6 +17,7 @@ from textual.widgets import Static, TextArea
 
 from agentlab.tui.decisions import DecisionKind, DecisionRequest
 from agentlab.tui.events import entry_is_hidden_by_group
+from agentlab.tui.markdown import ThemedMarkdown
 from agentlab.tui.palette import palette_for
 from agentlab.tui.renderers import ToolPresentation, ToolRendererRegistry, default_tool_renderers
 from agentlab.tui.state import IDLE_AGENTS_ROW, AgentViewState, AppState, ComposerMode, TranscriptEntry, TranscriptKind, TranscriptState
@@ -104,7 +104,7 @@ class TranscriptEntryWidget(Static):
         if entry.kind == TranscriptKind.USER:
             return _role_grid("✨", Text(entry.content, style=f"bold {colors.role_user}"))
         if entry.kind == TranscriptKind.ASSISTANT:
-            content = Markdown(entry.content) if entry.content else Text("Responding...", style=colors.text_dim)
+            content = ThemedMarkdown(entry.content, colors) if entry.content else Text("Responding...", style=colors.text_dim)
             return _role_grid("●", content, marker_style=colors.text)
         if entry.kind == TranscriptKind.THINKING:
             return self._render_thinking(entry)

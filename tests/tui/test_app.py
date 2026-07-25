@@ -16,8 +16,8 @@ from agentlab.tui.app import AgentLabApp
 from agentlab.tui.components import AgentPanel, ActivityPane, CompletionMenu, PromptEditor, PromptFrame, TranscriptEntryWidget, TranscriptView, TwoLineFooter, WorkspacePane
 from agentlab.tui.decisions import DecisionKind
 from agentlab.tui.events import Region
-from agentlab.tui.screens import ResumeSessionScreen
-from agentlab.tui.state import AgentViewState, PromptSubmission, QueueItem, TranscriptKind
+from agentlab.tui.screens import CommandPanelScreen, ResumeSessionScreen
+from agentlab.tui.state import AgentViewState, PromptSubmission, QueueItem, ThemeName, TranscriptKind
 from tests.conftest import FakeProvider, FakeTurn
 
 
@@ -89,17 +89,36 @@ async def test_shift_tab_uses_claude_code_mode_labels_and_colors(tmp_path: Path)
         await pilot.press("shift+tab")
         assert app.state.footer.mode == "acceptEdits"
         assert "⏵⏵ accept edits on" in primary.render().plain
-        assert "Color(175, 135, 255)" in str(primary.render().spans)
+        assert "Color(184, 163, 230)" in str(primary.render().spans)
 
         await pilot.press("shift+tab")
         assert app.state.footer.mode == "plan"
         assert "⏸ plan mode on" in primary.render().plain
-        assert "Color(72, 150, 140)" in str(primary.render().spans)
+        assert "Color(127, 200, 169)" in str(primary.render().spans)
 
         await pilot.press("shift+tab")
         assert app.state.footer.mode == "auto"
         assert "⏵⏵ auto mode on" in primary.render().plain
-        assert "Color(232, 168, 56)" in str(primary.render().spans)
+        assert "Color(230, 184, 106)" in str(primary.render().spans)
+
+
+@pytest.mark.asyncio
+async def test_theme_picker_lists_named_themes_and_applies_selection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("agentlab.tui.app.TuiConfig.save", lambda self: tmp_path / "tui.toml")
+    app = AgentLabApp(cwd=tmp_path, provider=FakeProvider([]))
+
+    async with app.run_test() as pilot:
+        await app._cmd_theme("")
+        await pilot.pause()
+        panel = app.screen
+        assert isinstance(panel, CommandPanelScreen)
+        assert [item.value for item in panel.items] == [name.value for name in ThemeName]
+
+        for name in ThemeName:
+            await app._cmd_theme(name.value)
+            assert app.tui_config.theme == name
+            assert app.state.theme.name == name
+            assert app.theme == f"agentlab-{name.value}"
 
 
 @pytest.mark.asyncio

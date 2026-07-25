@@ -107,7 +107,7 @@ TUI 内的基本交互：
 | `/status` | 查看运行时状态 |
 | `/config`（`/settings`） | 打开配置面板 |
 | `/model [NAME]` | 查看或切换模型 |
-| `/theme [auto\|dark\|light]` | 切换主题 |
+| `/theme [absolutely\|gippity\|sesame\|dracula\|moonlit]` | 打开主题选择器或直接切换主题（选择会保存到 `~/.agentlab/tui.toml`） |
 | `/permissions`（`/allowed-tools`） | 查看/设置权限模式与规则 |
 | `/mcp [refresh\|tools]` | 管理 MCP 连接 |
 | `/doctor` | 检查本地配置是否正常 |

@@ -15,15 +15,26 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TextIO
 
-from agentlab.tui.state import ThemeMode
+from agentlab.tui.state import ThemeMode, ThemeName
 
 
 OSC_11_PATTERN = re.compile(r"\x1b\]11;(?:rgb:)?([0-9a-fA-F]{1,4})/([0-9a-fA-F]{1,4})/([0-9a-fA-F]{1,4})(?:\x07|\x1b\\)")
 
 
+THEME_ALIASES: dict[str, ThemeName] = {
+    "claude": ThemeName.CLAUDE,
+    "claude-code": ThemeName.CLAUDE,
+    "codex": ThemeName.CODEX,
+    "opencode": ThemeName.OPENCODE,
+    "open-code": ThemeName.OPENCODE,
+    "kimi": ThemeName.KIMI,
+}
+
+
 @dataclass(slots=True)
 class TuiConfig:
-    theme: ThemeMode = ThemeMode.AUTO
+    theme: ThemeName = ThemeName.CLAUDE
+    appearance: ThemeMode = ThemeMode.AUTO
     editor: str = ""
     recent_commands: list[str] = field(default_factory=list)
 
@@ -34,16 +45,25 @@ class TuiConfig:
             data = tomllib.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError, TypeError):
             return cls()
-        raw_theme = str(data.get("theme") or ThemeMode.AUTO.value)
+        raw_theme = str(data.get("theme") or ThemeName.CLAUDE.value)
+        theme = parse_theme_name(raw_theme)
+        if theme is None:
+            # TUI v2 stored terminal appearance in ``theme``. Keep that
+            # preference while moving users to the Claude Code color scheme.
+            theme = ThemeName.CLAUDE
+            raw_appearance = raw_theme
+        else:
+            raw_appearance = str(data.get("appearance") or ThemeMode.AUTO.value)
         try:
-            theme = ThemeMode(raw_theme)
+            appearance = ThemeMode(raw_appearance)
         except ValueError:
-            theme = ThemeMode.AUTO
+            appearance = ThemeMode.AUTO
         recent = data.get("recent_commands") or []
         if not isinstance(recent, list):
             recent = []
         return cls(
             theme=theme,
+            appearance=appearance,
             editor=str(data.get("editor") or ""),
             recent_commands=[str(item) for item in recent if str(item).strip()][:8],
         )
@@ -55,6 +75,7 @@ class TuiConfig:
             "\n".join(
                 (
                     f"theme = {json.dumps(self.theme.value)}",
+                    f"appearance = {json.dumps(self.appearance.value)}",
                     f"editor = {json.dumps(self.editor)}",
                     f"recent_commands = {json.dumps(self.recent_commands)}",
                     "",
@@ -71,6 +92,14 @@ class TuiConfig:
         self.recent_commands = [item for item in self.recent_commands if item != canonical]
         self.recent_commands.insert(0, canonical)
         del self.recent_commands[8:]
+
+
+def parse_theme_name(value: str) -> ThemeName | None:
+    normalized = value.casefold().strip()
+    try:
+        return ThemeName(normalized)
+    except ValueError:
+        return THEME_ALIASES.get(normalized)
 
 
 def default_config_path() -> Path:

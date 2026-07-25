@@ -19,6 +19,7 @@ from agentlab.tui.state import (
     QueueItem,
     SubagentDetail,
     ThemeMode,
+    ThemeName,
     TranscriptEntry,
     TranscriptKind,
     TranscriptState,
@@ -27,19 +28,19 @@ from tests.conftest import FakeProvider
 
 
 SNAPSHOT_CASES = [
-    ("welcome-dark-80x24", (80, 24), "agentlab-dark", "welcome"),
-    ("welcome-light-40x16", (40, 16), "agentlab-light", "welcome"),
-    ("slash-completion-dark-120x40", (120, 40), "agentlab-dark", "slash_completion"),
-    ("approval-light-40x16", (40, 16), "agentlab-light", "approval"),
-    ("streaming-dark-80x24", (80, 24), "agentlab-dark", "streaming"),
-    ("plan-light-80x24", (80, 24), "agentlab-light", "plan"),
-    ("tools-dark-120x40", (120, 40), "agentlab-dark", "tools"),
-    ("queue-tasks-dark-80x24", (80, 24), "agentlab-dark", "queue_tasks"),
-    ("single-agent-dark-80x24", (80, 24), "agentlab-dark", "single_agent"),
-    ("agent-group-light-120x40", (120, 40), "agentlab-light", "agent_group"),
-    ("agent-panel-dark-80x24", (80, 24), "agentlab-dark", "agent_panel"),
-    ("agent-panel-light-40x16", (40, 16), "agentlab-light", "agent_panel"),
-    ("subagent-detail-light-120x40", (120, 40), "agentlab-light", "subagent_detail"),
+    ("welcome-dark-80x24", (80, 24), "agentlab-absolutely", "welcome"),
+    ("welcome-light-40x16", (40, 16), "agentlab-absolutely-light", "welcome"),
+    ("slash-completion-dark-120x40", (120, 40), "agentlab-absolutely", "slash_completion"),
+    ("approval-light-40x16", (40, 16), "agentlab-absolutely-light", "approval"),
+    ("streaming-dark-80x24", (80, 24), "agentlab-absolutely", "streaming"),
+    ("plan-light-80x24", (80, 24), "agentlab-absolutely-light", "plan"),
+    ("tools-dark-120x40", (120, 40), "agentlab-absolutely", "tools"),
+    ("queue-tasks-dark-80x24", (80, 24), "agentlab-absolutely", "queue_tasks"),
+    ("single-agent-dark-80x24", (80, 24), "agentlab-absolutely", "single_agent"),
+    ("agent-group-light-120x40", (120, 40), "agentlab-absolutely-light", "agent_group"),
+    ("agent-panel-dark-80x24", (80, 24), "agentlab-absolutely", "agent_panel"),
+    ("agent-panel-light-40x16", (40, 16), "agentlab-absolutely-light", "agent_panel"),
+    ("subagent-detail-light-120x40", (120, 40), "agentlab-absolutely-light", "subagent_detail"),
 ]
 
 
@@ -62,7 +63,8 @@ async def test_tui_svg_snapshot(
     app.tui_config.recent_commands = []
     async with app.run_test(size=size) as pilot:
         app.theme = theme
-        app.state.theme.resolved = ThemeMode.LIGHT if theme == "agentlab-light" else ThemeMode.DARK
+        app.state.theme.name = ThemeName.CLAUDE
+        app.state.theme.resolved = ThemeMode.LIGHT if theme == "agentlab-absolutely-light" else ThemeMode.DARK
         app.state.footer.cwd = "/workspace/AgentLab"
         app.state.footer.git_branch = "main"
         app.state.footer.model = "deepseek-v4"

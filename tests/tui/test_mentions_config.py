@@ -6,7 +6,7 @@ import pytest
 
 from agentlab.tui.config import TuiConfig, parse_osc11_theme, resolve_theme
 from agentlab.tui.mentions import MAX_MENTION_BYTES, expand_file_mentions, parse_mentions, quote_mention
-from agentlab.tui.state import ThemeMode
+from agentlab.tui.state import ThemeMode, ThemeName
 
 
 def test_quoted_mentions_and_model_only_expansion(tmp_path: Path) -> None:
@@ -35,8 +35,14 @@ def test_mentions_guard_escape_and_truncate_80kb(tmp_path: Path) -> None:
 
 def test_tui_config_roundtrip_and_theme_detection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     path = tmp_path / "tui.toml"
-    TuiConfig(theme=ThemeMode.LIGHT, editor="code --wait").save(path)
-    assert TuiConfig.load(path) == TuiConfig(theme=ThemeMode.LIGHT, editor="code --wait")
+    TuiConfig(theme=ThemeName.DRACULA, appearance=ThemeMode.LIGHT, editor="code --wait").save(path)
+    assert TuiConfig.load(path) == TuiConfig(theme=ThemeName.DRACULA, appearance=ThemeMode.LIGHT, editor="code --wait")
+
+    path.write_text('theme = "dark"\n', encoding="utf-8")
+    assert TuiConfig.load(path) == TuiConfig(theme=ThemeName.CLAUDE, appearance=ThemeMode.DARK)
+
+    path.write_text('theme = "codex"\n', encoding="utf-8")
+    assert TuiConfig.load(path) == TuiConfig(theme=ThemeName.CODEX)
 
     assert parse_osc11_theme("\x1b]11;rgb:ffff/ffff/ffff\x07") == ThemeMode.LIGHT
     assert parse_osc11_theme("\x1b]11;rgb:0000/0000/0000\x07") == ThemeMode.DARK

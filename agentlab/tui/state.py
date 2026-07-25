@@ -40,6 +40,16 @@ class ThemeMode(StrEnum):
     LIGHT = "light"
 
 
+class ThemeName(StrEnum):
+    """Named visual treatments available from the TUI theme picker."""
+
+    CLAUDE = "absolutely"
+    CODEX = "gippity"
+    OPENCODE = "sesame"
+    DRACULA = "dracula"
+    KIMI = "moonlit"
+
+
 @dataclass(slots=True)
 class PromptSubmission:
     display_text: str
@@ -278,6 +288,7 @@ class SubagentDetail:
 
 @dataclass(slots=True)
 class ThemeState:
+    name: ThemeName = ThemeName.CLAUDE
     configured: ThemeMode = ThemeMode.AUTO
     resolved: ThemeMode = ThemeMode.DARK
 

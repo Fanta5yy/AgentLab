@@ -76,21 +76,22 @@ class CommandPanelScreen(Screen[str | None]):
         self.dismiss(item.value or None)
 
     def _sync(self) -> None:
-        title = Text(self.title_text, style="bold cyan")
+        colors = palette_for(self.app.state)  # type: ignore[attr-defined]
+        title = Text(self.title_text, style=f"bold {colors.primary}")
         self.query_one("#command-panel-title", Static).update(title)
         body = Text()
         for index, item in enumerate(self.items):
             if index:
                 body.append("\n")
             marker = "❯ " if index == self.selected else "  "
-            style = "reverse" if index == self.selected else ""
+            style = "reverse" if index == self.selected else colors.text
             if item.disabled:
-                style = "dim"
+                style = colors.text_dim
             body.append(marker + item.label, style=style)
             if item.detail:
-                body.append(f"  {item.detail}", style="dim")
-        self.query_one("#command-panel-items", Static).update(body or Text("No entries", style="dim"))
-        self.query_one("#command-panel-footer", Static).update(Text(self.footer, style="dim"))
+                body.append(f"  {item.detail}", style=colors.text_dim)
+        self.query_one("#command-panel-items", Static).update(body or Text("No entries", style=colors.text_dim))
+        self.query_one("#command-panel-footer", Static).update(Text(self.footer, style=colors.text_dim))
 
 
 class ResumeSessionScreen(Screen[str | None]):
@@ -149,16 +150,17 @@ class ResumeSessionScreen(Screen[str | None]):
         self.dismiss(self.filtered_items[self.selected].value)
 
     def _sync(self) -> None:
+        colors = palette_for(self.app.state)  # type: ignore[attr-defined]
         body = Text()
         for index, item in enumerate(self.filtered_items):
             if index:
                 body.append("\n")
             selected = index == self.selected
-            body.append("❯ " if selected else "  ", style="cyan" if selected else "")
+            body.append("❯ " if selected else "  ", style=colors.accent if selected else colors.text)
             body.append(item.label, style="reverse" if selected else "")
             if item.detail:
-                body.append(f"\n    {item.detail}", style="dim")
-        self.query_one("#resume-session-items", Static).update(body or Text("No conversations match this filter.", style="dim"))
+                body.append(f"\n    {item.detail}", style=colors.text_dim)
+        self.query_one("#resume-session-items", Static).update(body or Text("No conversations match this filter.", style=colors.text_dim))
 
 
 class DiffScreen(Screen[None]):
@@ -237,19 +239,20 @@ class DiffScreen(Screen[None]):
 
     def _sync(self) -> None:
         parsed = self.parsed
-        title = Text(self.title_text, style="bold cyan")
+        colors = palette_for(self.app.state)  # type: ignore[attr-defined]
+        title = Text(self.title_text, style=f"bold {colors.primary}")
         if parsed is not None:
-            title.append(f"  {len(parsed.files)} files", style="dim")
-            title.append(f"  +{parsed.additions}", style="green")
-            title.append(f" -{parsed.deletions}", style="red")
+            title.append(f"  {len(parsed.files)} files", style=colors.text_dim)
+            title.append(f"  +{parsed.additions}", style=colors.success)
+            title.append(f" -{parsed.deletions}", style=colors.error)
         self.query_one("#diff-title", Static).update(title)
         if parsed is None or not parsed.files:
             raw = str(self.review.get("diff") or self.review.get("patch") or "")
             files = self.review.get("changed_files") or []
             body = raw or ("No textual diff available.\n" + "\n".join(str(item) for item in files))
             self.query_one("#diff-files", Static).update("")
-            self.query_one("#diff-patch", Static).update(Text(body, style="dim"))
-            self.query_one("#diff-footer", Static).update(Text("Esc close  c copy", style="dim"))
+            self.query_one("#diff-patch", Static).update(Text(body, style=colors.text_dim))
+            self.query_one("#diff-footer", Static).update(Text("Esc close  c copy", style=colors.text_dim))
             return
         files_text = Text()
         for index, file in enumerate(parsed.files):
@@ -258,7 +261,7 @@ class DiffScreen(Screen[None]):
             marker = {"added": "A", "deleted": "D", "modified": "M", "moved": "R"}[file.status]
             style = "reverse" if index == self.selected_file else ""
             files_text.append(f"{marker} {file.path}", style=style)
-            files_text.append(f"  +{file.additions} -{file.deletions}", style="dim")
+            files_text.append(f"  +{file.additions} -{file.deletions}", style=colors.text_dim)
         file = parsed.files[self.selected_file]
         self.query_one("#diff-files", Static).update(files_text)
         self.query_one("#diff-patch", Static).update(self._render_file(file))
@@ -266,29 +269,30 @@ class DiffScreen(Screen[None]):
         self.query_one("#diff-footer", Static).update(
             Text(
                 f"{file.path}  hunk {self.selected_hunk + 1 if hunk_count else 0}/{hunk_count}  ←/→ files  [/] hunks  c copy  Esc close",
-                style="dim",
+                style=colors.text_dim,
             )
         )
 
     def _render_file(self, file: DiffFile) -> Text:
+        colors = palette_for(self.app.state)  # type: ignore[attr-defined]
         old_width = max(1, len(str(max((line.old_line or 0 for hunk in file.hunks for line in hunk.lines), default=0))))
         new_width = max(1, len(str(max((line.new_line or 0 for hunk in file.hunks for line in hunk.lines), default=0))))
         text = Text()
         if file.old_path and file.old_path != file.path:
-            text.append(f"{file.old_path} -> {file.path}\n", style="bold magenta")
+            text.append(f"{file.old_path} -> {file.path}\n", style=f"bold {colors.accent}")
         for index, hunk in enumerate(file.hunks):
-            style = "bold magenta reverse" if index == self.selected_hunk else "bold magenta"
+            style = f"bold {colors.accent} reverse" if index == self.selected_hunk else f"bold {colors.accent}"
             text.append(f"@@ -{hunk.old_start},{hunk.old_count} +{hunk.new_start},{hunk.new_count} @@\n", style=style)
             for line in hunk.lines:
                 old = "" if line.old_line is None else str(line.old_line)
                 new = "" if line.new_line is None else str(line.new_line)
                 prefix = {"context": " ", "added": "+", "deleted": "-"}[line.kind]
-                row_style = {"context": "", "added": "green", "deleted": "red"}[line.kind]
+                row_style = {"context": colors.text, "added": colors.success, "deleted": colors.error}[line.kind]
                 text.append(f"{old:>{old_width}} {new:>{new_width}} {prefix} {line.text}\n", style=row_style)
                 if line.no_newline:
-                    text.append("     \\ No newline at end of file\n", style="dim")
+                    text.append("     \\ No newline at end of file\n", style=colors.text_dim)
         if not file.hunks:
-            text.append("File moved without content changes.\n", style="dim")
+            text.append("File moved without content changes.\n", style=colors.text_dim)
         return text
 
     def _sync_responsive(self) -> None:
