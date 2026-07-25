@@ -1,4 +1,4 @@
-"""Append-only Transcript v4 implementation."""
+"""Append-only Transcript v5 implementation with logical branch parents."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ from agentlab import __version__
 from agentlab.storage._atomic import LifecycleLock, LockUnavailableError
 
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 ENTRY_TYPES = {
     "session_start",
     "message",
@@ -29,6 +29,9 @@ ENTRY_TYPES = {
     "verification",
     "transaction_event",
     "subagent_event",
+    "checkpoint_created",
+    "checkpoint_updated",
+    "rewind_event",
 }
 
 
@@ -37,7 +40,7 @@ def now_iso() -> str:
 
 
 class TranscriptIntegrityError(RuntimeError):
-    """Raised when a v4 transcript cannot be safely resumed."""
+    """Raised when a transcript cannot be safely resumed."""
 
 
 class TranscriptLockedError(RuntimeError):
@@ -69,8 +72,9 @@ class TranscriptEntry:
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> "TranscriptEntry":
-        if int(raw.get("schema_version") or 0) != SCHEMA_VERSION:
-            raise TranscriptIntegrityError("Unsupported transcript schema; only v4 is readable")
+        version = int(raw.get("schema_version") or 0)
+        if version not in {4, SCHEMA_VERSION}:
+            raise TranscriptIntegrityError("Unsupported transcript schema; only v4 and v5 are readable")
         payload = raw.get("payload")
         if not isinstance(payload, dict):
             raise TranscriptIntegrityError("Transcript payload must be an object")
@@ -91,7 +95,7 @@ class TranscriptEntry:
             raise TranscriptIntegrityError("Transcript seq cannot be negative")
         parent = raw.get("parent_id")
         return cls(
-            schema_version=SCHEMA_VERSION,
+            schema_version=version,
             session_id=session_id,
             entry_id=entry_id,
             parent_id=str(parent) if parent else None,
@@ -160,6 +164,8 @@ class TranscriptReader:
 
     def iter_entries(self, *, repair: bool = False, validate_chain: bool = True) -> Iterator[TranscriptEntry]:
         previous: TranscriptEntry | None = None
+        known_ids: set[str] = set()
+        version: int | None = None
         for _offset, line, _complete in self._iter_raw(repair=repair) or ():
             try:
                 entry = TranscriptEntry.from_dict(json.loads(line.decode("utf-8")))
@@ -167,12 +173,22 @@ class TranscriptReader:
                 raise TranscriptIntegrityError("Invalid transcript entry") from exc
             if self.session_id and entry.session_id != self.session_id:
                 raise TranscriptIntegrityError("Transcript session id does not match its path")
+            if version is None:
+                version = entry.schema_version
+            elif entry.schema_version != version:
+                raise TranscriptIntegrityError("Transcript cannot mix schema versions")
             if previous is None:
                 if entry.type != "session_start" or entry.parent_id is not None or entry.seq != 0:
-                    raise TranscriptIntegrityError("First transcript entry must be v4 session_start seq=0")
-            elif validate_chain and (entry.seq != previous.seq + 1 or entry.parent_id != previous.entry_id):
-                raise TranscriptIntegrityError(f"Transcript chain broken at seq {entry.seq}")
+                    raise TranscriptIntegrityError("First transcript entry must be session_start seq=0")
+            elif validate_chain:
+                if entry.seq != previous.seq + 1:
+                    raise TranscriptIntegrityError(f"Transcript chain broken at seq {entry.seq}")
+                if entry.schema_version == 4 and entry.parent_id != previous.entry_id:
+                    raise TranscriptIntegrityError(f"Transcript chain broken at seq {entry.seq}")
+                if entry.schema_version == SCHEMA_VERSION and entry.parent_id not in known_ids:
+                    raise TranscriptIntegrityError(f"Transcript chain broken: logical parent is missing at seq {entry.seq}")
             previous = entry
+            known_ids.add(entry.entry_id)
             yield entry
 
     def read_all(self, *, repair: bool = False) -> list[TranscriptEntry]:
@@ -184,25 +200,45 @@ class TranscriptReader:
             latest = entry
         return latest
 
-    def latest_of_type(self, entry_type: str, *, repair: bool = False) -> TranscriptEntry | None:
+    def latest_of_type(self, entry_type: str, *, repair: bool = False, active: bool = True) -> TranscriptEntry | None:
         latest: TranscriptEntry | None = None
-        for entry in self.iter_entries(repair=repair):
+        entries = self.active_entries(repair=repair) if active else self.iter_entries(repair=repair)
+        for entry in entries:
             if entry.type == entry_type:
                 latest = entry
         return latest
 
     def messages(self, *, repair: bool = False) -> list[dict[str, Any]]:
-        return [dict(entry.payload) for entry in self.iter_entries(repair=repair) if entry.type == "message"]
+        return [dict(entry.payload) for entry in self.active_entries(repair=repair) if entry.type == "message"]
 
     def active_entries(self, *, repair: bool = False) -> list[TranscriptEntry]:
-        boundary = self.latest_of_type("compact_boundary", repair=repair)
+        entries = self.read_all(repair=repair)
+        if not entries:
+            return []
+        if entries[0].schema_version == 4:
+            return self._active_entries_with_compaction(entries)
+        by_id = {entry.entry_id: entry for entry in entries}
+        lineage: list[TranscriptEntry] = []
+        current: TranscriptEntry | None = entries[-1]
+        visited: set[str] = set()
+        while current is not None:
+            if current.entry_id in visited:
+                raise TranscriptIntegrityError("Transcript logical parent cycle detected")
+            visited.add(current.entry_id)
+            lineage.append(current)
+            current = by_id.get(current.parent_id) if current.parent_id else None
+        lineage.reverse()
+        return self._active_entries_with_compaction(lineage)
+
+    def _active_entries_with_compaction(self, entries: list[TranscriptEntry]) -> list[TranscriptEntry]:
+        boundary = next((entry for entry in reversed(entries) if entry.type == "compact_boundary"), None)
         if boundary is None:
-            return list(self.iter_entries(repair=repair))
+            return entries
         retained_ids = [str(item) for item in boundary.payload.get("retained_entry_ids", [])]
         retained_set = set(retained_ids)
         retained_by_id: dict[str, TranscriptEntry] = {}
         tail: list[TranscriptEntry] = []
-        for entry in self.iter_entries(repair=repair):
+        for entry in entries:
             if entry.entry_id in retained_set and entry.seq < boundary.seq:
                 retained_by_id[entry.entry_id] = entry
             elif entry.seq > boundary.seq:
@@ -210,7 +246,14 @@ class TranscriptReader:
         missing = [entry_id for entry_id in retained_ids if entry_id not in retained_by_id]
         if missing:
             raise TranscriptIntegrityError(f"Compact boundary references missing retained entries: {', '.join(missing)}")
-        return [boundary, *(retained_by_id[item] for item in retained_ids), *tail]
+        # Compaction replaces old conversational messages, not durable state such
+        # as plans, tasks, transactions, or checkpoints.
+        state_before_boundary = [
+            entry
+            for entry in entries
+            if entry.seq < boundary.seq and entry.type not in {"session_start", "message"}
+        ]
+        return [*state_before_boundary, boundary, *(retained_by_id[item] for item in retained_ids), *tail]
 
     def active_messages(self, *, repair: bool = False) -> list[dict[str, Any]]:
         messages: list[dict[str, Any]] = []
@@ -223,7 +266,7 @@ class TranscriptReader:
 
     def audit(self) -> dict[str, Any]:
         entries = self.read_all(repair=False)
-        return {"schema_version": SCHEMA_VERSION, "session_id": self.session_id or (entries[0].session_id if entries else ""), "entries": len(entries), "head": entries[-1].entry_id if entries else None}
+        return {"schema_version": entries[0].schema_version if entries else SCHEMA_VERSION, "session_id": self.session_id or (entries[0].session_id if entries else ""), "entries": len(entries), "head": entries[-1].entry_id if entries else None}
 
 
 @dataclass(slots=True)
@@ -232,6 +275,7 @@ class _WriteRequest:
     entry_type: str = ""
     payload: dict[str, Any] = field(default_factory=dict)
     force_fsync: bool = False
+    parent_id: str | None = None
     result: concurrent.futures.Future[Any] = field(default_factory=concurrent.futures.Future)
 
 
@@ -274,7 +318,10 @@ class TranscriptWriter:
             raise TranscriptLockedError(f"Session is already open: {session_id}") from exc
         try:
             entries = self.reader.read_all(repair=True) if path.exists() else []
+            if entries and entries[0].schema_version != SCHEMA_VERSION:
+                raise TranscriptIntegrityError("Session v4 is legacy read-only and cannot be resumed")
             self._tail = entries[-1] if entries else None
+            self._logical_head = self._tail
             self._error: BaseException | None = None
             self._closed = False
             self._queue_size = max(1, queue_size)
@@ -349,7 +396,9 @@ class TranscriptWriter:
         else:
             if latest.session_id != self.session_id:
                 raise TranscriptIntegrityError("Transcript session id mismatch")
-            parent_id = latest.entry_id
+            parent_id = request.parent_id or (self._logical_head.entry_id if self._logical_head is not None else latest.entry_id)
+            if request.parent_id and request.parent_id not in {entry.entry_id for entry in self.reader.read_all(repair=False)}:
+                raise TranscriptIntegrityError("Transcript branch parent does not exist")
             seq = latest.seq + 1
         entry = TranscriptEntry(
             SCHEMA_VERSION,
@@ -376,6 +425,7 @@ class TranscriptWriter:
         finally:
             os.close(fd)
         self._tail = entry
+        self._logical_head = entry
         return entry
 
     def _sync_file(self) -> None:
@@ -405,15 +455,15 @@ class TranscriptWriter:
         await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(self._queue.put(request), self._loop))
         return request.result
 
-    def append(self, entry_type: str, payload: dict[str, Any] | None = None, *, force_fsync: bool = False) -> TranscriptEntry:
-        request = _WriteRequest("append", entry_type, dict(payload or {}), force_fsync)
+    def append(self, entry_type: str, payload: dict[str, Any] | None = None, *, force_fsync: bool = False, parent_id: str | None = None) -> TranscriptEntry:
+        request = _WriteRequest("append", entry_type, dict(payload or {}), force_fsync, parent_id)
         return self._enqueue(request).result()
 
     def flush(self) -> None:
         self._enqueue(_WriteRequest("flush")).result()
 
-    async def append_async(self, entry_type: str, payload: dict[str, Any] | None = None, *, force_fsync: bool = False) -> TranscriptEntry:
-        request = _WriteRequest("append", entry_type, dict(payload or {}), force_fsync)
+    async def append_async(self, entry_type: str, payload: dict[str, Any] | None = None, *, force_fsync: bool = False, parent_id: str | None = None) -> TranscriptEntry:
+        request = _WriteRequest("append", entry_type, dict(payload or {}), force_fsync, parent_id)
         future = await self._enqueue_async(request)
         return await asyncio.wrap_future(future)
 

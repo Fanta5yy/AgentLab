@@ -36,7 +36,8 @@ Agent Loop、工具系统、权限模型、Session 持久化、上下文压缩�
 - **Task List**：结构化的任务拆分与验收跟踪，长任务不再靠一条隐形的待办清单。
 - **Subagent（子代理）**：可以派发只读或沙盒可写的子代理去并行调研/试验，主代理审核后再决定是否采纳子代理的改动。
 - **MCP 客户端**：可接入任意 MCP Server，工具会作为 `mcp__<server>__<tool>` 动态出现在工具列表里。
-- **Session v4 持久化**：对话、Task、Plan、Artifact、Transaction、Subagent 分层落盘，append-only transcript，崩溃后可确定性重建会话状态，支持 `--resume` / `--continue`。
+- **Session v5 持久化**：对话、Task、Plan、Artifact、Transaction、Checkpoint、Subagent 分层落盘；transcript 物理追加但允许逻辑分支，支持 `--resume` / `--continue`、`/undo` 和消息级 `/rewind`。v4 会话只读展示，不再继续写入。
+- **Claude Code 风格编辑闭环**：主代理直接编辑真实工作区；已有文件必须先完整读取，审批与提交共享一份 mutation plan，并通过内容哈希 CAS、原子替换和可恢复 transaction 防止覆盖外部改动。
 - **上下文压缩**：达到阈值后自动/手动压缩历史消息，压缩边界可追溯，不改写原始记录。
 - **Skills**：用一份 Markdown（`SKILL.md`）就能定义项目级或用户级的自定义斜杠工作流。
 
@@ -89,7 +90,7 @@ TUI 内的基本交互：
 - `Ctrl+X` → 打开子代理面板
 - `Ctrl+E` → 打开最近一次改动的 diff
 - `Ctrl+G` → 唤起外部编辑器编辑当前输入
-- `Ctrl+-` → 撤销最近一次 apply 的改动
+- `Ctrl+-` → 撤销最近一次 transaction 的代码改动
 - `Ctrl+C` → 取消当前运行
 
 ---
@@ -121,6 +122,8 @@ TUI 内的基本交互：
 | `/agents [show\|stop\|run]` | 管理子代理 |
 | `/skills [reload]` | 查看/重新加载 Skills |
 | `/undo [latest\|ID]` | 撤销某次 apply |
+| `/rewind [MESSAGE_OR_CHECKPOINT]` | 从消息 checkpoint 恢复代码、会话或两者 |
+| `/recovery` | 查看并安全处理阻塞写入的 transaction 恢复冲突 |
 | `/parallel research ...` | 派发并行调研子代理 |
 | `/exit` | 退出 |
 
@@ -132,11 +135,11 @@ TUI 内的基本交互：
 
 | 工具 | 作用 |
 |---|---|
-| `read_file` / `list_dir` / `search_text` / `glob_files` | 读文件、列目录、正则搜索（ripgrep）、glob 查找 |
-| `edit_file` | 精确文本替换 |
-| `write_file` | 创建/覆盖文件 |
+| `read_file(file_path, offset=0, limit?)` / `list_dir` / `search_text` / `glob_files` | 读文件、列目录、正则搜索（ripgrep）、glob 查找；默认读 2000 行并显示行号 |
+| `edit_file(file_path, old_string, new_string, replace_all=false)` | 基于完整读取凭证做精确文本替换 |
+| `write_file(file_path, content)` | 创建文件，或基于完整读取凭证覆盖已有文件 |
 | `apply_patch` | 原子化的多文件 patch |
-| `run_shell` | 在工作区内执行 shell 命令（受 Sandbox / 权限约束） |
+| `run_shell` | 在真实工作区执行 shell；写型命令必须声明 `write_paths`，执行前后生成 checkpoint/transaction，安装环境副作用单独审计 |
 | `web_search` / `web_fetch` | 公网搜索与抓取已批准的 URL |
 | `Agent` / `SendMessage` / `apply_agent_candidate` | 派发子代理、与后台子代理通信、审核并采纳子代理的沙盒改动 |
 | `mcp_list_servers` / `mcp_list_tools` / `mcp_call_tool` | 发现与调用 MCP 工具 |
@@ -207,12 +210,18 @@ user-invocable: true                       # 可选，false 则不注册为斜�
 - **Task List**：把长任务拆成结构化的、带状态的子任务，代理和你都能随时用 `/tasks` 查看进度，而不是靠一条隐藏在上下文里的待办列表。
 - **Subagent**：主代理可以派发子代理去并行做只读调研，或者在隔离的 sandbox / git worktree 里做可写试验；子代理的改动需要主代理显式审核（`apply_agent_candidate`）后才会真正落到工作区。
 
+主代理不再使用 Git worktree 作为编辑前提。非 Git、没有 `HEAD`、目标文件带未提交改动都可以正常编辑；安全性由读取凭证、CAS 和 transaction 保证。Git worktree 只保留给后台 coding subagent 生成候选改动，候选采纳时仍统一经过 CAS transaction。
+
 ---
 
 ## Session 与上下文压缩
 
 - 会话记录默认存放在用户目录 `~/.agentlab/`，与项目工作区里的 `.agentlab/`（仅存配置）是分开的两套体系。
 - 每个「工作区 + 会话」对应一份 append-only 的 JSONL transcript，配合独立的 artifact、transaction、subagent、plan、task 存储分层落盘，即使中途崩溃也能从 transcript 确定性地重建状态，不依赖某个聚合快照。
+- Session v5 的 `seq` 表示物理追加顺序，`parent_id` 表示当前逻辑分支。rewind 不删历史，而是从旧消息接出新分支，废弃分支仍可审计。
+- 每条用户消息都会创建 checkpoint；文件首次在该轮被修改前，before-state 会进入内容寻址 ArtifactStore。`/rewind` 先展示 diff 并校验 workspace 没有外部漂移，再恢复“代码和会话”“仅代码”或“仅会话”。
+- Transaction 保存 before/after artifact、digest、diff、run/tool/checkpoint 关联。`/undo` 只撤销单次 transaction；`/diff` 聚合同一 run 的实际 transaction。
+- journal 无法确认外部混合状态时会阻止后续写入；`/recovery` 只提供“保留当前 workspace”的安全解锁，不会静默覆盖文件。
 - 工具调用会先持久化「即将执行」再真正执行；如果进程在执行途中崩溃，恢复时会把这类调用标记为 interrupted，不会自动重跑一遍。
 - 上下文接近预算上限时会触发压缩，压缩会追加一条 `compact_boundary` 记录，不会改写或删除原始历史，`/compact` 可以手动触发或查看压缩详情。
 - 可以用 `--resume <SESSION_ID>` 恢复指定会话，或用 `--continue` 恢复当前工作区最近一次更新的会话。
@@ -249,7 +258,7 @@ AgentLab 内置 MCP（Model Context Protocol）客户端，可以配置任意 MC
 ```text
 agentlab/
   cli.py                # Typer 入口，负责启动 TUI
-  session_runtime.py     # 组合 Session v4 存储，提供运行时视图
+  session_runtime.py     # 组合 Session v5、Transaction、Checkpoint，提供运行时视图
   env.py                 # .env 多路径加载
   config.py              # 默认模型、上下文窗口等全局常量
   permissions.py         # 集中式权限判定
@@ -258,7 +267,7 @@ agentlab/
   hooks.py                # Hooks 扩展占位
   shell_*.py              # Shell 策略、配置与执行
   core/                    # Agent Loop、上下文压缩、工具执行、Subagent、Sandbox
-  storage/                 # Session v4：transcript、task、plan、artifact、transaction
+  storage/                 # Session v5：transcript、task、plan、artifact、transaction、checkpoint
   providers/               # LLM Provider 抽象与实现（当前：DeepSeek）
   tools/                   # 内置工具与 ToolRegistry
   tui/                     # Textual 全屏界面：state / reducer / widgets / commands

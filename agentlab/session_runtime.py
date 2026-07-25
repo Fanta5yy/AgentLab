@@ -1,4 +1,4 @@
-"""Runtime composition over the independent session v4 stores.
+"""Runtime composition over independent session stores for v5 sessions.
 
 This object owns no snapshot format.  It coordinates storage services for one
 top-level session (or one child transcript) and projects durable entries for the
@@ -17,6 +17,9 @@ from uuid import uuid4
 from agentlab.core.models import AgentEvent, AgentRunRecord, AgentWorkerStatus
 from agentlab.storage import (
     ArtifactStore,
+    Checkpoint,
+    CheckpointFile,
+    CheckpointStore,
     PlanStore,
     SessionCatalog,
     SessionSummary,
@@ -31,6 +34,8 @@ from agentlab.storage import (
 )
 from agentlab.storage.subagents import SubagentStore
 from agentlab.storage.transcript import SCHEMA_VERSION
+from agentlab.core.diff import build_diff_set, build_file_diff
+from agentlab.core.file_mutations import FileMutationError, FileSnapshot, FileVersion, MutationFile, PreparedMutation, ReadStateCache, commit_prepared, decode_text, normalize_newlines, snapshot_file
 
 
 SESSION_SCHEMA_VERSION = SCHEMA_VERSION
@@ -120,7 +125,7 @@ class PlanState:
         return self.slug
 
 class SessionRuntime:
-    """Compose v4 storage services without recreating a persistence god object."""
+    """Compose v5 storage services without recreating a persistence god object."""
 
     def __init__(
         self,
@@ -178,7 +183,10 @@ class SessionRuntime:
         self.plans = PlanStore(self.paths)
         self.artifacts = ArtifactStore(self.paths, parent_session_id or self.session_id)
         self.transactions = TransactionStore(self.paths, parent_session_id or self.session_id, self.artifacts)
+        self.checkpoints = CheckpointStore(self.paths, parent_session_id or self.session_id, self.artifacts)
+        self.active_checkpoint_id = self.checkpoints.current_checkpoint_id
         self.subagents = SubagentStore(self.paths, parent_session_id or self.session_id)
+        self.transactions.recover_pending()
         if existing_transcript:
             self._repair_interrupted_tool_uses()
             if not parent_session_id:
@@ -196,6 +204,26 @@ class SessionRuntime:
     def list_session_summaries(cls, cwd: Path, *, storage_home: Path | None = None):
         return SessionCatalog(StoragePaths(cwd, home=storage_home)).list()
 
+    @classmethod
+    def view_legacy_session(cls, cwd: Path, session_id: str, *, storage_home: Path | None = None) -> list[SessionEvent]:
+        """Read a v4 transcript for display without acquiring a writer lock."""
+
+        paths = StoragePaths(cwd, home=storage_home)
+        reader = TranscriptReader(paths.transcript_path(session_id), session_id)
+        entries = reader.read_all(repair=False)
+        if not entries or entries[0].schema_version != 4:
+            raise ValueError("Session is not a legacy v4 transcript")
+        events: list[SessionEvent] = []
+        for entry in entries:
+            if entry.type == "session_start":
+                continue
+            event_type = entry.type
+            payload = dict(entry.payload)
+            if entry.type == "session_metadata" and payload.get("kind"):
+                event_type = str(payload.pop("kind"))
+            events.append(SessionEvent(event_type, payload, entry.timestamp, entry.entry_id))
+        return events
+
     def append(self, event_type: str, payload: dict[str, Any], *, force_fsync: bool = False) -> SessionEvent:
         data = dict(payload)
         entry = self.writer.append(event_type, data, force_fsync=force_fsync)
@@ -209,6 +237,200 @@ class SessionRuntime:
         message.setdefault("estimated_tokens", estimate_tokens(str(message.get("content") or "")))
         message.setdefault("content_blocks", self._content_blocks(message))
         return self.append("message", message, force_fsync=force_fsync)
+
+    def create_checkpoint(self, message: SessionEvent, *, permission_mode: str) -> Checkpoint:
+        """Create the lightweight code baseline that precedes one user turn."""
+
+        plan = self.latest_plan()
+        plan_state = {
+            "slug": plan.slug,
+            "status": plan.status,
+            "markdown": plan.markdown,
+            "sha256": plan.sha256,
+        } if plan else {}
+        checkpoint = self.checkpoints.create(
+            message_id=str(message.payload.get("id") or ""),
+            entry_id=message.entry_id,
+            permission_mode=permission_mode,
+            task_state=[task.to_dict() for task in self.tasks.list()],
+            plan_state=plan_state,
+        )
+        self.active_checkpoint_id = checkpoint.checkpoint_id
+        self.writer.append(
+            "checkpoint_created",
+            {
+                "checkpoint_id": checkpoint.checkpoint_id,
+                "message_id": checkpoint.message_id,
+                "message_entry_id": checkpoint.entry_id,
+                "parent_checkpoint_id": checkpoint.parent_checkpoint_id,
+                "permission_mode": checkpoint.permission_mode,
+            },
+            force_fsync=True,
+        )
+        return checkpoint
+
+    def capture_checkpoint_before(self, snapshots: list[FileSnapshot]) -> None:
+        checkpoint = self.checkpoints.capture_before(self.active_checkpoint_id, snapshots)
+        if checkpoint is not None:
+            self.writer.append(
+                "checkpoint_updated",
+                {"checkpoint_id": checkpoint.checkpoint_id, "files": [item.version.path for item in snapshots]},
+                force_fsync=True,
+            )
+
+    def workspace_transaction_committed(self, transaction, plan: PreparedMutation, after_snapshots: list[FileSnapshot]) -> None:
+        self.checkpoints.update_head(after_snapshots)
+        entry = self.writer.append(
+            "transaction_event",
+            {
+                "event": "workspace_change_committed",
+                "transaction_id": transaction.transaction_id,
+                "label": transaction.label,
+                "run_id": plan.run_id,
+                "tool_call_id": plan.tool_call_id,
+                "checkpoint_id": self.active_checkpoint_id,
+                "files_modified": plan.files_modified,
+                "diff_review": plan.diff_review.to_payload(),
+            },
+            force_fsync=True,
+        )
+        self.transactions.set_originating_entry(transaction.transaction_id, entry.entry_id)
+
+    def workspace_shell_transaction_committed(self, transaction, after_snapshots: list[FileSnapshot], review: dict | object) -> None:
+        self.checkpoints.update_head(after_snapshots)
+        payload = review.to_payload() if hasattr(review, "to_payload") else dict(review or {})
+        entry = self.writer.append(
+            "transaction_event",
+            {
+                "event": "workspace_change_committed",
+                "transaction_id": transaction.transaction_id,
+                "label": transaction.label,
+                "run_id": transaction.run_id,
+                "tool_call_id": transaction.tool_call_id,
+                "checkpoint_id": self.active_checkpoint_id,
+                "files_modified": transaction.files_modified,
+                "diff_review": payload,
+                "shell": True,
+            },
+            force_fsync=True,
+        )
+        self.transactions.set_originating_entry(transaction.transaction_id, entry.entry_id)
+
+    def list_checkpoints(self) -> list[Checkpoint]:
+        return self.checkpoints.list()
+
+    def recovery_required_transactions(self):
+        return self.transactions.recovery_required()
+
+    def resolve_recovery_keep_workspace(self, transaction_id: str):
+        transaction = self.transactions.resolve_recovery_keep_workspace(transaction_id)
+        self.writer.append(
+            "transaction_event",
+            {
+                "event": "workspace_recovery_resolved",
+                "transaction_id": transaction.transaction_id,
+                "files_modified": [item.path for item in transaction.files],
+                "resolution": "keep_workspace",
+            },
+            force_fsync=True,
+        )
+        return transaction
+
+    def checkpoint_for_message(self, message_id: str) -> Checkpoint | None:
+        return next((item for item in self.checkpoints.list() if item.message_id == message_id or item.entry_id == message_id), None)
+
+    def rewind_preview(self, checkpoint_id: str) -> dict[str, Any]:
+        checkpoint = self.checkpoints.get(checkpoint_id)
+        if checkpoint is None:
+            raise FileMutationError("Checkpoint not found", error_type="rewind_conflict")
+        head = self.checkpoints.head_manifest()
+        for path, expected in head.items():
+            current = snapshot_file(self.cwd, path)
+            if current.version.exists != expected.exists or (expected.exists and current.version.sha256 != expected.digest):
+                raise FileMutationError(f"Workspace changed outside AgentLab at {path}", error_type="rewind_conflict", path=path, retryable=True)
+        diffs = []
+        for path in sorted(set(head) | set(checkpoint.manifest)):
+            before = snapshot_file(self.cwd, path)
+            target = checkpoint.manifest.get(path, CheckpointFile(path, False))
+            after_text = ""
+            if target.exists:
+                after_text = normalize_newlines(decode_text(self.artifacts.read(target.artifact), path)[0])
+            diffs.append(build_file_diff(path=path, before=before.text, after=after_text, before_exists=before.version.exists, after_exists=target.exists))
+        return build_diff_set(source="tool_preview", files=diffs).to_payload()
+
+    def rewind_checkpoint(self, checkpoint_id: str, *, restore_code: bool, restore_conversation: bool) -> dict[str, Any]:
+        """Restore a tracked code checkpoint and optionally branch transcript history."""
+
+        checkpoint = self.checkpoints.get(checkpoint_id)
+        if checkpoint is None:
+            raise FileMutationError("Checkpoint not found", error_type="rewind_conflict")
+        self.rewind_preview(checkpoint_id)
+        head = self.checkpoints.head_manifest()
+        transaction_id = ""
+        if restore_code:
+            files: list[MutationFile] = []
+            diffs = []
+            for path in sorted(set(head) | set(checkpoint.manifest)):
+                before = snapshot_file(self.cwd, path)
+                target = checkpoint.manifest.get(path, CheckpointFile(path, False))
+                after_bytes = self.artifacts.read(target.artifact) if target.exists else None
+                if before.version.exists == target.exists and (not target.exists or before.version.sha256 == target.digest):
+                    continue
+                after_text = ""
+                if after_bytes is not None:
+                    decoded, _encoding = decode_text(after_bytes, path)
+                    after_text = normalize_newlines(decoded)
+                files.append(MutationFile(path, self.cwd / path, before, after_bytes, after_text, "rewind"))
+                diffs.append(build_file_diff(path=path, before=before.text, after=after_text, before_exists=before.version.exists, after_exists=target.exists))
+            if files:
+                plan = PreparedMutation(
+                    f"rewind-{uuid4().hex[:16]}",
+                    "rewind",
+                    tuple(files),
+                    build_diff_set(source="tool_preview", files=diffs),
+                    self.cwd,
+                    tool_call_id=f"rewind:{checkpoint_id}",
+                )
+                transaction_id = commit_prepared(plan, session=self, read_cache=ReadStateCache())
+            self.checkpoints.set_head_to_checkpoint(checkpoint)
+        if restore_conversation:
+            self.tasks.restore_snapshot(checkpoint.task_state)
+            if checkpoint.plan_state.get("slug") and checkpoint.plan_state.get("markdown"):
+                slug = str(checkpoint.plan_state["slug"])
+                try:
+                    self.plans.write(slug, str(checkpoint.plan_state["markdown"]))
+                except PermissionError:
+                    # An approved sealed plan remains durable in the transcript;
+                    # rewind must not silently unseal it.
+                    pass
+            entry = self.writer.append(
+                "rewind_event",
+                {
+                    "checkpoint_id": checkpoint.checkpoint_id,
+                    "message_id": checkpoint.message_id,
+                    "restore_code": restore_code,
+                    "restore_conversation": restore_conversation,
+                    "transaction_id": transaction_id,
+                    "permission_mode": checkpoint.permission_mode,
+                    "external_effects_preserved": True,
+                },
+                parent_id=checkpoint.entry_id,
+                force_fsync=True,
+            )
+            logical_entry_id = entry.entry_id
+            if not restore_code:
+                self.checkpoints.set_current(checkpoint.checkpoint_id)
+        else:
+            logical_entry_id = ""
+        self.active_checkpoint_id = checkpoint.checkpoint_id
+        return {
+            "checkpoint_id": checkpoint.checkpoint_id,
+            "transaction_id": transaction_id,
+            "logical_entry_id": logical_entry_id,
+            "permission_mode": checkpoint.permission_mode,
+            "task_state": checkpoint.task_state,
+            "plan_state": checkpoint.plan_state,
+        }
 
     @staticmethod
     def _content_blocks(message: dict[str, Any]) -> list[dict[str, Any]]:
@@ -246,7 +468,7 @@ class SessionRuntime:
 
     def _repair_interrupted_tool_uses(self) -> None:
         pending: dict[str, str] = {}
-        for entry in self.reader.iter_entries(repair=True):
+        for entry in self.reader.active_entries(repair=True):
             if entry.type != "message":
                 continue
             message = entry.payload
@@ -312,7 +534,7 @@ class SessionRuntime:
 
     def title(self) -> str:
         latest = ""
-        for entry in self.reader.iter_entries(repair=True):
+        for entry in self.reader.active_entries(repair=True):
             if entry.type == "session_metadata" and entry.payload.get("title"):
                 latest = str(entry.payload["title"])
         if latest:
@@ -323,7 +545,7 @@ class SessionRuntime:
         self.writer.flush()
         data = dict(payload)
         data.setdefault("compaction_id", f"compact-{uuid4().hex[:10]}")
-        entries = list(self.reader.iter_entries(repair=True))
+        entries = list(self.reader.active_entries(repair=True))
         by_message_id = {
             str(entry.payload.get("id") or ""): entry.entry_id
             for entry in entries
@@ -350,7 +572,7 @@ class SessionRuntime:
         return self._compaction(entry) if entry else None
 
     def list_compactions(self) -> list[CompactionRecord]:
-        return [self._compaction(entry) for entry in self.reader.iter_entries(repair=True) if entry.type == "compact_boundary"]
+        return [self._compaction(entry) for entry in self.reader.active_entries(repair=True) if entry.type == "compact_boundary"]
 
     def get_compaction(self, compaction_id: str) -> CompactionRecord | None:
         return next((item for item in self.list_compactions() if item.compaction_id == compaction_id), None)
@@ -366,7 +588,7 @@ class SessionRuntime:
 
     def load(self) -> list[SessionEvent]:
         projected: list[SessionEvent] = []
-        for entry in self.reader.iter_entries(repair=True):
+        for entry in self.reader.active_entries(repair=True):
             if entry.type == "session_start":
                 continue
             event_type = entry.type
@@ -469,7 +691,7 @@ class SessionRuntime:
     def ensure_task_reminder(self) -> None:
         if not self.tasks.reminder():
             return
-        entries = list(self.reader.iter_entries(repair=True))
+        entries = list(self.reader.active_entries(repair=True))
         latest_reminder = max((entry.seq for entry in entries if entry.type == "task_reminder"), default=-1)
         latest_boundary = max((entry.seq for entry in entries if entry.type == "compact_boundary"), default=-1)
         latest_task_event = max(
@@ -487,7 +709,7 @@ class SessionRuntime:
 
     def context_injections(self) -> list[dict[str, Any]]:
         self.ensure_task_reminder()
-        entries = list(self.reader.iter_entries(repair=True))
+        entries = list(self.reader.active_entries(repair=True))
         boundary_seq = max((entry.seq for entry in entries if entry.type == "compact_boundary"), default=-1)
         messages: list[dict[str, Any]] = []
         plan = self.latest_plan()
@@ -567,20 +789,77 @@ class SessionRuntime:
         transaction = self.transactions.latest_applied()
         return self._transaction_record(transaction) if transaction else None
 
+    def latest_run_diff(self) -> dict[str, Any] | None:
+        applied = [item for item in self.transactions.list() if item.status == "applied" and not item.label.startswith("undo:")]
+        if not applied:
+            return None
+        run_id = applied[-1].run_id
+        grouped = [item for item in applied if item.run_id == run_id] if run_id else [applied[-1]]
+        first: dict[str, Any] = {}
+        last: dict[str, Any] = {}
+        for transaction in grouped:
+            for item in transaction.files:
+                first.setdefault(item.path, item)
+                last[item.path] = item
+        diffs = []
+        for path in sorted(set(first) | set(last)):
+            before_item = first[path]
+            after_item = last[path]
+            before_raw = self.artifacts.read(before_item.before_artifact) if before_item.before_exists else b""
+            after_raw = self.artifacts.read(after_item.after_artifact) if after_item.after_exists else b""
+            try:
+                before_text = normalize_newlines(decode_text(before_raw, path)[0]) if before_item.before_exists else ""
+            except FileMutationError:
+                before_text = ""
+            try:
+                after_text = normalize_newlines(decode_text(after_raw, path)[0]) if after_item.after_exists else ""
+            except FileMutationError:
+                after_text = ""
+            diffs.append(
+                build_file_diff(
+                    path=path,
+                    before=before_text,
+                    after=after_text,
+                    before_exists=before_item.before_exists,
+                    after_exists=after_item.after_exists,
+                )
+            )
+        review = build_diff_set(source="tool_preview", files=diffs)
+        return {**review.to_payload(), "run_id": run_id, "transaction_ids": [item.transaction_id for item in grouped]}
+
     def get_apply_transaction(self, transaction_id: str) -> ApplyTransactionRecord | None:
         transaction = self.transactions.get(transaction_id)
         return self._transaction_record(transaction) if transaction else None
 
     def undo_apply_transaction(self, transaction_id: str) -> ApplyTransactionRecord:
         transaction = self.transactions.undo(transaction_id)
-        self.writer.append("transaction_event", {"event": "undone", "transaction_id": transaction_id}, force_fsync=True)
+        snapshots: list[FileSnapshot] = []
+        for item in transaction.files:
+            raw = self.artifacts.read(item.before_artifact) if item.before_exists else b""
+            if item.before_exists:
+                try:
+                    text, encoding = decode_text(raw, item.path)
+                    text = normalize_newlines(text)
+                except FileMutationError:
+                    text, encoding = "", "binary"
+                version = FileVersion(item.path, True, item.before_digest, len(raw), encoding=encoding)
+                snapshots.append(FileSnapshot(version, raw, text, item.mode))
+            else:
+                snapshots.append(FileSnapshot(FileVersion(item.path, False)))
+        self.checkpoints.update_head(snapshots)
+        self.writer.append(
+            "transaction_event",
+            {"event": "undone", "transaction_id": transaction_id, "undo_transaction_id": transaction.undo_transaction_id, "files_modified": [item.path for item in transaction.files]},
+            force_fsync=True,
+        )
         return self._transaction_record(transaction)
 
     def _transaction_record(self, transaction) -> ApplyTransactionRecord:
         files: list[ApplyTransactionFile] = []
         for item in transaction.files:
             before = self.artifacts.read(item.before_artifact).decode("utf-8", errors="replace") if item.before_exists and item.before_artifact else ""
-            files.append(ApplyTransactionFile(item.path, item.before_exists, before, item.before_digest, item.after_exists, "", item.after_digest))
+            after = self.artifacts.read(item.after_artifact).decode("utf-8", errors="replace") if item.after_exists and item.after_artifact else ""
+            files.append(ApplyTransactionFile(item.path, item.before_exists, before, item.before_digest, item.after_exists, after, item.after_digest))
         return ApplyTransactionRecord(transaction.transaction_id, transaction.label, files, transaction.created_at, transaction.status, transaction.undone_at)
 
     def upsert_agent_record(self, record: AgentRunRecord | dict[str, Any]) -> AgentRunRecord:

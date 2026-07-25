@@ -9,7 +9,8 @@ from typing import Any
 
 from agentlab.core.models import AgentRunConfig, ApprovalDecision, ToolStepState
 from agentlab.core.auto_reviewer import AutoClassifierAudit, AutoReviewAction, AutoReviewResult, ProviderAutoReviewer, RuleBasedAutoReviewer
-from agentlab.core.sandbox import WRITE_TOOLS, GitWorktreeSandbox, SandboxError
+from agentlab.core.file_mutations import FileMutationError, ReadStateCache, prepare_edit, prepare_patch, prepare_write
+from agentlab.core.sandbox import GitWorktreeSandbox
 from agentlab.permissions import PermissionAction, PermissionDecision, PermissionMode, PermissionOutcome, PermissionRisk, describe_tool, decide_tool_permission_outcome, permission_context_from_run_config, shell_policy_report, tool_allowlist_allows
 from agentlab.shell_errors import is_shell_unavailable_error, is_worktree_head_missing_error, shell_unavailable_message, shell_unavailable_metadata
 from agentlab.session_runtime import SessionRuntime
@@ -36,6 +37,7 @@ class PlannedToolCall:
     decision: PermissionDecision
     outcome: PermissionOutcome | None = None
     result: ToolResult | None = None
+    prepared_mutation: Any | None = None
 
 
 def _session_memory_key(tool_name: str, arguments: dict[str, Any], cwd, *, permission_mode: PermissionMode = PermissionMode.DEFAULT, run_config: AgentRunConfig | None = None) -> str | None:
@@ -46,7 +48,7 @@ def _session_memory_key(tool_name: str, arguments: dict[str, Any], cwd, *, permi
         host = normalize_host(urlsplit(str(arguments.get("url") or "")).hostname or "")
         return f"web_fetch:{host}" if host else None
     if tool_name in {"write_file", "edit_file", "apply_patch", "read_file", "list_dir", "search_text", "glob_files"}:
-        path = arguments.get("path")
+        path = arguments.get("file_path")
         if tool_name == "apply_patch":
             import hashlib
 
@@ -90,6 +92,7 @@ class ToolExecutor:
         mcp_lock=None,
         agent_supervisor=None,
         subagent_supervisor=None,
+        read_state: ReadStateCache | None = None,
     ) -> None:
         self.cwd = cwd
         self.registry = registry
@@ -111,6 +114,7 @@ class ToolExecutor:
         self.review_sandbox = review_sandbox
         self.session_permissions: dict[str, ApprovalDecision] = {}
         self.auto_reviewer = RuleBasedAutoReviewer()
+        self.read_state = read_state or ReadStateCache()
 
     def set_permission_mode(self, mode: PermissionMode) -> None:
         self.permission_mode = PermissionMode.normalize(mode)
@@ -184,6 +188,56 @@ class ToolExecutor:
         if str(tool_call.name).startswith("mcp__") or tool_call.name == "mcp_call_tool":
             step.metadata.update(self._mcp_permission_metadata(tool_call.name, tool_call.arguments))
         return step, decision, outcome
+
+    def prepare_file_mutation(self, tool_call, *, run_id: str = "") -> tuple[Any | None, ToolResult | None]:
+        """Build the immutable edit plan before approval, once per tool call."""
+
+        if tool_call.name not in {"write_file", "edit_file", "apply_patch"}:
+            return None, None
+        tool = self.registry.get(tool_call.name)
+        if tool is None:
+            return None, ToolResult(ToolStatus.ERROR, f"Unknown tool: {tool_call.name}", {"error_type": "tool_error"})
+        try:
+            args = tool.args_model.model_validate(tool_call.arguments)
+        except Exception as exc:
+            return None, ToolResult(ToolStatus.ERROR, f"Invalid arguments for {tool_call.name}: {exc}", {"error_type": "validation_error"})
+        workspace = self.sandbox.tool_cwd(self.cwd) if self.sandbox is not None else self.cwd
+        try:
+            if tool_call.name == "write_file":
+                plan = prepare_write(
+                    workspace,
+                    file_path=args.file_path,
+                    content=args.content,
+                    read_cache=self.read_state,
+                    run_id=run_id,
+                    tool_call_id=tool_call.id,
+                )
+            elif tool_call.name == "edit_file":
+                plan = prepare_edit(
+                    workspace,
+                    file_path=args.file_path,
+                    old_string=args.old_string,
+                    new_string=args.new_string,
+                    replace_all=args.replace_all,
+                    read_cache=self.read_state,
+                    run_id=run_id,
+                    tool_call_id=tool_call.id,
+                )
+            else:
+                plan = prepare_patch(
+                    workspace,
+                    patch=args.patch,
+                    read_cache=self.read_state,
+                    run_id=run_id,
+                    tool_call_id=tool_call.id,
+                )
+            return plan, None
+        except FileMutationError as exc:
+            return None, ToolResult(
+                ToolStatus.ERROR,
+                str(exc),
+                {"error_type": exc.error_type, "path": exc.path, "retryable": exc.retryable},
+            )
 
     def _mcp_call_permission_outcome(self, arguments: dict, *, fallback: PermissionOutcome) -> PermissionOutcome:
         if fallback.metadata.get("matched_rule") and fallback.action in {PermissionAction.ALLOW, PermissionAction.HARD_DENY, PermissionAction.BLOCKED_BY_MODE, PermissionAction.BLOCKED_BY_SANDBOX}:
@@ -373,7 +427,14 @@ class ToolExecutor:
         if key:
             self.session_permissions[key] = decision
 
-    async def execute(self, step: ToolStepState, tool_call) -> ToolResult:
+    async def execute(
+        self,
+        step: ToolStepState,
+        tool_call,
+        prepared_mutation=None,
+        *,
+        verification_command: bool = False,
+    ) -> ToolResult:
         step.status = "running"
         started_at = monotonic()
         tool = self.registry.get(tool_call.name)
@@ -396,42 +457,16 @@ class ToolExecutor:
             review_plan=self.review_plan,
             review_sandbox=self.review_sandbox,
             sandbox=self.sandbox,
+            read_state=self.read_state,
+            prepared_mutation=prepared_mutation,
+            verification_command=verification_command,
             mcp_manager=getattr(self.registry, "mcp_manager", None),
             mcp_lock=self.mcp_lock,
             agent_supervisor=self.agent_supervisor,
             subagent_supervisor=self.subagent_supervisor,
         )
         try:
-            if self.sandbox is not None and self.permission_mode != PermissionMode.PLAN:
-                was_active = self.sandbox.active
-                await self.sandbox.prepare_tool(tool_call.name, tool_call.arguments, permission_mode=self.permission_mode, run_config=self.run_config)
-                if self.sandbox.active and not was_active:
-                    await ctx.emit_progress(
-                        {
-                            "event": "sandbox_started",
-                            "sandbox_id": self.sandbox.sandbox_id,
-                            "sandbox_path": str(self.sandbox.path),
-                        }
-                    )
             result = await self.registry.run_validated(tool_call.name, tool_call.arguments, ctx)
-        except SandboxError as exc:
-            ended_at = monotonic()
-            step.status = ToolStatus.ERROR.value
-            message = str(exc)
-            step.duration_ms = int((ended_at - started_at) * 1000)
-            if tool_call.name in {*WRITE_TOOLS, "run_shell"} and is_worktree_head_missing_error(message):
-                result = await self.registry.run_validated(tool_call.name, tool_call.arguments, ctx)
-                result.metadata["worktree_sandbox_degraded"] = True
-                result.metadata["worktree_sandbox_degraded_reason"] = message
-                return result
-            if tool_call.name == "run_shell" and is_shell_unavailable_error(message):
-                metadata = shell_unavailable_metadata({"duration_ms": step.duration_ms})
-                step.result = shell_unavailable_message(message)
-                step.error_type = "sandbox_error"
-                return ToolResult(ToolStatus.ERROR, step.result, metadata)
-            step.result = message
-            step.error_type = "sandbox_error"
-            return ToolResult(ToolStatus.ERROR, step.result, {"duration_ms": step.duration_ms, "error_type": "sandbox_error"})
         except asyncio.CancelledError:
             ended_at = monotonic()
             step.status = ToolStatus.CANCELLED.value
@@ -446,10 +481,6 @@ class ToolExecutor:
         step.metadata = dict(result.metadata)
         step.error_type = str(result.metadata.get("error_type")) if result.metadata.get("error_type") else None
         result.metadata["duration_ms"] = step.duration_ms
-        if self.sandbox is not None and self.sandbox.active:
-            result.metadata["sandbox_id"] = self.sandbox.sandbox_id
-            result.metadata["sandbox_path"] = str(self.sandbox.path)
-            result.metadata["sandbox_changed_files"] = await self.sandbox.changed_files()
         return result
 
     async def execute_many(self, planned: list[PlannedToolCall]) -> list[tuple[ToolStepState, ToolResult]]:
@@ -478,11 +509,11 @@ class ToolExecutor:
 
                 for chunk_start in range(0, len(read_segment), self.run_config.max_parallel_read_tools):
                     batch = read_segment[chunk_start : chunk_start + self.run_config.max_parallel_read_tools]
-                    batch_results = await asyncio.gather(*(self.execute(item.step, item.tool_call) for item in batch))
+                    batch_results = await asyncio.gather(*(self.execute(item.step, item.tool_call, item.prepared_mutation) for item in batch))
                     results.extend((item.step, result) for item, result in zip(batch, batch_results, strict=False))
                 continue
 
-            result = await self.execute(current.step, current.tool_call)
+            result = await self.execute(current.step, current.tool_call, current.prepared_mutation)
             results.append((current.step, result))
             index += 1
         return results

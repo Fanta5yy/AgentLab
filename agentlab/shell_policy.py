@@ -22,7 +22,6 @@ class ShellPolicyReport:
     risk: ShellRisk
     permission_decision: PermissionDecision
     outcome: PermissionOutcome
-    needs_worktree: bool
     workspace_write: bool
     network: bool
     network_allowed: bool
@@ -54,6 +53,8 @@ READ_ONLY_COMMANDS = {
     "rg",
     "grep",
     "find",
+    "printf",
+    "wc",
     "pytest",
 }
 READ_ONLY_GIT_SUBCOMMANDS = {"status", "diff", "log", "show", "branch"}
@@ -139,7 +140,6 @@ def shell_policy_for_command(
         workspace_write = _risk_writes_workspace(risk)
         if risk == "read_only":
             workspace_write = False
-    needs_worktree = workspace_write
     outcome = _outcome_for(
         risk=risk,
         mode=mode,
@@ -176,7 +176,6 @@ def shell_policy_for_command(
         risk=risk,
         permission_decision=decision,
         outcome=outcome,
-        needs_worktree=needs_worktree,
         workspace_write=workspace_write,
         network=network,
         network_allowed=network_allowed,

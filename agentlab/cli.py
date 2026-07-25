@@ -37,7 +37,7 @@ def main(
         case_sensitive=False,
     ),
     resume: Optional[str] = typer.Option(None, "--resume", help="Resume a session id."),
-    continue_session: bool = typer.Option(False, "--continue", help="Continue the most recently updated v4 session for this workspace."),
+    continue_session: bool = typer.Option(False, "--continue", help="Continue the most recently updated v5 session for this workspace."),
     debug: bool = typer.Option(False, "--debug", help="Show provider/tool debug details in the transcript."),
     shell_sandbox_backend: ShellSandboxBackend | None = typer.Option(None, "--shell-sandbox-backend", help="Shell sandbox backend override: auto or seatbelt."),
     shell_network_policy: ShellNetworkPolicy | None = typer.Option(None, "--shell-network-policy", help="Shell network policy override: deny, ask, or allow."),
@@ -62,7 +62,7 @@ def main(
 
         summaries = SessionRuntime.list_session_summaries(cwd)
         if not summaries:
-            typer.echo("No v4 session found for this workspace.", err=True)
+            typer.echo("No resumable v5 session found for this workspace.", err=True)
             raise typer.Exit(2)
         resume = summaries[0].session_id
 

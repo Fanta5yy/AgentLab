@@ -154,7 +154,7 @@ async def test_child_tool_error_is_recoverable_instead_of_immediate_block(tmp_pa
     registry = create_default_registry(tmp_path)
     provider = FakeProvider(
         [
-            FakeTurn(tool_calls=[ToolCall("missing", "read_file", {"path": "missing.md"})]),
+            FakeTurn(tool_calls=[ToolCall("missing", "read_file", {"file_path": "missing.md"})]),
             FakeTurn(content='{"status":"ok","headline":"Used available evidence"}'),
         ]
     )
@@ -190,7 +190,7 @@ async def test_open_questions_complete_the_worker_without_marking_it_blocked(tmp
 @pytest.mark.asyncio
 async def test_default_subagent_budget_does_not_stop_after_twelve_turns(tmp_path: Path) -> None:
     (tmp_path / "README.md").write_text("hello", encoding="utf-8")
-    turns = [FakeTurn(tool_calls=[ToolCall(f"read-{index}", "read_file", {"path": "README.md"})]) for index in range(13)]
+    turns = [FakeTurn(tool_calls=[ToolCall(f"read-{index}", "read_file", {"file_path": "README.md"})]) for index in range(13)]
     provider = FakeProvider([*turns, FakeTurn(content='{"status":"ok","headline":"completed after many turns"}')])
     registry = create_default_registry(tmp_path)
 
@@ -209,7 +209,7 @@ async def test_explicit_budget_reserves_a_final_tool_free_partial_handoff(tmp_pa
     (tmp_path / "README.md").write_text("hello", encoding="utf-8")
     provider = FakeProvider(
         [
-            FakeTurn(tool_calls=[ToolCall("read", "read_file", {"path": "README.md"})]),
+            FakeTurn(tool_calls=[ToolCall("read", "read_file", {"file_path": "README.md"})]),
             FakeTurn(content='{"status":"ok","headline":"evidence collected"}'),
         ]
     )
@@ -231,7 +231,7 @@ async def test_explicit_tool_budget_reserves_a_final_tool_free_partial_handoff(t
     (tmp_path / "README.md").write_text("hello", encoding="utf-8")
     provider = FakeProvider(
         [
-            FakeTurn(tool_calls=[ToolCall("read", "read_file", {"path": "README.md"})]),
+            FakeTurn(tool_calls=[ToolCall("read", "read_file", {"file_path": "README.md"})]),
             FakeTurn(content='{"status":"ok","headline":"collected one source"}'),
         ]
     )
@@ -250,7 +250,7 @@ async def test_explicit_tool_budget_reserves_a_final_tool_free_partial_handoff(t
 
 @pytest.mark.asyncio
 async def test_repeated_tool_failure_forces_a_tool_free_partial_handoff(tmp_path: Path) -> None:
-    missing = ToolCall("missing", "read_file", {"path": "does-not-exist.md"})
+    missing = ToolCall("missing", "read_file", {"file_path": "does-not-exist.md"})
     provider = FakeProvider(
         [
             FakeTurn(tool_calls=[missing]),
@@ -471,7 +471,7 @@ async def test_send_message_delivers_direction_to_running_background_agent(tmp_p
 @pytest.mark.asyncio
 async def test_agent_blocks_disallowed_write_tool_without_parent_approval(tmp_path: Path) -> None:
     registry = create_default_registry(tmp_path)
-    provider = FakeProvider([FakeTurn(tool_calls=[ToolCall("write-1", "write_file", {"path": "x.py", "content": "x"})])])
+    provider = FakeProvider([FakeTurn(tool_calls=[ToolCall("write-1", "write_file", {"file_path": "x.py", "content": "x"})])])
 
     result = await registry.run_validated(
         "Agent",
@@ -513,7 +513,7 @@ async def test_write_subagent_returns_worktree_candidate_without_applying_worksp
     session = SessionRuntime(tmp_path)
     provider = FakeProvider(
         [
-            FakeTurn(tool_calls=[ToolCall("write-1", "write_file", {"path": "child.py", "content": "x = 1\n"})]),
+            FakeTurn(tool_calls=[ToolCall("write-1", "write_file", {"file_path": "child.py", "content": "x = 1\n"})]),
             FakeTurn(content='{"status":"ok","headline":"candidate ready"}'),
         ]
     )

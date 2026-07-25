@@ -19,7 +19,7 @@ class SessionSummary:
     updated_at: str
     event_count: int
     workspace: str
-    schema_version: int = 4
+    schema_version: int = 5
 
 
 def _reverse_lines(path: Path, *, chunk_size: int = 8192) -> Iterator[bytes]:
@@ -77,6 +77,7 @@ class SessionCatalog:
             updated_at=last.timestamp,
             event_count=last.seq + 1,
             workspace=str(first.payload.get("workspace") or ""),
+            schema_version=first.schema_version,
         )
 
     def list(self) -> list[SessionSummary]:

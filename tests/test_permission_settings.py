@@ -88,7 +88,7 @@ def test_bypass_requires_authorization_and_keeps_protected_paths_reviewable(tmp_
     denied = decide_tool_permission_outcome(
         mode=PermissionMode.BYPASS_PERMISSIONS,
         tool_name="write_file",
-        arguments={"path": "normal.py", "content": "x"},
+        arguments={"file_path": "normal.py", "content": "x"},
         cwd=tmp_path,
         run_config=unauthorized,
     )
@@ -101,7 +101,7 @@ def test_bypass_requires_authorization_and_keeps_protected_paths_reviewable(tmp_
         decide_tool_permission(
             mode=PermissionMode.BYPASS_PERMISSIONS,
             tool_name="write_file",
-            arguments={"path": "normal.py", "content": "x"},
+            arguments={"file_path": "normal.py", "content": "x"},
             cwd=tmp_path,
             run_config=authorized,
         )
@@ -110,7 +110,7 @@ def test_bypass_requires_authorization_and_keeps_protected_paths_reviewable(tmp_
     protected = decide_tool_permission_outcome(
         mode=PermissionMode.BYPASS_PERMISSIONS,
         tool_name="write_file",
-        arguments={"path": ".env", "content": "SECRET=x"},
+        arguments={"file_path": ".env", "content": "SECRET=x"},
         cwd=tmp_path,
         run_config=authorized,
     )
@@ -118,7 +118,7 @@ def test_bypass_requires_authorization_and_keeps_protected_paths_reviewable(tmp_
 
 
 @pytest.mark.asyncio
-async def test_additional_directories_are_read_only(tmp_path: Path) -> None:
+async def test_read_file_keeps_workspace_relative_contract_with_additional_directories(tmp_path: Path) -> None:
     extra = tmp_path.parent / "shared-docs"
     extra.mkdir(exist_ok=True)
     source = extra / "notes.txt"
@@ -132,12 +132,12 @@ async def test_additional_directories_are_read_only(tmp_path: Path) -> None:
 
     result = await registry.run_validated(
         "read_file",
-        {"path": str(source)},
+        {"file_path": str(source)},
         ToolExecutionContext(run_config=config, permission_mode=PermissionMode.DEFAULT),
     )
 
-    assert result.status == ToolStatus.OK
-    assert result.content == "shared"
+    assert result.status == ToolStatus.ERROR
+    assert result.metadata["error_type"] == "path_escape"
 
 
 def test_disable_auto_mode_falls_back_and_skips_mode_cycle(tmp_path: Path) -> None:

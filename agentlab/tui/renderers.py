@@ -77,7 +77,7 @@ def default_tool_renderers() -> ToolRendererRegistry:
 
 
 def render_read(entry: TranscriptEntry, _: AppState | None = None) -> ToolPresentation:
-    argument = _first_argument(entry, "path", "pattern", "query") or "."
+    argument = _first_argument(entry, "file_path", "path", "pattern", "query") or "."
     action = {
         "list_dir": ("Listing", "Listed"),
         "search_text": ("Searching", "Searched"),

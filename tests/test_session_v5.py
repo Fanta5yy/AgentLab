@@ -1,0 +1,87 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from agentlab.core.file_mutations import FileMutationError, ReadStateCache, commit_prepared, prepare_write
+from agentlab.session_runtime import SESSION_SCHEMA_VERSION, SessionRuntime
+from agentlab.storage.transcript import TranscriptIntegrityError, TranscriptReader, TranscriptWriter
+
+
+def runtime(tmp_path: Path) -> SessionRuntime:
+    return SessionRuntime(tmp_path, storage_home=tmp_path / "home")
+
+
+def test_session_v5_branches_parent_chain_and_keeps_abandoned_audit(tmp_path: Path) -> None:
+    session = runtime(tmp_path)
+    first = session.append_message({"role": "user", "content": "first"})
+    checkpoint = session.create_checkpoint(first, permission_mode="auto")
+    session.append_message({"role": "assistant", "content": "old branch"})
+
+    result = session.rewind_checkpoint(checkpoint.checkpoint_id, restore_code=False, restore_conversation=True)
+    session.append_message({"role": "assistant", "content": "new branch"})
+
+    assert SESSION_SCHEMA_VERSION == 5
+    assert [message["content"] for message in session.messages()] == ["first", "new branch"]
+    assert result["logical_entry_id"]
+    all_messages = [entry.payload["content"] for entry in session.reader.read_all() if entry.type == "message"]
+    assert all_messages == ["first", "old branch", "new branch"]
+    session.close()
+
+
+def test_rewind_restores_code_and_rejects_external_conflict(tmp_path: Path) -> None:
+    session = runtime(tmp_path)
+    first = session.append_message({"role": "user", "content": "create"})
+    checkpoint = session.create_checkpoint(first, permission_mode="acceptEdits")
+    plan = prepare_write(tmp_path, file_path="a.txt", content="one", read_cache=ReadStateCache())
+    commit_prepared(plan, session=session, read_cache=ReadStateCache())
+    second = session.append_message({"role": "user", "content": "next"})
+    second_checkpoint = session.create_checkpoint(second, permission_mode="auto")
+    cache = ReadStateCache()
+    from agentlab.core.file_mutations import ReadReceipt, snapshot_file
+
+    cache.register(ReadReceipt(snapshot_file(tmp_path, "a.txt").version, True))
+    update = prepare_write(tmp_path, file_path="a.txt", content="two", read_cache=cache)
+    commit_prepared(update, session=session, read_cache=cache)
+
+    restored = session.rewind_checkpoint(second_checkpoint.checkpoint_id, restore_code=True, restore_conversation=False)
+    assert restored["transaction_id"]
+    assert (tmp_path / "a.txt").read_text(encoding="utf-8") == "one"
+    (tmp_path / "a.txt").write_text("external", encoding="utf-8")
+    with pytest.raises(FileMutationError) as raised:
+        session.rewind_checkpoint(checkpoint.checkpoint_id, restore_code=True, restore_conversation=False)
+    assert raised.value.error_type == "rewind_conflict"
+    session.close()
+
+
+def test_v4_transcript_is_viewable_but_writer_refuses_resume(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    path = tmp_path / "legacy.jsonl"
+    start = {
+        "schema_version": 4,
+        "session_id": "legacy",
+        "entry_id": "start",
+        "parent_id": None,
+        "seq": 0,
+        "timestamp": "2025-01-01T00:00:00+00:00",
+        "type": "session_start",
+        "payload": {"workspace": str(workspace)},
+    }
+    message = {
+        "schema_version": 4,
+        "session_id": "legacy",
+        "entry_id": "message",
+        "parent_id": "start",
+        "seq": 1,
+        "timestamp": "2025-01-01T00:00:01+00:00",
+        "type": "message",
+        "payload": {"role": "user", "content": "legacy"},
+    }
+    path.write_text(json.dumps(start) + "\n" + json.dumps(message) + "\n", encoding="utf-8")
+
+    assert TranscriptReader(path, "legacy").messages() == [message["payload"]]
+    with pytest.raises(TranscriptIntegrityError, match="legacy read-only"):
+        TranscriptWriter(path, "legacy", create=False)

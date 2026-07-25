@@ -97,6 +97,13 @@ def adapt_session_event(event: SessionEvent, *, fallback_index: int = 0) -> UiEv
         return adapt_runtime_event("compaction_finished", {"run_id": str(event.payload.get("run_id") or ""), **event.payload})
     if event.type == "plan_state":
         return adapt_runtime_event("plan_replayed", {"status": event.payload.get("state", ""), **event.payload})
+    if event.type == "transaction_event":
+        payload = dict(event.payload)
+        return adapt_runtime_event(str(payload.pop("event", "workspace_change_committed")), payload)
+    if event.type == "checkpoint_created":
+        return adapt_runtime_event("checkpoint_created", dict(event.payload))
+    if event.type == "rewind_event":
+        return adapt_runtime_event("rewind_completed", dict(event.payload))
     return None
 
 
@@ -232,6 +239,69 @@ def reduce_event(state: AppState, event: UiEvent) -> Region:
         if entry.tool_name in AGENT_TOOLS:
             regions |= Region.WORKSPACE
         return regions
+
+    if event_type in {"workspace_change_prepared", "workspace_change_committed", "workspace_change_failed", "workspace_recovery_resolved", "run_diff_ready"}:
+        transaction_id = str(payload.get("transaction_id") or payload.get("tool_call_id") or "workspace")
+        entry = state.transcript.upsert(
+            TranscriptEntry(
+                id=f"{run_id}:workspace:{transaction_id}",
+                kind=TranscriptKind.TOOL,
+                run_id=run_id,
+                step_key=f"{run_id}:workspace",
+                title="Workspace change",
+                tool_call_id=str(payload.get("tool_call_id") or transaction_id),
+                tool_name=str(payload.get("name") or "workspace_change"),
+                expanded=state.transcript.all_steps_expanded,
+            )
+        )
+        entry.arguments = {"changed_files": list(payload.get("files_modified") or payload.get("changed_files") or [])}
+        entry.metadata.update(dict(payload))
+        review = payload.get("diff_review")
+        if isinstance(review, dict):
+            entry.metadata["diff_review"] = review
+            entry.metadata["diff_preview"] = review
+        entry.status = {
+            "workspace_change_prepared": "review_ready",
+            "workspace_change_committed": "ok",
+            "workspace_change_failed": "error",
+            "workspace_recovery_resolved": "ok",
+            "run_diff_ready": "ok",
+        }[event_type]
+        entry.content = str(payload.get("error") or "")
+        entry.streaming = event_type == "workspace_change_prepared"
+        entry.expanded = entry.status in {"review_ready", "error"}
+        entry.touch()
+        _update_tool_activity(state, entry)
+        _sync_live_tool_activity(state)
+        return Region.TRANSCRIPT | Region.LIVE | Region.FOOTER
+
+    if event_type == "checkpoint_created":
+        state.transcript.upsert(
+            TranscriptEntry(
+                id=f"checkpoint:{payload.get('checkpoint_id') or run_id}",
+                kind=TranscriptKind.STATUS,
+                run_id=run_id,
+                title="Checkpoint created",
+                content=str(payload.get("message_id") or payload.get("checkpoint_id") or ""),
+                status="ok",
+                metadata=dict(payload),
+            )
+        )
+        return Region.TRANSCRIPT | Region.FOOTER
+
+    if event_type in {"rewind_started", "rewind_completed", "rewind_failed"}:
+        state.transcript.upsert(
+            TranscriptEntry(
+                id=f"rewind:{payload.get('checkpoint_id') or len(state.transcript.order)}",
+                kind=TranscriptKind.STATUS,
+                run_id=run_id,
+                title="Rewind",
+                content=str(payload.get("error") or payload.get("checkpoint_id") or ""),
+                status="error" if event_type == "rewind_failed" else "ok",
+                metadata=dict(payload),
+            )
+        )
+        return Region.TRANSCRIPT | Region.FOOTER
 
     if event_type in {
         "sandbox_started",

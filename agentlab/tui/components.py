@@ -255,7 +255,7 @@ class TranscriptEntryWidget(Static):
             return text
         for index, member in enumerate(members):
             branch = "└─" if index == len(members) - 1 else "├─"
-            path = str(member.arguments.get("path") or member.arguments.get("pattern") or ".")
+            path = str(member.arguments.get("file_path") or member.arguments.get("path") or member.arguments.get("pattern") or ".")
             suffix = "reading..." if member.streaming else "failed" if member.status in {"error", "failed", "denied"} else f"{len(member.content.splitlines())} lines"
             text.append(f"\n  {branch} {path} · {suffix}", style=colors.error if suffix == "failed" else colors.text_dim)
         return text

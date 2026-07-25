@@ -50,7 +50,7 @@ def test_default_write_asks_but_read_allows(tmp_path: Path) -> None:
         decide_tool_permission(
             mode=PermissionMode.DEFAULT,
             tool_name="read_file",
-            arguments={"path": "README.md"},
+            arguments={"file_path": "README.md"},
             cwd=tmp_path,
         )
         == PermissionDecision.ALLOW
@@ -74,7 +74,7 @@ def test_web_fetch_hard_denies_private_and_ip_urls(tmp_path: Path) -> None:
         decide_tool_permission(
             mode=PermissionMode.DEFAULT,
             tool_name="read_tool_result",
-            arguments={"path": "tool-results/read.txt"},
+            arguments={"file_path": "tool-results/read.txt"},
             cwd=tmp_path,
         )
         == PermissionDecision.ALLOW
@@ -83,7 +83,7 @@ def test_web_fetch_hard_denies_private_and_ip_urls(tmp_path: Path) -> None:
         decide_tool_permission(
             mode=PermissionMode.DEFAULT,
             tool_name="write_file",
-            arguments={"path": "hello.py"},
+            arguments={"file_path": "hello.py"},
             cwd=tmp_path,
         )
         == PermissionDecision.ASK
@@ -96,7 +96,7 @@ def test_plan_mode_denies_writes_and_allows_safe_shell(tmp_path: Path) -> None:
             mode=PermissionMode.PLAN,
             tool_name="write_file",
             tool_annotations=ToolAnnotations(read_only=False, side_effects=True),
-            arguments={"path": "hello.py"},
+            arguments={"file_path": "hello.py"},
             cwd=tmp_path,
         )
         == PermissionDecision.DENY
@@ -298,7 +298,7 @@ def test_verification_shell_commands_are_narrow_and_sandboxed(tmp_path: Path) ->
     )
     assert report.risk == "verification"
     assert report.workspace_write is True
-    assert report.needs_worktree is True
+    assert report.workspace_write is True
     assert report.permission_decision == (PermissionDecision.ALLOW if report.sandbox_available else PermissionDecision.ASK)
 
     assert shell_policy_report(command="pytest -q > result.txt", mode=PermissionMode.DEFAULT, cwd=tmp_path).risk != "verification"
@@ -313,7 +313,7 @@ def test_shell_policy_mode_semantics(tmp_path: Path) -> None:
 
     default_report = shell_policy_report(command="python -c 'open(\"x\", \"w\").write(\"x\")'", mode=PermissionMode.DEFAULT, cwd=tmp_path)
     assert default_report.permission_decision == PermissionDecision.ASK
-    assert default_report.needs_worktree
+    assert default_report.workspace_write
 
     auto_report = shell_policy_report(command="python -c 'open(\"x\", \"w\").write(\"x\")'", mode=PermissionMode.AUTO, cwd=tmp_path)
     if auto_report.sandbox_available:
@@ -355,7 +355,7 @@ def test_write_outcome_requires_review_for_protected_paths(tmp_path: Path) -> No
     outcome = decide_tool_permission_outcome(
         mode=PermissionMode.AUTO,
         tool_name="write_file",
-        arguments={"path": ".env", "content": "SECRET=1"},
+        arguments={"file_path": ".env", "content": "SECRET=1"},
         cwd=tmp_path,
     )
     assert outcome.action == PermissionAction.REVIEW_REQUIRED
@@ -365,7 +365,7 @@ def test_write_outcome_requires_review_for_protected_paths(tmp_path: Path) -> No
     normal = decide_tool_permission_outcome(
         mode=PermissionMode.AUTO,
         tool_name="write_file",
-        arguments={"path": "hello.py", "content": "x"},
+        arguments={"file_path": "hello.py", "content": "x"},
         cwd=tmp_path,
     )
     assert normal.action == PermissionAction.ALLOW
@@ -375,7 +375,7 @@ def test_plan_mode_allows_only_plan_artifact_writes(tmp_path: Path) -> None:
     normal = decide_tool_permission_outcome(
         mode=PermissionMode.PLAN,
         tool_name="write_file",
-        arguments={"path": "hello.py", "content": "x"},
+        arguments={"file_path": "hello.py", "content": "x"},
         cwd=tmp_path,
     )
     assert normal.action == PermissionAction.BLOCKED_BY_MODE
@@ -385,7 +385,7 @@ def test_plan_mode_allows_only_plan_artifact_writes(tmp_path: Path) -> None:
     plan_write = decide_tool_permission_outcome(
         mode=PermissionMode.PLAN,
         tool_name="write_file",
-        arguments={"path": str(plan_path), "content": "## Goal\nPlan"},
+        arguments={"file_path": str(plan_path), "content": "## Goal\nPlan"},
         cwd=tmp_path,
         run_config=run_config,
     )
@@ -395,7 +395,7 @@ def test_plan_mode_allows_only_plan_artifact_writes(tmp_path: Path) -> None:
     other_plan_write = decide_tool_permission_outcome(
         mode=PermissionMode.PLAN,
         tool_name="write_file",
-        arguments={"path": str(plan_path.with_name("plan-2.md")), "content": "## Goal\nPlan"},
+        arguments={"file_path": str(plan_path.with_name("plan-2.md")), "content": "## Goal\nPlan"},
         cwd=tmp_path,
         run_config=run_config,
     )
@@ -422,7 +422,7 @@ def test_permission_rules_priority_and_subjects(tmp_path: Path) -> None:
     denied = decide_tool_permission_outcome(
         mode=PermissionMode.AUTO,
         tool_name="write_file",
-        arguments={"path": "src/secret.py", "content": "x"},
+        arguments={"file_path": "src/secret.py", "content": "x"},
         cwd=tmp_path,
         run_config=config,
     )
@@ -432,7 +432,7 @@ def test_permission_rules_priority_and_subjects(tmp_path: Path) -> None:
     allowed = decide_tool_permission_outcome(
         mode=PermissionMode.DEFAULT,
         tool_name="write_file",
-        arguments={"path": "src/app.py", "content": "x"},
+        arguments={"file_path": "src/app.py", "content": "x"},
         cwd=tmp_path,
         run_config=config,
     )
@@ -464,7 +464,7 @@ def test_permission_rules_ask_blocks_in_dont_ask(tmp_path: Path) -> None:
     outcome = decide_tool_permission_outcome(
         mode=PermissionMode.DONT_ASK,
         tool_name="write_file",
-        arguments={"path": "src/app.py", "content": "x"},
+        arguments={"file_path": "src/app.py", "content": "x"},
         cwd=tmp_path,
         run_config=config,
     )

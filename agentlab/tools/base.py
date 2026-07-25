@@ -76,6 +76,9 @@ class ToolExecutionContext:
     review_plan: Callable[[dict[str, Any]], Awaitable[dict[str, Any]]] = _noop_plan_review
     review_sandbox: Callable[[dict[str, Any]], Awaitable[Any]] = _deny_sandbox_review
     sandbox: Any | None = None
+    read_state: Any | None = None
+    prepared_mutation: Any | None = None
+    verification_command: bool = False
     mcp_manager: Any | None = None
     mcp_lock: Any | None = None
     agent_supervisor: Any | None = None
@@ -102,6 +105,9 @@ class ToolResult:
         metadata.setdefault("sandbox_id", None)
         metadata.setdefault("sandbox_path", None)
         metadata.setdefault("applied_transaction_id", None)
+        metadata.setdefault("transaction_id", "")
+        metadata.setdefault("diff_review", {})
+        metadata.setdefault("version_summary", [])
         metadata.setdefault("sandbox_changed_files", [])
         metadata.setdefault("error_type", None)
         metadata.setdefault("artifact_ref", "")

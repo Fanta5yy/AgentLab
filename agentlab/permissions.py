@@ -419,8 +419,11 @@ def describe_tool(*, tool_name: str, tool_annotations: object | None = None, arg
     capabilities = _annotation_capabilities(tool_annotations)
     if not capabilities:
         capabilities = _default_capabilities(tool_name, read_only=read_only, side_effects=side_effects, plan_safe=plan_safe, destructive=destructive)
-    if not path_arg and tool_name in WRITE_TOOL_DEFAULTS | {"read_file", "list_dir", "search_text", "glob_files"}:
-        path_arg = "path"
+    if not path_arg:
+        if tool_name in {"read_file", "write_file", "edit_file"}:
+            path_arg = "file_path"
+        elif tool_name in WRITE_TOOL_DEFAULTS | {"list_dir", "search_text", "glob_files"}:
+            path_arg = "path"
     if not permission_subject:
         permission_subject = _default_subject(tool_name, arguments=arguments)
     return ToolDescriptor(
@@ -797,13 +800,13 @@ def _default_capabilities(tool_name: str, *, read_only: bool, side_effects: bool
 
 def _default_subject(tool_name: str, *, arguments: dict) -> str:
     if tool_name in {"read_file", "read_tool_result", "read_artifact", "list_dir", "search_text", "glob_files"}:
-        return f"Read({arguments.get('path') or '.'})"
+        return f"Read({arguments.get('file_path') or arguments.get('path') or '.'})"
     if tool_name in {"web_search", "web_fetch"}:
         return tool_name
     if tool_name in WRITE_TOOL_DEFAULTS:
         if tool_name == "apply_patch":
             return "Edit(*)"
-        return f"Edit({arguments.get('path') or '*'})"
+        return f"Edit({arguments.get('file_path') or '*'})"
     if tool_name == "run_shell":
         return f"Bash({arguments.get('command', '')})"
     if tool_name == "Agent":

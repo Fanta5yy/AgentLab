@@ -106,7 +106,7 @@ async def test_agent_reads_file_with_tool_call(tmp_path: Path) -> None:
     (tmp_path / "README.md").write_text("hello", encoding="utf-8")
     provider = FakeProvider(
         [
-            FakeTurn(tool_calls=[ToolCall("call-1", "read_file", {"path": "README.md"})]),
+            FakeTurn(tool_calls=[ToolCall("call-1", "read_file", {"file_path": "README.md"})]),
             FakeTurn(content="README says hello."),
         ]
     )
@@ -128,8 +128,8 @@ async def test_budget_segments_auto_continue_after_successful_evidence(tmp_path:
 
     provider = FakeProvider(
         [
-            FakeTurn(tool_calls=[ToolCall("read-1", "read_file", {"path": "README.md"})]),
-            FakeTurn(tool_calls=[ToolCall("read-2", "read_file", {"path": "README.md"})]),
+            FakeTurn(tool_calls=[ToolCall("read-1", "read_file", {"file_path": "README.md"})]),
+            FakeTurn(tool_calls=[ToolCall("read-2", "read_file", {"file_path": "README.md"})]),
             FakeTurn(content="Completed after budget continuations."),
         ]
     )
@@ -195,7 +195,7 @@ async def test_agent_reports_read_file_escape_as_recoverable_tool_error(tmp_path
     session = SessionRuntime(tmp_path)
     provider = FakeProvider(
         [
-            FakeTurn(tool_calls=[ToolCall("bad-read", "read_file", {"path": str(outside)})]),
+            FakeTurn(tool_calls=[ToolCall("bad-read", "read_file", {"file_path": str(outside)})]),
             FakeTurn(content="Recovered from bad path."),
         ]
     )
@@ -294,7 +294,7 @@ async def test_verification_mode_always_continues_before_final_answer(tmp_path: 
     provider = FakeProvider(
         [
             FakeTurn(content="I think this is done."),
-            FakeTurn(tool_calls=[ToolCall("read-1", "read_file", {"path": "README.md"})]),
+            FakeTurn(tool_calls=[ToolCall("read-1", "read_file", {"file_path": "README.md"})]),
             FakeTurn(content="README says hello."),
         ],
         verification_turns=[
@@ -437,7 +437,7 @@ async def test_model_budget_pauses_with_resume_state(tmp_path: Path) -> None:
 async def test_tool_budget_pauses_and_cancels_whole_batch(tmp_path: Path) -> None:
     provider = FakeProvider(
         [
-            FakeTurn(tool_calls=[ToolCall("read-1", "read_file", {"path": "a.txt"}), ToolCall("read-2", "read_file", {"path": "b.txt"})]),
+            FakeTurn(tool_calls=[ToolCall("read-1", "read_file", {"file_path": "a.txt"}), ToolCall("read-2", "read_file", {"file_path": "b.txt"})]),
             FakeTurn(content="## 已完成\n- 已取消超预算工具批次。\n\n## 已拿到\n- 两个 read_file 请求尚未执行。\n\n## 未确认\n- 文件内容未读取。\n\n## 下一步\n- 缩小下一步。"),
         ]
     )
@@ -632,11 +632,10 @@ async def test_pending_steer_drains_after_pre_model_compaction(tmp_path: Path) -
 
 
 @pytest.mark.asyncio
-async def test_request_cancel_during_tool_records_cancelled_result_and_discards_sandbox(tmp_path: Path) -> None:
-    init_git_repo(tmp_path)
+async def test_request_cancel_during_tool_records_cancelled_result_without_workspace_write(tmp_path: Path) -> None:
 
     class SlowWriteArgs(BaseModel):
-        path: str
+        file_path: str
         content: str
 
     class SlowWriteTool(Tool[SlowWriteArgs]):
@@ -656,7 +655,7 @@ async def test_request_cancel_during_tool_records_cancelled_result_and_discards_
     slow_write = SlowWriteTool()
     provider = FakeProvider(
         [
-            FakeTurn(tool_calls=[ToolCall("call-1", "write_file", {"path": "hello.py", "content": "x"})]),
+            FakeTurn(tool_calls=[ToolCall("call-1", "write_file", {"file_path": "hello.py", "content": "x"})]),
             FakeTurn(content="should not run"),
         ]
     )
@@ -684,9 +683,8 @@ async def test_request_cancel_during_tool_records_cancelled_result_and_discards_
     assert any(event_type == "run_cancelled" for event_type, _ in events)
     tool_messages = [event.payload for event in agent.session.load() if event.type == "message" and event.payload.get("role") == "tool"]
     assert any("status=cancelled" in message["content"] for message in tool_messages)
-    sandbox_paths = [payload["sandbox_path"] for event_type, payload in events if event_type == "sandbox_started"]
-    assert sandbox_paths
-    assert all(not Path(path).exists() for path in sandbox_paths)
+    assert not any(event_type == "sandbox_started" for event_type, _ in events)
+    assert not (tmp_path / "hello.py").exists()
 
 
 @pytest.mark.asyncio
@@ -751,7 +749,7 @@ async def test_run_verifier_invalid_json_continues_with_unfinished_tasks(tmp_pat
 async def test_default_write_requires_approval(tmp_path: Path) -> None:
     provider = FakeProvider(
         [
-            FakeTurn(tool_calls=[ToolCall("call-1", "write_file", {"path": "hello.py", "content": "print('hi')"})]),
+            FakeTurn(tool_calls=[ToolCall("call-1", "write_file", {"file_path": "hello.py", "content": "print('hi')"})]),
             FakeTurn(content="could not write"),
         ]
     )
@@ -767,7 +765,7 @@ async def test_plan_mode_exposes_only_read_tools_and_blocks_write(tmp_path: Path
 
     provider = FakeProvider(
         [
-            FakeTurn(tool_calls=[ToolCall("call-1", "write_file", {"path": "hello.py", "content": "print('hi')"})]),
+            FakeTurn(tool_calls=[ToolCall("call-1", "write_file", {"file_path": "hello.py", "content": "print('hi')"})]),
             FakeTurn(tool_calls=[ToolCall("plan-1", "ExitPlanMode", {})]),
         ]
     )
@@ -832,7 +830,7 @@ async def test_plan_approval_switches_mode_and_allows_same_run_write(tmp_path: P
     provider = FakeProvider(
         [
             FakeTurn(tool_calls=[ToolCall("plan-1", "ExitPlanMode", {})]),
-            FakeTurn(tool_calls=[ToolCall("write-1", "write_file", {"path": "hello.py", "content": "x"})]),
+            FakeTurn(tool_calls=[ToolCall("write-1", "write_file", {"file_path": "hello.py", "content": "x"})]),
             FakeTurn(content="done"),
         ],
         verification_turns=[FakeTurn(content='{"status":"complete","reason":"approved plan completed","final_text":"done","next_action":""}')],
@@ -962,7 +960,7 @@ async def test_accept_edits_writes_and_records_transaction(tmp_path: Path) -> No
     init_git_repo(tmp_path)
     provider = FakeProvider(
         [
-            FakeTurn(tool_calls=[ToolCall("call-1", "write_file", {"path": "hello.py", "content": "print('hi')"})]),
+            FakeTurn(tool_calls=[ToolCall("call-1", "write_file", {"file_path": "hello.py", "content": "print('hi')"})]),
             FakeTurn(content="done"),
         ]
     )
@@ -975,12 +973,13 @@ async def test_accept_edits_writes_and_records_transaction(tmp_path: Path) -> No
 
 
 @pytest.mark.asyncio
-async def test_apply_patch_uses_sandbox_and_apply_transaction(tmp_path: Path) -> None:
+async def test_apply_patch_uses_read_baseline_and_apply_transaction(tmp_path: Path) -> None:
     target = tmp_path / "hello.py"
     target.write_text("old one\nold two\n", encoding="utf-8")
     init_git_repo(tmp_path)
     provider = FakeProvider(
         [
+            FakeTurn(tool_calls=[ToolCall("read-1", "read_file", {"file_path": "hello.py"})]),
             FakeTurn(
                 tool_calls=[
                     ToolCall(
@@ -1006,30 +1005,10 @@ async def test_apply_patch_uses_sandbox_and_apply_transaction(tmp_path: Path) ->
 
 
 @pytest.mark.asyncio
-async def test_write_in_non_git_repo_fails_closed(tmp_path: Path) -> None:
+async def test_write_in_non_git_repo_commits_transaction(tmp_path: Path) -> None:
     provider = FakeProvider(
         [
-            FakeTurn(tool_calls=[ToolCall("call-1", "write_file", {"path": "hello.py", "content": "x"})]),
-            FakeTurn(content="done"),
-        ]
-    )
-    agent = make_agent(tmp_path, provider, mode=PermissionMode.AUTO)
-
-    await agent.run("create hello.py")
-
-    assert not (tmp_path / "hello.py").exists()
-    tool_messages = [event.payload for event in agent.session.load() if event.type == "message" and event.payload.get("role") == "tool"]
-    assert any("git worktree sandbox requires a git repository" in message["content"] for message in tool_messages)
-
-
-@pytest.mark.asyncio
-async def test_write_in_git_repo_without_head_degrades_to_direct_write(tmp_path: Path) -> None:
-    import subprocess
-
-    subprocess.run(["git", "init"], cwd=tmp_path, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-    provider = FakeProvider(
-        [
-            FakeTurn(tool_calls=[ToolCall("call-1", "write_file", {"path": "hello.py", "content": "x"})]),
+            FakeTurn(tool_calls=[ToolCall("call-1", "write_file", {"file_path": "hello.py", "content": "x"})]),
             FakeTurn(content="done"),
         ]
     )
@@ -1038,19 +1017,38 @@ async def test_write_in_git_repo_without_head_degrades_to_direct_write(tmp_path:
     await agent.run("create hello.py")
 
     assert (tmp_path / "hello.py").read_text(encoding="utf-8") == "x"
-    assert agent.session.latest_apply_transaction() is None
-    tool_messages = [event.payload for event in agent.session.load() if event.type == "message" and event.payload.get("role") == "tool"]
-    assert any(message["metadata"].get("worktree_sandbox_degraded") is True for message in tool_messages)
-    assert any("git worktree sandbox requires a valid HEAD commit" in message["metadata"].get("worktree_sandbox_degraded_reason", "") for message in tool_messages)
+    assert agent.session.latest_apply_transaction() is not None
 
 
 @pytest.mark.asyncio
-async def test_shell_in_git_repo_without_head_degrades_to_os_sandbox(tmp_path: Path) -> None:
+async def test_write_in_git_repo_without_head_uses_normal_transaction(tmp_path: Path) -> None:
     import subprocess
 
     subprocess.run(["git", "init"], cwd=tmp_path, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     provider = FakeProvider(
         [
+            FakeTurn(tool_calls=[ToolCall("call-1", "write_file", {"file_path": "hello.py", "content": "x"})]),
+            FakeTurn(content="done"),
+        ]
+    )
+    agent = make_agent(tmp_path, provider, mode=PermissionMode.AUTO)
+
+    await agent.run("create hello.py")
+
+    assert (tmp_path / "hello.py").read_text(encoding="utf-8") == "x"
+    assert agent.session.latest_apply_transaction() is not None
+    tool_messages = [event.payload for event in agent.session.load() if event.type == "message" and event.payload.get("role") == "tool"]
+    assert all(not message["metadata"].get("worktree_sandbox_degraded") for message in tool_messages)
+
+
+@pytest.mark.asyncio
+async def test_shell_in_git_repo_without_head_uses_os_sandbox(tmp_path: Path) -> None:
+    import subprocess
+
+    subprocess.run(["git", "init"], cwd=tmp_path, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    provider = FakeProvider(
+        [
+            FakeTurn(tool_calls=[ToolCall("read-0", "read_file", {"file_path": "hello.py"})]),
             FakeTurn(
                 tool_calls=[
                     ToolCall(
@@ -1060,6 +1058,7 @@ async def test_shell_in_git_repo_without_head_degrades_to_os_sandbox(tmp_path: P
                             "command": "pwd | cat",
                             "purpose": "check cwd",
                             "expected_effect": "print current directory through a shell pipeline",
+                            "write_paths": ["."],
                         },
                     )
                 ]
@@ -1072,16 +1071,16 @@ async def test_shell_in_git_repo_without_head_degrades_to_os_sandbox(tmp_path: P
     await agent.run("run pwd")
 
     tool_messages = [event.payload for event in agent.session.load() if event.type == "message" and event.payload.get("role") == "tool"]
-    assert any(message["metadata"].get("worktree_sandbox_degraded") is True for message in tool_messages)
+    assert all(not message["metadata"].get("worktree_sandbox_degraded") for message in tool_messages)
     assert any(str(tmp_path) in message["content"] for message in tool_messages)
 
 
 @pytest.mark.asyncio
-async def test_default_mode_requires_final_sandbox_review(tmp_path: Path) -> None:
+async def test_default_mode_tool_approval_commits_without_final_sandbox_review(tmp_path: Path) -> None:
     init_git_repo(tmp_path)
     provider = FakeProvider(
         [
-            FakeTurn(tool_calls=[ToolCall("call-1", "write_file", {"path": "hello.py", "content": "x"})]),
+            FakeTurn(tool_calls=[ToolCall("call-1", "write_file", {"file_path": "hello.py", "content": "x"})]),
             FakeTurn(content="done"),
         ]
     )
@@ -1089,9 +1088,9 @@ async def test_default_mode_requires_final_sandbox_review(tmp_path: Path) -> Non
 
     result = await agent.run("create hello.py")
 
-    assert "discarded" in result.final_text
-    assert not (tmp_path / "hello.py").exists()
-    assert agent.session.latest_apply_transaction() is None
+    assert result.final_text == "done"
+    assert (tmp_path / "hello.py").read_text(encoding="utf-8") == "x"
+    assert agent.session.latest_apply_transaction() is not None
 
 
 @pytest.mark.asyncio
@@ -1101,7 +1100,8 @@ async def test_undo_latest_apply_transaction_restores_prior_state(tmp_path: Path
     init_git_repo(tmp_path)
     provider = FakeProvider(
         [
-            FakeTurn(tool_calls=[ToolCall("call-1", "edit_file", {"path": "hello.py", "old": "before", "new": "after"})]),
+            FakeTurn(tool_calls=[ToolCall("read-1", "read_file", {"file_path": "hello.py"})]),
+            FakeTurn(tool_calls=[ToolCall("call-1", "edit_file", {"file_path": "hello.py", "old_string": "before", "new_string": "after"})]),
             FakeTurn(content="done"),
         ]
     )
@@ -1123,7 +1123,8 @@ async def test_undo_refuses_when_after_hash_changed(tmp_path: Path) -> None:
     init_git_repo(tmp_path)
     provider = FakeProvider(
         [
-            FakeTurn(tool_calls=[ToolCall("call-1", "edit_file", {"path": "hello.py", "old": "before", "new": "after"})]),
+            FakeTurn(tool_calls=[ToolCall("read-1", "read_file", {"file_path": "hello.py"})]),
+            FakeTurn(tool_calls=[ToolCall("call-1", "edit_file", {"file_path": "hello.py", "old_string": "before", "new_string": "after"})]),
             FakeTurn(content="done"),
         ]
     )
@@ -1145,7 +1146,7 @@ async def test_dirty_unrelated_file_allows_sandbox_apply(tmp_path: Path) -> None
     (tmp_path / "dirty.txt").write_text("user dirty", encoding="utf-8")
     provider = FakeProvider(
         [
-            FakeTurn(tool_calls=[ToolCall("call-1", "write_file", {"path": "hello.py", "content": "x"})]),
+            FakeTurn(tool_calls=[ToolCall("call-1", "write_file", {"file_path": "hello.py", "content": "x"})]),
             FakeTurn(content="done"),
         ]
     )
@@ -1158,14 +1159,14 @@ async def test_dirty_unrelated_file_allows_sandbox_apply(tmp_path: Path) -> None
 
 
 @pytest.mark.asyncio
-async def test_dirty_target_file_refuses_before_tool_execution(tmp_path: Path) -> None:
+async def test_unread_existing_target_refuses_before_tool_execution(tmp_path: Path) -> None:
     target = tmp_path / "hello.py"
     target.write_text("clean", encoding="utf-8")
     init_git_repo(tmp_path)
     target.write_text("dirty", encoding="utf-8")
     provider = FakeProvider(
         [
-            FakeTurn(tool_calls=[ToolCall("call-1", "write_file", {"path": "hello.py", "content": "x"})]),
+            FakeTurn(tool_calls=[ToolCall("call-1", "write_file", {"file_path": "hello.py", "content": "x"})]),
             FakeTurn(content="done"),
         ]
     )
@@ -1175,65 +1176,41 @@ async def test_dirty_target_file_refuses_before_tool_execution(tmp_path: Path) -
 
     assert target.read_text(encoding="utf-8") == "dirty"
     tool_messages = [event.payload for event in agent.session.load() if event.type == "message" and event.payload.get("role") == "tool"]
-    assert any("workspace file has uncommitted changes: hello.py" in message["content"] for message in tool_messages)
+    assert any(message["metadata"].get("error_type") == "file_not_read" for message in tool_messages)
 
 
 @pytest.mark.asyncio
-async def test_final_apply_refuses_when_shell_conflicts_with_workspace_change(tmp_path: Path) -> None:
+async def test_prepared_write_refuses_when_workspace_changes_during_approval(tmp_path: Path) -> None:
     (tmp_path / "main.txt").write_text("base", encoding="utf-8")
-    init_git_repo(tmp_path)
-    events: list[tuple[str, dict]] = []
-
-    async def capture(event_type: str, payload: dict) -> None:
-        events.append((event_type, payload))
-        if event_type == "tool_finished":
+    async def approve_and_change(tool_call: ToolCall, _: PermissionDecision) -> ApprovalDecision:
+        if tool_call.name == "write_file":
             (tmp_path / "main.txt").write_text("user changed", encoding="utf-8")
+        return ApprovalDecision.approve()
 
     provider = FakeProvider(
         [
-            FakeTurn(
-                tool_calls=[
-                    ToolCall(
-                        "shell-1",
-                        "run_shell",
-                        {
-                            "command": "python -c \"from pathlib import Path; Path('main.txt').write_text('sandbox')\"",
-                            "purpose": "Modify main.txt through shell for sandbox conflict coverage",
-                            "expected_effect": "Write sandbox content to main.txt in the sandbox worktree",
-                        },
-                    )
-                ]
-            ),
+            FakeTurn(tool_calls=[ToolCall("read-1", "read_file", {"file_path": "main.txt"})]),
+            FakeTurn(tool_calls=[ToolCall("write-1", "write_file", {"file_path": "main.txt", "content": "agent"})]),
             FakeTurn(content="done"),
         ]
     )
-    agent = CodingAgent(
-        cwd=tmp_path,
-        model="fake-model",
-        provider=provider,
-        registry=create_default_registry(tmp_path),
-        session=SessionRuntime(tmp_path),
-        permission_mode=PermissionMode.ASK,
-        approve=approve_all,
-        emit=capture,
-        review_sandbox=approve_sandbox,
-    )
+    agent = make_agent(tmp_path, provider, mode=PermissionMode.ASK, approve=approve_and_change)
 
-    result = await agent.run("change through shell")
+    await agent.run("change through file tool")
 
-    assert "workspace changed before apply: main.txt" in result.final_text
     assert (tmp_path / "main.txt").read_text(encoding="utf-8") == "user changed"
-    assert any(event_type == "sandbox_apply_failed" for event_type, _ in events)
+    tool_messages = [event.payload for event in agent.session.load() if event.type == "message" and event.payload.get("role") == "tool"]
+    assert any(message["metadata"].get("error_type") == "stale_file" for message in tool_messages)
 
 
 @pytest.mark.asyncio
-async def test_shell_unavailable_breaks_run_shell_loop_but_allows_read_tools(tmp_path: Path) -> None:
+async def test_shell_missing_write_paths_fails_closed_but_allows_read_tools(tmp_path: Path) -> None:
     (tmp_path / "README.md").write_text("hello", encoding="utf-8")
     provider = FakeProvider(
         [
             FakeTurn(tool_calls=[ToolCall("shell-1", "run_shell", {"command": "python -c \"open('x.txt','w').write('x')\"", "purpose": "Exercise shell sandbox unavailable handling", "expected_effect": "Attempt to write x.txt through shell"})]),
             FakeTurn(tool_calls=[ToolCall("shell-2", "run_shell", {"command": "wc -l README.md", "purpose": "Count README lines after shell denial", "expected_effect": "Read README line count"})]),
-            FakeTurn(tool_calls=[ToolCall("read-1", "read_file", {"path": "README.md"})]),
+            FakeTurn(tool_calls=[ToolCall("read-1", "read_file", {"file_path": "README.md"})]),
             FakeTurn(content="done"),
         ]
     )
@@ -1246,11 +1223,10 @@ async def test_shell_unavailable_breaks_run_shell_loop_but_allows_read_tools(tmp
     first_shell = next(message for message in tool_messages if message["tool_call_id"] == "shell-1")
     second_shell = next(message for message in tool_messages if message["tool_call_id"] == "shell-2")
     read_message = next(message for message in tool_messages if message["tool_call_id"] == "read-1")
-    assert first_shell["metadata"]["error_code"] == "shell_unavailable_for_workspace"
-    assert first_shell["metadata"]["retryable"] is False
-    assert "search_text" in first_shell["metadata"]["suggested_alternatives"]
-    assert second_shell["metadata"]["error_type"] == "loop_breaker_denied"
-    assert "Do not retry run_shell" in second_shell["content"]
+    assert first_shell["metadata"]["error_type"] == "checkpoint_incomplete"
+    assert first_shell["metadata"]["retryable"] is True
+    assert second_shell["metadata"]["error_type"] is None
+    assert "README.md" in second_shell["content"]
     assert "status=ok" in read_message["content"]
 
 
@@ -1265,9 +1241,9 @@ async def test_user_denied_shell_loop_breaker_blocks_third_similar_command(tmp_p
 
     provider = FakeProvider(
         [
-            FakeTurn(tool_calls=[ToolCall("shell-1", "run_shell", {"command": "wc -l README.md", "purpose": "Count README lines", "expected_effect": "Read README line count"})]),
-            FakeTurn(tool_calls=[ToolCall("shell-2", "run_shell", {"command": "wc -l README.md", "purpose": "Count README lines again", "expected_effect": "Read README line count"})]),
-            FakeTurn(tool_calls=[ToolCall("shell-3", "run_shell", {"command": "wc -l README.md", "purpose": "Count README lines after denials", "expected_effect": "Read README line count"})]),
+            FakeTurn(tool_calls=[ToolCall("shell-1", "run_shell", {"command": "touch x.txt", "purpose": "Create x", "expected_effect": "Write x", "write_paths": ["x.txt"]})]),
+            FakeTurn(tool_calls=[ToolCall("shell-2", "run_shell", {"command": "touch x.txt", "purpose": "Create x again", "expected_effect": "Write x", "write_paths": ["x.txt"]})]),
+            FakeTurn(tool_calls=[ToolCall("shell-3", "run_shell", {"command": "touch x.txt", "purpose": "Create x after denials", "expected_effect": "Write x", "write_paths": ["x.txt"]})]),
             FakeTurn(content="done"),
         ]
     )
@@ -1314,28 +1290,34 @@ async def test_model_context_event_records_prompt_diagnostics(tmp_path: Path) ->
 
 
 @pytest.mark.asyncio
-async def test_auto_verification_failure_falls_back_to_sandbox_review(tmp_path: Path) -> None:
+async def test_verification_commands_are_not_a_final_apply_gate(tmp_path: Path) -> None:
     init_git_repo(tmp_path)
     reviews = 0
+    events: list[str] = []
 
     async def review(_: dict) -> SandboxReviewDecision:
         nonlocal reviews
         reviews += 1
         return SandboxReviewDecision(approved=True)
 
+    async def emit(event: str, _: dict) -> None:
+        events.append(event)
+
     provider = FakeProvider(
         [
-            FakeTurn(tool_calls=[ToolCall("call-1", "write_file", {"path": "hello.py", "content": "x"})]),
+            FakeTurn(tool_calls=[ToolCall("call-1", "write_file", {"file_path": "hello.py", "content": "x"})]),
             FakeTurn(content="done"),
         ]
     )
-    config = AgentRunConfig(sandbox_verify_commands=("python -c 'raise SystemExit(1)'",))
-    agent = make_agent(tmp_path, provider, mode=PermissionMode.AUTO, run_config=config, review_sandbox=review)
+    config = AgentRunConfig(verification_commands=("python -c 'raise SystemExit(1)'",))
+    agent = make_agent(tmp_path, provider, mode=PermissionMode.AUTO, run_config=config, review_sandbox=review, emit=emit)
 
     await agent.run("create hello.py")
 
-    assert reviews == 1
+    assert reviews == 0
     assert (tmp_path / "hello.py").read_text(encoding="utf-8") == "x"
+    assert "verification_started" in events
+    assert "verification_finished" in events
 
 
 @pytest.mark.asyncio
@@ -1379,7 +1361,7 @@ async def test_auto_sensitive_write_escalates_to_user_review(tmp_path: Path) -> 
 
     provider = FakeProvider(
         [
-            FakeTurn(tool_calls=[ToolCall("call-1", "write_file", {"path": ".env", "content": "SECRET=x"})]),
+            FakeTurn(tool_calls=[ToolCall("call-1", "write_file", {"file_path": ".env", "content": "SECRET=x"})]),
             FakeTurn(content="done"),
         ]
     )
@@ -1473,7 +1455,7 @@ async def test_assistant_tool_call_text_is_progress_not_final(tmp_path: Path) ->
 
     provider = FakeProvider(
         [
-            FakeTurn(content="我先读 README。", tool_calls=[ToolCall("read-1", "read_file", {"path": "README.md"})]),
+            FakeTurn(content="我先读 README。", tool_calls=[ToolCall("read-1", "read_file", {"file_path": "README.md"})]),
             FakeTurn(content="done"),
         ]
     )
@@ -1496,7 +1478,7 @@ async def test_agent_emits_structured_tool_event_order_for_approval(tmp_path: Pa
 
     provider = FakeProvider(
         [
-            FakeTurn(tool_calls=[ToolCall("call-1", "write_file", {"path": "hello.py", "content": "x"})]),
+            FakeTurn(tool_calls=[ToolCall("call-1", "write_file", {"file_path": "hello.py", "content": "x"})]),
             FakeTurn(content="done"),
         ]
     )
@@ -1519,7 +1501,7 @@ async def test_agent_emits_structured_tool_event_order_for_approval(tmp_path: Pa
     payload = next(payload for event_type, payload in events if event_type == "tool_requested")
     assert payload["run_id"]
     assert payload["tool_call_id"] == "call-1"
-    assert payload["diff_preview"]["path"] == "hello.py"
+    assert payload["diff_preview"]["files"][0]["path"] == "hello.py"
 
 
 @pytest.mark.asyncio
@@ -1533,10 +1515,11 @@ async def test_second_write_preview_uses_current_sandbox_state(tmp_path: Path) -
 
     provider = FakeProvider(
         [
+            FakeTurn(tool_calls=[ToolCall("read-baseline", "read_file", {"file_path": "hello.py"})]),
             FakeTurn(
                 tool_calls=[
-                    ToolCall("write-1", "write_file", {"path": "hello.py", "content": "first\n"}),
-                    ToolCall("write-2", "write_file", {"path": "hello.py", "content": "second\n"}),
+                    ToolCall("write-1", "write_file", {"file_path": "hello.py", "content": "first\n"}),
+                    ToolCall("write-2", "write_file", {"file_path": "hello.py", "content": "second\n"}),
                 ]
             ),
             FakeTurn(content="done"),
@@ -1561,7 +1544,7 @@ async def test_agent_permission_deny_skips_approval_and_execution(tmp_path: Path
 
     provider = FakeProvider(
         [
-            FakeTurn(tool_calls=[ToolCall("call-1", "write_file", {"path": ".env", "content": "SECRET=x"})]),
+            FakeTurn(tool_calls=[ToolCall("call-1", "write_file", {"file_path": ".env", "content": "SECRET=x"})]),
             FakeTurn(content="blocked"),
         ]
     )
@@ -1591,7 +1574,7 @@ async def test_agent_approval_deny_skips_execution(tmp_path: Path) -> None:
 
     provider = FakeProvider(
         [
-            FakeTurn(tool_calls=[ToolCall("call-1", "write_file", {"path": "hello.py", "content": "x"})]),
+            FakeTurn(tool_calls=[ToolCall("call-1", "write_file", {"file_path": "hello.py", "content": "x"})]),
             FakeTurn(content="denied"),
         ]
     )
@@ -1626,8 +1609,8 @@ async def test_session_remember_skips_repeat_approval(tmp_path: Path) -> None:
 
     provider = FakeProvider(
         [
-            FakeTurn(tool_calls=[ToolCall("call-1", "write_file", {"path": "hello.py", "content": "x"})]),
-            FakeTurn(tool_calls=[ToolCall("call-2", "write_file", {"path": "hello.py", "content": "y"})]),
+            FakeTurn(tool_calls=[ToolCall("call-1", "write_file", {"file_path": "hello.py", "content": "x"})]),
+            FakeTurn(tool_calls=[ToolCall("call-2", "write_file", {"file_path": "hello.py", "content": "y"})]),
             FakeTurn(content="done"),
         ]
     )
@@ -2112,7 +2095,7 @@ async def test_repeated_compaction_anchors_previous_summary(tmp_path: Path) -> N
 async def test_post_tool_budget_gate_compacts_before_next_turn(tmp_path: Path) -> None:
     provider = FakeProvider(
         [
-            FakeTurn(tool_calls=[ToolCall("call-1", "read_file", {"path": "large.txt", "max_bytes": 80_000})]),
+            FakeTurn(tool_calls=[ToolCall("call-1", "read_file", {"file_path": "large.txt", "max_bytes": 80_000})]),
             FakeTurn(content="done"),
         ]
     )
@@ -2184,7 +2167,7 @@ async def test_agent_tool_uses_read_only_agent_tools(tmp_path: Path) -> None:
     (tmp_path / "README.md").write_text("hello", encoding="utf-8")
     provider = FakeProvider(
         [
-            FakeTurn(tool_calls=[ToolCall("read-1", "read_file", {"path": "README.md"})]),
+            FakeTurn(tool_calls=[ToolCall("read-1", "read_file", {"file_path": "README.md"})]),
             FakeTurn(content="README says hello."),
         ]
     )
@@ -2284,7 +2267,7 @@ async def test_agent_tool_emits_internal_progress_events(tmp_path: Path) -> None
     (tmp_path / "README.md").write_text("hello", encoding="utf-8")
     provider = FakeProvider(
         [
-            FakeTurn(tool_calls=[ToolCall("read-1", "read_file", {"path": "README.md"})]),
+            FakeTurn(tool_calls=[ToolCall("read-1", "read_file", {"file_path": "README.md"})]),
             FakeTurn(content="README says hello."),
         ]
     )
@@ -2316,7 +2299,7 @@ async def test_agent_reads_spilled_result_from_agent_session(tmp_path: Path) -> 
     (tmp_path / "large.txt").write_text("payload-" + "x" * 40_000, encoding="utf-8")
     provider = FakeProvider(
         [
-            FakeTurn(tool_calls=[ToolCall("spill/read", "read_file", {"path": "large.txt", "max_bytes": 80_000})]),
+            FakeTurn(tool_calls=[ToolCall("spill/read", "read_file", {"file_path": "large.txt", "max_bytes": 80_000})]),
             FakeTurn(content="read spilled result"),
         ]
     )
@@ -2411,7 +2394,7 @@ async def test_agent_compact_result_preserves_priority_fields(tmp_path: Path) ->
 async def test_agent_auto_compacts_own_context(tmp_path: Path) -> None:
     provider = FakeProvider(
         [
-            FakeTurn(content="x" * 300, tool_calls=[ToolCall("read-1", "read_file", {"path": "README.md"})]),
+            FakeTurn(content="x" * 300, tool_calls=[ToolCall("read-1", "read_file", {"file_path": "README.md"})]),
             FakeTurn(content='{"status":"ok","headline":"Done after compaction.","findings":["read README"]}'),
         ]
     )
@@ -2499,7 +2482,7 @@ async def test_agent_forwards_agent_internal_events(tmp_path: Path) -> None:
     provider = FakeProvider(
         [
             FakeTurn(tool_calls=[ToolCall("dispatch-1", "Agent", {"task": "inspect readme", "agent": "explore", "background": False})]),
-            FakeTurn(tool_calls=[ToolCall("read-1", "read_file", {"path": "README.md"})]),
+            FakeTurn(tool_calls=[ToolCall("read-1", "read_file", {"file_path": "README.md"})]),
             FakeTurn(content="README says hello."),
         ]
     )
@@ -2533,7 +2516,7 @@ async def test_agent_turns_disallowed_write_tool_into_blocked_result(tmp_path: P
     provider = FakeProvider(
         [
             FakeTurn(tool_calls=[ToolCall("dispatch-1", "Agent", {"task": "write app", "agent": "explore", "background": False})]),
-            FakeTurn(tool_calls=[ToolCall("write-1", "write_file", {"path": "app.py", "content": "print('hi')\n"})]),
+            FakeTurn(tool_calls=[ToolCall("write-1", "write_file", {"file_path": "app.py", "content": "print('hi')\n"})]),
             FakeTurn(content="parent saw blocked result"),
         ]
     )

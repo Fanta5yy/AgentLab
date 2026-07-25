@@ -354,3 +354,34 @@ def test_sandbox_lifecycle_keeps_diff_for_replay() -> None:
     assert entry.status == "ok"
     assert entry.metadata["diff_review"]["source"] == "sandbox"
     assert not entry.streaming
+
+
+def test_workspace_transaction_and_rewind_events_project_without_legacy_sandbox() -> None:
+    state = AppState()
+    payload = {
+        "run_id": "run",
+        "transaction_id": "transaction-1",
+        "tool_call_id": "tool-1",
+        "files_modified": ["src/app.py"],
+        "diff_review": {"schema_version": 2, "source": "transaction", "files": []},
+    }
+
+    reduce_event(state, adapt_runtime_event("workspace_change_prepared", payload))
+    entry = state.transcript.entries["run:workspace:transaction-1"]
+    assert entry.status == "review_ready"
+    assert entry.streaming
+    assert entry.metadata["diff_preview"]["source"] == "transaction"
+
+    reduce_event(state, adapt_runtime_event("workspace_change_committed", payload))
+    assert entry.status == "ok"
+    assert not entry.streaming
+    assert entry.arguments == {"changed_files": ["src/app.py"]}
+
+    reduce_event(
+        state,
+        adapt_runtime_event("checkpoint_created", {"run_id": "run", "checkpoint_id": "checkpoint-1", "message_id": "message-1"}),
+    )
+    reduce_event(state, adapt_runtime_event("rewind_completed", {"run_id": "rewind", "checkpoint_id": "checkpoint-1"}))
+
+    assert state.transcript.entries["checkpoint:checkpoint-1"].status == "ok"
+    assert state.transcript.entries["rewind:checkpoint-1"].status == "ok"

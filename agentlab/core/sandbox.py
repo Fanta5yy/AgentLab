@@ -43,6 +43,18 @@ class _SandboxChange:
     old_path: str | None = None
 
 
+def _candidate_differs(change: _SandboxChange, workspace: Path, candidate: Path) -> bool:
+    before = workspace / (change.old_path or change.path)
+    after = candidate / change.path
+    before_exists = before.exists() and before.is_file()
+    after_exists = after.exists() and after.is_file()
+    if before_exists != after_exists:
+        return True
+    if not before_exists:
+        return False
+    return before.read_bytes() != after.read_bytes() or (change.old_path is not None and change.old_path != change.path)
+
+
 def tool_targets(tool_name: str, arguments: dict) -> list[str]:
     if tool_name in WRITE_TOOLS:
         if tool_name == "apply_patch":
@@ -58,7 +70,7 @@ def tool_targets(tool_name: str, arguments: dict) -> list[str]:
                 if operation.move_path:
                     targets.append(operation.move_path)
             return targets
-        path = str(arguments.get("path") or "")
+        path = str(arguments.get("file_path") or "")
         return [path] if path else []
     return []
 
@@ -70,7 +82,7 @@ def should_use_sandbox(tool_name: str, arguments: dict | None = None, *, permiss
         command = str((arguments or {}).get("command", ""))
         if permission_mode is None or cwd is None:
             return False
-        return shell_policy_report(command=command, mode=permission_mode, cwd=cwd, run_config=run_config).needs_worktree
+        return shell_policy_report(command=command, mode=permission_mode, cwd=cwd, run_config=run_config).workspace_write
     return False
 
 
@@ -96,6 +108,7 @@ class GitWorktreeSandbox:
         if self.path.exists():
             shutil.rmtree(self.path)
         await self._git(self.cwd, "worktree", "add", "--detach", str(self.path), "HEAD")
+        await self._overlay_workspace_baseline()
         try:
             await self._git(self.cwd, "worktree", "lock", "--reason", "AgentLab active sandbox", str(self.path))
             self._locked = True
@@ -106,9 +119,23 @@ class GitWorktreeSandbox:
     async def prepare_tool(self, tool_name: str, arguments: dict, *, permission_mode=None, run_config=None) -> None:
         if should_use_sandbox(tool_name, arguments, permission_mode=permission_mode, run_config=run_config, cwd=self.cwd):
             self._assert_git_repository()
-            for target in tool_targets(tool_name, arguments):
-                self._assert_clean_target(target)
             await self.ensure_started()
+
+    async def _overlay_workspace_baseline(self) -> None:
+        """Seed the candidate from the current workspace, including dirty files."""
+
+        tracked = await self._git(self.cwd, "ls-files", "-z")
+        untracked = await self._git(self.cwd, "ls-files", "--others", "--exclude-standard", "-z")
+        for relative in {item for item in (tracked + untracked).split("\0") if item}:
+            source = self.cwd / relative
+            target = self.path / relative
+            if any(part in {".git", ".agentlab", ".venv", "node_modules", "__pycache__"} for part in Path(relative).parts):
+                continue
+            if source.exists() and source.is_file():
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(source, target)
+            else:
+                target.unlink(missing_ok=True)
 
     def tool_cwd(self, default: Path) -> Path:
         return self.path if self.active else default
@@ -135,7 +162,7 @@ class GitWorktreeSandbox:
     async def diff(self) -> SandboxDiff | None:
         if not self.active:
             return None
-        changes = await self._changes()
+        changes = [change for change in await self._changes() if _candidate_differs(change, self.cwd, self.path)]
         changed = _apply_paths(changes)
         if not changes:
             review = build_diff_set(source="sandbox", files=[])
@@ -168,9 +195,8 @@ class GitWorktreeSandbox:
         return SandboxDiff(self.sandbox_id, str(self.path), review.unified(), changed, sorted(set(binary)), review)
 
     async def changed_files(self) -> list[str]:
-        if not self.active:
-            return []
-        return _apply_paths(await self._changes())
+        diff = await self.diff()
+        return diff.changed_files if diff is not None else []
 
     async def _changes(self) -> list[_SandboxChange]:
         """List workspace changes without Git's human-oriented porcelain parsing."""

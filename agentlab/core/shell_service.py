@@ -8,9 +8,9 @@ from uuid import uuid4
 
 from agentlab.core.agent import CodingAgent
 from agentlab.core.models import ApprovalAction, ApprovalDecision, RunState, RunStatus
-from agentlab.core.sandbox import GitWorktreeSandbox
 from agentlab.core.tool_executor import PlannedToolCall
 from agentlab.permissions import PermissionDecision
+from agentlab.permissions import shell_policy_report
 from agentlab.providers import ToolCall
 from agentlab.tools import ToolResult, ToolStatus
 
@@ -38,16 +38,12 @@ class DirectShellService:
 
         run_id = f"shell-{uuid4().hex}"
         run_state = RunState(run_id=run_id, user_text=f"!{command}", status=RunStatus.STARTED)
-        sandbox = GitWorktreeSandbox(
+        policy = shell_policy_report(
+            command=command,
+            mode=self.agent.permission_mode,
             cwd=self.cwd,
-            session=self.agent.session,
-            run_id=run_id,
-            worktree_base=self.agent.run_config.sandbox_worktree_base,
+            run_config=self.agent.run_config,
         )
-        previous_sandbox = self.agent.executor.sandbox
-        previous_active = self.agent._active_sandbox
-        self.agent.executor.sandbox = sandbox
-        self.agent._active_sandbox = sandbox
         tool_call = ToolCall(
             f"shell-call-{uuid4().hex[:12]}",
             "run_shell",
@@ -55,6 +51,7 @@ class DirectShellService:
                 "command": command,
                 "purpose": "User requested shell shortcut",
                 "expected_effect": "Run the command exactly as typed by the user",
+                "write_paths": ["."] if policy.workspace_write else [],
             },
         )
         await self.agent._emit_event(
@@ -62,7 +59,8 @@ class DirectShellService:
             run_state,
             {"user_text": f"!{command}", "model": "direct-shell", "source": "shell"},
         )
-        self.agent.session.append_message({"role": "user", "content": f"!{command}", "metadata": {"source": "shell"}})
+        user_message = self.agent.session.append_message({"role": "user", "content": f"!{command}", "metadata": {"source": "shell"}})
+        self.agent.session.create_checkpoint(user_message, permission_mode=self.agent.permission_mode.value)
 
         result = ToolResult(ToolStatus.ERROR, "Shell command did not run.")
         final_text = ""
@@ -162,10 +160,7 @@ class DirectShellService:
             )
             return DirectShellResult(run_id, command, result.status, result.content, final_text)
         finally:
-            if sandbox.active:
-                await sandbox.discard()
-            self.agent.executor.sandbox = previous_sandbox
-            self.agent._active_sandbox = previous_active
+            pass
 
     async def _execute(self, step, tool_call, decision, outcome) -> ToolResult:
         executed = await self.agent.executor.execute_many(

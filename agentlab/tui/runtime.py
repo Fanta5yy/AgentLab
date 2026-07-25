@@ -18,7 +18,7 @@ from agentlab.core.agent import (
     SandboxReviewCallback,
     UserInputCallback,
 )
-from agentlab.core.models import AgentRunConfig, AgentWorkerMode, ApprovalDecision, RunState
+from agentlab.core.models import AgentEvent, AgentRunConfig, AgentWorkerMode, ApprovalDecision, RunState
 from agentlab.core.shell_service import DirectShellResult, DirectShellService
 from agentlab.core.subagent import SubagentRunner, effective_subagent_permission, load_subagent_registry
 from agentlab.env import load_agentlab_env
@@ -286,6 +286,9 @@ class AgentLabRuntime:
     def list_sessions(self) -> list[SessionSummary]:
         return SessionRuntime.list_session_summaries(self.cwd)
 
+    def view_legacy_session(self, session_id: str) -> list[SessionEvent]:
+        return SessionRuntime.view_legacy_session(self.cwd, session_id)
+
     async def switch_session(self, session_id: str) -> list[SessionEvent]:
         if self.busy:
             raise RuntimeBusyError("Cannot switch sessions while a run is active.")
@@ -344,6 +347,48 @@ class AgentLabRuntime:
         if transaction is None:
             raise ValueError(f"Apply transaction not found: {target}")
         return self.store.undo_apply_transaction(transaction.transaction_id)
+
+    def recovery_required_transactions(self):
+        return self.store.recovery_required_transactions()
+
+    def resolve_recovery_keep_workspace(self, transaction_id: str):
+        return self.store.resolve_recovery_keep_workspace(transaction_id)
+
+    async def rewind(self, target: str = "latest", *, mode: str = "both") -> dict[str, Any]:
+        if self.busy:
+            raise RuntimeBusyError("Cannot rewind while a run is active.")
+        checkpoints = self.store.list_checkpoints()
+        if not checkpoints:
+            raise ValueError("No code checkpoints are available.")
+        checkpoint = checkpoints[-1] if target == "latest" else self.store.checkpoints.get(target) or self.store.checkpoint_for_message(target)
+        if checkpoint is None:
+            raise ValueError(f"Checkpoint or message not found: {target}")
+        event_payload = {"run_id": "rewind", "checkpoint_id": checkpoint.checkpoint_id, "mode": mode}
+        self.store.append_runtime_event(AgentEvent(event="rewind_started", run_id="rewind", payload={"checkpoint_id": checkpoint.checkpoint_id, "mode": mode}))
+        await self.event_sink("rewind_started", event_payload)
+        if self.agent is not None:
+            await self.agent.subagent_supervisor.pause_all()
+        self.store.mark_active_agents_interrupted()
+        restore_code = mode in {"both", "code"}
+        restore_conversation = mode in {"both", "conversation"}
+        result = self.store.rewind_checkpoint(
+            checkpoint.checkpoint_id,
+            restore_code=restore_code,
+            restore_conversation=restore_conversation,
+        )
+        if restore_conversation:
+            self.permission_mode = PermissionMode.normalize(result["permission_mode"])
+            self.agent = None
+        completed = {"run_id": "rewind", **result, "mode": mode}
+        self.store.append_runtime_event(AgentEvent(event="rewind_completed", run_id="rewind", payload={key: value for key, value in completed.items() if key != "run_id"}))
+        await self.event_sink("rewind_completed", completed)
+        return result
+
+    def rewind_preview(self, target: str) -> dict[str, Any]:
+        checkpoint = self.store.checkpoints.get(target) or self.store.checkpoint_for_message(target)
+        if checkpoint is None:
+            raise ValueError(f"Checkpoint or message not found: {target}")
+        return self.store.rewind_preview(checkpoint.checkpoint_id)
 
     def replay_events(self) -> list[SessionEvent]:
         return self.store.load()

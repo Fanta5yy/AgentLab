@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING
 
 from agentlab.permissions import PermissionMode
 from agentlab.shell_policy import ShellPolicyReport
-from agentlab.tools.artifacts import preview_with_artifact
+from agentlab.tool_artifacts import preview_with_artifact
 
 if TYPE_CHECKING:
     from agentlab.tools.base import ToolExecutionContext, ToolResult
@@ -29,6 +29,9 @@ class ShellRunRequest:
     timeout_seconds: int
     policy: ShellPolicyReport
     permission_mode: PermissionMode
+    write_roots: tuple[Path, ...] = ()
+    verification_command: bool = False
+    allow_environment_writes: bool = False
 
 
 class ShellRunner:
@@ -223,9 +226,7 @@ def _sanitized_env(runtime_dir: Path) -> dict[str, str]:
 def _seatbelt_profile(request: ShellRunRequest, runtime_dir: Path) -> str:
     workspace = request.workspace.resolve()
     cwd = request.cwd.resolve()
-    writable_roots = [runtime_dir]
-    if request.policy.workspace_write:
-        writable_roots.append(cwd)
+    writable_roots = [runtime_dir, *request.write_roots]
     readable_roots = _readable_roots(workspace, cwd, runtime_dir)
     lines = [
         "(version 1)",
@@ -246,7 +247,14 @@ def _seatbelt_profile(request: ShellRunRequest, runtime_dir: Path) -> str:
     for path in writable_roots:
         lines.append(f'  (subpath "{_escape_sb(path)}")')
     lines.append(")")
-    lines.extend(_sensitive_denies(workspace, cwd))
+    lines.extend(
+        _sensitive_denies(
+            workspace,
+            cwd,
+            allow_test_caches=request.verification_command,
+            allow_environment_writes=request.allow_environment_writes,
+        )
+    )
     if request.policy.network_allowed:
         lines.append("(allow network*)")
     else:
@@ -275,7 +283,13 @@ def _readable_roots(workspace: Path, cwd: Path, runtime_dir: Path) -> list[Path]
     return sorted({path.resolve() for path in roots if path.exists()}, key=lambda item: str(item))
 
 
-def _sensitive_denies(workspace: Path, cwd: Path) -> list[str]:
+def _sensitive_denies(
+    workspace: Path,
+    cwd: Path,
+    *,
+    allow_test_caches: bool = False,
+    allow_environment_writes: bool = False,
+) -> list[str]:
     home = Path.home().resolve()
     paths = [
         workspace / ".env",
@@ -305,7 +319,20 @@ def _sensitive_denies(workspace: Path, cwd: Path) -> list[str]:
             form = "subpath" if path.is_dir() or path.name in {".agentlab", ".ssh", ".aws", "gcloud", ".azure", ".kube"} else "literal"
             lines.append(f'(deny file-read* ({form} "{_escape_sb(path.resolve())}"))')
             lines.append(f'(deny file-write* ({form} "{_escape_sb(path.resolve())}"))')
-    lines.append(f'(deny file-write* (subpath "{_escape_sb(home)}"))')
+    protected = [workspace / ".git", workspace / ".agentlab"]
+    if not allow_environment_writes:
+        protected.extend([workspace / ".venv", workspace / "node_modules"])
+    if not allow_test_caches:
+        protected.extend(
+            [
+                workspace / "__pycache__",
+                workspace / ".pytest_cache",
+                workspace / ".mypy_cache",
+                workspace / ".ruff_cache",
+            ]
+        )
+    for path in protected:
+        lines.append(f'(deny file-write* (subpath "{_escape_sb(path.resolve())}"))')
     return lines
 
 

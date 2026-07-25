@@ -60,7 +60,7 @@ def build_diff_preview(cwd: Path, tool_name: str, arguments: dict[str, Any]) -> 
     if tool_name not in {"write_file", "edit_file"}:
         return None
 
-    path_value = str(arguments.get("path") or "")
+    path_value = str(arguments.get("file_path") or "")
     if not path_value:
         review = build_diff_set(source="tool_preview", files=[], error="missing path")
         return DiffPreview(path="", review=review, error="missing path")
@@ -87,8 +87,8 @@ def build_diff_preview(cwd: Path, tool_name: str, arguments: dict[str, Any]) -> 
     if tool_name == "write_file":
         new_text = str(arguments.get("content", ""))
     else:
-        old = str(arguments.get("old", ""))
-        new = str(arguments.get("new", ""))
+        old = str(arguments.get("old_string", ""))
+        new = str(arguments.get("new_string", ""))
         replace_all = bool(arguments.get("replace_all", False))
         if old == "":
             error = "old cannot be empty"

@@ -15,10 +15,10 @@ sandbox = "deny"
 
 [[decisions.tools]]
 name = "run_shell"
-command_prefix = "wc -l README.md"
+command_prefix = "touch scratch.txt"
 occurrence = 1
 action = "guidance"
-feedback = "不要使用 shell，请改用只读文件工具完成。"
+feedback = "不要创建临时文件，请改用只读文件工具完成。"
 
 [expectations]
 required_events = ["permission_requested"]

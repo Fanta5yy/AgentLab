@@ -15,6 +15,20 @@ from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator
 from agentlab.permissions import PermissionDecision, PermissionMode, ToolCapability, permission_context_from_run_config, resolve_workspace_path, shell_policy_report
 from agentlab.shell_errors import shell_unavailable_message, shell_unavailable_metadata
 from agentlab.shell_runner import ShellRunRequest, ShellRunner
+from agentlab.core.file_mutations import (
+    FileSnapshot,
+    FileVersion,
+    FileMutationError,
+    ReadReceipt,
+    ReadStateCache,
+    commit_prepared,
+    prepare_edit,
+    prepare_write,
+    snapshot_file,
+    snapshot_write_roots,
+)
+from agentlab.core.diff import build_diff_set, build_file_diff
+from agentlab.storage._atomic import atomic_write_bytes
 from agentlab.tools.base import Tool, ToolAnnotations, ToolExecutionContext, ToolResult, ToolStatus
 
 SMALL_FILE_READ_BYTES = 50 * 1024
@@ -80,71 +94,70 @@ class WorkspaceTool(Tool):
 
 
 class ReadFileArgs(BaseModel):
-    model_config = ConfigDict(extra="ignore")
+    model_config = ConfigDict(extra="forbid")
 
-    path: str
-    offset_line: int = Field(default=1, ge=1)
-    limit_lines: int = Field(default=MAX_READ_LINES, ge=1, le=MAX_READ_LINES)
-    max_line_chars: int = Field(default=MAX_LINE_CHARS, ge=80, le=20_000)
-    max_bytes: int | None = Field(default=None, ge=1, le=500_000)
-    show_line_numbers: bool = False
+    file_path: str
+    offset: int = Field(default=0, ge=0)
+    limit: int | None = Field(default=None, ge=1, le=MAX_READ_LINES)
+
+    def requests_implicit_full_read(self) -> bool:
+        return not (self.model_fields_set & {"offset", "limit"})
 
 
 class ReadFileTool(WorkspaceTool):
     name = "read_file"
-    description = "Read a UTF-8 text file within the current workspace."
+    description = "Read a text file within the current workspace with line numbers."
     prompt_guidance = (
-        "Use this before editing a file. Large files are paged and may be truncated; continue with "
-        "next_offset_line when supplied. Binary or non-UTF-8 files cannot be read as text."
+        "Use this before editing a file. A write to an existing file requires one complete, current read. "
+        "The default response is limited to 2000 lines; paged or truncated reads do not authorize edits."
     )
     args_model = ReadFileArgs
     read_only = True
-    annotations = ToolAnnotations(read_only=True, side_effects=False, capabilities=(ToolCapability.READ_WORKSPACE,), path_arg="path")
+    annotations = ToolAnnotations(read_only=True, side_effects=False, capabilities=(ToolCapability.READ_WORKSPACE,), path_arg="file_path")
 
     async def run(self, args: ReadFileArgs, ctx: ToolExecutionContext) -> ToolResult:
         cwd = self.effective_cwd(ctx)
-        path, error = self.resolve_read_path(args.path, ctx)
-        if error is not None:
-            return error
-        assert path is not None
-        if path.exists() and path.is_dir():
-            return ToolResult(ToolStatus.ERROR, f"Path is a directory: {args.path}. Use list_dir instead.", {"error_type": "path_kind", "retryable": False})
-        if not path.exists() or not path.is_file():
-            return ToolResult(ToolStatus.ERROR, f"File not found: {args.path}", {"error_type": "tool_error"})
-        binary_error = _binary_file_error(path, args.path)
-        if binary_error is not None:
-            return binary_error
-        rel = self.display_path(path, cwd)
-        if args.max_bytes is not None:
-            data = path.read_bytes()[: args.max_bytes]
-            text = data.decode("utf-8", errors="ignore")
-            truncated = path.stat().st_size > args.max_bytes
-            suffix = "\n[truncated]" if truncated else ""
-            return ToolResult(
-                ToolStatus.OK,
-                text + suffix,
-                {"files_read": [rel], "truncated": truncated, "legacy_max_bytes": True, "max_bytes": args.max_bytes},
-            )
-        size = path.stat().st_size
-        default_page = args.offset_line == 1 and args.limit_lines == MAX_READ_LINES and args.max_line_chars == MAX_LINE_CHARS and not args.show_line_numbers
-        if size <= SMALL_FILE_READ_BYTES and default_page:
-            text = path.read_text(encoding="utf-8")
-            total_lines = text.count("\n") + (1 if text else 0)
-            return ToolResult(
-                ToolStatus.OK,
-                text,
-                {
-                    "files_read": [rel],
-                    "truncated": False,
-                    "offset_line": 1,
-                    "limit_lines": args.limit_lines,
-                    "next_offset_line": None,
-                    "total_lines": total_lines,
-                },
-            )
-        text, metadata = _read_file_page(path, offset_line=args.offset_line, limit_lines=args.limit_lines, max_line_chars=args.max_line_chars, show_line_numbers=args.show_line_numbers)
-        metadata.update({"files_read": [rel], "path": rel})
-        return ToolResult(ToolStatus.OK, text, metadata)
+        cache = ctx.read_state if isinstance(ctx.read_state, ReadStateCache) else ReadStateCache()
+        ctx.read_state = cache
+        try:
+            snapshot = snapshot_file(cwd, args.file_path)
+        except FileMutationError as exc:
+            return _mutation_error_result(exc)
+        if not snapshot.version.exists:
+            return ToolResult(ToolStatus.ERROR, f"File not found: {args.file_path}", {"error_type": "path_kind", "retryable": False})
+        lines = snapshot.text.splitlines()
+        if snapshot.text.endswith("\n"):
+            # splitlines intentionally omits the synthetic line after a terminal newline.
+            total_lines = len(lines)
+        else:
+            total_lines = len(lines)
+        page_limit = args.limit if args.limit is not None else MAX_READ_LINES
+        selected = lines[args.offset : args.offset + page_limit]
+        rendered = "\n".join(f"{args.offset + index + 1:6d}\u2192{line}" for index, line in enumerate(selected))
+        has_more = args.offset + len(selected) < total_lines
+        result_truncated = len(rendered) > ctx.output_limit
+        if result_truncated:
+            rendered = rendered[: ctx.output_limit].rstrip() + "\n[truncated_for_model]"
+        complete = args.requests_implicit_full_read() and not has_more and not result_truncated
+        cache.register(ReadReceipt(snapshot.version, complete, ctx.tool_call_id))
+        next_offset = args.offset + len(selected) if has_more else None
+        if has_more:
+            rendered += f"\n[truncated: next_offset={next_offset}]"
+        return ToolResult(
+            ToolStatus.OK,
+            rendered,
+            {
+                "files_read": [snapshot.version.path],
+                "path": snapshot.version.path,
+                "offset": args.offset,
+                "limit": args.limit,
+                "next_offset": next_offset,
+                "total_lines": total_lines,
+                "truncated": has_more or result_truncated,
+                "complete_read": complete,
+                "version": snapshot.version.summary(),
+            },
+        )
 
 
 def _binary_file_error(path: Path, display_path: str) -> ToolResult | None:
@@ -451,7 +464,9 @@ class SearchTextTool(WorkspaceTool):
 
 
 class WriteFileArgs(BaseModel):
-    path: str
+    model_config = ConfigDict(extra="forbid")
+
+    file_path: str
     content: str
 
 
@@ -460,44 +475,45 @@ class WriteFileTool(WorkspaceTool):
     description = "Create or overwrite a UTF-8 text file in the workspace."
     prompt_guidance = "Use only when a new file is necessary or the user explicitly requests replacement; prefer editing an existing file otherwise."
     args_model = WriteFileArgs
-    annotations = ToolAnnotations(read_only=False, side_effects=True, capabilities=(ToolCapability.WRITE_WORKSPACE,), path_arg="path")
+    annotations = ToolAnnotations(read_only=False, side_effects=True, capabilities=(ToolCapability.WRITE_WORKSPACE,), path_arg="file_path")
 
     async def run(self, args: WriteFileArgs, ctx: ToolExecutionContext) -> ToolResult:
-        cwd = self.effective_cwd(ctx)
-        path = self.resolve_for_context(args.path, ctx)
-        existing = b""
-        has_bom = False
-        line_ending = "\n"
-        if path.exists():
-            if not path.is_file():
-                return ToolResult(ToolStatus.ERROR, f"Not a file: {args.path}", {"error_type": "path_kind"})
-            existing = path.read_bytes()
-            has_bom = existing.startswith(b"\xef\xbb\xbf")
-            try:
-                old_text = (existing[3:] if has_bom else existing).decode("utf-8")
-            except UnicodeDecodeError:
-                return ToolResult(ToolStatus.ERROR, f"File is not valid UTF-8: {args.path}", {"error_type": "invalid_utf8", "retryable": False})
-            line_ending = "\r\n" if "\r\n" in old_text else "\n"
-        content = args.content.replace("\r\n", "\n").replace("\r", "\n")
-        if line_ending == "\r\n":
-            content = content.replace("\n", "\r\n")
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes((b"\xef\xbb\xbf" if has_bom else b"") + content.encode("utf-8"))
-        display = self.display_path(path, cwd)
-        return ToolResult(ToolStatus.OK, f"Wrote {len(args.content)} characters to {display}", {"files_modified": [display], "file_changes": [{"path": display, "operation": "update" if existing else "add"}], "diagnostics": {}})
+        if PermissionMode.normalize(ctx.permission_mode) == PermissionMode.PLAN:
+            active = str(getattr(ctx.run_config, "plan_write_path", "") or "")
+            target = Path(args.file_path).expanduser().resolve(strict=False)
+            if active and target == Path(active).expanduser().resolve(strict=False):
+                atomic_write_bytes(target, args.content.encode("utf-8"), mode=0o600)
+                return ToolResult(ToolStatus.OK, f"Wrote plan file {target}", {"files_modified": [str(target)]})
+        cache = ctx.read_state if isinstance(ctx.read_state, ReadStateCache) else ReadStateCache()
+        ctx.read_state = cache
+        try:
+            plan = ctx.prepared_mutation or prepare_write(
+                self.effective_cwd(ctx),
+                file_path=args.file_path,
+                content=args.content,
+                read_cache=cache,
+                run_id=ctx.run_id,
+                tool_call_id=ctx.tool_call_id,
+            )
+            transaction_id = commit_prepared(plan, session=ctx.session, read_cache=cache)
+        except FileMutationError as exc:
+            return _mutation_error_result(exc)
+        return _mutation_success_result(plan, transaction_id, f"Wrote {len(args.content)} characters to {args.file_path}")
 
 
 class EditFileArgs(BaseModel):
-    path: str
-    old: str = Field(description="Exact text to replace.")
-    new: str = Field(description="Replacement text.")
+    model_config = ConfigDict(extra="forbid")
+
+    file_path: str
+    old_string: str = Field(description="Exact text to replace.")
+    new_string: str = Field(description="Replacement text.")
     replace_all: bool = False
 
-    @field_validator("old")
+    @field_validator("old_string")
     @classmethod
     def old_must_not_be_empty(cls, value: str) -> str:
         if value == "":
-            raise ValueError("old cannot be empty")
+            raise ValueError("old_string cannot be empty")
         return value
 
 
@@ -509,39 +525,71 @@ class EditFileTool(WorkspaceTool):
         "must uniquely identify one replacement unless replace_all=true."
     )
     args_model = EditFileArgs
-    annotations = ToolAnnotations(read_only=False, side_effects=True, capabilities=(ToolCapability.WRITE_WORKSPACE,), path_arg="path")
+    annotations = ToolAnnotations(read_only=False, side_effects=True, capabilities=(ToolCapability.WRITE_WORKSPACE,), path_arg="file_path")
 
     async def run(self, args: EditFileArgs, ctx: ToolExecutionContext) -> ToolResult:
-        cwd = self.effective_cwd(ctx)
-        path = self.resolve_for_context(args.path, ctx)
-        if not path.exists() or not path.is_file():
-            return ToolResult(ToolStatus.ERROR, f"File not found: {args.path}", {"error_type": "tool_error"})
+        cache = ctx.read_state if isinstance(ctx.read_state, ReadStateCache) else ReadStateCache()
+        ctx.read_state = cache
         try:
-            raw = path.read_bytes()
-            bom = raw.startswith(b"\xef\xbb\xbf")
-            text = (raw[3:] if bom else raw).decode("utf-8")
-        except UnicodeDecodeError:
-            return ToolResult(ToolStatus.ERROR, f"File is not valid UTF-8: {args.path}", {"error_type": "invalid_utf8", "retryable": False})
-        count = text.count(args.old)
-        if count == 0:
-            return ToolResult(ToolStatus.ERROR, "old text not found", {"error_type": "tool_error"})
-        if count > 1 and not args.replace_all:
-            return ToolResult(ToolStatus.ERROR, f"old text matched {count} times; set replace_all=true", {"error_type": "tool_error"})
-        updated = text.replace(args.old, args.new, -1 if args.replace_all else 1)
-        ending = "\r\n" if "\r\n" in text else "\n"
-        updated = updated.replace("\r\n", "\n").replace("\r", "\n")
-        if ending == "\r\n":
-            updated = updated.replace("\n", "\r\n")
-        path.write_bytes((b"\xef\xbb\xbf" if bom else b"") + updated.encode("utf-8"))
-        display = self.display_path(path, cwd)
-        return ToolResult(ToolStatus.OK, f"Edited {display}; replacements={count if args.replace_all else 1}", {"files_modified": [display], "file_changes": [{"path": display, "operation": "update"}], "diagnostics": {}})
+            plan = ctx.prepared_mutation or prepare_edit(
+                self.effective_cwd(ctx),
+                file_path=args.file_path,
+                old_string=args.old_string,
+                new_string=args.new_string,
+                replace_all=args.replace_all,
+                read_cache=cache,
+                run_id=ctx.run_id,
+                tool_call_id=ctx.tool_call_id,
+            )
+            transaction_id = commit_prepared(plan, session=ctx.session, read_cache=cache)
+        except FileMutationError as exc:
+            return _mutation_error_result(exc)
+        replacements = int(plan.metadata.get("replacements") or 1)
+        return _mutation_success_result(plan, transaction_id, f"Edited {args.file_path}; replacements={replacements}")
+
+
+def _mutation_error_result(exc: FileMutationError) -> ToolResult:
+    return ToolResult(
+        ToolStatus.ERROR,
+        str(exc),
+        {
+            "error_type": exc.error_type,
+            "path": exc.path,
+            "retryable": exc.retryable,
+            "recommended_next_action": "Read the complete current file and prepare the edit again." if exc.error_type in {"file_not_read", "partial_read", "stale_file"} else "",
+        },
+    )
+
+
+def _mutation_success_result(plan, transaction_id: str, content: str) -> ToolResult:
+    return ToolResult(
+        ToolStatus.OK,
+        content,
+        {
+            "transaction_id": transaction_id,
+            "applied_transaction_id": transaction_id,
+            "files_modified": plan.files_modified,
+            "file_changes": plan.file_changes(),
+            "diff": plan.diff,
+            "diff_review": plan.diff_review.to_payload(),
+            "version_summary": [change["after"] for change in plan.file_changes()],
+            "diagnostics": {},
+        },
+    )
 
 
 class RunShellArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     command: str = Field(min_length=1)
     purpose: str = Field(min_length=1)
     expected_effect: str = Field(min_length=1)
     timeout_seconds: int = Field(default=120, ge=1, le=600)
+    write_paths: list[str] = Field(default_factory=list)
+
+
+def verification_cache_paths() -> list[str]:
+    return [".pytest_cache", ".mypy_cache", ".ruff_cache", "__pycache__"]
 
 
 class RunShellTool(WorkspaceTool):
@@ -566,7 +614,36 @@ class RunShellTool(WorkspaceTool):
                 shell_unavailable_message("Shell sandbox backend is unavailable."),
                 shell_unavailable_metadata(policy.metadata()),
             )
-        return await ShellRunner().run(
+        write_roots: list[Path] = []
+        before: dict[str, FileSnapshot] = {}
+        allow_environment_writes = policy.risk == "dependency_install"
+        if policy.workspace_write:
+            if not args.write_paths:
+                return ToolResult(
+                    ToolStatus.ERROR,
+                    "A workspace-writing shell command must declare write_paths.",
+                    {"error_type": "checkpoint_incomplete", "retryable": True, **policy.metadata()},
+                )
+            try:
+                verification = bool(getattr(ctx, "verification_command", False))
+                if verification:
+                    allowed_caches = set(verification_cache_paths())
+                    if any(not set(Path(value).parts) & allowed_caches for value in args.write_paths):
+                        return ToolResult(ToolStatus.ERROR, "Verification commands may write only test cache paths.", {"error_type": "checkpoint_incomplete"})
+                    for value in args.write_paths:
+                        resolve_workspace_path(cwd, value).mkdir(parents=True, exist_ok=True)
+                write_roots, before = snapshot_write_roots(
+                    cwd,
+                    args.write_paths,
+                    allow_test_caches=verification,
+                    allow_environment_paths=allow_environment_writes,
+                )
+            except FileMutationError as exc:
+                return _mutation_error_result(exc)
+            if ctx.session is None:
+                return ToolResult(ToolStatus.ERROR, "Writable shell requires an active session transaction store.", {"error_type": "checkpoint_incomplete"})
+            ctx.session.capture_checkpoint_before(list(before.values()))
+        result = await ShellRunner().run(
             ShellRunRequest(
                 command=args.command,
                 cwd=cwd,
@@ -574,9 +651,130 @@ class RunShellTool(WorkspaceTool):
                 timeout_seconds=args.timeout_seconds,
                 policy=policy,
                 permission_mode=mode,
+                write_roots=tuple(write_roots),
+                verification_command=bool(getattr(ctx, "verification_command", False)),
+                allow_environment_writes=allow_environment_writes,
             ),
             ctx,
         )
+        if not policy.workspace_write:
+            return result
+        try:
+            _roots, after = snapshot_write_roots(
+                cwd,
+                args.write_paths,
+                allow_test_caches=bool(getattr(ctx, "verification_command", False)),
+                allow_environment_paths=allow_environment_writes,
+            )
+        except FileMutationError as exc:
+            result.status = ToolStatus.ERROR
+            result.content += f"\n\nCheckpoint after shell execution is incomplete: {exc}"
+            result.metadata.update({"error_type": "checkpoint_incomplete", "checkpoint_incomplete": True})
+            return result
+        external_effects = (
+            ["dependency installation may change environment state outside rewind coverage"]
+            if policy.risk == "dependency_install"
+            else []
+        )
+        try:
+            transaction_id, review, files = _record_shell_workspace_transaction(
+                ctx,
+                args,
+                before,
+                after,
+                external_effects=external_effects,
+            )
+        except RuntimeError as exc:
+            result.status = ToolStatus.ERROR
+            result.content += f"\n\nWorkspace transaction could not be recorded: {exc}"
+            result.metadata.update({"error_type": "transaction_conflict", "retryable": True})
+            return result
+        if files or transaction_id:
+            result.metadata.update(
+                {
+                    "transaction_id": transaction_id,
+                    "applied_transaction_id": transaction_id,
+                    "files_modified": files,
+                    "file_changes": _shell_file_changes(before, after),
+                    "diff_review": review.to_payload(),
+                    "diff": review.unified(),
+                    "write_roots": [self.display_path(path, cwd) for path in write_roots],
+                    "external_effects": external_effects,
+                    "rewindable": not external_effects,
+                }
+            )
+        return result
+
+
+def _record_shell_workspace_transaction(
+    ctx: ToolExecutionContext,
+    args: RunShellArgs,
+    before: dict[str, FileSnapshot],
+    after: dict[str, FileSnapshot],
+    *,
+    external_effects: list[str] | None = None,
+):
+    changed = [path for path in sorted(set(before) | set(after)) if _shell_snapshot_changed(before.get(path), after.get(path))]
+    diffs = []
+    entries: list[dict] = []
+    after_states: list[FileSnapshot] = []
+    for path in changed:
+        prior = before.get(path, FileSnapshot(FileVersion(path, False)))
+        next_value = after.get(path, FileSnapshot(FileVersion(path, False)))
+        entries.append(
+            {
+                "path": path,
+                "before_exists": prior.version.exists,
+                "before_content": prior.raw_bytes,
+                "before_digest": prior.version.sha256,
+                "after_exists": next_value.version.exists,
+                "after_content": next_value.raw_bytes,
+                "after_digest": next_value.version.sha256,
+                "mode": next_value.mode if next_value.version.exists else prior.mode,
+            }
+        )
+        diffs.append(
+            build_file_diff(
+                path=path,
+                before=prior.text,
+                after=next_value.text,
+                before_exists=prior.version.exists,
+                after_exists=next_value.version.exists,
+            )
+        )
+        after_states.append(next_value)
+    review = build_diff_set(source="tool_preview", files=diffs)
+    if not entries and not external_effects:
+        return "", review, []
+    transaction = ctx.session.transactions.record(
+        f"run_shell:{ctx.tool_call_id or args.command[:48]}",
+        entries,
+        run_id=ctx.run_id,
+        tool_call_id=ctx.tool_call_id,
+        checkpoint_id=str(getattr(ctx.session, "active_checkpoint_id", "") or ""),
+        diff_review=review.to_payload(),
+        files_modified=changed,
+        external_effects=external_effects,
+    )
+    ctx.session.workspace_shell_transaction_committed(transaction, after_states, review)
+    return transaction.transaction_id, review, changed
+
+
+def _shell_snapshot_changed(before: FileSnapshot | None, after: FileSnapshot | None) -> bool:
+    before = before or FileSnapshot(FileVersion("", False))
+    after = after or FileSnapshot(FileVersion("", False))
+    return before.version.exists != after.version.exists or (before.version.exists and before.version.sha256 != after.version.sha256)
+
+
+def _shell_file_changes(before: dict[str, FileSnapshot], after: dict[str, FileSnapshot]) -> list[dict]:
+    rows: list[dict] = []
+    for path in sorted(set(before) | set(after)):
+        prior = before.get(path, FileSnapshot(FileVersion(path, False)))
+        next_value = after.get(path, FileSnapshot(FileVersion(path, False)))
+        if not _shell_snapshot_changed(prior, next_value):
+            continue
+        rows.append({"path": path, "operation": "add" if not prior.version.exists else "delete" if not next_value.version.exists else "update", "before": prior.version.summary(), "after": next_value.version.summary()})
+    return rows
 
 
 class GlobFilesArgs(BaseModel):
@@ -914,6 +1112,7 @@ class ApplyAgentCandidateTool(WorkspaceTool):
     async def run(self, args: ApplyAgentCandidateArgs, ctx: ToolExecutionContext) -> ToolResult:
         from agentlab.core.models import SandboxReviewDecision
         from agentlab.core.sandbox import GitWorktreeSandbox, SandboxError
+        from agentlab.core.file_mutations import MutationFile, PreparedMutation
         from agentlab.core.subagent import CANDIDATE_FILE
         from agentlab.permissions import PermissionMode, is_sensitive_path
 
@@ -927,8 +1126,15 @@ class ApplyAgentCandidateTool(WorkspaceTool):
             candidate = json.loads(candidate_path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError) as exc:
             return ToolResult(ToolStatus.ERROR, f"Subagent sandbox candidate is unavailable: {exc}", {"error_type": "agent_candidate_missing", "agent_id": args.agent_id})
+        candidate_sandbox_path = Path(str(candidate.get("sandbox_path") or "")).resolve(strict=False)
         sandbox = GitWorktreeSandbox(cwd=self.cwd, session=ctx.session, run_id=args.agent_id)
-        if str(candidate.get("sandbox_path") or "") != str(sandbox.path) or not sandbox.path.exists():
+        try:
+            candidate_sandbox_path.relative_to(self.cwd / ".agentlab" / "worktrees")
+        except ValueError:
+            return ToolResult(ToolStatus.ERROR, "Subagent sandbox candidate path is invalid.", {"error_type": "agent_candidate_stale", "agent_id": args.agent_id})
+        sandbox.path = candidate_sandbox_path
+        sandbox.sandbox_id = str(candidate.get("sandbox_id") or sandbox.sandbox_id)
+        if not sandbox.path.exists():
             return ToolResult(ToolStatus.ERROR, "Subagent sandbox candidate is stale or no longer available.", {"error_type": "agent_candidate_stale", "agent_id": args.agent_id})
         sandbox.active = True
         try:
@@ -936,18 +1142,33 @@ class ApplyAgentCandidateTool(WorkspaceTool):
             if diff is None or not diff.changed_files:
                 await sandbox.discard()
                 return ToolResult(ToolStatus.ERROR, "Subagent sandbox candidate has no remaining changes.", {"error_type": "agent_candidate_empty", "agent_id": args.agent_id})
-            if diff.binary_files:
-                await sandbox.discard()
-                return ToolResult(ToolStatus.ERROR, "Subagent sandbox candidate contains unsupported binary files.", {"error_type": "agent_candidate_binary", "agent_id": args.agent_id})
             protected = [path for path in diff.changed_files if is_sensitive_path(self.cwd / path, self.cwd)]
             if protected:
                 await sandbox.discard()
                 return ToolResult(ToolStatus.DENIED, "Subagent candidate touches protected paths: " + ", ".join(protected), {"error_type": "agent_candidate_protected_path", "agent_id": args.agent_id, "changed_files": diff.changed_files})
+            mutation_files: list[MutationFile] = []
+            mutation_diffs = []
+            for relative in diff.changed_files:
+                before = snapshot_file(self.cwd, relative)
+                after = snapshot_file(sandbox.path, relative)
+                after_bytes = after.raw_bytes if after.version.exists else None
+                mutation_files.append(MutationFile(relative, self.cwd / relative, before, after_bytes, after.text, "update" if before.version.exists and after.version.exists else "add" if after.version.exists else "delete"))
+                mutation_diffs.append(build_file_diff(path=relative, before=before.text, after=after.text, before_exists=before.version.exists, after_exists=after.version.exists))
+            review = build_diff_set(source="tool_preview", files=mutation_diffs)
+            plan = PreparedMutation(
+                f"candidate-{uuid4().hex[:16]}",
+                "apply_agent_candidate",
+                tuple(mutation_files),
+                review,
+                self.cwd,
+                run_id=ctx.run_id,
+                tool_call_id=ctx.tool_call_id,
+            )
             payload = {
                 "sandbox_id": diff.sandbox_id,
                 "sandbox_path": diff.sandbox_path,
                 "diff": diff.diff,
-                "diff_review": diff.review.to_payload() if diff.review else {},
+                "diff_review": review.to_payload(),
                 "changed_files": diff.changed_files,
                 "binary_files": diff.binary_files,
                 "agent_id": args.agent_id,
@@ -955,11 +1176,6 @@ class ApplyAgentCandidateTool(WorkspaceTool):
                 "source": "subagent_candidate",
             }
             approved = PermissionMode.normalize(ctx.permission_mode) == PermissionMode.AUTO
-            if approved and getattr(ctx.run_config, "sandbox_verify_commands", ()):
-                try:
-                    await sandbox.verify(tuple(ctx.run_config.sandbox_verify_commands), run_config=ctx.run_config, permission_mode=ctx.permission_mode)
-                except SandboxError:
-                    approved = False
             if not approved:
                 decision = await ctx.review_sandbox(payload)
                 if isinstance(decision, bool):
@@ -968,16 +1184,17 @@ class ApplyAgentCandidateTool(WorkspaceTool):
             if not approved:
                 await sandbox.discard()
                 return ToolResult(ToolStatus.DENIED, "Subagent sandbox candidate was discarded by parent review.", {"error_type": "agent_candidate_discarded", **payload})
-            applied = await sandbox.apply(f"agent-candidate:{args.agent_id}")
+            cache = ctx.read_state if isinstance(ctx.read_state, ReadStateCache) else ReadStateCache()
+            transaction_id = commit_prepared(plan, session=ctx.session, read_cache=cache)
             await sandbox.discard()
             return ToolResult(
                 ToolStatus.OK,
-                f"Applied subagent candidate {args.agent_id}: " + ", ".join(applied.changed_files),
-                {"agent_id": args.agent_id, "agent_name": payload["agent_name"], "changed_files": applied.changed_files, "applied_transaction_id": applied.transaction_id, **payload},
+                f"Applied subagent candidate {args.agent_id}: " + ", ".join(plan.files_modified),
+                {"agent_id": args.agent_id, "agent_name": payload["agent_name"], "changed_files": plan.files_modified, "files_modified": plan.files_modified, "file_changes": plan.file_changes(), "transaction_id": transaction_id, "applied_transaction_id": transaction_id, **payload},
             )
-        except SandboxError as exc:
+        except (SandboxError, FileMutationError) as exc:
             await sandbox.discard()
-            return ToolResult(ToolStatus.ERROR, str(exc), {"error_type": "agent_candidate_apply_failed", "agent_id": args.agent_id})
+            return ToolResult(ToolStatus.ERROR, str(exc), {"error_type": getattr(exc, "error_type", "agent_candidate_apply_failed"), "agent_id": args.agent_id})
 
 
 def _agent_status_content(record) -> str:

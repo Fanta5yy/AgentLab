@@ -29,6 +29,7 @@ from agentlab.core.models import (
 from agentlab.core.prompting import PromptBuilder
 from agentlab.core.sandbox import GitWorktreeSandbox, SandboxError
 from agentlab.core.tool_failures import RepeatedToolFailureGuard
+from agentlab.core.file_mutations import ReadStateCache
 from agentlab.core.tool_executor import PlannedToolCall, ToolExecutor
 from agentlab.permissions import PermissionDecision, PermissionMode, permission_context_from_run_config
 from agentlab.providers.base import LLMProvider, ToolCall
@@ -655,9 +656,8 @@ class SubagentRunner:
         self._started_at = 0.0
         self.sandbox = parent_sandbox or GitWorktreeSandbox(
             cwd=self.cwd,
-            session=self.parent_session or self.session,
+            session=self.session,
             run_id=self.sub_run_id,
-            worktree_base=self.run_config.sandbox_worktree_base,
         )
         self._owns_sandbox = parent_sandbox is None
         self.sandbox_candidate_ref = ""
@@ -670,6 +670,7 @@ class SubagentRunner:
         self._forced_finalization_reason = ""
         self._model_calls = 0
         self._event_sequence = 0
+        self.read_state = ReadStateCache()
 
     async def run(self, task: str, focus: str = "") -> SubagentResult:
         self._started_at = monotonic()
@@ -677,7 +678,8 @@ class SubagentRunner:
         self.delegated_task = task
         self.focus = focus
         self._upsert_run_record(AgentWorkerStatus.RUNNING, task=task, focus=focus, last_event="started")
-        self.session.append_message({"role": "user", "content": self._task_prompt(task, focus)})
+        message = self.session.append_message({"role": "user", "content": self._task_prompt(task, focus)})
+        self.session.create_checkpoint(message, permission_mode=self.permission_mode.value)
         await self._update_parent_task("in_progress")
         search_tool = self.registry.get("web_search")
         search_available = bool(search_tool is not None and getattr(search_tool, "available", lambda: True)())
@@ -1037,6 +1039,15 @@ class SubagentRunner:
                 },
             )
             return result
+        try:
+            await self.sandbox.prepare_tool(
+                tool_call.name,
+                tool_call.arguments,
+                permission_mode=self.permission_mode,
+                run_config=self.run_config,
+            )
+        except SandboxError as exc:
+            return ToolResult(ToolStatus.ERROR, str(exc), {"error_type": "sandbox_error"})
         executor = ToolExecutor(
             cwd=self.cwd,
             registry=self.registry,
@@ -1053,8 +1064,13 @@ class SubagentRunner:
             sandbox=self.sandbox,
             artifact_session=self.session,
             mcp_lock=self.mcp_lock,
+            read_state=self.read_state,
         )
         step, decision, outcome = executor.plan(self.sub_run_id, tool_call)
+        prepared_mutation, preparation_error = executor.prepare_file_mutation(tool_call, run_id=self.sub_run_id)
+        if preparation_error is not None:
+            await self._emit_progress("agent_tool_finished", {"tool_call_id": tool_call.id, "name": tool_call.name, "status": preparation_error.status.value, "result": preparation_error.content, "metadata": preparation_error.metadata})
+            return preparation_error
         base_payload = {
             "tool_call_id": tool_call.id,
             "name": tool_call.name,
@@ -1134,7 +1150,7 @@ class SubagentRunner:
             result = ToolResult(ToolStatus.DENIED, content, {"error_type": outcome.action.value, **outcome.metadata_dict()})
             await self._emit_progress("agent_tool_finished", {**base_payload, "status": result.status.value, "result": result.content, "metadata": result.metadata})
             return result
-        planned = [PlannedToolCall(step=step, tool_call=tool_call, decision=decision, outcome=outcome)]
+        planned = [PlannedToolCall(step=step, tool_call=tool_call, decision=decision, outcome=outcome, prepared_mutation=prepared_mutation)]
         self._update_run_record(AgentWorkerStatus.RUNNING, last_event=f"running tool: {tool_call.name}", waiting_for="")
         await self._emit_progress("agent_tool_started", base_payload)
         if tool_call.name == "mcp_call_tool" or str(tool_call.name).startswith("mcp__"):

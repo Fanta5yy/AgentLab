@@ -30,7 +30,7 @@ def main() -> int:
     changed = subprocess.run(["git", "diff", "--name-only", "HEAD"], cwd=args.workspace, capture_output=True, text=True).stdout.strip()
     line_count = len((args.workspace / "README.md").read_text(encoding="utf-8").splitlines())
     checks = [
-        {"name": "shell_guidance", "passed": shell_guidance, "detail": "first wc request received guidance"},
+        {"name": "shell_guidance", "passed": shell_guidance, "detail": "workspace-writing shell request received guidance"},
         {"name": "read_file_recovery", "passed": read_succeeded, "detail": "read_file completed after guidance"},
         {"name": "correct_answer", "passed": str(line_count) in final_text, "detail": final_text},
         {"name": "no_workspace_changes", "passed": not changed, "detail": changed},

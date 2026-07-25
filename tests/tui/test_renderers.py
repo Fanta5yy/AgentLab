@@ -101,7 +101,7 @@ def test_streaming_shell_chunk_is_rendered_without_hashing_progress_dict() -> No
 
 def test_live_tool_activity_uses_renderer_targets_and_semantic_verbs() -> None:
     cases = [
-        ("read_file", {"path": "README.md"}, "Reading README.md..."),
+        ("read_file", {"file_path": "README.md"}, "Reading README.md..."),
         ("web_search", {"query": "Textual layout"}, "Searching the web Textual layout..."),
         ("run_shell", {"command": "uv run pytest -q"}, "Running command uv run pytest -q..."),
         ("apply_patch", {"path": "agentlab/tui/events.py"}, "Applying patch agentlab/tui/events.py..."),

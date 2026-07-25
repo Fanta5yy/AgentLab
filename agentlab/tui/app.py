@@ -1350,15 +1350,7 @@ class AgentLabApp(App[None]):
         self.push_screen(DiffScreen(review, title="Pending sandbox diff"))
 
     def _latest_diff(self) -> dict[str, Any] | None:
-        for entry_id in reversed(self.state.transcript.order):
-            entry = self.state.transcript.entries[entry_id]
-            review = entry.metadata.get("diff_preview") or entry.metadata.get("diff_review")
-            if isinstance(review, dict):
-                return review
-        transaction = self.store.latest_apply_transaction()
-        if transaction is not None:
-            return {"changed_files": [item.path for item in transaction.files]}
-        return None
+        return self.store.latest_run_diff()
 
     async def _open_subagent(self, agent_id: str) -> None:
         detail = self.runtime.load_subagent_detail(agent_id)
@@ -1540,11 +1532,12 @@ class AgentLabApp(App[None]):
         register("agents", "Inspect or control subagents", self._cmd_agents, argument_hint="[show|stop|run]", category="Work", kind=CommandKind.PANEL)
         register("skills", "Browse AgentLab Markdown workflows", self._cmd_skills, argument_hint="[reload]", category="Work", kind=CommandKind.PANEL)
         register("undo", "Undo an apply transaction", self._cmd_undo, argument_hint="[latest|ID]", category="AgentLab", source=CommandSource.AGENTLAB)
+        register("rewind", "Restore a previous message checkpoint", self._cmd_rewind, argument_hint="[MESSAGE_OR_CHECKPOINT]", category="AgentLab", kind=CommandKind.PANEL, source=CommandSource.AGENTLAB)
+        register("recovery", "Resolve blocked workspace transactions", self._cmd_recovery, category="AgentLab", kind=CommandKind.PANEL, source=CommandSource.AGENTLAB)
         register("parallel", "Run explicit parallel research", self._cmd_parallel, argument_hint="research ...", category="AgentLab", source=CommandSource.AGENTLAB)
         for name, description, reason in (
             ("hooks", "Inspect hook configuration", "Hook execution is not implemented yet."),
             ("statusline", "Configure a status line", "AgentLab has no external status-line protocol yet."),
-            ("rewind", "Restore a previous checkpoint", "Session filesystem checkpoints are not available yet."),
             ("cost", "Show provider cost", "The active provider does not expose a reliable pricing catalog yet."),
             ("export", "Export the current conversation", "Transcript export formats are not implemented yet."),
             ("add-dir", "Add another workspace directory", "Additional writable workspace roots need an explicit safety design."),
@@ -1648,6 +1641,26 @@ class AgentLabApp(App[None]):
     async def _resume_session(self, session_id: str) -> None:
         """Switch runtime storage first, then rebuild every session-derived TUI view."""
         await self.broker.cancel_all()
+        summary = next((item for item in self.runtime.list_sessions() if item.session_id == session_id), None)
+        if summary is not None and summary.schema_version == 4:
+            try:
+                events = self.runtime.view_legacy_session(session_id)
+            except Exception as exc:
+                await self._add_system(f"legacy viewer failed: {_safe_error(exc)}")
+                return
+            messages = [event for event in events if event.type == "message"]
+            self._open_command_panel(
+                f"Legacy v4 · {summary.title}",
+                [
+                    CommandPanelItem(
+                        str(event.payload.get("role") or "message"),
+                        detail=str(event.payload.get("content") or "")[:500],
+                        disabled=True,
+                    )
+                    for event in messages
+                ] or [CommandPanelItem("No messages", disabled=True)],
+            )
+            return
         try:
             await self.runtime.switch_session(session_id)
         except FileNotFoundError as exc:
@@ -1850,6 +1863,124 @@ class AgentLabApp(App[None]):
             await self._add_system(f"undo failed: {_safe_error(exc)}")
             return
         await self._add_system(f"undone {record.transaction_id}")
+
+    async def _cmd_recovery(self, _rest: str) -> None:
+        records = self.runtime.recovery_required_transactions()
+        if not records:
+            await self._add_system("recovery: no blocked workspace transactions")
+            return
+        self._open_command_panel(
+            "Workspace recovery",
+            [
+                CommandPanelItem(record.transaction_id, value=record.transaction_id, detail=record.error or "unknown mixed workspace state")
+                for record in records
+            ],
+            self._select_recovery_transaction,
+        )
+
+    async def _select_recovery_transaction(self, transaction_id: str) -> None:
+        self._open_command_panel(
+            "Recovery action",
+            [
+                CommandPanelItem("Keep current workspace", value=transaction_id, detail="does not overwrite files; preserves the journal for audit"),
+                CommandPanelItem("Cancel", value="cancel"),
+            ],
+            self._confirm_recovery_keep_workspace,
+        )
+
+    async def _confirm_recovery_keep_workspace(self, transaction_id: str) -> None:
+        if transaction_id == "cancel":
+            return
+        try:
+            transaction = self.runtime.resolve_recovery_keep_workspace(transaction_id)
+        except Exception as exc:
+            await self._add_system(f"recovery failed: {_safe_error(exc)}")
+            return
+        await self._add_system(f"recovery resolved: kept workspace and retained journal {transaction.transaction_id}")
+
+    async def _cmd_rewind(self, rest: str) -> None:
+        parts = rest.split()
+        if len(parts) == 2 and parts[1] in {"both", "code", "conversation"}:
+            await self._run_rewind(parts[0], parts[1])
+            return
+        checkpoints = self.store.list_checkpoints()
+        if not checkpoints:
+            await self._add_system("rewind: no checkpoints")
+            return
+        if parts:
+            target = self.store.checkpoints.get(parts[0]) or self.store.checkpoint_for_message(parts[0])
+            if target is None:
+                await self._add_system(f"rewind: checkpoint or message not found: {parts[0]}")
+                return
+            self._open_rewind_actions(target.checkpoint_id)
+            return
+        items = [
+            CommandPanelItem(
+                checkpoint.message_id or checkpoint.checkpoint_id,
+                value=checkpoint.checkpoint_id,
+                detail=f"{checkpoint.created_at} · {len(checkpoint.manifest)} tracked files",
+            )
+            for checkpoint in reversed(checkpoints)
+        ]
+        self._open_command_panel("Rewind to message", items, self._select_rewind_checkpoint)
+
+    async def _select_rewind_checkpoint(self, checkpoint_id: str) -> None:
+        self._open_rewind_actions(checkpoint_id)
+
+    def _open_rewind_actions(self, checkpoint_id: str) -> None:
+        self._open_command_panel(
+            "Rewind scope",
+            [
+                CommandPanelItem("Code and conversation", value=f"{checkpoint_id}|both", detail="restore files, task/plan state, mode, and branch"),
+                CommandPanelItem("Code only", value=f"{checkpoint_id}|code", detail="restore tracked workspace files"),
+                CommandPanelItem("Conversation only", value=f"{checkpoint_id}|conversation", detail="branch transcript and restore session state"),
+                CommandPanelItem("Cancel", value=f"{checkpoint_id}|cancel"),
+            ],
+            self._select_rewind_action,
+        )
+
+    async def _select_rewind_action(self, value: str) -> None:
+        checkpoint_id, _, mode = value.partition("|")
+        if mode == "cancel":
+            self.query_one(PromptEditor).focus()
+            return
+        if mode in {"both", "code"}:
+            try:
+                preview = self.runtime.rewind_preview(checkpoint_id)
+            except Exception as exc:
+                await self._add_system(f"rewind failed: {_safe_error(exc)}")
+                return
+
+            def reviewed(_: None) -> None:
+                self._open_command_panel(
+                    "Apply rewind",
+                    [
+                        CommandPanelItem("Apply", value=f"{checkpoint_id}|{mode}", detail="workspace CAS will be checked again"),
+                        CommandPanelItem("Cancel", value="cancel"),
+                    ],
+                    self._confirm_rewind,
+                )
+
+            self.push_screen(DiffScreen(preview, title="Rewind code diff"), reviewed)
+            return
+        await self._run_rewind(checkpoint_id, mode)
+
+    async def _confirm_rewind(self, value: str) -> None:
+        if value == "cancel":
+            return
+        checkpoint_id, _, mode = value.partition("|")
+        await self._run_rewind(checkpoint_id, mode)
+
+    async def _run_rewind(self, target: str, mode: str) -> None:
+        try:
+            result = await self.runtime.rewind(target, mode=mode)
+        except Exception as exc:
+            await self._add_system(f"rewind failed: {_safe_error(exc)}")
+            return
+        if mode in {"both", "conversation"}:
+            await self._reset_session_projection()
+        suffix = f" transaction={result['transaction_id']}" if result.get("transaction_id") else ""
+        await self._add_system(f"rewound {result['checkpoint_id']} mode={mode}{suffix}")
 
     async def _cmd_agents(self, rest: str) -> None:
         parts = rest.split(maxsplit=1)

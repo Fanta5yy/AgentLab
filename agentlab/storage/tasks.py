@@ -116,6 +116,17 @@ class TaskStore:
     def get(self, task_id: str) -> Task | None:
         return self._read(str(task_id))
 
+    def restore_snapshot(self, values: list[dict[str, Any]]) -> None:
+        """Replace durable task state from a checkpoint after schema validation."""
+
+        tasks = {task.id: task for task in (Task.from_dict(dict(item)) for item in values)}
+        self._validate_graph(tasks)
+        with exclusive_lock(self.lock_path):
+            existing = {task.id for task in self.list()}
+            for task_id in existing - set(tasks):
+                durable_unlink(self.paths.task_path(self.task_list_id, task_id))
+            self._write_many_locked({self.paths.task_path(self.task_list_id, task_id): task.to_dict() for task_id, task in tasks.items()})
+
     @staticmethod
     def _validate_task_id(task_id: str) -> str:
         if not task_id.isdecimal() or int(task_id) < 1:

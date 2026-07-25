@@ -12,7 +12,6 @@ from uuid import uuid4
 from agentlab.config import MAX_MODEL_CALLS, MAX_TOOL_STEPS
 from agentlab.core.verification import RunVerifier, VerificationDecision, VerificationGate, VerificationGateDecision
 from agentlab.core.context import CompactedContext, ContextManager
-from agentlab.core.diff_preview import build_diff_preview
 from agentlab.core.models import (
     AgentEvent,
     AgentRunConfig,
@@ -28,7 +27,6 @@ from agentlab.core.models import (
     UsageInfo,
 )
 from agentlab.core.auto_reviewer import AutoReviewAction
-from agentlab.core.sandbox import GitWorktreeSandbox, SandboxDiff, SandboxError
 from agentlab.core.subagent import AgentWorkerSupervisor
 from agentlab.core.tool_failures import RepeatedToolFailureGuard
 from agentlab.core.tool_executor import PlannedToolCall, ToolExecutor
@@ -38,6 +36,7 @@ from agentlab.session_runtime import SessionRuntime, now_iso
 from agentlab.shell_config import shell_config_from_run_config, validate_shell_config
 from agentlab.shell_errors import SHELL_READ_ONLY_ALTERNATIVES, SHELL_UNAVAILABLE_CODE
 from agentlab.tools import ToolRegistry, ToolResult, ToolStatus
+from agentlab.tools.filesystem import verification_cache_paths
 
 ApprovalCallback = Callable[[ToolCall, PermissionDecision], Awaitable[ApprovalDecision]]
 EventCallback = Callable[[str, dict], Awaitable[None]]
@@ -178,7 +177,7 @@ class CodingAgent:
         self._cancel_requested = False
         self._active_user_text = ""
         self._active_run_id = ""
-        self._active_sandbox: GitWorktreeSandbox | None = None
+        self._active_sandbox = None
         self._active_auxiliary_model_calls = 0
         self._active_budget_continuations = 0
         self._active_progress_evidence: list[str] = []
@@ -250,14 +249,10 @@ class CodingAgent:
         visible_user_text = "" if is_background_notification else (display_text if display_text is not None else user_text).strip()
         run_id = uuid4().hex
         run_state = RunState(run_id=run_id, user_text=visible_user_text, status=RunStatus.STARTED)
-        sandbox = GitWorktreeSandbox(
-            cwd=self.cwd,
-            session=self.session,
-            run_id=run_id,
-            worktree_base=self.run_config.sandbox_worktree_base,
-        )
-        self._active_sandbox = sandbox
-        self.executor.sandbox = sandbox
+        # The main agent edits the actual workspace. Candidate worktrees remain
+        # a background-subagent isolation detail only.
+        self._active_sandbox = None
+        self.executor.sandbox = None
         self._cancel_requested = False
         self._active_user_text = user_text
         self._active_run_id = run_id
@@ -282,7 +277,17 @@ class CodingAgent:
             metadata = dict(message_metadata or {})
             if visible_user_text != user_text:
                 metadata["display_text"] = visible_user_text
-            self.session.append_message({"role": "user", "content": user_text, "metadata": metadata})
+            user_message = self.session.append_message({"role": "user", "content": user_text, "metadata": metadata})
+            checkpoint = self.session.create_checkpoint(user_message, permission_mode=self.permission_mode.value)
+            await self._emit_event(
+                "checkpoint_created",
+                run_state,
+                {
+                    "checkpoint_id": checkpoint.checkpoint_id,
+                    "message_id": checkpoint.message_id,
+                    "permission_mode": checkpoint.permission_mode,
+                },
+            )
         await self._preload_mcp_always_load()
 
         model_calls = 0
@@ -624,16 +629,14 @@ class CodingAgent:
                 for tool_index, tool_call in enumerate(provider_event.tool_calls or []):
                     self._raise_if_cancelled()
                     # Write tools are serial. Flush an earlier mutable segment
-                    # before previewing the next tool so its preview sees the
-                    # current sandbox filesystem, not the original workspace.
+                    # before preparing the next mutation against the workspace.
                     if _contains_mutable_tool(self.registry, planned_calls):
                         outcomes.extend(await self.executor.execute_many(planned_calls))
                         planned_calls.clear()
-                    preview_root = sandbox.tool_cwd(self.cwd)
-                    diff_preview = build_diff_preview(preview_root, tool_call.name, tool_call.arguments)
-                    preview_payload = diff_preview.to_payload() if diff_preview else None
                     step, decision, outcome = self.executor.plan(run_id, tool_call)
-                    loop_result = self._shell_loop_breaker_result(
+                    prepared_mutation, preparation_error = self.executor.prepare_file_mutation(tool_call, run_id=run_id)
+                    preview_payload = prepared_mutation.diff_review.to_payload() if prepared_mutation is not None else None
+                    loop_result = preparation_error or self._shell_loop_breaker_result(
                         tool_call,
                         shell_workspace_unavailable=shell_workspace_unavailable,
                         shell_denied_counts=shell_denied_counts,
@@ -657,9 +660,21 @@ class CodingAgent:
                         "model_call": model_calls,
                         "tool_index": tool_index,
                     }
+                    if prepared_mutation is not None:
+                        await self._emit_event(
+                            "workspace_change_prepared",
+                            run_state,
+                            {
+                                "tool_call_id": tool_call.id,
+                                "name": tool_call.name,
+                                "files_modified": prepared_mutation.files_modified,
+                                "file_changes": prepared_mutation.file_changes(),
+                                "diff_review": preview_payload,
+                            },
+                        )
                     await self._emit_event("tool_requested", run_state, payload)
                     if loop_result is not None:
-                        planned_calls.append(PlannedToolCall(step=step, tool_call=tool_call, decision=decision, outcome=outcome, result=loop_result))
+                        planned_calls.append(PlannedToolCall(step=step, tool_call=tool_call, decision=decision, outcome=outcome, result=loop_result, prepared_mutation=prepared_mutation))
                         planned_steps.append((tool_call, payload, step, decision))
                         continue
                     if decision == PermissionDecision.ASK:
@@ -682,7 +697,7 @@ class CodingAgent:
                                 payload["decision"] = decision.value
                                 payload["metadata"] = step.metadata
                                 planned_steps.append((tool_call, payload, step, decision))
-                                planned_calls.append(PlannedToolCall(step=step, tool_call=tool_call, decision=decision, outcome=outcome))
+                                planned_calls.append(PlannedToolCall(step=step, tool_call=tool_call, decision=decision, outcome=outcome, prepared_mutation=prepared_mutation))
                                 continue
                             if review.action == AutoReviewAction.REJECT_WITH_GUIDANCE:
                                 step.status = ToolStatus.DENIED.value
@@ -690,7 +705,7 @@ class CodingAgent:
                                 step.metadata.update({"auto_review_action": review.action.value, "auto_review_reason": review.reason})
                                 payload["metadata"] = step.metadata
                                 guidance = self._permission_guidance_result(tool_call, outcome, review.reason, review.safer_alternative)
-                                planned_calls.append(PlannedToolCall(step=step, tool_call=tool_call, decision=PermissionDecision.DENY, outcome=outcome, result=guidance))
+                                planned_calls.append(PlannedToolCall(step=step, tool_call=tool_call, decision=PermissionDecision.DENY, outcome=outcome, result=guidance, prepared_mutation=prepared_mutation))
                                 planned_steps.append((tool_call, payload, step, PermissionDecision.DENY))
                                 continue
                             step.metadata.update({"auto_review_action": review.action.value, "auto_review_reason": review.reason})
@@ -709,7 +724,7 @@ class CodingAgent:
                             step.status = ToolStatus.DENIED.value
                             step.error_type = "needs_user_guidance"
                             guidance = self._user_guidance_result(tool_call, approval.feedback, outcome)
-                            planned_calls.append(PlannedToolCall(step=step, tool_call=tool_call, decision=PermissionDecision.DENY, outcome=outcome, result=guidance))
+                            planned_calls.append(PlannedToolCall(step=step, tool_call=tool_call, decision=PermissionDecision.DENY, outcome=outcome, result=guidance, prepared_mutation=prepared_mutation))
                             planned_steps.append((tool_call, payload, step, PermissionDecision.DENY))
                             continue
                         if not approval.approved:
@@ -719,7 +734,7 @@ class CodingAgent:
                             if tool_call.name == "run_shell":
                                 command_key = self._shell_command_family(tool_call)
                                 shell_denied_counts[command_key] = shell_denied_counts.get(command_key, 0) + 1
-                            planned = PlannedToolCall(step=step, tool_call=tool_call, decision=PermissionDecision.DENY, outcome=outcome, result=denied)
+                            planned = PlannedToolCall(step=step, tool_call=tool_call, decision=PermissionDecision.DENY, outcome=outcome, result=denied, prepared_mutation=prepared_mutation)
                             planned_calls.append(planned)
                             planned_steps.append((tool_call, payload, step, PermissionDecision.DENY))
                             continue
@@ -729,11 +744,11 @@ class CodingAgent:
                         step.status = ToolStatus.DENIED.value
                         step.error_type = str(outcome.action.value)
                         denied = self._permission_denied_result(tool_call, outcome)
-                        planned_calls.append(PlannedToolCall(step=step, tool_call=tool_call, decision=decision, outcome=outcome, result=denied))
+                        planned_calls.append(PlannedToolCall(step=step, tool_call=tool_call, decision=decision, outcome=outcome, result=denied, prepared_mutation=prepared_mutation))
                         planned_steps.append((tool_call, payload, step, decision))
                         continue
                     planned_steps.append((tool_call, payload, step, decision))
-                    planned_calls.append(PlannedToolCall(step=step, tool_call=tool_call, decision=decision, outcome=outcome))
+                    planned_calls.append(PlannedToolCall(step=step, tool_call=tool_call, decision=decision, outcome=outcome, prepared_mutation=prepared_mutation))
 
                 outcomes.extend(await self.executor.execute_many(planned_calls))
                 for tool_call, payload, _, _ in planned_steps:
@@ -761,6 +776,38 @@ class CodingAgent:
                         "error_type": step.error_type,
                     }
                     await self._emit_event("tool_finished", run_state, finished_payload)
+                    if result.metadata.get("transaction_id"):
+                        change_event = "workspace_change_committed" if result.status in {ToolStatus.OK, ToolStatus.ERROR} else "workspace_change_failed"
+                        await self._emit_event(
+                            change_event,
+                            run_state,
+                            {
+                                "tool_call_id": tool_call.id,
+                                "name": tool_call.name,
+                                "transaction_id": result.metadata.get("transaction_id"),
+                                "files_modified": result.metadata.get("files_modified", []),
+                                "file_changes": result.metadata.get("file_changes", []),
+                                "diff_review": result.metadata.get("diff_review", {}),
+                                "error": result.content if result.status != ToolStatus.OK else "",
+                            },
+                        )
+                    elif result.metadata.get("error_type") in {
+                        "file_not_read",
+                        "partial_read",
+                        "stale_file",
+                        "checkpoint_incomplete",
+                        "transaction_conflict",
+                    }:
+                        await self._emit_event(
+                            "workspace_change_failed",
+                            run_state,
+                            {
+                                "tool_call_id": tool_call.id,
+                                "name": tool_call.name,
+                                "error": result.content,
+                                "error_type": result.metadata.get("error_type"),
+                            },
+                        )
                     await self._emit_task_event_if_needed(run_state, result)
                     await self._emit_plan_event_if_needed(run_state, result, visible_user_text)
                     if str(result.metadata.get("event") or "") == "plan_entered":
@@ -828,8 +875,6 @@ class CodingAgent:
                 },
             )
             self.session.writer.flush()
-            if sandbox.active:
-                await sandbox.discard()
             raise
         except Exception as exc:
             if self._is_context_overflow(exc):
@@ -840,11 +885,6 @@ class CodingAgent:
                     next_action="Resume with a narrower task or run /compact before continuing.",
                 )
                 return await self._pause_run(run_state, paused, StopReason.PAUSED_MODEL_BUDGET, tool_steps, usage)
-            if sandbox.active:
-                try:
-                    await sandbox.discard()
-                except Exception:
-                    pass
             run_state.status = RunStatus.FAILED
             run_state.stop_reason = StopReason.ERROR
             await self._emit_event(
@@ -951,7 +991,10 @@ class CodingAgent:
         )
 
     async def _finish_run(self, run_state: RunState, final_text: str, tool_steps: int, usage: UsageInfo) -> AgentRunResult:
-        final_text = await self._finalize_sandbox(run_state, final_text)
+        await self._run_configured_verifications(run_state)
+        run_diff = self.session.latest_run_diff()
+        if run_diff is not None and run_diff.get("run_id") == run_state.run_id:
+            await self._emit_event("run_diff_ready", run_state, run_diff)
         self._refresh_budget_usage(usage, run_state.model_calls)
         run_state.status = RunStatus.FINISHED
         run_state.final_text = final_text
@@ -1340,76 +1383,78 @@ class CodingAgent:
             },
         )
 
-    async def _finalize_sandbox(self, run_state: RunState, final_text: str) -> str:
-        sandbox = self._active_sandbox
-        if sandbox is None or not sandbox.active:
-            return final_text
-        diff = await sandbox.diff()
-        if diff is None or not diff.changed_files:
-            await self._emit_event(
-                "sandbox_discarded",
-                run_state,
-                {
-                    "sandbox_id": sandbox.sandbox_id,
-                    "sandbox_path": str(sandbox.path),
-                    "reason": "no_changes",
+    async def _finalize_sandbox(self, _run_state: RunState, final_text: str) -> str:
+        """Legacy no-op retained for direct-shell callers during the transition."""
+        return final_text
+
+    async def _run_configured_verifications(self, run_state: RunState) -> None:
+        """Run configured tests after commits with source writes denied by Seatbelt.
+
+        Verification is evidence, not a delayed approval gate: a failure is
+        recorded and shown to the user but never discards an already committed
+        transaction.
+        """
+
+        for index, command in enumerate(self.run_config.verification_commands):
+            command = str(command).strip()
+            if not command:
+                continue
+            tool_call = ToolCall(
+                id=f"verification-{run_state.run_id[:8]}-{index}",
+                name="run_shell",
+                arguments={
+                    "command": command,
+                    "purpose": "Run configured verification after workspace transactions",
+                    "expected_effect": "Run verification; only test cache directories may be written",
+                    "write_paths": verification_cache_paths(),
                 },
             )
-            await sandbox.discard()
-            return final_text
-        payload = {
-            "sandbox_id": diff.sandbox_id,
-            "sandbox_path": diff.sandbox_path,
-            "diff": diff.diff,
-            "diff_review": (
-                diff.review.to_payload()
-                if diff.review
-                else {"schema_version": 2, "source": "sandbox", "files": [], "error": None}
-            ),
-            "changed_files": diff.changed_files,
-            "binary_files": diff.binary_files,
-            "mode": self.permission_mode.value,
-        }
-        await self._emit_event("sandbox_diff_ready", run_state, payload)
-        if diff.binary_files:
-            await self._emit_event("sandbox_apply_failed", run_state, {**payload, "error": "binary files are not supported"})
-            await sandbox.discard()
-            return final_text + "\n\nSandbox changes were not applied because binary files are not supported."
-        approved = self.permission_mode == PermissionMode.AUTO
-        if self.permission_mode == PermissionMode.AUTO and self.run_config.sandbox_verify_commands:
-            try:
-                verify_output = await sandbox.verify(self.run_config.sandbox_verify_commands, run_config=self.run_config, permission_mode=self.permission_mode)
-                await self._emit_event("sandbox_verification_finished", run_state, {**payload, "status": "ok", "output": verify_output})
-            except SandboxError as exc:
-                approved = False
-                await self._emit_event("sandbox_verification_finished", run_state, {**payload, "status": "error", "error": str(exc)})
-        if not approved:
-            await self._emit_event("sandbox_apply_requested", run_state, payload)
-            decision = await self.review_sandbox(payload)
-            if isinstance(decision, bool):
-                decision = SandboxReviewDecision(approved=decision)
-            approved = decision.approved
-        if not approved:
-            await sandbox.discard()
-            await self._emit_event("sandbox_discarded", run_state, {**payload, "reason": "user_denied"})
-            return final_text + "\n\nSandbox changes were discarded."
-        try:
-            applied = await sandbox.apply(f"run:{run_state.run_id}")
-        except SandboxError as exc:
-            await self._emit_event("sandbox_apply_failed", run_state, {**payload, "error": str(exc)})
-            await sandbox.discard()
-            return final_text + f"\n\nSandbox changes were not applied: {exc}"
-        await self._emit_event(
-            "sandbox_applied",
-            run_state,
-            {
-                **payload,
-                "transaction_id": applied.transaction_id,
-                "changed_files": applied.changed_files,
-            },
-        )
-        await sandbox.discard()
-        return final_text
+            step, _decision, _outcome = self.executor.plan(run_state.run_id, tool_call)
+            payload = {
+                "tool_call_id": tool_call.id,
+                "name": tool_call.name,
+                "arguments": tool_call.arguments,
+                "decision": "allow",
+                "metadata": {**step.metadata, "verification_command": True},
+                "model_call": run_state.model_calls,
+                "tool_index": index,
+                "verification_command": True,
+            }
+            await self._emit_event("verification_started", run_state, {"command": command, "index": index})
+            await self._emit_event("tool_requested", run_state, payload)
+            await self._emit_event("tool_started", run_state, payload)
+            result = await self.executor.execute(step, tool_call, verification_command=True)
+            await self._emit_event(
+                "tool_finished",
+                run_state,
+                {
+                    **payload,
+                    "result": result.content,
+                    "status": result.status.value,
+                    "metadata": result.metadata,
+                    "duration_ms": step.duration_ms,
+                    "error_type": step.error_type,
+                },
+            )
+            self.session.append_message(
+                {
+                    "role": "tool",
+                    "tool_call_id": tool_call.id,
+                    "name": tool_call.name,
+                    "content": result.to_model_content(),
+                    "metadata": {**result.metadata, "verification_command": True},
+                }
+            )
+            await self._emit_event(
+                "verification_finished",
+                run_state,
+                {
+                    "command": command,
+                    "index": index,
+                    "status": result.status.value,
+                    "error": result.content if result.status != ToolStatus.OK else "",
+                },
+            )
 
     async def _cancel_tool_batch_for_budget(self, run_state: RunState, tool_calls: list[ToolCall]) -> None:
         for tool_call in tool_calls:

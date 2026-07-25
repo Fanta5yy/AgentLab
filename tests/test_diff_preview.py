@@ -7,7 +7,7 @@ from agentlab.core.diff_preview import build_diff_preview
 
 
 def test_write_file_diff_preview_for_new_file(tmp_path: Path) -> None:
-    preview = build_diff_preview(tmp_path, "write_file", {"path": "hello.txt", "content": "hello\n"})
+    preview = build_diff_preview(tmp_path, "write_file", {"file_path": "hello.txt", "content": "hello\n"})
 
     assert preview is not None
     assert preview.error is None
@@ -21,7 +21,7 @@ def test_write_file_diff_preview_for_new_file(tmp_path: Path) -> None:
 def test_write_file_diff_preview_for_existing_file(tmp_path: Path) -> None:
     (tmp_path / "hello.txt").write_text("old\n", encoding="utf-8")
 
-    preview = build_diff_preview(tmp_path, "write_file", {"path": "hello.txt", "content": "new\n"})
+    preview = build_diff_preview(tmp_path, "write_file", {"file_path": "hello.txt", "content": "new\n"})
 
     assert preview is not None
     assert preview.error is None
@@ -36,7 +36,7 @@ def test_edit_file_diff_preview_for_single_replacement(tmp_path: Path) -> None:
     preview = build_diff_preview(
         tmp_path,
         "edit_file",
-        {"path": "hello.txt", "old": "world", "new": "AgentLab"},
+        {"file_path": "hello.txt", "old_string": "world", "new_string": "AgentLab"},
     )
 
     assert preview is not None
@@ -51,7 +51,7 @@ def test_edit_file_diff_preview_for_replace_all(tmp_path: Path) -> None:
     preview = build_diff_preview(
         tmp_path,
         "edit_file",
-        {"path": "hello.txt", "old": "x", "new": "y", "replace_all": True},
+        {"file_path": "hello.txt", "old_string": "x", "new_string": "y", "replace_all": True},
     )
 
     assert preview is not None
@@ -65,7 +65,7 @@ def test_edit_file_diff_preview_reports_missing_old_text(tmp_path: Path) -> None
     preview = build_diff_preview(
         tmp_path,
         "edit_file",
-        {"path": "hello.txt", "old": "missing", "new": "x"},
+        {"file_path": "hello.txt", "old_string": "missing", "new_string": "x"},
     )
 
     assert preview is not None

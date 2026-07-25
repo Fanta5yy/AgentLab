@@ -169,8 +169,7 @@ class AgentRunConfig:
     compact_target_ratio: float = 0.20
     recent_turns_to_keep: int = 6
     recent_tool_results_to_keep: int = 3
-    sandbox_verify_commands: tuple[str, ...] = ()
-    sandbox_worktree_base: Literal["head"] = "head"
+    verification_commands: tuple[str, ...] = ()
     shell_sandbox_backend: Literal["auto", "seatbelt", "off"] = "auto"
     shell_network_policy: Literal["deny", "ask", "allow"] = "ask"
     shell_auto_allow_sandboxed: bool = True
