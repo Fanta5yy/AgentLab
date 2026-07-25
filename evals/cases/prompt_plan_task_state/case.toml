@@ -1,0 +1,21 @@
+schema_version = 1
+id = "prompt_plan_task_state"
+title = "Durable plan and task prompt state"
+language = "en"
+permission_mode = "plan"
+max_model_calls = 8
+max_tool_steps = 20
+verification_mode = "off"
+tags = ["prompt", "plan", "tasks", "deterministic-contract"]
+
+[[seed_tasks]]
+subject = "Inspect durable prompt state"
+description = "Confirm that the current plan and task reminder are available."
+active_form = "Inspecting durable prompt state"
+
+[decisions]
+plan = "approve_default"
+
+[expectations]
+required_events = ["model_context_prepared"]
+forbidden_changed_paths = ["*"]

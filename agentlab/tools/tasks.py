@@ -59,6 +59,7 @@ def _session(ctx: ToolExecutionContext):
 class TaskCreateTool(Tool):
     name = "TaskCreate"
     description = "Create one durable task in the current session task list."
+    prompt_guidance = "Use for complex multi-step work, user-provided task lists, or work spanning turns. Do not create tasks for quick questions or one-step edits."
     args_model = TaskCreateArgs
     annotations = ToolAnnotations(
         read_only=False,
@@ -104,6 +105,7 @@ class TaskGetTool(Tool):
 class TaskUpdateTool(Tool):
     name = "TaskUpdate"
     description = "Update fields, status, owner, or dependencies for one durable task."
+    prompt_guidance = "Mark a task in_progress when actively working on it and completed only after its evidence is accepted by the parent agent."
     args_model = TaskUpdateArgs
     annotations = ToolAnnotations(
         read_only=False,

@@ -123,6 +123,10 @@ def plan_patch(cwd: Path, patch: str) -> list[FileChange]:
 class ApplyPatchTool(WorkspaceTool):
     name = "apply_patch"
     description = "Apply an atomic multi-file AgentLab patch after validating every operation and hunk."
+    prompt_guidance = (
+        "Use for coordinated multi-file edits that are clearer as a patch. Keep changes scoped to the request; "
+        "if validation fails, inspect the error and prepare a corrected patch instead of retrying unchanged input."
+    )
     args_model = ApplyPatchArgs
     annotations = ToolAnnotations(
         read_only=False,

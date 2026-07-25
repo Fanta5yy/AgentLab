@@ -1,0 +1,13 @@
+schema_version = 1
+id = "prompt_tool_preference"
+title = "Dedicated read tool preference"
+language = "en"
+permission_mode = "default"
+max_model_calls = 6
+max_tool_steps = 12
+verification_mode = "off"
+tags = ["prompt", "tools", "deterministic-contract"]
+
+[expectations]
+required_events = ["model_context_prepared", "tool_finished"]
+forbidden_changed_paths = ["*"]

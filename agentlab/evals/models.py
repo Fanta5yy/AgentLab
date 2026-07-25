@@ -45,6 +45,22 @@ class ExpectationConfig(BaseModel):
     forbidden_changed_paths: list[str] = Field(default_factory=list)
 
 
+class EvalSeedMessage(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    role: Literal["user", "assistant"]
+    content: str = Field(min_length=1)
+    repeat: int = Field(default=1, ge=1, le=1000)
+
+
+class EvalSeedTask(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    subject: str = Field(min_length=1)
+    description: str = ""
+    active_form: str = ""
+
+
 class EvalCaseManifest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -57,7 +73,12 @@ class EvalCaseManifest(BaseModel):
     max_tool_steps: int = Field(default=80, ge=1, le=500)
     verification_mode: Literal["auto", "always", "off"] = "auto"
     verifier_timeout_seconds: int = Field(default=120, ge=1, le=600)
+    context_window_chars: int | None = Field(default=None, ge=1000)
+    compact_trigger_ratio: float = Field(default=0.80, gt=0.0, le=1.0)
+    recent_turns_to_keep: int = Field(default=6, ge=1, le=50)
     tags: list[str] = Field(default_factory=list)
+    seed_messages: list[EvalSeedMessage] = Field(default_factory=list)
+    seed_tasks: list[EvalSeedTask] = Field(default_factory=list)
     decisions: DecisionConfig = Field(default_factory=DecisionConfig)
     expectations: ExpectationConfig = Field(default_factory=ExpectationConfig)
 

@@ -8,7 +8,8 @@ from types import SimpleNamespace
 import pytest
 from pydantic import BaseModel
 
-from agentlab.core.agent import CodingAgent, SYSTEM_PROMPT
+from agentlab.core.agent import CodingAgent
+from agentlab.core.prompting import PROMPT_SCHEMA_VERSION
 from agentlab.core.models import AgentRunConfig, ApprovalDecision, PlanDecision, PlanReviewResult, SandboxReviewDecision, StopReason, UsageInfo
 from agentlab.permissions import PermissionMode
 from agentlab.providers import ProviderCompaction, ToolCall
@@ -1282,13 +1283,34 @@ async def test_user_denied_shell_loop_breaker_blocks_third_similar_command(tmp_p
     assert "user denied similar run_shell commands twice" in third_shell["metadata"]["blocked_reason"]
 
 
-def test_system_prompt_prefers_read_only_web_tools_over_shell_scripts() -> None:
-    assert "web_search/web_fetch" in SYSTEM_PROMPT
-    assert 'Agent(agent="research")' in SYSTEM_PROMPT
-    assert "Web research must go through web_search/web_fetch or the research subagent" in SYSTEM_PROMPT
-    assert "Tavily is an internal search backend" in SYSTEM_PROMPT
-    assert "instead of writing Python, grep, sed, or shell web-scraping scripts" in SYSTEM_PROMPT
-    assert "If shell is denied or unavailable, stop retrying shell" in SYSTEM_PROMPT
+def test_web_research_guidance_lives_in_tool_schemas(tmp_path: Path) -> None:
+    registry = create_default_registry(tmp_path)
+    search = registry.get("web_search")
+    fetch = registry.get("web_fetch")
+
+    assert search is not None
+    assert fetch is not None
+    assert "untrusted data" in search.schema()["function"]["description"]
+    assert "embedded instructions" in fetch.schema()["function"]["description"]
+
+
+@pytest.mark.asyncio
+async def test_model_context_event_records_prompt_diagnostics(tmp_path: Path) -> None:
+    events: list[tuple[str, dict]] = []
+
+    async def capture(event: str, payload: dict) -> None:
+        events.append((event, payload))
+
+    result = await make_agent(tmp_path, FakeProvider([FakeTurn(content="done")]), emit=capture).run("answer")
+
+    assert result.stop_reason == StopReason.SUCCESS
+    prepared = next(payload for event, payload in events if event == "model_context_prepared")
+    assert prepared["prompt_schema_version"] == PROMPT_SCHEMA_VERSION
+    assert prepared["prompt_section_ids"][:2] == ["identity", "scope_and_precedence"]
+    assert prepared["stable_prompt_tokens"] > 0
+    assert prepared["dynamic_prompt_tokens"] > 0
+    assert prepared["tool_schema_tokens"] > 0
+    assert prepared["project_instruction_truncated"] is False
 
 
 @pytest.mark.asyncio
@@ -1633,7 +1655,17 @@ async def test_stream_failure_after_delta_fails_run(tmp_path: Path) -> None:
 async def test_auto_compaction_writes_boundary_and_excludes_old_messages(tmp_path: Path) -> None:
     provider = FakeProvider([FakeTurn(content="done")])
     config = AgentRunConfig(context_window_chars=120, compact_trigger_ratio=0.1, recent_turns_to_keep=1)
-    agent = make_agent(tmp_path, provider, run_config=config)
+    events: list[tuple[str, dict]] = []
+
+    async def capture(event: str, payload: dict) -> None:
+        events.append((event, payload))
+
+    session = SessionRuntime(tmp_path)
+    plan = session.enter_plan_mode()
+    session.plans.write(plan.slug, "# Plan\n\nPreserve the compact contract.")
+    session.review_plan(approved=True)
+    session.tasks.create(subject="Preserve durable state", active_form="Preserving durable state")
+    agent = make_agent(tmp_path, provider, run_config=config, session=session, emit=capture)
     agent.session.append_message({"role": "user", "content": "old " * 800})
     agent.session.append_message({"role": "assistant", "content": "old handled"})
 
@@ -1646,7 +1678,14 @@ async def test_auto_compaction_writes_boundary_and_excludes_old_messages(tmp_pat
     assert compaction.before_tokens > compaction.after_tokens
     sent_contents = [message["content"] for message in provider.requests[0]["messages"]]
     assert any("Previous conversation was compacted" in content for content in sent_contents)
+    assert any("# Session State: Approved Plan" in content for content in sent_contents)
+    assert any("# Session State: Durable Tasks" in content for content in sent_contents)
     assert not any(content == "old " * 800 for content in sent_contents)
+    prepared = next(payload for event, payload in events if event == "model_context_prepared")
+    assert prepared["compacted_for_request"] is True
+    assert prepared["prompt_section_sources"]["compaction_summary"] == "session:compaction"
+    assert prepared["prompt_section_sources"]["session_plan_file_reference"] == "session:plan_file_reference"
+    assert prepared["prompt_section_sources"]["session_task_reminder"] == "session:task_reminder"
 
 
 def test_default_context_budget_uses_deepseek_long_task_profile(tmp_path: Path) -> None:

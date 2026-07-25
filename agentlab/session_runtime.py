@@ -497,6 +497,8 @@ class SessionRuntime:
                 {
                     "role": "system",
                     "content": (
+                        "# Session State: Active Plan\n"
+                        "Source: durable AgentLab plan state. This is runtime state, not workspace file content.\n"
                         f"Plan mode is active. Edit only this plan file: {document.path}\n"
                         "The complete current plan draft follows:\n\n"
                         + (document.markdown or "[empty plan draft]")
@@ -521,7 +523,9 @@ class SessionRuntime:
                     {
                         "role": "system",
                         "content": (
-                            (f"Integrity warning: {plan.integrity_warning}\n\n" if plan.integrity_warning else "")
+                            "# Session State: Approved Plan\n"
+                            "Source: sealed AgentLab plan state reattached after compaction.\n"
+                            + (f"Integrity warning: {plan.integrity_warning}\n\n" if plan.integrity_warning else "")
                             + "The approved plan was reattached after compaction. Follow it as execution context:\n\n"
                             + markdown
                         ),
@@ -533,7 +537,11 @@ class SessionRuntime:
             None,
         )
         if reminder is not None:
-            lines = ["Current durable tasks (use TaskGet for details):"]
+            lines = [
+                "# Session State: Durable Tasks",
+                "Source: AgentLab TaskStore reminder. Use TaskGet for descriptions and current details.",
+                "Current durable tasks:",
+            ]
             for task in reminder.payload.get("tasks", []):
                 blocked = ",".join(task.get("blockedBy", []))
                 suffix = f" blockedBy={blocked}" if blocked else ""

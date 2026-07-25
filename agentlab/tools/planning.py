@@ -55,6 +55,7 @@ class PlanOnlyTool(PlanningInteractionTool):
 class AskUserQuestionTool(PlanningInteractionTool):
     name = "ask_user_question"
     description = "Ask the user a clarifying question with 2-4 concrete options when planning or execution needs input."
+    prompt_guidance = "Use only for a material ambiguity or blocker. In plan mode, clarify requirements before requesting plan approval."
     args_model = AskUserQuestionArgs
 
     async def run(self, args: AskUserQuestionArgs, ctx: ToolExecutionContext) -> ToolResult:
@@ -70,6 +71,7 @@ class AskUserQuestionTool(PlanningInteractionTool):
 class EnterPlanModeTool(PlanningInteractionTool):
     name = "EnterPlanMode"
     description = "Enter durable plan mode and allocate a Markdown plan file outside the workspace."
+    prompt_guidance = "Use for genuinely ambiguous, high-impact, or durable multi-step work. Do not use it for simple edits or pure exploration."
     args_model = EnterPlanModeArgs
     annotations = ToolAnnotations(
         read_only=False,
@@ -95,6 +97,7 @@ class EnterPlanModeTool(PlanningInteractionTool):
 class ExitPlanModeTool(PlanOnlyTool):
     name = "ExitPlanMode"
     description = "Read the current plan file and request approval to leave plan mode."
+    prompt_guidance = "Call only after the plan file is complete and unresolved questions have been handled; this tool, not a normal reply, requests plan approval."
     args_model = ExitPlanModeArgs
 
     async def run(self, args: ExitPlanModeArgs, ctx: ToolExecutionContext) -> ToolResult:

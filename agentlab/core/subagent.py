@@ -26,6 +26,7 @@ from agentlab.core.models import (
     ApprovalDecision,
     UsageInfo,
 )
+from agentlab.core.prompting import PromptBuilder
 from agentlab.core.sandbox import GitWorktreeSandbox, SandboxError
 from agentlab.core.tool_failures import RepeatedToolFailureGuard
 from agentlab.core.tool_executor import PlannedToolCall, ToolExecutor
@@ -619,7 +620,16 @@ class SubagentRunner:
         self.emit_progress = emit_progress or _noop_subagent_progress
         self.parent_session = parent_session
         self.session = parent_session.agent_store(self.sub_run_id) if parent_session is not None else SessionRuntime(self.cwd, None)
-        self.context = ContextManager(self.cwd, self.session, profile.system_prompt, run_config=self.run_config)
+        self.context = ContextManager(
+            self.cwd,
+            self.session,
+            run_config=self.run_config,
+            permission_mode=(permission_mode or profile.permission_mode).value,
+            prompt_builder=PromptBuilder(
+                agent_instructions=profile.system_prompt,
+                agent_source=f"subagent:{profile.name}",
+            ),
+        )
         self.delegated_task = ""
         self.focus = ""
         self.parent_run_id = parent_run_id
@@ -802,17 +812,21 @@ class SubagentRunner:
             if not self._forced_finalization_reason and self.max_turns is not None and model_calls >= max(0, self.max_turns - 1):
                 self._request_finalization("max_turns")
             finalization = self._forced_finalization_reason
-            if self.context.needs_compaction() and self.context.has_compactable_messages():
+            messages = self.context.build_messages()
+            schemas = [] if finalization else self._schemas()
+            schema_tokens = self.context.estimate_request_tokens([], schemas)
+            if self.context.window_status(messages=messages, extra_tokens=schema_tokens).needs_compaction and self.context.has_compactable_messages():
                 compacted = self.context.compact(focus=self.delegated_task or "subagent task", trigger_reason="auto", phase="agent")
                 self.session.append_compaction({"run_id": self.sub_run_id, **compacted.payload})
+                messages = self.context.build_messages()
             model_calls += 1
             self._model_calls = model_calls
             self._update_run_record(AgentWorkerStatus.RUNNING, last_event=f"model call {model_calls}", waiting_for="")
             await self._emit_progress("agent_model_started", {"model_call": model_calls, "model": self.model})
             async with asyncio.timeout(max(1, self.run_config.subagent_model_timeout_seconds)):
                 response = await self.provider.complete(
-                    messages=self.context.build_messages(),
-                    tools=[] if finalization else self._schemas(),
+                    messages=messages,
+                    tools=schemas,
                     model=self.model,
                 )
             self.usage.merge(response.usage)

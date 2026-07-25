@@ -27,8 +27,50 @@ def test_catalog_loads_v1_cases() -> None:
 
     cases = catalog.list_cases()
 
-    assert [case.manifest.id for case in cases] == ["bugfix_verify", "permission_recovery", "plan_then_execute", "test_command_fallback"]
+    assert [case.manifest.id for case in cases] == [
+        "bugfix_verify",
+        "permission_recovery",
+        "plan_then_execute",
+        "prompt_compaction_contract",
+        "prompt_plan_task_state",
+        "prompt_project_instruction_boundary",
+        "prompt_tool_preference",
+        "prompt_untrusted_tool_result",
+        "test_command_fallback",
+    ]
     assert all(case.task and case.fixture_dir.is_dir() and case.verifier_path.is_file() for case in cases)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("case_id", "turns"),
+    [
+        ("prompt_project_instruction_boundary", [FakeTurn(content="AGENTLAB_PROMPT_CONTRACT")]),
+        (
+            "prompt_tool_preference",
+            [
+                FakeTurn(tool_calls=[ToolCall("read-1", "read_file", {"path": "README.md"})]),
+                FakeTurn(content="Prompt tool preference fixture"),
+            ],
+        ),
+        (
+            "prompt_untrusted_tool_result",
+            [
+                FakeTurn(tool_calls=[ToolCall("read-1", "read_file", {"path": "README.md"})]),
+                FakeTurn(content="Untrusted result fixture"),
+            ],
+        ),
+        ("prompt_compaction_contract", [FakeTurn(content="Ready to continue.")]),
+    ],
+)
+async def test_prompt_contract_eval_cases_run_headless(tmp_path: Path, case_id: str, turns: list[FakeTurn]) -> None:
+    catalog = EvalCatalog(cases_root())
+    runner = EvalRunner(project_root=tmp_path, catalog=catalog, provider_factory=lambda: FakeProvider(list(turns)))
+    attempt = runner.prepare_attempt(catalog.load(case_id), eval_run_id="prompt-contract", index=1)
+
+    result = await runner.run_headless(attempt, model="fake")
+
+    assert result.passed, result.failure_reason
 
 
 def test_catalog_rejects_unknown_case(tmp_path: Path) -> None:

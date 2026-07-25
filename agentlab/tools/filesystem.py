@@ -93,6 +93,10 @@ class ReadFileArgs(BaseModel):
 class ReadFileTool(WorkspaceTool):
     name = "read_file"
     description = "Read a UTF-8 text file within the current workspace."
+    prompt_guidance = (
+        "Use this before editing a file. Large files are paged and may be truncated; continue with "
+        "next_offset_line when supplied. Binary or non-UTF-8 files cannot be read as text."
+    )
     args_model = ReadFileArgs
     read_only = True
     annotations = ToolAnnotations(read_only=True, side_effects=False, capabilities=(ToolCapability.READ_WORKSPACE,), path_arg="path")
@@ -454,6 +458,7 @@ class WriteFileArgs(BaseModel):
 class WriteFileTool(WorkspaceTool):
     name = "write_file"
     description = "Create or overwrite a UTF-8 text file in the workspace."
+    prompt_guidance = "Use only when a new file is necessary or the user explicitly requests replacement; prefer editing an existing file otherwise."
     args_model = WriteFileArgs
     annotations = ToolAnnotations(read_only=False, side_effects=True, capabilities=(ToolCapability.WRITE_WORKSPACE,), path_arg="path")
 
@@ -499,6 +504,10 @@ class EditFileArgs(BaseModel):
 class EditFileTool(WorkspaceTool):
     name = "edit_file"
     description = "Replace exact text in a UTF-8 workspace file."
+    prompt_guidance = (
+        "Read the target first. Preserve the exact indentation and line endings from the file. The old text "
+        "must uniquely identify one replacement unless replace_all=true."
+    )
     args_model = EditFileArgs
     annotations = ToolAnnotations(read_only=False, side_effects=True, capabilities=(ToolCapability.WRITE_WORKSPACE,), path_arg="path")
 
@@ -538,6 +547,10 @@ class RunShellArgs(BaseModel):
 class RunShellTool(WorkspaceTool):
     name = "run_shell"
     description = "Run a shell command inside the workspace and return stdout/stderr."
+    prompt_guidance = (
+        "Use only when a dedicated tool cannot perform the required system operation. Provide a concise "
+        "purpose and expected_effect. The active permission mode and sandbox remain authoritative."
+    )
     args_model = RunShellArgs
     annotations = ToolAnnotations(read_only=False, side_effects=True, capabilities=(ToolCapability.RUN_SHELL,))
 
@@ -577,6 +590,7 @@ class GlobFilesArgs(BaseModel):
 class GlobFilesTool(WorkspaceTool):
     name = "glob_files"
     description = "Find workspace files by glob pattern."
+    prompt_guidance = "Use this for file discovery before falling back to shell find or ls commands."
     args_model = GlobFilesArgs
     read_only = True
     annotations = ToolAnnotations(read_only=True, side_effects=False, capabilities=(ToolCapability.READ_WORKSPACE,), path_arg="path")
@@ -653,6 +667,10 @@ class ApplyAgentCandidateArgs(BaseModel):
 class AgentTool(WorkspaceTool):
     name = "Agent"
     description = "Start a Claude Code-style subagent. Agent calls wait for a result unless background=true or the selected custom profile defaults to background."
+    prompt_guidance = (
+        "Delegate only isolated work that benefits from a separate context. Do not duplicate the delegated "
+        "investigation in the parent. Use background only when the parent does not need the result immediately."
+    )
     args_model = AgentToolArgs
     annotations = ToolAnnotations(
         read_only=False,
@@ -828,6 +846,7 @@ class AgentTool(WorkspaceTool):
 class SendMessageTool(WorkspaceTool):
     name = "SendMessage"
     description = "Send direction to an active background subagent, wait for it to finish, or read its terminal result."
+    prompt_guidance = "Use wait=true only when a specific worker result is required to continue; do not poll subagent artifacts."
     args_model = SendMessageArgs
     annotations = ToolAnnotations(
         read_only=False,

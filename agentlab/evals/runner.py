@@ -111,6 +111,10 @@ class EvalRunner:
         driver = ScriptedDecisionDriver(attempt.case.manifest.decisions)
         provider = self.provider_factory()
         store = SessionRuntime(attempt.workspace, provider=type(provider).__name__, model=model)
+        for message in attempt.case.manifest.seed_messages:
+            store.append_message({"role": message.role, "content": message.content * message.repeat})
+        for task in attempt.case.manifest.seed_tasks:
+            store.tasks.create(subject=task.subject, description=task.description, active_form=task.active_form)
         agent = self.build_agent(attempt, store=store, driver=driver, provider=provider, model=model)
         started = monotonic()
         run_result: AgentRunResult | None = None
@@ -207,6 +211,9 @@ class EvalRunner:
             max_tool_steps=manifest.max_tool_steps,
             verification_mode=manifest.verification_mode,
             shell_network_policy="deny",
+            context_window_chars=manifest.context_window_chars,
+            compact_trigger_ratio=manifest.compact_trigger_ratio,
+            recent_turns_to_keep=manifest.recent_turns_to_keep,
         )
 
     async def finalize_attempt(

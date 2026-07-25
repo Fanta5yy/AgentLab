@@ -5,6 +5,7 @@ from pathlib import Path
 from agentlab.core.context import ContextManager
 from agentlab.core.models import AgentRunRecord, AgentWorkerStatus
 from agentlab.core.models import AgentRunConfig
+from agentlab.core.prompting import MAX_PROJECT_INSTRUCTION_BYTES, PROMPT_SCHEMA_VERSION
 from agentlab.session_runtime import SessionRuntime
 
 
@@ -13,7 +14,7 @@ def message_contents(messages: list[dict]) -> str:
 
 
 def test_context_injects_builtin_agent_registry(tmp_path: Path) -> None:
-    context = ContextManager(tmp_path, SessionRuntime(tmp_path), "system")
+    context = ContextManager(tmp_path, SessionRuntime(tmp_path))
 
     text = message_contents(context.build_messages())
 
@@ -41,7 +42,7 @@ SECRET PROMPT BODY SHOULD NOT APPEAR
 """,
         encoding="utf-8",
     )
-    context = ContextManager(tmp_path, SessionRuntime(tmp_path), "system")
+    context = ContextManager(tmp_path, SessionRuntime(tmp_path))
 
     text = message_contents(context.build_messages())
 
@@ -53,7 +54,7 @@ def test_context_injects_agent_config_warnings(tmp_path: Path) -> None:
     agents = tmp_path / ".agentlab" / "agents"
     agents.mkdir(parents=True)
     (agents / "broken.md").write_text("not frontmatter", encoding="utf-8")
-    context = ContextManager(tmp_path, SessionRuntime(tmp_path), "system")
+    context = ContextManager(tmp_path, SessionRuntime(tmp_path))
 
     text = message_contents(context.build_messages())
 
@@ -75,7 +76,7 @@ def test_context_injects_background_agent_snapshot(tmp_path: Path) -> None:
             last_event="reading auth.py",
         )
     )
-    context = ContextManager(tmp_path, store, "system")
+    context = ContextManager(tmp_path, store)
 
     text = message_contents(context.build_messages())
 
@@ -94,7 +95,7 @@ def test_compaction_summary_preserves_active_plan_sections(tmp_path: Path) -> No
     )
     store.review_plan(approved=True)
     store.append_message({"role": "user", "content": "Please do it"})
-    context = ContextManager(tmp_path, store, "system")
+    context = ContextManager(tmp_path, store)
 
     compacted = context.compact("feature")
 
@@ -127,7 +128,6 @@ def test_compaction_never_splits_tool_use_from_tool_result(tmp_path: Path) -> No
     context = ContextManager(
         tmp_path,
         store,
-        "system",
         run_config=AgentRunConfig(recent_tail_tokens=20, recent_turns_to_keep=1),
     )
 
@@ -149,7 +149,6 @@ def test_three_consecutive_compactions_resume_the_same_active_context(tmp_path: 
     context = ContextManager(
         tmp_path,
         store,
-        "system",
         run_config=AgentRunConfig(recent_tail_tokens=1, recent_turns_to_keep=1),
     )
 
@@ -170,3 +169,100 @@ def test_three_consecutive_compactions_resume_the_same_active_context(tmp_path: 
     assert len(restored.list_compactions()) == 3
     assert restored.active_messages_after_compaction() == expected
     assert restored.latest_compaction().summary
+
+
+def test_prompt_sections_are_deterministic_and_ordered(tmp_path: Path) -> None:
+    context = ContextManager(tmp_path, SessionRuntime(tmp_path))
+
+    first = context.build_messages()
+    first_diagnostics = context.prompt_diagnostics()
+    second = context.build_messages()
+    second_diagnostics = context.prompt_diagnostics()
+
+    assert first == second
+    assert first_diagnostics == second_diagnostics
+    assert first_diagnostics["prompt_schema_version"] == PROMPT_SCHEMA_VERSION
+    assert first_diagnostics["prompt_section_ids"][:6] == [
+        "identity",
+        "scope_and_precedence",
+        "action_safety",
+        "tool_strategy",
+        "verification",
+        "communication",
+    ]
+
+
+def test_context_loads_only_workspace_root_agents_md(tmp_path: Path) -> None:
+    (tmp_path / "AGENTS.md").write_text("AGENTLAB ROOT RULE", encoding="utf-8")
+    (tmp_path / "CLAUDE.md").write_text("CLAUDE RULE MUST NOT LOAD", encoding="utf-8")
+    claude = tmp_path / ".claude"
+    claude.mkdir()
+    (claude / "settings.json").write_text('{"instruction": "SETTINGS MUST NOT LOAD"}', encoding="utf-8")
+
+    context = ContextManager(tmp_path, SessionRuntime(tmp_path))
+    text = message_contents(context.build_messages())
+
+    assert "Project Instructions" in text
+    assert "AGENTLAB ROOT RULE" in text
+    assert "CLAUDE RULE MUST NOT LOAD" not in text
+    assert "SETTINGS MUST NOT LOAD" not in text
+    assert context.prompt_diagnostics()["prompt_section_sources"]["project_instructions"] == "workspace:AGENTS.md"
+
+
+def test_context_truncates_large_agents_md_and_reports_diagnostics(tmp_path: Path) -> None:
+    content = b"a" * (MAX_PROJECT_INSTRUCTION_BYTES + 128)
+    (tmp_path / "AGENTS.md").write_bytes(content)
+    context = ContextManager(tmp_path, SessionRuntime(tmp_path))
+
+    text = message_contents(context.build_messages())
+    diagnostics = context.prompt_diagnostics()
+
+    assert "AGENTS.md was truncated to 64 KiB" in text
+    assert diagnostics["project_instruction_bytes"] == len(content)
+    assert diagnostics["project_instruction_truncated"] is True
+
+
+def test_compaction_budget_includes_project_instructions(tmp_path: Path) -> None:
+    (tmp_path / "AGENTS.md").write_text("large project rule " * 100, encoding="utf-8")
+    context = ContextManager(
+        tmp_path,
+        SessionRuntime(tmp_path),
+        run_config=AgentRunConfig(context_window_chars=400, compact_trigger_ratio=0.5),
+    )
+
+    assert context.needs_compaction() is True
+    assert context.window_status(include_project_files=False).active_tokens == context.window_status().active_tokens
+
+
+def test_local_compaction_summary_preserves_evidence_classes(tmp_path: Path) -> None:
+    store = SessionRuntime(tmp_path)
+    store.append_message({"role": "user", "content": "Inspect the current behavior."})
+    store.append_message({"role": "assistant", "content": "The behavior may be correct."})
+    store.append_message({"role": "user", "content": "Continue with the current request."})
+    store.append_message({"role": "assistant", "content": "Current work is still pending."})
+    context = ContextManager(
+        tmp_path,
+        store,
+        run_config=AgentRunConfig(recent_tail_tokens=1, recent_turns_to_keep=1),
+    )
+
+    compacted = context.compact("prompt contract")
+
+    assert "Verified fact, Model inference, or Pending verification" in compacted.summary
+
+
+def test_prompt_diagnostics_include_durable_plan_and_task_sources(tmp_path: Path) -> None:
+    store = SessionRuntime(tmp_path)
+    plan = store.enter_plan_mode()
+    store.plans.write(plan.slug, "# Plan\n\nInspect only.")
+    store.tasks.create(subject="Inspect durable state", active_form="Inspecting durable state")
+    context = ContextManager(tmp_path, store, permission_mode="plan")
+
+    text = message_contents(context.build_messages())
+    diagnostics = context.prompt_diagnostics()
+
+    assert "# Session State: Active Plan" in text
+    assert "# Session State: Durable Tasks" in text
+    assert "ExitPlanMode" in text
+    assert diagnostics["prompt_section_sources"]["session_active_plan"] == "session:active_plan"
+    assert diagnostics["prompt_section_sources"]["session_task_reminder"] == "session:task_reminder"

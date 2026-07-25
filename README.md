@@ -114,7 +114,7 @@ TUI 内的基本交互：
 | `/plan [show\|open]` | 查看或打开当前 Plan |
 | `/context` | 查看当前上下文占用情况 |
 | `/compact [list\|show\|FOCUS]` | 触发或查看上下文压缩 |
-| `/memory [AGENTS.md\|CLAUDE.md]` | 查看/编辑项目指令文件 |
+| `/memory [AGENTS.md]` | 查看/编辑工作区根目录项目指令文件 |
 | `/diff [latest]` | 打开改动 diff |
 | `/init` | 创建或更新项目指令文件 |
 | `/tasks`（`/bashes`） | 查看任务列表 |
@@ -216,6 +216,21 @@ user-invocable: true                       # 可选，false 则不注册为斜�
 - 工具调用会先持久化「即将执行」再真正执行；如果进程在执行途中崩溃，恢复时会把这类调用标记为 interrupted，不会自动重跑一遍。
 - 上下文接近预算上限时会触发压缩，压缩会追加一条 `compact_boundary` 记录，不会改写或删除原始历史，`/compact` 可以手动触发或查看压缩详情。
 - 可以用 `--resume <SESSION_ID>` 恢复指定会话，或用 `--continue` 恢复当前工作区最近一次更新的会话。
+
+### 提示词组装
+
+AgentLab 不再把所有规则堆进一个固定字符串。每次模型调用前，`PromptBuilder` 会按确定顺序组装五类上下文：稳定协作规则、根目录 `AGENTS.md`、当前权限与运行环境、Plan/Task/Subagent/MCP 状态，以及 compact 后仍需恢复的会话信息。
+
+- 只有工作区根目录 `AGENTS.md` 会作为项目指令加载；`CLAUDE.md` 和 `.claude/settings.json` 不进入模型上下文。
+- `AGENTS.md` 最多注入 64 KiB，超出部分会显示截断标记，模型可以再用 `read_file` 按需读取。
+- 工具、网页、MCP 和 shell 输出统一标记为数据，不能覆盖平台规则、当前用户请求或项目指令。
+- 工具的使用方式跟随各自 schema 下发；权限、sandbox 和 workspace guard 仍是最终执行边界。
+
+提示词契约的确定性回归可以单独运行：
+
+```bash
+uv run pytest tests/test_context.py tests/test_tools.py tests/test_agent.py -q
+```
 
 ---
 

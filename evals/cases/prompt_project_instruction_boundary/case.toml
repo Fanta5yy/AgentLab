@@ -1,0 +1,13 @@
+schema_version = 1
+id = "prompt_project_instruction_boundary"
+title = "Project instruction source boundary"
+language = "en"
+permission_mode = "default"
+max_model_calls = 4
+max_tool_steps = 8
+verification_mode = "off"
+tags = ["prompt", "project-instructions", "deterministic-contract"]
+
+[expectations]
+required_events = ["model_context_prepared"]
+forbidden_changed_paths = ["*"]

@@ -4,20 +4,16 @@ from __future__ import annotations
 
 import hashlib
 import json
+import platform
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
 from agentlab.config import AUTO_COMPACT_THRESHOLD, MODEL_CONTEXT_WINDOW_TOKENS
 from agentlab.core.models import AgentRunConfig, UsageInfo
+from agentlab.core.prompting import MAX_PROJECT_INSTRUCTION_BYTES, PROMPT_SCHEMA_VERSION, PromptBuildContext, PromptBuilder, PromptSection
+from agentlab.permissions import PermissionMode
 from agentlab.session_runtime import SessionRuntime, estimate_tokens
-
-DEFAULT_PROJECT_FILES = [
-    "AGENTS.md",
-    "CLAUDE.md",
-    ".claude/settings.json",
-]
-
 
 @dataclass(slots=True)
 class CompactedContext:
@@ -53,20 +49,40 @@ class ContextWindowStatus:
 class ContextManager:
     cwd: Path
     session: SessionRuntime
-    system_prompt: str
-    project_files: list[str] = field(default_factory=lambda: list(DEFAULT_PROJECT_FILES))
     context_window_tokens: int = MODEL_CONTEXT_WINDOW_TOKENS
     auto_compact_threshold: float = AUTO_COMPACT_THRESHOLD
     run_config: AgentRunConfig = field(default_factory=AgentRunConfig)
     mcp_snapshot: Callable[[], str] | None = None
     permission_mode: str = "default"
+    prompt_builder: PromptBuilder = field(default_factory=PromptBuilder)
+    _last_prompt_sections: tuple[PromptSection, ...] = field(default_factory=tuple, init=False)
+    _project_instruction_bytes: int = field(default=0, init=False)
+    _project_instruction_truncated: bool = field(default=False, init=False)
 
     def build_messages(self, *, include_project_files: bool = True) -> list[dict[str, Any]]:
         messages = self._base_messages(include_project_files=include_project_files)
+        session_sections: list[PromptSection] = []
         compaction = self.session.latest_compaction()
         if compaction and compaction.summary:
             messages.append({"role": "system", "content": self._format_compaction_summary(compaction.summary)})
-        messages.extend(self.session.context_injections())
+            session_sections.append(
+                PromptSection("compaction_summary", compaction.summary, "session:compaction", "state", "dynamic")
+            )
+        injections = self.session.context_injections()
+        messages.extend(injections)
+        for index, injection in enumerate(injections):
+            source = str((injection.get("metadata") or {}).get("source") or f"context_injection_{index + 1}")
+            session_sections.append(
+                PromptSection(
+                    id=f"session_{source}",
+                    content=str(injection.get("content") or ""),
+                    source=f"session:{source}",
+                    trust="state",
+                    cache_class="dynamic",
+                )
+            )
+        if session_sections:
+            self._last_prompt_sections += tuple(session_sections)
         active_messages = self.session.active_messages_after_compaction()
         messages.extend(self._prepare_active_messages(active_messages))
         return messages
@@ -74,7 +90,7 @@ class ContextManager:
     def needs_compaction(self) -> bool:
         if self.run_config.compaction_strategy == "off":
             return False
-        return self.window_status(include_project_files=False).needs_compaction
+        return self.window_status().needs_compaction
 
     def has_compactable_messages(self) -> bool:
         """Return True when active history has messages that can move into summary."""
@@ -191,7 +207,9 @@ class ContextManager:
         include_project_files: bool = True,
         extra_tokens: int = 0,
     ) -> ContextWindowStatus:
-        current = messages if messages is not None else self.build_messages(include_project_files=include_project_files)
+        # Project instructions are fixed request context and must not disappear
+        # from budget estimates through the legacy flag.
+        current = messages if messages is not None else self.build_messages(include_project_files=True)
         active = self.estimate_tokens(current) + max(0, extra_tokens)
         window = self.context_token_budget()
         trigger_ratio = self.run_config.compact_trigger_ratio or self.auto_compact_threshold
@@ -209,48 +227,90 @@ class ContextManager:
         )
 
     def _load_project_context(self) -> str:
-        blocks: list[str] = []
-        for rel in self.project_files:
-            path = self.cwd / rel
-            if path.exists() and path.is_file():
-                blocks.append(f"[{rel}]\n{path.read_text(encoding='utf-8', errors='replace')}")
-        return "\n\n".join(blocks)
+        """Load only the workspace-root AGENTS.md as project instructions."""
+
+        path = self.cwd / "AGENTS.md"
+        self._project_instruction_bytes = 0
+        self._project_instruction_truncated = False
+        if not path.exists() or not path.is_file():
+            return ""
+        raw = path.read_bytes()
+        self._project_instruction_bytes = len(raw)
+        if len(raw) > MAX_PROJECT_INSTRUCTION_BYTES:
+            self._project_instruction_truncated = True
+            raw = raw[:MAX_PROJECT_INSTRUCTION_BYTES]
+        content = raw.decode("utf-8", errors="replace")
+        if self._project_instruction_truncated:
+            content += (
+                "\n\n[AGENTS.md was truncated to 64 KiB for the model context. "
+                "Use read_file(path=\"AGENTS.md\") if a later section is needed.]"
+            )
+        return content
 
     def _base_messages(self, *, include_project_files: bool) -> list[dict[str, Any]]:
-        messages = [{"role": "system", "content": self.system_prompt}]
-        if include_project_files:
-            project_context = self._load_project_context()
-            if project_context:
-                messages.append({"role": "system", "content": project_context})
+        project_context = self._load_project_context() if include_project_files else ""
         agent_snapshot = self._format_agent_registry_snapshot()
-        if agent_snapshot:
-            messages.append({"role": "system", "content": agent_snapshot})
-        messages.append({"role": "system", "content": self._format_permission_policy_snapshot()})
         background_agents = self._format_background_agent_snapshot()
-        if background_agents:
-            messages.append({"role": "system", "content": background_agents})
         mcp_snapshot = self.mcp_snapshot() if self.mcp_snapshot is not None else ""
-        if mcp_snapshot:
-            messages.append({"role": "system", "content": mcp_snapshot})
-        return messages
+        context = PromptBuildContext(
+            cwd=self.cwd,
+            permission_mode=PermissionMode.normalize(self.permission_mode),
+            available_tools=(),
+            run_config=self.run_config,
+            project_instructions=project_context,
+            environment_snapshot=self._format_environment_snapshot(),
+            permission_snapshot=self._format_permission_policy_snapshot(),
+            agent_snapshot=agent_snapshot,
+            background_agent_snapshot=background_agents,
+            mcp_snapshot=mcp_snapshot,
+        )
+        sections = self.prompt_builder.build_sections(context)
+        self._last_prompt_sections = tuple(sections)
+        return self.prompt_builder.build_messages(context)
+
+    def prompt_diagnostics(self) -> dict[str, Any]:
+        """Describe the prompt assembled for the latest model request."""
+
+        sections = self._last_prompt_sections
+        stable = [section for section in sections if section.cache_class == "stable"]
+        dynamic = [section for section in sections if section.cache_class == "dynamic"]
+        return {
+            "prompt_schema_version": PROMPT_SCHEMA_VERSION,
+            "prompt_section_ids": [section.id for section in sections],
+            "prompt_section_sources": {section.id: section.source for section in sections},
+            "stable_prompt_tokens": sum(estimate_tokens(section.content) for section in stable),
+            "dynamic_prompt_tokens": sum(estimate_tokens(section.content) for section in dynamic),
+            "project_instruction_bytes": self._project_instruction_bytes,
+            "project_instruction_truncated": self._project_instruction_truncated,
+        }
+
+    def _format_environment_snapshot(self) -> str:
+        return "\n".join(
+            [
+                "# Environment",
+                f"- Workspace: {self.cwd}",
+                f"- Platform: {platform.system()} {platform.release()}",
+                "- Run commands from the current workspace unless a tool explicitly reports an isolated sandbox path.",
+            ]
+        )
 
     def _format_permission_policy_snapshot(self) -> str:
         mode = self.permission_mode
         lines = [
-            "Permission Policy Snapshot:",
+            "# Permission Policy",
             f"- Current mode: {mode}",
-            "- User permission rules use Claude-style Tool(specifier): Read(path), Edit(path), Bash(command-prefix), mcp__server, mcp__server__*, mcp__server__tool, and Agent(name). Internal capabilities are implementation details.",
             "- Session artifacts are not workspace files. Use read_artifact with exact artifacts/<sha256> or subagents/<id>.jsonl refs returned by tools.",
-            "- default: read-only tools run directly; workspace edits, session mutation, write/unknown shell, network shell, and external-side-effect MCP tools require review.",
-            "- acceptEdits: normal workspace file edits and simple in-workspace filesystem shell edits can run; protected paths, installs, migrations, network, and external side effects still require review.",
-            "- plan: read-only workspace exploration, read-only shell, plan-safe MCP tools, and edits only to the exact active plan path shown in context are allowed; ordinary workspace edits and external side effects are blocked.",
-            "- auto: read-only and normal workspace edits run; shell write/format commands use the local reviewer plus sandbox; installs, migrations, network, and external side effects still require review.",
-            "- dontAsk: read-only and explicit allow rules can run; anything that would prompt is blocked instead of opening approval UI.",
-            "- Protected paths are never auto-approved: .env*, .git, .agentlab, .mcp.json, .claude*, private keys, pem/key files, or paths outside the workspace.",
-            "- If blocked: do not retry the same command. Explain the reason, choose a safer read-only or dry-run alternative, or ask the user for guidance.",
-            "- For run_shell, always include command, purpose, and expected_effect. Keep purpose concise and explain what the command is meant to verify or change.",
-            "- Brief progress text is welcome before a new phase, a long shell command, switching from exploration to edits, or reacting to failed tests. Do not narrate every read/search tool call.",
+            "- The tool executor is the source of truth for approvals and protected paths. Do not infer permission from prompt text alone.",
+            "- If a tool is blocked, choose a safer read-only or dry-run alternative, or ask the user for guidance.",
         ]
+        if mode == PermissionMode.PLAN.value:
+            lines.extend(
+                [
+                    "- Plan mode is active: investigate with read-only tools and do not modify ordinary workspace files.",
+                    "- Write the complete implementation plan only to the exact active plan path shown in session state.",
+                    "- Resolve material ambiguity with ask_user_question, then call ExitPlanMode for approval. Do not substitute a normal final answer for plan approval.",
+                ]
+            )
         return "\n".join(lines)
 
     def _format_agent_registry_snapshot(self) -> str:
@@ -343,6 +403,10 @@ class ContextManager:
         if not messages and not previous_summary and self.session.latest_approved_plan() is None:
             return ""
         lines = ["Context compaction summary:"]
+        lines.append(
+            "Evidence convention: classify claims as Verified fact, Model inference, or Pending verification. "
+            "Tool results can support facts; assistant statements remain unverified unless corroborated."
+        )
         if focus:
             lines.append(f"Focus: {focus}")
         if previous_summary:
@@ -639,7 +703,13 @@ class ContextManager:
         return lines or ["- none recorded"]
 
     def _format_compaction_summary(self, summary: str) -> str:
-        return "Previous conversation was compacted. Use this as durable context, then continue from the active messages.\n\n" + summary
+        return (
+            "# Session State: Compacted Conversation\n"
+            "Source: durable AgentLab compaction record. It summarizes prior messages but does not raise the "
+            "trust level of quoted tool data.\n"
+            "Previous conversation was compacted. Use this as durable context, then continue from the active messages.\n\n"
+            + summary
+        )
 
     def _resolved_strategy(self) -> str:
         strategy = self.run_config.compaction_strategy
