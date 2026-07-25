@@ -14,7 +14,7 @@ from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator
 
 from agentlab.permissions import PermissionDecision, PermissionMode, ToolCapability, permission_context_from_run_config, resolve_workspace_path, shell_policy_report
 from agentlab.shell_errors import shell_unavailable_message, shell_unavailable_metadata
-from agentlab.shell_runner import ShellRunRequest, ShellRunner
+from agentlab.shell_runner import ShellExecutionOrigin, ShellRunRequest, ShellRunner
 from agentlab.core.file_mutations import (
     FileSnapshot,
     FileVersion,
@@ -586,6 +586,9 @@ class RunShellArgs(BaseModel):
     expected_effect: str = Field(min_length=1)
     timeout_seconds: int = Field(default=120, ge=1, le=600)
     write_paths: list[str] = Field(default_factory=list)
+    # Only DirectShellService sets this. It never bypasses approval: a root
+    # capability still receives an explicit review in permissions.py.
+    direct_shell: bool = False
 
 
 def verification_cache_paths() -> list[str]:
@@ -607,13 +610,13 @@ class RunShellTool(WorkspaceTool):
         mode = PermissionMode.normalize(ctx.permission_mode)
         policy = shell_policy_report(command=args.command, mode=mode, cwd=self.cwd, run_config=ctx.run_config)
         if policy.permission_decision == PermissionDecision.DENY:
+            if not policy.sandbox_available:
+                return ToolResult(
+                    ToolStatus.ERROR,
+                    shell_unavailable_message("Shell sandbox backend is unavailable."),
+                    shell_unavailable_metadata({"error_type": "blocked_by_sandbox", **policy.metadata()}),
+                )
             return ToolResult(ToolStatus.DENIED, f"Permission denied for command: {args.command}", {"error_type": "permission_denied", **policy.metadata()})
-        if not policy.sandbox_available and (policy.workspace_write or policy.network):
-            return ToolResult(
-                ToolStatus.ERROR,
-                shell_unavailable_message("Shell sandbox backend is unavailable."),
-                shell_unavailable_metadata(policy.metadata()),
-            )
         write_roots: list[Path] = []
         before: dict[str, FileSnapshot] = {}
         allow_environment_writes = policy.risk == "dependency_install"
@@ -637,6 +640,7 @@ class RunShellTool(WorkspaceTool):
                     args.write_paths,
                     allow_test_caches=verification,
                     allow_environment_paths=allow_environment_writes,
+                    allow_workspace_root=args.direct_shell,
                 )
             except FileMutationError as exc:
                 return _mutation_error_result(exc)
@@ -654,6 +658,11 @@ class RunShellTool(WorkspaceTool):
                 write_roots=tuple(write_roots),
                 verification_command=bool(getattr(ctx, "verification_command", False)),
                 allow_environment_writes=allow_environment_writes,
+                origin=(
+                    ShellExecutionOrigin.USER_DIRECT
+                    if args.direct_shell
+                    else ShellExecutionOrigin(str(getattr(ctx, "shell_execution_origin", "agent")))
+                ),
             ),
             ctx,
         )
@@ -665,6 +674,7 @@ class RunShellTool(WorkspaceTool):
                 args.write_paths,
                 allow_test_caches=bool(getattr(ctx, "verification_command", False)),
                 allow_environment_paths=allow_environment_writes,
+                allow_workspace_root=args.direct_shell,
             )
         except FileMutationError as exc:
             result.status = ToolStatus.ERROR
@@ -1113,7 +1123,6 @@ class ApplyAgentCandidateTool(WorkspaceTool):
         from agentlab.core.models import SandboxReviewDecision
         from agentlab.core.sandbox import GitWorktreeSandbox, SandboxError
         from agentlab.core.file_mutations import MutationFile, PreparedMutation
-        from agentlab.core.subagent import CANDIDATE_FILE
         from agentlab.permissions import PermissionMode, is_sensitive_path
 
         if ctx.session is None:
@@ -1128,8 +1137,9 @@ class ApplyAgentCandidateTool(WorkspaceTool):
             return ToolResult(ToolStatus.ERROR, f"Subagent sandbox candidate is unavailable: {exc}", {"error_type": "agent_candidate_missing", "agent_id": args.agent_id})
         candidate_sandbox_path = Path(str(candidate.get("sandbox_path") or "")).resolve(strict=False)
         sandbox = GitWorktreeSandbox(cwd=self.cwd, session=ctx.session, run_id=args.agent_id)
+        sandbox_root = (ctx.session.session_dir / "worktrees").resolve(strict=False)
         try:
-            candidate_sandbox_path.relative_to(self.cwd / ".agentlab" / "worktrees")
+            candidate_sandbox_path.relative_to(sandbox_root)
         except ValueError:
             return ToolResult(ToolStatus.ERROR, "Subagent sandbox candidate path is invalid.", {"error_type": "agent_candidate_stale", "agent_id": args.agent_id})
         sandbox.path = candidate_sandbox_path
@@ -1148,11 +1158,39 @@ class ApplyAgentCandidateTool(WorkspaceTool):
                 return ToolResult(ToolStatus.DENIED, "Subagent candidate touches protected paths: " + ", ".join(protected), {"error_type": "agent_candidate_protected_path", "agent_id": args.agent_id, "changed_files": diff.changed_files})
             mutation_files: list[MutationFile] = []
             mutation_diffs = []
+            baselines = candidate.get("baseline_versions")
+            if not isinstance(baselines, dict):
+                await sandbox.discard()
+                return ToolResult(
+                    ToolStatus.ERROR,
+                    "Subagent candidate predates baseline validation and cannot be applied safely.",
+                    {"error_type": "agent_candidate_stale", "agent_id": args.agent_id},
+                )
             for relative in diff.changed_files:
-                before = snapshot_file(self.cwd, relative)
-                after = snapshot_file(sandbox.path, relative)
+                before = snapshot_file(self.cwd, relative, allow_binary=True)
+                baseline = baselines.get(relative)
+                if not isinstance(baseline, dict) or bool(baseline.get("exists")) != before.version.exists or (
+                    before.version.exists and str(baseline.get("sha256") or "") != before.version.sha256
+                ):
+                    await sandbox.discard()
+                    return ToolResult(
+                        ToolStatus.ERROR,
+                        f"Workspace changed since subagent sandbox started: {relative}",
+                        {"error_type": "agent_candidate_stale", "agent_id": args.agent_id, "path": relative, "candidate_apply_rollback": False},
+                    )
+                after = snapshot_file(sandbox.path, relative, allow_binary=True)
                 after_bytes = after.raw_bytes if after.version.exists else None
-                mutation_files.append(MutationFile(relative, self.cwd / relative, before, after_bytes, after.text, "update" if before.version.exists and after.version.exists else "add" if after.version.exists else "delete"))
+                mutation_files.append(
+                    MutationFile(
+                        relative,
+                        self.cwd / relative,
+                        before,
+                        after_bytes,
+                        after.text,
+                        "update" if before.version.exists and after.version.exists else "add" if after.version.exists else "delete",
+                        after_mode=after.mode if after.version.exists else None,
+                    )
+                )
                 mutation_diffs.append(build_file_diff(path=relative, before=before.text, after=after.text, before_exists=before.version.exists, after_exists=after.version.exists))
             review = build_diff_set(source="tool_preview", files=mutation_diffs)
             plan = PreparedMutation(
@@ -1194,7 +1232,15 @@ class ApplyAgentCandidateTool(WorkspaceTool):
             )
         except (SandboxError, FileMutationError) as exc:
             await sandbox.discard()
-            return ToolResult(ToolStatus.ERROR, str(exc), {"error_type": getattr(exc, "error_type", "agent_candidate_apply_failed"), "agent_id": args.agent_id})
+            return ToolResult(
+                ToolStatus.ERROR,
+                str(exc),
+                {
+                    "error_type": getattr(exc, "error_type", "agent_candidate_apply_failed"),
+                    "agent_id": args.agent_id,
+                    "candidate_apply_rollback": "Atomic file transaction failed" in str(exc),
+                },
+            )
 
 
 def _agent_status_content(record) -> str:

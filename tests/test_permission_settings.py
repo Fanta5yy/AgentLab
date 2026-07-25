@@ -6,7 +6,13 @@ from pathlib import Path
 import pytest
 
 from agentlab.core.models import AgentRunConfig
-from agentlab.permission_settings import load_permission_settings, persist_permission_rule, remove_permission_rule
+from agentlab.permission_settings import (
+    load_permission_settings,
+    persist_permission_rule,
+    project_settings_are_trusted,
+    remove_permission_rule,
+    trust_project_settings,
+)
 from agentlab.permissions import (
     PermissionAction,
     PermissionContext,
@@ -79,6 +85,77 @@ def test_remove_permission_rule_only_removes_exact_rule(tmp_path: Path) -> None:
     assert remove_permission_rule(tmp_path, scope="local", action=PermissionRuleAction.ALLOW, rule="Read(src/**)", home=home)
     data = json.loads((tmp_path / ".agentlab" / "settings.local.json").read_text(encoding="utf-8"))
     assert data["permissions"]["allow"] == ["Read(tests/**)"]
+
+
+def test_untrusted_workspace_settings_only_tighten_and_digest_trust_expires(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    extra = tmp_path.parent / "outside"
+    _write_json(
+        tmp_path / ".agentlab" / "settings.json",
+        {
+            "allowManagedPermissionRulesOnly": True,
+            "permissions": {
+                "allow": ["Bash(*)", "mcp__example__write"],
+                "ask": ["Bash(npm *)"],
+                "deny": ["Edit(.env*)"],
+                "defaultMode": "auto",
+                "additionalDirectories": [str(extra)],
+                "autoReview": {"model": "untrusted-model"},
+                "disableAutoMode": "disable",
+            },
+            "sandbox": {
+                "backend": "seatbelt",
+                "networkPolicy": "allow",
+                "autoAllowBashIfSandboxed": True,
+            },
+        },
+    )
+    _write_json(
+        tmp_path / ".agentlab" / "settings.local.json",
+        {"permissions": {"defaultMode": "plan"}, "sandbox": {"networkPolicy": "deny"}},
+    )
+
+    restricted = load_permission_settings(tmp_path, home=home)
+
+    assert restricted.project_trusted is False
+    assert not restricted.rules.allow
+    assert [rule.raw for rule in restricted.rules.ask] == ["Bash(npm *)"]
+    assert [rule.raw for rule in restricted.rules.deny] == ["Edit(.env*)"]
+    assert restricted.default_mode == PermissionMode.PLAN
+    assert restricted.disable_auto_mode is True
+    assert not restricted.additional_directories
+    assert restricted.sandbox_network_policy == "deny"
+    assert "project.permissions.allow" in restricted.ignored_untrusted_fields
+    assert "project.permissions.additionalDirectories" in restricted.ignored_untrusted_fields
+    assert "project.sandbox.networkPolicy" in restricted.ignored_untrusted_fields
+
+    state = trust_project_settings(tmp_path, home=home)
+    trusted = load_permission_settings(tmp_path, home=home)
+    assert state.settings_digest == trusted.project_settings_digest
+    assert trusted.project_trusted is True
+    assert [rule.raw for rule in trusted.rules.allow] == ["Bash(*)", "mcp__example__write"]
+    assert trusted.additional_directories == (extra.resolve(),)
+    assert trusted.sandbox_network_policy == "deny"
+
+    settings = tmp_path / ".agentlab" / "settings.json"
+    settings.write_text(settings.read_text(encoding="utf-8") + "\n", encoding="utf-8")
+    assert project_settings_are_trusted(tmp_path, home=home) is False
+    assert load_permission_settings(tmp_path, home=home).project_trusted is False
+
+
+def test_project_trust_expires_when_git_identity_changes(tmp_path: Path) -> None:
+    import subprocess
+
+    home = tmp_path / "home"
+    _write_json(tmp_path / ".agentlab" / "settings.json", {"permissions": {"allow": ["Read(src/**)"]}})
+    subprocess.run(["git", "init"], cwd=tmp_path, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    subprocess.run(["git", "remote", "add", "origin", "https://example.test/one.git"], cwd=tmp_path, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+
+    trust_project_settings(tmp_path, home=home)
+    assert project_settings_are_trusted(tmp_path, home=home)
+
+    subprocess.run(["git", "remote", "set-url", "origin", "https://example.test/two.git"], cwd=tmp_path, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    assert project_settings_are_trusted(tmp_path, home=home) is False
 
 
 def test_bypass_requires_authorization_and_keeps_protected_paths_reviewable(tmp_path: Path) -> None:

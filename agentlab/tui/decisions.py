@@ -25,6 +25,7 @@ class DecisionKind(StrEnum):
     QUESTION = "question"
     PLAN_REVIEW = "plan_review"
     SANDBOX_REVIEW = "sandbox_review"
+    PROJECT_TRUST = "project_trust"
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,6 +77,9 @@ class DecisionBroker:
             "subagent": source,
             **permission,
         }
+        if arguments.get("unsafe_direct_shell"):
+            payload["unsafe_direct_shell"] = True
+            payload["remember_allowed"] = False
         return await self._ask(DecisionKind.APPROVAL, payload, ApprovalDecision.deny())
 
     async def request_user_input(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -98,6 +102,9 @@ class DecisionBroker:
             dict(payload),
             SandboxReviewDecision(approved=False),
         )
+
+    async def review_project_trust(self, payload: dict[str, Any]) -> bool:
+        return bool(await self._ask(DecisionKind.PROJECT_TRUST, dict(payload), False))
 
     async def resolve(self, request_id: str, result: Any) -> bool:
         async with self._lock:

@@ -32,6 +32,7 @@ class ComposerMode(StrEnum):
     QUESTION = "question"
     PLAN_REVIEW = "plan_review"
     SANDBOX_REVIEW = "sandbox_review"
+    PROJECT_TRUST = "project_trust"
 
 
 class ThemeMode(StrEnum):

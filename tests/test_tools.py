@@ -10,7 +10,6 @@ from agentlab.providers import ProviderResponse
 from agentlab.core.subagent import SubagentSupervisor
 from agentlab.core.models import AgentRunConfig
 from agentlab.session_runtime import SessionRuntime
-from agentlab.shell_config import ShellRuleConfig
 from agentlab.tools import ToolStatus, create_default_registry
 from agentlab.tools.base import ToolExecutionContext
 from agentlab.tools.base import ToolResult
@@ -404,7 +403,7 @@ async def test_run_shell_spills_long_output_to_artifact(tmp_path: Path) -> None:
     result = await registry.run_validated(
         "run_shell",
         {
-            "command": "python -c \"print('x' * 90000)\"",
+            "command": "yes x | head -c 90000",
             "purpose": "Generate long output",
             "expected_effect": "Print a long line",
         },
@@ -414,7 +413,7 @@ async def test_run_shell_spills_long_output_to_artifact(tmp_path: Path) -> None:
             tool_call_id="shell-long",
             output_limit=1000,
             permission_mode=PermissionMode.AUTO,
-            run_config=AgentRunConfig(shell_rules=ShellRuleConfig(allow=["python"])),
+            run_config=AgentRunConfig(),
         ),
     )
 
@@ -422,7 +421,7 @@ async def test_run_shell_spills_long_output_to_artifact(tmp_path: Path) -> None:
     assert result.metadata["truncated_for_model"] is True
     assert result.metadata["artifact_ref"].startswith("artifacts/")
     digest = result.metadata["artifact_ref"].split("/", 1)[1]
-    assert session.artifacts.read(digest).decode().startswith("$ python -c")
+    assert session.artifacts.read(digest).decode().startswith("$ yes x | head -c 90000")
 
 
 @pytest.mark.asyncio
@@ -440,7 +439,7 @@ async def test_run_shell_timeout_returns_partial_output_metadata(tmp_path: Path)
         },
         ToolExecutionContext(
             permission_mode=PermissionMode.AUTO,
-            run_config=AgentRunConfig(shell_rules=ShellRuleConfig(allow=["sleep"])),
+            run_config=AgentRunConfig(),
         ),
     )
 
@@ -645,7 +644,7 @@ async def test_write_capable_agent_times_out_hanging_non_mcp_tool_call(tmp_path:
             session=session,
             provider=HangingToolProvider([]),
             model="fake-model",
-            run_config=AgentRunConfig(subagent_tool_timeout_seconds=1, shell_rules=ShellRuleConfig(allow=["sleep"])),
+                run_config=AgentRunConfig(subagent_tool_timeout_seconds=1),
             permission_mode=PermissionMode.AUTO,
         ),
     )

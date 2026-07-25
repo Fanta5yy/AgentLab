@@ -84,7 +84,7 @@ TUI 内的基本交互：
 
 - 直接输入文字 → 发给代理
 - `@path/to/file` → 把文件内容注入到当前输入
-- `!ls -la` → 直接以 shell 权限链路执行命令
+- `!ls -la` → 以独立的直接 shell 权限链路执行命令
 - `Shift+Tab` → 在权限模式之间循环切换
 - `Ctrl+T` → 打开/收起任务面板
 - `Ctrl+X` → 打开子代理面板
@@ -139,7 +139,7 @@ TUI 内的基本交互：
 | `edit_file(file_path, old_string, new_string, replace_all=false)` | 基于完整读取凭证做精确文本替换 |
 | `write_file(file_path, content)` | 创建文件，或基于完整读取凭证覆盖已有文件 |
 | `apply_patch` | 原子化的多文件 patch |
-| `run_shell` | 在真实工作区执行 shell；写型命令必须声明 `write_paths`，执行前后生成 checkpoint/transaction，安装环境副作用单独审计 |
+| `run_shell` | 仅在 macOS Seatbelt 中执行模型 shell；写型命令必须声明窄的 `write_paths`，执行前后生成 checkpoint/transaction，安装环境副作用单独审计 |
 | `web_search` / `web_fetch` | 公网搜索与抓取已批准的 URL |
 | `Agent` / `SendMessage` / `apply_agent_candidate` | 派发子代理、与后台子代理通信、审核并采纳子代理的沙盒改动 |
 | `mcp_list_servers` / `mcp_list_tools` / `mcp_call_tool` | 发现与调用 MCP 工具 |
@@ -173,6 +173,10 @@ TUI 内的基本交互：
 <workspace>/.agentlab/settings.local.json # 项目本地（不建议提交）
 managed-settings.json                     # 组织托管配置
 ```
+
+用户级和 managed 设置可以完整生效。项目级与本地 settings 默认不可信：未信任时只能添加 `deny`/`ask`、关闭 auto/bypass、使用 `plan`/`dontAsk`，或把 shell 网络收紧为 `deny`；`allow`、额外读取目录、自动审查和联网放行等扩大权限的字段会被忽略并显示在 `/permissions`。TUI 只会信任“当前工作区 + Git 身份 + 两份 settings 摘要”的组合；settings 或 Git 身份变化后自动失效。CLI/headless 保持受限，不会替项目文件写入信任记录。
+
+模型和子代理的 `run_shell` 在 macOS 以外、或 `sandbox-exec` 不可用时一律 fail closed，不会退回宿主机 shell。`!command` 是唯一例外：它只能执行用户原样输入的精确命令，且每次都要二次确认；审计会标记 `unsafe_direct_shell`，不能记住或写入规则。即使批准 shell 网络，它也只是“批准后不限制网络”，不是域名级 OS 隔离；需要域名控制时应使用 `web_fetch`。
 
 ---
 
@@ -210,7 +214,7 @@ user-invocable: true                       # 可选，false 则不注册为斜�
 - **Task List**：把长任务拆成结构化的、带状态的子任务，代理和你都能随时用 `/tasks` 查看进度，而不是靠一条隐藏在上下文里的待办列表。
 - **Subagent**：主代理可以派发子代理去并行做只读调研，或者在隔离的 sandbox / git worktree 里做可写试验；子代理的改动需要主代理显式审核（`apply_agent_candidate`）后才会真正落到工作区。
 
-主代理不再使用 Git worktree 作为编辑前提。非 Git、没有 `HEAD`、目标文件带未提交改动都可以正常编辑；安全性由读取凭证、CAS 和 transaction 保证。Git worktree 只保留给后台 coding subagent 生成候选改动，候选采纳时仍统一经过 CAS transaction。
+主代理不再使用 Git worktree 作为编辑前提。非 Git、没有 `HEAD`、目标文件带未提交改动都可以正常编辑；安全性由读取凭证、CAS 和 transaction 保证。Git worktree 只保留给后台 coding subagent 生成候选改动，位置在用户 session 数据目录而非项目 `.agentlab/`。候选采纳时会重验启动基线，再通过主文件事务做原子提交、字节/mode 保留和失败回滚。
 
 ---
 

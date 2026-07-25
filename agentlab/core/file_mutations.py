@@ -12,7 +12,7 @@ from typing import Any, Iterable
 from uuid import uuid4
 
 from agentlab.core.diff import DiffSet, build_diff_set, build_file_diff
-from agentlab.permissions import resolve_workspace_path
+from agentlab.permissions import is_sensitive_path, resolve_workspace_path
 from agentlab.storage._atomic import atomic_write_bytes, durable_unlink
 from agentlab.tools.patch_format import PatchFormatError, apply_operations, parse_patch
 
@@ -127,6 +127,7 @@ class MutationFile:
     after_text: str
     operation: str
     old_path: str | None = None
+    after_mode: int | None = None
 
 
 @dataclass(slots=True)
@@ -164,6 +165,7 @@ class PreparedMutation:
                         "sha256": after_digest,
                         "size": len(item.after_bytes or b""),
                         "encoding": item.before.version.encoding,
+                        "mode": item.after_mode if item.after_mode is not None else (item.before.mode if item.before.version.exists else 0o600),
                         "line_ending": (
                             "crlf"
                             if self.tool_name != "write_file"
@@ -199,7 +201,13 @@ def _relative_path(workspace: Path, file_path: str | Path) -> tuple[str, Path]:
     return target.relative_to(workspace).as_posix(), target
 
 
-def snapshot_file(workspace: Path, file_path: str | Path, *, max_bytes: int = MAX_EDIT_BYTES) -> FileSnapshot:
+def snapshot_file(
+    workspace: Path,
+    file_path: str | Path,
+    *,
+    max_bytes: int = MAX_EDIT_BYTES,
+    allow_binary: bool = False,
+) -> FileSnapshot:
     relative, target = _relative_path(workspace, file_path)
     if not target.exists():
         return FileSnapshot(FileVersion(relative, False))
@@ -213,7 +221,12 @@ def snapshot_file(workspace: Path, file_path: str | Path, *, max_bytes: int = MA
             path=relative,
         )
     raw = target.read_bytes()
-    text, encoding = decode_text(raw, relative)
+    try:
+        text, encoding = decode_text(raw, relative)
+    except FileMutationError:
+        if not allow_binary:
+            raise
+        text, encoding = "", "binary"
     normalized = normalize_newlines(text)
     ending = detect_line_ending(text)
     version = FileVersion(relative, True, _digest(raw), len(raw), info.st_mtime_ns, info.st_ino, encoding, ending)
@@ -485,7 +498,11 @@ def _prepared(
 
 def validate_prepared(plan: PreparedMutation) -> None:
     for item in plan.files:
-        current = snapshot_file(plan.workspace, item.path)
+        current = snapshot_file(
+            plan.workspace,
+            item.path,
+            allow_binary=item.before.version.encoding == "binary",
+        )
         if not same_version(item.before.version, current.version):
             raise FileMutationError(
                 f"File changed after the edit was prepared: {item.path}",
@@ -518,7 +535,7 @@ def commit_prepared(plan: PreparedMutation, *, session: Any, read_cache: ReadSta
                     "after_exists": item.after_bytes is not None,
                     "after_content": item.after_bytes or b"",
                     "after_digest": _digest(item.after_bytes),
-                    "mode": item.before.mode,
+                    "mode": item.after_mode if item.after_mode is not None else item.before.mode,
                 }
                 for item in plan.files
             ],
@@ -537,7 +554,7 @@ def commit_prepared(plan: PreparedMutation, *, session: Any, read_cache: ReadSta
             if item.after_bytes is None:
                 durable_unlink(item.target)
             else:
-                mode = item.before.mode if item.before.version.exists else 0o600
+                mode = item.after_mode if item.after_mode is not None else (item.before.mode if item.before.version.exists else 0o600)
                 atomic_write_bytes(item.target, item.after_bytes, mode=mode)
         session.transactions.set_status(transaction.transaction_id, "applied")
     except BaseException as exc:
@@ -559,7 +576,11 @@ def commit_prepared(plan: PreparedMutation, *, session: Any, read_cache: ReadSta
 
     after_snapshots: list[FileSnapshot] = []
     for item in plan.files:
-        after = snapshot_file(plan.workspace, item.path)
+        after = snapshot_file(
+            plan.workspace,
+            item.path,
+            allow_binary=item.before.version.encoding == "binary" or item.after_mode is not None,
+        )
         after_snapshots.append(after)
         read_cache.update_after_write(after, tool_call_id=plan.tool_call_id)
     if hasattr(session, "workspace_transaction_committed"):
@@ -575,19 +596,29 @@ def snapshot_write_roots(
     max_total_bytes: int = 512 * 1024 * 1024,
     allow_test_caches: bool = False,
     allow_environment_paths: bool = False,
+    allow_workspace_root: bool = False,
 ) -> tuple[list[Path], dict[str, FileSnapshot]]:
     """Capture regular files under shell-authorized roots before or after a run."""
 
     workspace = workspace.resolve()
     roots: list[Path] = []
     for value in write_paths:
+        raw = str(value)
+        raw_path = Path(raw)
+        is_workspace_root = raw in {".", "./"}
+        if not raw or raw_path.is_absolute() or (is_workspace_root and not allow_workspace_root) or ".." in raw_path.parts:
+            raise FileMutationError(
+                f"Shell write path must be a non-root workspace-relative path: {raw or '<empty>'}",
+                error_type="checkpoint_incomplete",
+                path=raw,
+            )
         relative, target = _relative_path(workspace, value)
         protected = {".git", ".agentlab"}
         if not allow_environment_paths:
             protected.update({".venv", "node_modules"})
         if not allow_test_caches:
             protected.update({"__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache"})
-        if any(part in protected for part in Path(relative).parts):
+        if is_sensitive_path(target, workspace) or any(part in protected for part in Path(relative).parts):
             raise FileMutationError(f"Shell writes to protected path are not allowed: {relative}", error_type="transaction_conflict", path=relative)
         roots.append(target if target.exists() and target.is_dir() else target.parent)
     roots = sorted({root.resolve() for root in roots}, key=lambda item: str(item))
@@ -619,7 +650,7 @@ def snapshot_write_roots(
                 excluded.update({".venv", "node_modules"})
             if not allow_test_caches:
                 excluded.update({"__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache"})
-            if any(part in excluded for part in Path(relative).parts):
+            if is_sensitive_path(candidate, workspace) or any(part in excluded for part in Path(relative).parts):
                 continue
             info = candidate.stat()
             if info.st_size > max_file_bytes:

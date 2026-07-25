@@ -5,8 +5,10 @@ from __future__ import annotations
 import re
 import shlex
 import shutil
+import subprocess
 import sys
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
@@ -36,9 +38,11 @@ class ShellPolicyReport:
             "shell_sandbox_backend": self.sandbox_backend,
             "shell_network": self.network,
             "shell_network_allowed": self.network_allowed,
+            "shell_network_isolation": "unrestricted_after_approval" if self.network_allowed else "denied",
             "shell_workspace_write": self.workspace_write,
             "shell_policy_reason": self.reason,
             "shell_normalized_command": self.normalized_command,
+            "shell_sandbox_status": "available" if self.sandbox_available else "unavailable",
             **self.outcome.metadata_dict(),
         }
 
@@ -132,14 +136,7 @@ def shell_policy_for_command(
     mode = PermissionMode.normalize(mode)
     normalized = normalize_shell_command(command)
     backend, available = resolve_shell_backend(config.sandbox_backend)
-    rule = _matching_rule(normalized, config)
     risk, reason, network, workspace_write = classify_shell_risk(normalized)
-    if rule is not None:
-        risk, reason = rule
-        network = risk == "network" or bool(NETWORK_RE.search(normalized))
-        workspace_write = _risk_writes_workspace(risk)
-        if risk == "read_only":
-            workspace_write = False
     outcome = _outcome_for(
         risk=risk,
         mode=mode,
@@ -151,22 +148,15 @@ def shell_policy_for_command(
         normalized=normalized,
     )
     decision = outcome.decision
-    if not available and risk == "verification":
-        outcome = _shell_outcome(
-            PermissionAction.REVIEW_REQUIRED,
-            "verification command needs review because the shell sandbox is unavailable",
-            risk=risk,
-            agent_instruction="Explain that this test would run without the OS shell sandbox and wait for explicit review.",
-            safer_alternative="Use read-only inspection or ask the user to run the test manually.",
-        )
-        decision = PermissionDecision.ASK
-        reason = outcome.reason
-    elif not available and (workspace_write or network):
+    # Models and subagents never fall back to a host shell.  Risk parsing is
+    # only an approval/audit aid; Seatbelt availability is the real execution
+    # boundary and applies to reads, tests, and unknown commands alike.
+    if not available and outcome.action != PermissionAction.HARD_DENY:
         outcome = _shell_outcome(
             PermissionAction.BLOCKED_BY_SANDBOX,
-            "shell sandbox backend is unavailable",
+            "macOS Seatbelt shell sandbox is unavailable; model shell execution fails closed",
             risk=risk,
-            agent_instruction="Do not retry the same shell command. Use read-only tools or explain that the local shell sandbox is unavailable.",
+            agent_instruction="Do not retry model shell commands. Use dedicated read tools or ask the user to run the command manually.",
             safer_alternative="Use read_file/search_text/glob_files, or ask the user to run the command manually.",
         )
         decision = PermissionDecision.DENY
@@ -194,21 +184,21 @@ def resolve_shell_backend(configured: ShellSandboxBackend) -> tuple[ShellSandbox
     return "seatbelt", False
 
 
+@lru_cache(maxsize=1)
 def _seatbelt_available() -> bool:
-    return shutil.which("sandbox-exec") is not None
-
-
-def _matching_rule(command: str, config: ShellConfig) -> tuple[ShellRisk, str] | None:
-    for prefix in config.rules.deny:
-        if command.startswith(prefix):
-            return "dangerous", f"matched shell.deny prefix: {prefix}"
-    for prefix in config.rules.ask:
-        if command.startswith(prefix):
-            return "unknown", f"matched shell.ask prefix: {prefix}"
-    for prefix in config.rules.allow:
-        if command.startswith(prefix):
-            return "read_only", f"matched shell.allow prefix: {prefix}"
-    return None
+    executable = shutil.which("sandbox-exec")
+    if sys.platform != "darwin" or not executable:
+        return False
+    try:
+        probe = subprocess.run(
+            [executable, "-p", "(version 1) (allow default)", "/usr/bin/true"],
+            check=False,
+            capture_output=True,
+            timeout=2,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return probe.returncode == 0
 
 
 def _classify_risk(command: str) -> tuple[ShellRisk, str]:
@@ -251,6 +241,8 @@ def _classify_risk(command: str) -> tuple[ShellRisk, str]:
         return "read_only", f"python -m {tokens[2]} is read-only/test command"
     if executable == "sed" and any(token == "-i" or token.startswith("-i") for token in tokens[1:]):
         return "workspace_write", "sed -i can modify files"
+    if executable == "find" and "-exec" in tokens:
+        return "unknown", "find -exec may invoke arbitrary commands"
     if executable in READ_ONLY_COMMANDS and not SHELL_META_RE.search(command):
         return "read_only", f"{executable} is a read-only exploration command"
     if executable in WORKSPACE_WRITE_COMMANDS or WRITE_HINT_RE.search(command):
@@ -268,7 +260,7 @@ def _risk_writes_workspace(risk: ShellRisk) -> bool:
     permission, but remain a separately classified, narrow command family.
     """
 
-    return risk in {"verification", "workspace_write", "format_or_fix", "dependency_install", "migration", "unknown"}
+    return risk in {"verification", "workspace_write", "format_or_fix", "dependency_install", "migration"}
 
 
 def _is_verification_command(command: str) -> bool:

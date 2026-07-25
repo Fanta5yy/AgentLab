@@ -460,6 +460,11 @@ class ToolExecutor:
             read_state=self.read_state,
             prepared_mutation=prepared_mutation,
             verification_command=verification_command,
+            shell_execution_origin=(
+                "subagent"
+                if permission_context_from_run_config(self.run_config, mode=self.permission_mode).caller_kind == "subagent"
+                else "agent"
+            ),
             mcp_manager=getattr(self.registry, "mcp_manager", None),
             mcp_lock=self.mcp_lock,
             agent_supervisor=self.agent_supervisor,

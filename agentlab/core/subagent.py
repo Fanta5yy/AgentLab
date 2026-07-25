@@ -1198,6 +1198,7 @@ class SubagentRunner:
             "sandbox_id": diff.sandbox_id,
             "sandbox_path": diff.sandbox_path,
             "changed_files": diff.changed_files,
+            "baseline_versions": self.sandbox.baseline_for(diff.changed_files),
             "binary_files": diff.binary_files,
             "diff": diff.diff,
             "diff_review": diff.review.to_payload() if diff.review else {},

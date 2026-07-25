@@ -490,6 +490,20 @@ class AgentLabApp(App[None]):
         self._reload_skills()
         await self._restore_session()
         self._restore_workspace()
+        if self.runtime.project_trust_pending:
+            context = self.runtime.run_config.permission_context
+            trusted = await self.broker.review_project_trust(
+                {
+                    "workspace": str(self.cwd),
+                    "settings_digest": getattr(context, "project_settings_digest", ""),
+                    "ignored_fields": list(getattr(context, "ignored_untrusted_fields", ())),
+                }
+            )
+            if trusted:
+                self.runtime.trust_current_workspace_settings()
+                self.state.footer.mode = self.runtime.permission_mode.value
+            else:
+                self.state.footer.notice = "Workspace settings remain restricted until trusted."
         if not self._provider_startup_error:
             self._refresh_context()
         else:
@@ -1080,6 +1094,8 @@ class AgentLabApp(App[None]):
                 self.runtime.set_permission_mode(next_mode)
                 self.state.footer.mode = next_mode
             result = PlanReviewResult(decision, feedback=message.text, next_permission_mode=next_mode)
+        elif request.kind == DecisionKind.PROJECT_TRUST:
+            result = message.action == "trust"
         else:
             if message.action == "diff":
                 await self._open_decision_diff(request)
@@ -1102,6 +1118,7 @@ class AgentLabApp(App[None]):
                 DecisionKind.QUESTION: ComposerMode.QUESTION,
                 DecisionKind.PLAN_REVIEW: ComposerMode.PLAN_REVIEW,
                 DecisionKind.SANDBOX_REVIEW: ComposerMode.SANDBOX_REVIEW,
+                DecisionKind.PROJECT_TRUST: ComposerMode.PROJECT_TRUST,
             }[request.kind]
             self.state.composer.decision_id = request.id
             self.state.composer.decision_payload = request.payload
@@ -1146,6 +1163,8 @@ class AgentLabApp(App[None]):
                 await self.broker.resolve(request.id, {"answer": "", "selected": "", "cancelled": True})
             elif request.kind == DecisionKind.PLAN_REVIEW:
                 await self.broker.resolve(request.id, PlanReviewResult(PlanDecision.CANCEL, next_permission_mode=self.permission_mode.value))
+            elif request.kind == DecisionKind.PROJECT_TRUST:
+                await self.broker.resolve(request.id, False)
             else:
                 await self.broker.resolve(request.id, SandboxReviewDecision(False))
             return
@@ -1787,12 +1806,24 @@ class AgentLabApp(App[None]):
         context = self.runtime.run_config.permission_context
         rules = getattr(context, "rules", None)
         detail = "no persisted rules" if rules is None else f"{len(rules.allow)} allow, {len(rules.ask)} ask, {len(rules.deny)} deny"
+        sources = ", ".join(getattr(context, "settings_sources", ()) or ()) or "defaults"
+        trusted = bool(getattr(context, "project_trusted", False))
+        digest = str(getattr(context, "project_settings_digest", ""))[:16]
+        ignored = list(getattr(context, "ignored_untrusted_fields", ()) or ())
+        sandbox_status = str(getattr(context, "sandbox_backend_status", "unknown") or "unknown")
         self._open_command_panel(
             "Permissions",
             [
                 CommandPanelItem(mode.value, value=mode.value, detail="current" if mode == self.permission_mode else "")
                 for mode in (PermissionMode.DEFAULT, PermissionMode.ACCEPT_EDITS, PermissionMode.PLAN, PermissionMode.AUTO, PermissionMode.DONT_ASK)
-            ] + [CommandPanelItem("Rules", detail=detail, disabled=True)],
+            ]
+            + [
+                CommandPanelItem("Rules", detail=detail, disabled=True),
+                CommandPanelItem("Effective sources", detail=sources, disabled=True),
+                CommandPanelItem("Project trust", detail=(f"trusted ({digest})" if trusted else f"restricted ({digest})"), disabled=True),
+                CommandPanelItem("Ignored workspace fields", detail=", ".join(ignored) if ignored else "none", disabled=True),
+                CommandPanelItem("Shell sandbox", detail=sandbox_status, disabled=True),
+            ],
             self._cmd_mode,
         )
 

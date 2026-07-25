@@ -79,6 +79,7 @@ class ToolExecutionContext:
     read_state: Any | None = None
     prepared_mutation: Any | None = None
     verification_command: bool = False
+    shell_execution_origin: str = "agent"
     mcp_manager: Any | None = None
     mcp_lock: Any | None = None
     agent_supervisor: Any | None = None

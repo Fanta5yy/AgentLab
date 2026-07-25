@@ -25,7 +25,6 @@ from agentlab.config import (
     TOOL_OUTPUT_LIMIT,
     TOOL_RESULT_TOKEN_LIMIT,
 )
-from agentlab.shell_config import ShellRuleConfig
 from agentlab.web.config import WebConfig
 
 
@@ -173,7 +172,6 @@ class AgentRunConfig:
     shell_sandbox_backend: Literal["auto", "seatbelt", "off"] = "auto"
     shell_network_policy: Literal["deny", "ask", "allow"] = "ask"
     shell_auto_allow_sandboxed: bool = True
-    shell_rules: ShellRuleConfig = field(default_factory=ShellRuleConfig)
     permission_rules: Any | None = None
     permission_context: Any | None = None
     auto_review_model: str = ""

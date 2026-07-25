@@ -78,3 +78,35 @@ async def test_worktree_sandbox_reports_and_applies_pure_move(tmp_path: Path) ->
     await sandbox.apply("move")
     assert not (tmp_path / "old.txt").exists()
     assert (tmp_path / "new.txt").read_text(encoding="utf-8") == "same\n"
+
+
+@pytest.mark.asyncio
+async def test_worktree_candidate_is_user_session_owned_preserves_mode_and_detects_drift(tmp_path: Path) -> None:
+    import os
+
+    script = tmp_path / "script.sh"
+    script.write_text("echo old\n", encoding="utf-8")
+    script.chmod(0o755)
+    init_git_repo(tmp_path)
+    session = SessionRuntime(tmp_path)
+    sandbox = GitWorktreeSandbox(cwd=tmp_path, session=session, run_id="run-mode")
+
+    await sandbox.ensure_started()
+    assert sandbox.path.is_relative_to(session.session_dir)
+    candidate = sandbox.path / "script.sh"
+    candidate.write_text("echo new\n", encoding="utf-8")
+    candidate.chmod(0o755)
+    applied = await sandbox.apply("preserve mode")
+
+    assert applied.changed_files == ["script.sh"]
+    assert script.read_text(encoding="utf-8") == "echo new\n"
+    assert os.stat(script).st_mode & 0o777 == 0o755
+
+    await sandbox.discard()
+    sandbox = GitWorktreeSandbox(cwd=tmp_path, session=session, run_id="run-drift")
+    await sandbox.ensure_started()
+    (sandbox.path / "script.sh").write_text("echo candidate\n", encoding="utf-8")
+    script.write_text("echo external\n", encoding="utf-8")
+    with pytest.raises(SandboxError, match="workspace changed before apply"):
+        await sandbox.apply("must not overwrite drift")
+    await sandbox.discard()

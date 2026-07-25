@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import shutil
 import subprocess
 from dataclasses import dataclass, field
@@ -10,7 +11,7 @@ from pathlib import Path
 
 from agentlab.core.diff import DiffSet, build_diff_set, build_file_diff
 from agentlab.permissions import resolve_workspace_path, shell_policy_report
-from agentlab.session_runtime import ApplyTransactionFile, SessionRuntime
+from agentlab.session_runtime import SessionRuntime
 
 
 WRITE_TOOLS = {"write_file", "edit_file", "apply_patch"}
@@ -93,9 +94,14 @@ class GitWorktreeSandbox:
         self.run_id = run_id
         self.worktree_base = worktree_base
         self.sandbox_id = f"wts-{run_id[:12]}"
-        self.path = (self.cwd / ".agentlab" / "worktrees" / session.session_id / self.sandbox_id).resolve()
+        # A worktree contains executable repository files.  Keep it in the
+        # user-owned session store rather than under a project-controlled
+        # .agentlab directory, where symlinks/config changes could influence
+        # cleanup or candidate validation.
+        self.path = (session.session_dir / "worktrees" / self.sandbox_id).resolve()
         self.active = False
         self._locked = False
+        self._baseline_versions: dict[str, dict[str, object]] = {}
 
     async def ensure_started(self) -> None:
         if self.active:
@@ -132,10 +138,25 @@ class GitWorktreeSandbox:
             if any(part in {".git", ".agentlab", ".venv", "node_modules", "__pycache__"} for part in Path(relative).parts):
                 continue
             if source.exists() and source.is_file():
+                info = source.stat()
+                self._baseline_versions[relative] = {
+                    "exists": True,
+                    "sha256": hashlib.sha256(source.read_bytes()).hexdigest(),
+                    "mode": info.st_mode & 0o777,
+                }
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(source, target)
             else:
+                self._baseline_versions[relative] = {"exists": False, "sha256": "", "mode": 0o600}
                 target.unlink(missing_ok=True)
+
+    def baseline_for(self, paths: list[str]) -> dict[str, dict[str, object]]:
+        """Return the start-of-sandbox CAS records needed for candidate apply."""
+
+        return {
+            path: dict(self._baseline_versions.get(path, {"exists": False, "sha256": "", "mode": 0o600}))
+            for path in paths
+        }
 
     def tool_cwd(self, default: Path) -> Path:
         return self.path if self.active else default
@@ -251,44 +272,51 @@ class GitWorktreeSandbox:
         return "\n\n".join(outputs)
 
     async def apply(self, label: str) -> SandboxApplyResult:
+        """Apply through the same byte-preserving CAS transaction as main edits."""
+
+        from agentlab.core.file_mutations import (
+            FileMutationError,
+            MutationFile,
+            PreparedMutation,
+            ReadStateCache,
+            commit_prepared,
+            snapshot_file,
+        )
+
         diff = await self.diff()
         if diff is None or not diff.changed_files:
             return SandboxApplyResult("", [])
-        if diff.binary_files:
-            raise SandboxError("binary files are not supported by worktree apply: " + ", ".join(diff.binary_files))
-        dirty = _dirty_paths(self.cwd)
-        conflicts = [rel for rel in diff.changed_files if rel in dirty]
-        if conflicts:
-            raise SandboxError("workspace changed before apply: " + ", ".join(conflicts))
-        records: list[ApplyTransactionFile] = []
-        for rel in diff.changed_files:
-            main_path = self.cwd / rel
-            sandbox_path = self.path / rel
-            before_exists = main_path.exists()
-            after_exists = sandbox_path.exists() and sandbox_path.is_file()
-            if before_exists and not main_path.is_file():
-                raise SandboxError(f"cannot apply sandbox change over non-file path: {rel}")
-            before = main_path.read_text(encoding="utf-8", errors="replace") if before_exists else ""
-            after = sandbox_path.read_text(encoding="utf-8", errors="replace") if after_exists else ""
-            records.append(
-                ApplyTransactionFile(
-                    path=rel,
-                    before_exists=before_exists,
-                    before_content=before,
-                    before_hash=_hash_text(before) if before_exists else "",
-                    after_exists=after_exists,
-                    after_content=after,
-                    after_hash=_hash_text(after) if after_exists else "",
+        files: list[MutationFile] = []
+        for relative in diff.changed_files:
+            before = snapshot_file(self.cwd, relative, allow_binary=True)
+            expected = self.baseline_for([relative])[relative]
+            if bool(expected.get("exists")) != before.version.exists or (
+                before.version.exists and str(expected.get("sha256") or "") != before.version.sha256
+            ):
+                raise SandboxError(f"workspace changed before apply: {relative}")
+            after = snapshot_file(self.path, relative, allow_binary=True)
+            files.append(
+                MutationFile(
+                    relative,
+                    self.cwd / relative,
+                    before,
+                    after.raw_bytes if after.version.exists else None,
+                    after.text,
+                    "update" if before.version.exists and after.version.exists else "add" if after.version.exists else "delete",
+                    after_mode=after.mode if after.version.exists else None,
                 )
             )
-        for record in records:
-            target = self.cwd / record.path
-            if record.after_exists:
-                target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_text(record.after_content, encoding="utf-8")
-            elif target.exists() and target.is_file():
-                target.unlink()
-        tx_id = self.session.record_apply_transaction(label, records)
+        plan = PreparedMutation(
+            f"candidate-{self.sandbox_id}",
+            "apply_agent_candidate",
+            tuple(files),
+            diff.review or build_diff_set(source="sandbox", files=[]),
+            self.cwd,
+        )
+        try:
+            tx_id = commit_prepared(plan, session=self.session, read_cache=ReadStateCache())
+        except FileMutationError as exc:
+            raise SandboxError(str(exc)) from exc
         return SandboxApplyResult(tx_id, diff.changed_files)
 
     async def discard(self) -> None:

@@ -16,7 +16,7 @@ from agentlab.permissions import (
     resolve_workspace_path,
 )
 from agentlab.core.models import AgentRunConfig
-from agentlab.shell_config import ShellRuleConfig, load_shell_config
+from agentlab.shell_config import load_shell_config
 from agentlab.permissions import shell_policy_report
 from agentlab.web.config import WebConfig, WebDomainPolicy
 
@@ -402,13 +402,11 @@ def test_plan_mode_allows_only_plan_artifact_writes(tmp_path: Path) -> None:
     assert other_plan_write.action == PermissionAction.BLOCKED_BY_MODE
 
 
-def test_shell_rules_override_builtin_classifier(tmp_path: Path) -> None:
-    config = AgentRunConfig(
-        shell_rules=ShellRuleConfig(allow=["npm run lint"], ask=["rg secret"], deny=["pytest"]),
-    )
-    assert shell_policy_report(command="pytest", mode=PermissionMode.DEFAULT, cwd=tmp_path, run_config=config).permission_decision == PermissionDecision.DENY
-    assert shell_policy_report(command="rg secret .", mode=PermissionMode.DEFAULT, cwd=tmp_path, run_config=config).permission_decision == PermissionDecision.ASK
-    assert shell_policy_report(command="npm run lint", mode=PermissionMode.DEFAULT, cwd=tmp_path, run_config=config).permission_decision == PermissionDecision.ALLOW
+def test_legacy_shell_toml_does_not_participate_in_runtime_policy(tmp_path: Path) -> None:
+    (tmp_path / "agentlab.toml").write_text('[shell]\ndeny=["pytest"]\n', encoding="utf-8")
+    assert shell_policy_report(command="pytest", mode=PermissionMode.DEFAULT, cwd=tmp_path).permission_decision == PermissionDecision.ALLOW
+    assert shell_policy_report(command="rg secret .", mode=PermissionMode.DEFAULT, cwd=tmp_path).permission_decision == PermissionDecision.ALLOW
+    assert shell_policy_report(command="npm run lint", mode=PermissionMode.DEFAULT, cwd=tmp_path).permission_decision == PermissionDecision.ASK
 
 
 def test_permission_rules_priority_and_subjects(tmp_path: Path) -> None:
@@ -471,7 +469,7 @@ def test_permission_rules_ask_blocks_in_dont_ask(tmp_path: Path) -> None:
     assert outcome.action == PermissionAction.BLOCKED_BY_MODE
 
 
-def test_load_shell_config_precedence(tmp_path: Path) -> None:
+def test_legacy_shell_toml_is_inactive(tmp_path: Path) -> None:
     home = tmp_path / "home"
     project = tmp_path / "project"
     (home / ".agentlab").mkdir(parents=True)
@@ -482,18 +480,14 @@ def test_load_shell_config_precedence(tmp_path: Path) -> None:
 
     config = load_shell_config(project, home=home)
 
-    assert config.sandbox_backend == "seatbelt"
-    assert config.network_policy == "deny"
-    assert config.rules.allow == ["rg"]
-    assert config.rules.ask == ["pytest"]
-    assert config.rules.deny == ["curl"]
+    assert config.sandbox_backend == "auto"
+    assert config.network_policy == "ask"
 
 
-def test_shell_config_rejects_off_backend(tmp_path: Path) -> None:
+def test_legacy_shell_toml_invalid_backend_is_ignored(tmp_path: Path) -> None:
     home = tmp_path / "home"
     project = tmp_path / "project"
     project.mkdir()
     (project / "agentlab.toml").write_text('[shell]\nsandbox_backend="off"\n', encoding="utf-8")
 
-    with pytest.raises(ValueError, match="unsupported shell sandbox backend"):
-        load_shell_config(project, home=home)
+    assert load_shell_config(project, home=home).sandbox_backend == "auto"

@@ -149,6 +149,15 @@ class PermissionContext:
     caller_kind: str = "main"
     caller_id: str = ""
     auto_review_model: str = ""
+    # Project settings are untrusted until the user approves the exact
+    # workspace/Git/settings digest tuple.  These fields are deliberately
+    # session-scoped: tools inspect one immutable policy snapshot instead of
+    # rereading mutable workspace configuration during a run.
+    project_trusted: bool = False
+    project_settings_digest: str = ""
+    project_identity: tuple[str, str, str] = ()
+    ignored_untrusted_fields: tuple[str, ...] = ()
+    sandbox_backend_status: str = ""
 
     def for_subagent(self, *, caller_id: str, background: bool, mode: PermissionMode | None = None) -> "PermissionContext":
         return PermissionContext(
@@ -164,7 +173,18 @@ class PermissionContext:
             caller_kind="subagent",
             caller_id=caller_id,
             auto_review_model=self.auto_review_model,
+            project_trusted=self.project_trusted,
+            project_settings_digest=self.project_settings_digest,
+            project_identity=self.project_identity,
+            ignored_untrusted_fields=self.ignored_untrusted_fields,
+            sandbox_backend_status=self.sandbox_backend_status,
         )
+
+
+# The existing PermissionContext is the API used throughout the agent loop.
+# Exporting this name makes the security boundary explicit without introducing
+# a second, drift-prone configuration object.
+EffectiveSecurityPolicy = PermissionContext
 
 
 @dataclass(frozen=True, slots=True)
@@ -485,6 +505,11 @@ def decide_tool_permission_outcome(
         "permission_context_sources": list(context.settings_sources),
         "permission_caller_kind": context.caller_kind,
         "permission_caller_id": context.caller_id,
+        "project_trusted": context.project_trusted,
+        "project_settings_digest": context.project_settings_digest,
+        "project_identity": list(context.project_identity),
+        "ignored_untrusted_settings": list(context.ignored_untrusted_fields),
+        "sandbox_backend_status": context.sandbox_backend_status,
     }
 
     if mode == PermissionMode.BYPASS_PERMISSIONS and (
@@ -519,15 +544,17 @@ def decide_tool_permission_outcome(
     if tool_name == "web_fetch":
         return _web_fetch_permission_outcome(mode=mode, arguments=arguments, run_config=run_config, metadata=metadata)
 
-    # Shell rules may make a command more restrictive, never less restrictive
-    # than the command parser's hard-danger boundary.
+    # The shell report is a mandatory OS-boundary precondition.  A Bash allow
+    # rule can remove a prompt only after Seatbelt is available; it cannot
+    # turn an unavailable sandbox or a hard-danger command into an allow.
     if ToolCapability.RUN_SHELL in descriptor.capabilities or tool_name in SHELL_TOOLS:
-        shell_outcome = shell_policy_report(
+        shell_report = shell_policy_report(
             command=str(arguments.get("command", "")),
             mode=mode,
             cwd=cwd,
             run_config=run_config,
-        ).outcome
+        )
+        shell_outcome = shell_report.outcome
         if shell_outcome.action in {PermissionAction.HARD_DENY, PermissionAction.BLOCKED_BY_SANDBOX}:
             return PermissionOutcome(
                 shell_outcome.action,
@@ -538,6 +565,15 @@ def decide_tool_permission_outcome(
                 safer_alternative=shell_outcome.safer_alternative,
                 metadata={**metadata, **shell_outcome.metadata},
             )
+
+        shell_write_path_outcome = _shell_write_paths_outcome(
+            arguments=arguments,
+            cwd=cwd,
+            shell_writes=shell_report.workspace_write,
+            metadata=metadata,
+        )
+        if shell_write_path_outcome is not None:
+            return shell_write_path_outcome
 
     rule_match = context.rules.match(descriptor=descriptor, arguments=arguments, cwd=cwd)
     if rule_match is not None:
@@ -855,21 +891,9 @@ def _permission_rules_from_run_config(run_config: object | None) -> PermissionRu
     if rules is None and isinstance(run_config, dict):
         rules = run_config.get("permission_rules")
     permission_rules = PermissionRules.from_config(rules)
-    shell_rules = getattr(run_config, "shell_rules", None)
-    if shell_rules is None and isinstance(run_config, dict):
-        shell_rules = run_config.get("shell_rules")
-    if shell_rules is None:
-        return permission_rules
-    shell_permission_rules = PermissionRules(
-        allow=tuple(PermissionRule.parse(PermissionRuleAction.ALLOW, f"Bash({item})") for item in _rule_values(shell_rules, "allow")),
-        ask=tuple(PermissionRule.parse(PermissionRuleAction.ASK, f"Bash({item})") for item in _rule_values(shell_rules, "ask")),
-        deny=tuple(PermissionRule.parse(PermissionRuleAction.DENY, f"Bash({item})") for item in _rule_values(shell_rules, "deny")),
-    )
-    return PermissionRules(
-        allow=(*permission_rules.allow, *shell_permission_rules.allow),
-        ask=(*permission_rules.ask, *shell_permission_rules.ask),
-        deny=(*permission_rules.deny, *shell_permission_rules.deny),
-    )
+    # Legacy agentlab.toml shell prefixes are intentionally never merged into
+    # runtime permissions; old transcripts remain viewable as historical data.
+    return permission_rules
 
 
 def _permission_context_from_run_config(run_config: object | None, *, mode: PermissionMode) -> PermissionContext:
@@ -890,6 +914,11 @@ def _permission_context_from_run_config(run_config: object | None, *, mode: Perm
             caller_kind=context.caller_kind,
             caller_id=context.caller_id,
             auto_review_model=context.auto_review_model,
+            project_trusted=context.project_trusted,
+            project_settings_digest=context.project_settings_digest,
+            project_identity=context.project_identity,
+            ignored_untrusted_fields=context.ignored_untrusted_fields,
+            sandbox_backend_status=context.sandbox_backend_status,
         )
     return PermissionContext(mode=PermissionMode.normalize(mode), rules=_permission_rules_from_run_config(run_config))
 
@@ -1078,6 +1107,76 @@ def _requires_protected_path_review(descriptor: ToolDescriptor, arguments: dict,
     except ValueError:
         return False
     return is_sensitive_path(resolved, cwd)
+
+
+def _shell_write_paths_outcome(
+    *,
+    arguments: dict,
+    cwd: Path,
+    shell_writes: bool,
+    metadata: dict[str, Any],
+) -> PermissionOutcome | None:
+    """Reject invalid shell capabilities before rules or mode defaults apply.
+
+    ``write_paths`` is not an advisory checkpoint list.  It is the exact set
+    of workspace roots passed to Seatbelt, so absolute paths, traversal, and
+    protected files never become capabilities.  Granting the whole workspace
+    is possible only after a one-off human approval and is never auto-allowed.
+    """
+
+    if not shell_writes:
+        return None
+    values = arguments.get("write_paths") or []
+    if not isinstance(values, list):
+        return _outcome(
+            PermissionAction.HARD_DENY,
+            "write_paths must be a workspace-relative string array",
+            risk=PermissionRisk.DANGEROUS,
+            metadata={**metadata, "invalid_shell_write_paths": True},
+        )
+    broad = False
+    for raw in values:
+        value = str(raw)
+        candidate = Path(value)
+        if not value or candidate.is_absolute() or value in {".", "./"} or ".." in candidate.parts:
+            if value in {".", "./"}:
+                broad = True
+                continue
+            return _outcome(
+                PermissionAction.HARD_DENY,
+                f"invalid shell write path: {value or '<empty>'}",
+                risk=PermissionRisk.DANGEROUS,
+                agent_instruction="Declare only workspace-relative, non-root write paths.",
+                metadata={**metadata, "invalid_shell_write_paths": True, "path": value},
+            )
+        try:
+            resolved = resolve_workspace_path(cwd, candidate)
+        except ValueError:
+            return _outcome(
+                PermissionAction.HARD_DENY,
+                f"shell write path escapes workspace: {value}",
+                risk=PermissionRisk.DANGEROUS,
+                metadata={**metadata, "invalid_shell_write_paths": True, "path": value},
+            )
+        if is_sensitive_path(resolved, cwd) or any(
+            part in {".git", ".agentlab", ".venv", "node_modules"} for part in resolved.relative_to(cwd.resolve()).parts
+        ):
+            return _outcome(
+                PermissionAction.HARD_DENY,
+                f"shell writes to protected path are not allowed: {value}",
+                risk=PermissionRisk.DANGEROUS,
+                metadata={**metadata, "protected_path": True, "path": value},
+            )
+    if broad:
+        return _outcome(
+            PermissionAction.REVIEW_REQUIRED,
+            "shell write_paths covers the workspace root and requires explicit approval",
+            risk=PermissionRisk.WORKSPACE_WRITE,
+            user_explanation="This shell command requests write access to the entire workspace.",
+            agent_instruction="Explain why a narrow write path is not possible and wait for explicit approval.",
+            metadata={**metadata, "broad_shell_write_root": True},
+        )
+    return None
 
 
 def _is_plan_artifact_write(descriptor: ToolDescriptor, arguments: dict, *, run_config: object | None = None) -> bool:

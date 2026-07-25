@@ -23,7 +23,7 @@ from agentlab.core.shell_service import DirectShellResult, DirectShellService
 from agentlab.core.subagent import SubagentRunner, effective_subagent_permission, load_subagent_registry
 from agentlab.env import load_agentlab_env
 from agentlab.mcp import McpManager
-from agentlab.permission_settings import load_permission_settings
+from agentlab.permission_settings import load_permission_settings, trust_project_settings
 from agentlab.permissions import PermissionContext, PermissionMode
 from agentlab.providers import DeepSeekProvider, LLMProvider
 from agentlab.session_runtime import SESSION_SCHEMA_VERSION, SessionEvent, SessionRuntime, SessionSummary
@@ -33,6 +33,7 @@ from agentlab.shell_config import (
     apply_shell_config_overrides,
     validate_shell_config,
 )
+from agentlab.shell_runner import SeatbeltSandboxBackend
 from agentlab.tools import create_default_registry
 from agentlab.web.config import load_web_config
 
@@ -282,6 +283,35 @@ class AgentLabRuntime:
             self.agent.executor.registry = self.registry
             self.agent.executor.run_config = self.run_config
             self.agent.set_permission_mode(current_mode)
+
+    @property
+    def project_trust_pending(self) -> bool:
+        """Whether workspace settings exist but are restricted for this run."""
+
+        context = self.run_config.permission_context
+        if not isinstance(context, PermissionContext) or context.project_trusted:
+            return False
+        return any(scope in {"project", "local"} for scope in context.settings_sources)
+
+    def trust_current_workspace_settings(self) -> None:
+        """Trust only the current settings digest, then construct a new snapshot."""
+
+        if self.busy:
+            raise RuntimeBusyError("Cannot trust workspace settings while a run is active.")
+        state = trust_project_settings(self.cwd)
+        self.store.append(
+            "security_event",
+            {
+                "event": "project_trust_granted",
+                "workspace": state.workspace,
+                "git_root": state.git_root,
+                "git_origin": state.git_origin,
+                "settings_digest": state.settings_digest,
+                "trusted_at": state.trusted_at,
+            },
+            force_fsync=True,
+        )
+        self.reload_configuration()
 
     def list_sessions(self) -> list[SessionSummary]:
         return SessionRuntime.list_session_summaries(self.cwd)
@@ -603,7 +633,6 @@ class AgentLabRuntime:
             shell_sandbox_backend=shell.sandbox_backend,
             shell_network_policy=shell.network_policy,
             shell_auto_allow_sandboxed=shell.auto_allow_sandboxed,
-            shell_rules=shell.rules,
             permission_rules=loaded.rules,
             permission_context=PermissionContext(
                 mode=loaded.default_mode or self.permission_mode,
@@ -614,6 +643,11 @@ class AgentLabRuntime:
                 disable_bypass_permissions_mode=loaded.disable_bypass_permissions_mode,
                 disable_auto_mode=loaded.disable_auto_mode,
                 auto_review_model=loaded.auto_review_model,
+                project_trusted=loaded.project_trusted,
+                project_settings_digest=loaded.project_settings_digest,
+                project_identity=loaded.project_identity,
+                ignored_untrusted_fields=loaded.ignored_untrusted_fields,
+                sandbox_backend_status=("available" if SeatbeltSandboxBackend().status().available else "unavailable"),
             ),
             auto_review_model=loaded.auto_review_model,
             web_config=load_web_config(self.cwd),

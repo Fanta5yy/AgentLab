@@ -12,7 +12,9 @@ from agentlab.core.tool_executor import PlannedToolCall
 from agentlab.permissions import PermissionDecision
 from agentlab.permissions import shell_policy_report
 from agentlab.providers import ToolCall
+from agentlab.shell_runner import ShellExecutionOrigin, ShellRunRequest, ShellRunner
 from agentlab.tools import ToolResult, ToolStatus
+from agentlab.tools.base import ToolExecutionContext
 
 
 @dataclass(frozen=True, slots=True)
@@ -32,8 +34,7 @@ class DirectShellService:
         self.agent = agent
 
     async def run(self, command: str) -> DirectShellResult:
-        command = command.strip()
-        if not command:
+        if not command.strip():
             raise ValueError("Shell command cannot be empty.")
 
         run_id = f"shell-{uuid4().hex}"
@@ -52,6 +53,7 @@ class DirectShellService:
                 "purpose": "User requested shell shortcut",
                 "expected_effect": "Run the command exactly as typed by the user",
                 "write_paths": ["."] if policy.workspace_write else [],
+                "direct_shell": True,
             },
         )
         await self.agent._emit_event(
@@ -61,6 +63,12 @@ class DirectShellService:
         )
         user_message = self.agent.session.append_message({"role": "user", "content": f"!{command}", "metadata": {"source": "shell"}})
         self.agent.session.create_checkpoint(user_message, permission_mode=self.agent.permission_mode.value)
+
+        # Direct shell is deliberately not an escape hatch for model tools.
+        # When Seatbelt is unavailable only the exact text typed after `!` can
+        # be run, following a one-shot confirmation that is never remembered.
+        if not policy.sandbox_available:
+            return await self._run_unsafe_direct_shell(run_id, run_state, command, policy)
 
         result = ToolResult(ToolStatus.ERROR, "Shell command did not run.")
         final_text = ""
@@ -167,3 +175,103 @@ class DirectShellService:
             [PlannedToolCall(step=step, tool_call=tool_call, decision=decision, outcome=outcome)]
         )
         return executed[0][1]
+
+    async def _run_unsafe_direct_shell(self, run_id: str, run_state: RunState, command: str, policy) -> DirectShellResult:
+        escalation = ToolCall(
+            f"direct-shell-escalation-{uuid4().hex[:12]}",
+            "DIRECT_SHELL_ESCALATION",
+            {
+                "command": command,
+                "purpose": "Run the exact user-authored !command without Seatbelt",
+                "expected_effect": "Execute exactly the command shown after the ! prefix",
+                "unsafe_direct_shell": True,
+                "remember_allowed": False,
+            },
+        )
+        payload = {
+            "tool_call_id": escalation.id,
+            "name": escalation.name,
+            "arguments": escalation.arguments,
+            "decision": PermissionDecision.ASK.value,
+            "model_call": 0,
+            "tool_index": 0,
+            "source": "shell",
+            "unsafe_direct_shell": True,
+            "shell_sandbox_status": "unavailable",
+        }
+        await self.agent._emit_event("tool_requested", run_state, payload)
+        await self.agent._emit_event("permission_requested", run_state, payload)
+        approval = await self.agent.approve(escalation, PermissionDecision.ASK)
+        if isinstance(approval, bool):
+            approval = ApprovalDecision.approve() if approval else ApprovalDecision.deny()
+        if not approval.approved:
+            result = ToolResult(
+                ToolStatus.DENIED,
+                "User denied unsafe direct shell escalation.",
+                {"error_type": "unsafe_direct_shell_denied", "unsafe_direct_shell": True, **policy.metadata()},
+            )
+        else:
+            await self.agent._emit_event("tool_started", run_state, payload)
+            context = ToolExecutionContext(
+                cwd=self.cwd,
+                run_id=run_id,
+                tool_call_id=escalation.id,
+                session_id=self.agent.session.session_id,
+                session=self.agent.session,
+                run_config=self.agent.run_config,
+                permission_mode=self.agent.permission_mode,
+                output_limit=self.agent.run_config.tool_output_limit,
+                emit_progress=lambda event: self.agent._emit_event("tool_progress", run_state, {**payload, **event}),
+                is_cancelled=self.agent.is_cancelled,
+                shell_execution_origin=ShellExecutionOrigin.USER_DIRECT.value,
+            )
+            result = await ShellRunner().run(
+                ShellRunRequest(
+                    command=command,
+                    cwd=self.cwd,
+                    workspace=self.cwd,
+                    timeout_seconds=120,
+                    policy=policy,
+                    permission_mode=self.agent.permission_mode,
+                    origin=ShellExecutionOrigin.USER_DIRECT,
+                    unsafe_direct_confirmation=True,
+                ),
+                context,
+            )
+            result.metadata.update(
+                {
+                    "unsafe_direct_shell": True,
+                    "exact_user_command": command,
+                    "remember_allowed": False,
+                    "confirmation": "direct_shell_escalation",
+                }
+            )
+        await self.agent._emit_event(
+            "tool_finished",
+            run_state,
+            {**payload, "result": result.content, "status": result.status.value, "metadata": result.metadata},
+        )
+        self.agent.session.append_message(
+            {
+                "role": "tool",
+                "tool_call_id": escalation.id,
+                "name": escalation.name,
+                "content": result.to_model_content(),
+                "metadata": result.metadata,
+            }
+        )
+        final_text = await self.agent._finalize_sandbox(run_state, "")
+        await self.agent._emit_event(
+            "run_finished",
+            run_state,
+            {
+                "status": "ok" if result.status == ToolStatus.OK else result.status.value,
+                "final_text": final_text,
+                "model_calls": 0,
+                "verifications": 0,
+                "tool_steps": 1,
+                "source": "shell",
+                "unsafe_direct_shell": True,
+            },
+        )
+        return DirectShellResult(run_id, command, result.status, result.content, final_text)

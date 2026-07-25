@@ -850,6 +850,13 @@ def _decision_content(request: DecisionRequest) -> tuple[str, str, list[tuple[st
     payload = request.payload
     if request.kind == DecisionKind.APPROVAL:
         tool = str(payload.get("tool_name") or "tool").replace("_", " ")
+        if payload.get("unsafe_direct_shell"):
+            command = str((payload.get("arguments") or {}).get("command") or "")
+            return (
+                "Run unsafe direct shell command?",
+                f"Seatbelt is unavailable. This will execute exactly this user-authored command without OS sandboxing:\n{command}",
+                [("Run once", "approve"), ("Cancel", "deny")],
+            )
         if payload.get("web_domain_approval"):
             host = str(payload.get("web_host") or "this hostname")
             return (
@@ -881,6 +888,15 @@ def _decision_content(request: DecisionRequest) -> tuple[str, str, list[tuple[st
             "Ready to build with this plan?",
             str(payload.get("markdown") or payload.get("title") or "Review the proposed plan."),
             [("Run with default permissions", "approve_default"), ("Accept edits", "approve_accept_edits"), ("Run automatically", "approve_auto"), ("Keep planning", "continue_planning")],
+        )
+    if request.kind == DecisionKind.PROJECT_TRUST:
+        digest = str(payload.get("settings_digest") or "")[:16]
+        ignored = payload.get("ignored_fields") or []
+        restricted = f" Restricted fields: {', '.join(str(item) for item in ignored[:6])}." if ignored else ""
+        return (
+            "Trust workspace settings?",
+            f"Trust is bound to this workspace, its Git identity, and settings digest {digest}. Any settings change requires a new decision.{restricted}",
+            [("Trust this version", "trust"), ("Keep restricted", "deny")],
         )
     files = payload.get("changed_files") or []
     return ("Apply sandbox diff?", f"Apply {len(files)} changed files?", [("Apply", "approve"), ("Discard", "deny"), ("Preview diff", "diff")])

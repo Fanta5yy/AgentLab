@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from pathlib import Path
 from typing import Any
 
@@ -528,6 +529,9 @@ async def test_write_subagent_returns_worktree_candidate_without_applying_worksp
     candidate_ref = result.metadata["sandbox_candidate_ref"]
     assert candidate_ref.startswith("artifacts/")
     assert session.artifacts.path_for(candidate_ref.split("/", 1)[1]).exists()
+    candidate = json.loads(session.artifacts.path_for(candidate_ref.split("/", 1)[1]).read_text(encoding="utf-8"))
+    assert Path(candidate["sandbox_path"]).is_relative_to(session.session_dir)
+    assert candidate["baseline_versions"]["child.py"]["exists"] is False
     assert not (tmp_path / "child.py").exists()
 
     async def approve_candidate(_: dict) -> SandboxReviewDecision:

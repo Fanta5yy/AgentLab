@@ -1058,7 +1058,7 @@ async def test_shell_in_git_repo_without_head_uses_os_sandbox(tmp_path: Path) ->
                             "command": "pwd | cat",
                             "purpose": "check cwd",
                             "expected_effect": "print current directory through a shell pipeline",
-                            "write_paths": ["."],
+                            "write_paths": [],
                         },
                     )
                 ]

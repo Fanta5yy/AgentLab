@@ -5,10 +5,13 @@ from __future__ import annotations
 import asyncio
 import os
 import shutil
+import subprocess
+import sys
 import tempfile
 from dataclasses import dataclass
+from enum import StrEnum
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Protocol
 
 from agentlab.permissions import PermissionMode
 from agentlab.shell_policy import ShellPolicyReport
@@ -19,6 +22,49 @@ if TYPE_CHECKING:
 
 
 MAX_OUTPUT_BYTES = 1024 * 1024
+
+
+class ShellExecutionOrigin(StrEnum):
+    """Who authored a shell request; only direct user input can escalate."""
+
+    AGENT = "agent"
+    SUBAGENT = "subagent"
+    USER_DIRECT = "user_direct"
+
+
+@dataclass(frozen=True, slots=True)
+class SandboxStatus:
+    backend: str
+    available: bool
+    reason: str
+
+
+class SandboxBackend(Protocol):
+    def status(self) -> SandboxStatus: ...
+
+
+class SeatbeltSandboxBackend:
+    """macOS ``sandbox-exec`` backend used by every model shell invocation."""
+
+    def status(self) -> SandboxStatus:
+        executable = shutil.which("sandbox-exec")
+        if sys.platform != "darwin":
+            return SandboxStatus("seatbelt", False, "Seatbelt is only available on macOS")
+        if not executable:
+            return SandboxStatus("seatbelt", False, "sandbox-exec was not found on PATH")
+        try:
+            probe = subprocess.run(
+                [executable, "-p", "(version 1) (allow default)", "/usr/bin/true"],
+                check=False,
+                capture_output=True,
+                timeout=2,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return SandboxStatus("seatbelt", False, f"sandbox-exec profile probe failed: {exc}")
+        if probe.returncode != 0:
+            detail = probe.stderr.decode("utf-8", errors="replace").strip()
+            return SandboxStatus("seatbelt", False, f"sandbox-exec profile probe failed: {detail or probe.returncode}")
+        return SandboxStatus("seatbelt", True, "sandbox-exec and a generated profile are usable")
 
 
 @dataclass(slots=True)
@@ -32,6 +78,8 @@ class ShellRunRequest:
     write_roots: tuple[Path, ...] = ()
     verification_command: bool = False
     allow_environment_writes: bool = False
+    origin: ShellExecutionOrigin = ShellExecutionOrigin.AGENT
+    unsafe_direct_confirmation: bool = False
 
 
 class ShellRunner:
@@ -40,8 +88,30 @@ class ShellRunner:
 
         runtime_dir = Path(tempfile.mkdtemp(prefix="agentlab-shell-")).resolve()
         try:
-            if not request.policy.sandbox_available and not request.policy.workspace_write and not request.policy.network:
-                return await self._run_plain(request, ctx, runtime_dir)
+            status = SeatbeltSandboxBackend().status()
+            if not status.available:
+                if request.origin == ShellExecutionOrigin.USER_DIRECT and request.unsafe_direct_confirmation:
+                    result = await self._run_plain(request, ctx, runtime_dir)
+                    result.metadata.update(
+                        {
+                            "unsafe_direct_shell": True,
+                            "shell_execution_origin": request.origin.value,
+                            "shell_sandbox_status": status.reason,
+                        }
+                    )
+                    return result
+                return ToolResult(
+                    ToolStatus.ERROR,
+                    "Shell execution was blocked because the macOS Seatbelt backend is unavailable.",
+                    {
+                        "error_type": "blocked_by_sandbox",
+                        "sandbox_backend": status.backend,
+                        "sandbox_available": False,
+                        "sandbox_reason": status.reason,
+                        "shell_execution_origin": request.origin.value,
+                        **request.policy.metadata(),
+                    },
+                )
             if request.policy.sandbox_backend == "seatbelt":
                 return await self._run_seatbelt(request, ctx, runtime_dir)
             return ToolResult(
@@ -291,15 +361,13 @@ def _sensitive_denies(
     allow_environment_writes: bool = False,
 ) -> list[str]:
     home = Path.home().resolve()
+    workspace_env = [workspace / ".env", *sorted(workspace.glob(".env*"))]
     paths = [
-        workspace / ".env",
-        workspace / ".env.local",
-        workspace / ".env.development",
-        workspace / ".env.production",
-        workspace / ".env.test",
-        workspace / ".agentlab" / "sessions",
-        workspace / ".agentlab" / "local.toml",
-        workspace / ".agentlab" / "mcp.json",
+        *workspace_env,
+        workspace / ".git",
+        workspace / ".agentlab",
+        workspace / ".venv",
+        workspace / "node_modules",
         home / ".ssh",
         home / ".aws",
         home / ".config" / "gcloud",
@@ -315,8 +383,8 @@ def _sensitive_denies(
     for path in paths:
         if path == cwd or cwd.is_relative_to(path):
             continue
-        if path.exists() or path.name.startswith(".env") or ".agentlab" in path.parts:
-            form = "subpath" if path.is_dir() or path.name in {".agentlab", ".ssh", ".aws", "gcloud", ".azure", ".kube"} else "literal"
+        if path.exists() or path.name.startswith(".env") or path.name in {".git", ".agentlab", ".venv", "node_modules"}:
+            form = "subpath" if path.is_dir() or path.name in {".git", ".agentlab", ".venv", "node_modules", ".ssh", ".aws", "gcloud", ".azure", ".kube"} else "literal"
             lines.append(f'(deny file-read* ({form} "{_escape_sb(path.resolve())}"))')
             lines.append(f'(deny file-write* ({form} "{_escape_sb(path.resolve())}"))')
     protected = [workspace / ".git", workspace / ".agentlab"]
