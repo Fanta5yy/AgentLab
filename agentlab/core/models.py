@@ -169,9 +169,8 @@ class AgentRunConfig:
     recent_turns_to_keep: int = 6
     recent_tool_results_to_keep: int = 3
     verification_commands: tuple[str, ...] = ()
-    shell_sandbox_backend: Literal["auto", "seatbelt", "off"] = "auto"
-    shell_network_policy: Literal["deny", "ask", "allow"] = "ask"
-    shell_auto_allow_sandboxed: bool = True
+    shell_config: Any | None = None
+    shell_session_allowed_domains: set[str] = field(default_factory=set)
     permission_rules: Any | None = None
     permission_context: Any | None = None
     auto_review_model: str = ""

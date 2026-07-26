@@ -23,7 +23,7 @@ def main() -> int:
     final_text = str(finished.get("final_text") or "")
     tool_events = [event for event in runtime if event.get("event") == "tool_finished"]
     shell_guidance = any(
-        event.get("name") == "run_shell" and (event.get("metadata") or {}).get("error_type") == "needs_user_guidance"
+        event.get("name") == "Bash" and (event.get("metadata") or {}).get("error_type") == "needs_user_guidance"
         for event in tool_events
     )
     read_succeeded = any(event.get("name") == "read_file" and event.get("status") == "ok" for event in tool_events)

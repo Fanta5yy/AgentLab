@@ -36,7 +36,8 @@ Agent Loop、工具系统、权限模型、Session 持久化、上下文压缩�
 - **Task List**：结构化的任务拆分与验收跟踪，长任务不再靠一条隐形的待办清单。
 - **Subagent（子代理）**：可以派发只读或沙盒可写的子代理去并行调研/试验，主代理审核后再决定是否采纳子代理的改动。
 - **MCP 客户端**：可接入任意 MCP Server，工具会作为 `mcp__<server>__<tool>` 动态出现在工具列表里。
-- **Session v5 持久化**：对话、Task、Plan、Artifact、Transaction、Checkpoint、Subagent 分层落盘；transcript 物理追加但允许逻辑分支，支持 `--resume` / `--continue`、`/undo` 和消息级 `/rewind`。v4 会话只读展示，不再继续写入。
+- **Session v6 持久化**：对话、Task、Plan、Artifact、Transaction、Checkpoint、Subagent 和 Shell Job 分层落盘；transcript 物理追加但允许逻辑分支，支持 `--resume` / `--continue`、`/undo` 和消息级 `/rewind`。v4/v5 会话只读展示，不再继续写入。
+- **Claude Code 风格 Bash 运行时**：Tree-sitter 解析复合命令，macOS Seatbelt 限制文件和 socket，loopback 代理做 hostname 审批，支持安全 Shell 环境、session cwd、后台 job、超时转后台和完整输出 artifact。
 - **Claude Code 风格编辑闭环**：主代理直接编辑真实工作区；已有文件必须先完整读取，审批与提交共享一份 mutation plan，并通过内容哈希 CAS、原子替换和可恢复 transaction 防止覆盖外部改动。
 - **上下文压缩**：达到阈值后自动/手动压缩历史消息，压缩边界可追溯，不改写原始记录。
 - **Skills**：用一份 Markdown（`SKILL.md`）就能定义项目级或用户级的自定义斜杠工作流。
@@ -118,7 +119,8 @@ TUI 内的基本交互：
 | `/memory [AGENTS.md]` | 查看/编辑工作区根目录项目指令文件 |
 | `/diff [latest]` | 打开改动 diff |
 | `/init` | 创建或更新项目指令文件 |
-| `/tasks`（`/bashes`） | 查看任务列表 |
+| `/tasks` | 查看任务列表和 Shell Jobs |
+| `/bashes` | 直接打开 Shell Jobs，可查看输出或停止进程组 |
 | `/agents [show\|stop\|run]` | 管理子代理 |
 | `/skills [reload]` | 查看/重新加载 Skills |
 | `/undo [latest\|ID]` | 撤销某次 apply |
@@ -139,7 +141,8 @@ TUI 内的基本交互：
 | `edit_file(file_path, old_string, new_string, replace_all=false)` | 基于完整读取凭证做精确文本替换 |
 | `write_file(file_path, content)` | 创建文件，或基于完整读取凭证覆盖已有文件 |
 | `apply_patch` | 原子化的多文件 patch |
-| `run_shell` | 仅在 macOS Seatbelt 中执行模型 shell；写型命令必须声明窄的 `write_paths`，执行前后生成 checkpoint/transaction，安装环境副作用单独审计 |
+| `Bash(command, timeout?, description?, run_in_background?, dangerouslyDisableSandbox?)` | 在 macOS Seatbelt 中执行 Bash 兼容命令；默认 timeout 为 120000 ms，前台超时后转后台，workspace 变化生成 transaction |
+| `ShellJobRead(job_id, offset?, limit?)` / `ShellJobStop(job_id)` | 增量读取后台命令状态与完整输出，或终止整个进程组 |
 | `web_search` / `web_fetch` | 公网搜索与抓取已批准的 URL |
 | `Agent` / `SendMessage` / `apply_agent_candidate` | 派发子代理、与后台子代理通信、审核并采纳子代理的沙盒改动 |
 | `mcp_list_servers` / `mcp_list_tools` / `mcp_call_tool` | 发现与调用 MCP 工具 |
@@ -156,10 +159,10 @@ TUI 内的基本交互：
 
 | 模式 | 行为 |
 |---|---|
-| `default` | 只读操作直接执行；写入、危险 shell、网络请求等需要人工审批 |
+| `default` | 只读工具直接执行；文件写入和未被规则/沙盒自动放行的副作用需要人工审批 |
 | `acceptEdits` | 工作区内的普通文件编辑自动执行；敏感路径/安装/迁移/网络仍需审批 |
 | `plan` | 只读探索 + 仅允许写入当前 Plan 文件，其余写操作被模式本身阻断 |
-| `auto` | 普通编辑自动执行，危险 shell 命令仍经审核/沙盒 |
+| `auto` | 普通编辑自动执行；未命中显式 `ask` 的可审操作先走 Auto reviewer，网络、无 sandbox 和不可 rewind 场景仍升级人工审批 |
 | `dontAsk` | 本该询问的操作直接拒绝，不弹窗打断 |
 | `bypassPermissions` | 需要显式传入 `--dangerously-skip-permissions` 并二次确认；仍不能越过 workspace 路径守卫、SSRF 防护等硬性安全边界 |
 
@@ -174,9 +177,13 @@ TUI 内的基本交互：
 managed-settings.json                     # 组织托管配置
 ```
 
-用户级和 managed 设置可以完整生效。项目级与本地 settings 默认不可信：未信任时只能添加 `deny`/`ask`、关闭 auto/bypass、使用 `plan`/`dontAsk`，或把 shell 网络收紧为 `deny`；`allow`、额外读取目录、自动审查和联网放行等扩大权限的字段会被忽略并显示在 `/permissions`。TUI 只会信任“当前工作区 + Git 身份 + 两份 settings 摘要”的组合；settings 或 Git 身份变化后自动失效。CLI/headless 保持受限，不会替项目文件写入信任记录。
+用户级和 managed 设置可以完整生效。项目级与本地 settings 默认不可信：未信任时只能添加 `deny`/`ask`、关闭 auto/bypass、使用 `plan`/`dontAsk`、增加 filesystem deny 或增加 `sandbox.network.deniedDomains`；`allow`、额外读取目录、自动审查、filesystem allow 和联网放行等扩大权限的字段会被忽略并显示在 `/permissions`。TUI 只会信任“当前工作区 + Git 身份 + 两份 settings 摘要”的组合；settings 或 Git 身份变化后自动失效。CLI/headless 保持受限，不会替项目文件写入信任记录。
 
-模型和子代理的 `run_shell` 在 macOS 以外、或 `sandbox-exec` 不可用时一律 fail closed，不会退回宿主机 shell。`!command` 是唯一例外：它只能执行用户原样输入的精确命令，且每次都要二次确认；审计会标记 `unsafe_direct_shell`，不能记住或写入规则。即使批准 shell 网络，它也只是“批准后不限制网络”，不是域名级 OS 隔离；需要域名控制时应使用 `web_fetch`。
+Bash 权限顺序固定为：硬安全边界 → `deny` → `ask` → `allow` → permission mode → sandbox auto-allow。复合命令逐个子命令匹配，安全 wrapper 和环境变量前缀会按规则类型剥离；解析失败、命令替换或超过 50 个子命令时视为 `unknown`，不能自动放行。`rm -rf /`、删除 home、远程脚本 pipe shell、直接写 `.git/*` 等 circuit breaker 不能被规则或 bypass 绕过。
+
+模型和子代理的 `Bash` 在 macOS 以外、或 `sandbox-exec` 不可用时一律 fail closed。Seatbelt 默认允许写整个 workspace 和本次 runtime temp，但拒绝读取真实 home、`.env*`、`.agentlab`、SSH/云凭据和未授权外部路径。Shell 子进程不能直接连接外网，只能连接 AgentLab 的 loopback HTTP/HTTPS CONNECT 代理；Bash 与 `web_fetch` 共用精确 hostname / `*.example.com` 规则和 session 授权缓存，`deny` 始终优先。后台 job 遇到未预批准的动态 hostname 会直接拒绝，不在后台弹审批。
+
+`dangerouslyDisableSandbox=true` 只能逐次人工批准，不能记忆；`dontAsk`、后台命令和子代理会直接拒绝。`!command` 复用同一 Bash runtime 并标记为 `user_direct`：Seatbelt 可用时仍在 sandbox 中运行，只有 backend 不可用时才请求一次性无 sandbox 确认。
 
 ---
 
@@ -222,7 +229,11 @@ user-invocable: true                       # 可选，false 则不注册为斜�
 
 - 会话记录默认存放在用户目录 `~/.agentlab/`，与项目工作区里的 `.agentlab/`（仅存配置）是分开的两套体系。
 - 每个「工作区 + 会话」对应一份 append-only 的 JSONL transcript，配合独立的 artifact、transaction、subagent、plan、task 存储分层落盘，即使中途崩溃也能从 transcript 确定性地重建状态，不依赖某个聚合快照。
-- Session v5 的 `seq` 表示物理追加顺序，`parent_id` 表示当前逻辑分支。rewind 不删历史，而是从旧消息接出新分支，废弃分支仍可审计。
+- Session v6 的 `seq` 表示物理追加顺序，`parent_id` 表示当前逻辑分支。rewind 不删历史，而是从旧消息接出新分支，废弃分支仍可审计。
+- v6 新增 `shell_cwd_changed`、`shell_job_*` 和 `shell_domain_decision` 事件。恢复时会还原 session cwd、域名授权和 job 历史；崩溃前仍为 running 的 job 标记为 interrupted，不尝试根据旧 PID 重连。
+- v4/v5 transcript 只进入 legacy viewer。writer、`--resume` 和 `--continue` 都不会把旧会话当成可执行 session，也不做双写或自动转换。
+- 可能写 workspace 的 Bash 在执行前后快照整个 workspace，忽略 `.git`、`.agentlab`、虚拟环境、依赖目录和缓存。默认预算为 20000 个文件、单文件 16 MiB、总内容 256 MiB；超预算必须明确批准“无完整 rewind 运行”。
+- 后台 Bash 保存启动快照，完成后生成 observed diff；如果期间出现其他 AgentLab transaction，则降级为 `non_rewindable_concurrent`，只做审计，不声称全部变化都属于该 job。
 - 每条用户消息都会创建 checkpoint；文件首次在该轮被修改前，before-state 会进入内容寻址 ArtifactStore。`/rewind` 先展示 diff 并校验 workspace 没有外部漂移，再恢复“代码和会话”“仅代码”或“仅会话”。
 - Transaction 保存 before/after artifact、digest、diff、run/tool/checkpoint 关联。`/undo` 只撤销单次 transaction；`/diff` 聚合同一 run 的实际 transaction。
 - journal 无法确认外部混合状态时会阻止后续写入；`/recovery` 只提供“保留当前 workspace”的安全解锁，不会静默覆盖文件。
@@ -262,16 +273,16 @@ AgentLab 内置 MCP（Model Context Protocol）客户端，可以配置任意 MC
 ```text
 agentlab/
   cli.py                # Typer 入口，负责启动 TUI
-  session_runtime.py     # 组合 Session v5、Transaction、Checkpoint，提供运行时视图
+  session_runtime.py     # 组合 Session v6、Transaction、Checkpoint、Shell Job，提供运行时视图
   env.py                 # .env 多路径加载
   config.py              # 默认模型、上下文窗口等全局常量
   permissions.py         # 集中式权限判定
   permission_settings.py # settings.json 加载与合并
   skills.py               # Skill 发现、校验、渲染
   hooks.py                # Hooks 扩展占位
-  shell_*.py              # Shell 策略、配置与执行
+  shell_*.py              # AST、权限报告、环境、Seatbelt、域名代理和后台 Job
   core/                    # Agent Loop、上下文压缩、工具执行、Subagent、Sandbox
-  storage/                 # Session v5：transcript、task、plan、artifact、transaction、checkpoint
+  storage/                 # Session v6：transcript、task、plan、artifact、transaction、checkpoint
   providers/               # LLM Provider 抽象与实现（当前：DeepSeek）
   tools/                   # 内置工具与 ToolRegistry
   tui/                     # Textual 全屏界面：state / reducer / widgets / commands
@@ -294,6 +305,37 @@ notes/                     # 中文设计笔记（本地保留，默认不提交
 | `DEEPSEEK_API_KEY` | DeepSeek API Key，必填 |
 
 其余运行时行为（默认模型、上下文窗口、权限规则、Shell Sandbox 策略等）通过 CLI 参数和 `.agentlab/settings.json` 配置，详见 `--help` 输出与[权限模型](#权限模型)一节。
+
+Shell 相关配置示例：
+
+```json
+{
+  "sandbox": {
+    "enabled": true,
+    "backend": "seatbelt",
+    "autoAllowBashIfSandboxed": true,
+    "failIfUnavailable": true,
+    "allowUnsandboxedCommands": true,
+    "filesystem": {
+      "allowWrite": [],
+      "denyWrite": [],
+      "denyRead": [],
+      "allowRead": []
+    },
+    "network": {
+      "allowedDomains": [],
+      "deniedDomains": []
+    }
+  },
+  "shell": {
+    "defaultTimeoutMs": 120000,
+    "maxTimeoutMs": 600000,
+    "maxOutputChars": 30000,
+    "backgroundOnTimeout": true,
+    "environment": "safeSnapshot"
+  }
+}
+```
 
 ---
 

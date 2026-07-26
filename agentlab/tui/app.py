@@ -35,7 +35,7 @@ from agentlab.permission_settings import persist_permission_rule, remove_permiss
 from agentlab.permissions import PermissionMode, PermissionRuleAction, resolve_workspace_path
 from agentlab.providers import LLMProvider
 from agentlab.session_runtime import SessionRuntime
-from agentlab.shell_config import ShellNetworkPolicy, ShellSandboxBackend
+from agentlab.shell_config import ShellSandboxBackend, shell_config_from_run_config
 from agentlab.tui.clipboard import copy_to_system_clipboard
 from agentlab.skills import LoadedSkill, SkillCatalog, SkillDiagnostic
 from agentlab.tui.commands import CommandAvailability, CommandKind, CommandSource, SlashCommandRegistry
@@ -366,7 +366,6 @@ class AgentLabApp(App[None]):
         provider: LLMProvider | None = None,
         mcp_manager: McpManager | None = None,
         shell_sandbox_backend: ShellSandboxBackend | None = None,
-        shell_network_policy: ShellNetworkPolicy | None = None,
         shell_auto_allow_sandboxed: bool | None = None,
         dangerously_skip_permissions: bool = False,
         run_config: AgentRunConfig | None = None,
@@ -400,7 +399,6 @@ class AgentLabApp(App[None]):
             provider=provider,
             mcp_manager=mcp_manager,
             shell_sandbox_backend=shell_sandbox_backend,
-            shell_network_policy=shell_network_policy,
             shell_auto_allow_sandboxed=shell_auto_allow_sandboxed,
             dangerously_skip_permissions=dangerously_skip_permissions,
             run_config=run_config,
@@ -424,6 +422,7 @@ class AgentLabApp(App[None]):
         self.skills = SkillCatalog()
         self.current_task: asyncio.Task[Any] | None = None
         self._background_completions: dict[str, dict[str, Any]] = {}
+        self._shell_job_completions: list[dict[str, Any]] = []
         self._completion_flush_task: asyncio.Task[None] | None = None
         self._system_index = 0
         self._interrupt_armed_at = 0.0
@@ -552,6 +551,15 @@ class AgentLabApp(App[None]):
         await self.streaming.handle(event_type, payload)
         if event_type in {"agent_finished", "agent_failed", "agent_blocked", "agent_paused"} and payload.get("background"):
             self._queue_background_completion(payload)
+        if event_type in {"shell_job_completed", "shell_job_stopped", "shell_job_interrupted"}:
+            if self.state.footer.busy:
+                self._shell_job_completions.append(dict(payload))
+            else:
+                await self._add_system(_shell_job_notification(payload))
+        if event_type in {"run_finished", "run_failed", "run_cancelled", "run_paused"} and self._shell_job_completions:
+            pending, self._shell_job_completions = self._shell_job_completions, []
+            for item in pending:
+                await self._add_system(_shell_job_notification(item))
 
     def _queue_background_completion(self, payload: dict[str, Any]) -> None:
         agent_id = str(payload.get("agent_id") or payload.get("sub_run_id") or "")
@@ -1547,7 +1555,9 @@ class AgentLabApp(App[None]):
         register("memory", "Manage project instruction files", self._cmd_memory, argument_hint="[AGENTS.md]", category="Context", kind=CommandKind.PANEL)
         register("diff", "Open the latest diff", self._cmd_diff, argument_hint="[latest]", category="Context", kind=CommandKind.PANEL)
         register("init", "Create or update project instructions", self._cmd_init, category="Work")
-        register("tasks", "List backend tasks", self._cmd_tasks, aliases=("bashes",), category="Work", kind=CommandKind.PANEL)
+        register("tasks", "List backend tasks and shell jobs", self._cmd_tasks, category="Work", kind=CommandKind.PANEL)
+        register("bashes", "Open shell jobs", self._cmd_bashes, category="Work", kind=CommandKind.PANEL)
+        register("sandbox", "Inspect Bash sandbox policy", self._cmd_sandbox, category="Configuration", kind=CommandKind.PANEL)
         register("agents", "Inspect or control subagents", self._cmd_agents, argument_hint="[show|stop|run]", category="Work", kind=CommandKind.PANEL)
         register("skills", "Browse AgentLab Markdown workflows", self._cmd_skills, argument_hint="[reload]", category="Work", kind=CommandKind.PANEL)
         register("undo", "Undo an apply transaction", self._cmd_undo, argument_hint="[latest|ID]", category="AgentLab", source=CommandSource.AGENTLAB)
@@ -1661,7 +1671,7 @@ class AgentLabApp(App[None]):
         """Switch runtime storage first, then rebuild every session-derived TUI view."""
         await self.broker.cancel_all()
         summary = next((item for item in self.runtime.list_sessions() if item.session_id == session_id), None)
-        if summary is not None and summary.schema_version == 4:
+        if summary is not None and summary.schema_version in {4, 5}:
             try:
                 events = self.runtime.view_legacy_session(session_id)
             except Exception as exc:
@@ -1669,7 +1679,7 @@ class AgentLabApp(App[None]):
                 return
             messages = [event for event in events if event.type == "message"]
             self._open_command_panel(
-                f"Legacy v4 · {summary.title}",
+                f"Legacy v{summary.schema_version} · {summary.title}",
                 [
                     CommandPanelItem(
                         str(event.payload.get("role") or "message"),
@@ -1841,12 +1851,64 @@ class AgentLabApp(App[None]):
 
     async def _cmd_tasks(self, _: str) -> None:
         tasks = self.store.tasks.list()
-        if not tasks:
-            await self._add_system("Tasks: none")
-            return
+        jobs = self.store.shell_jobs.list()
+        items = [CommandPanelItem("Tasks", detail=f"{len(tasks)} total", disabled=True)]
+        items.extend(CommandPanelItem(item.subject, detail=f"[{item.status}] {item.id}", disabled=True) for item in tasks)
+        items.append(CommandPanelItem("Shell Jobs", detail=f"{len(jobs)} total", disabled=True))
+        items.extend(
+            CommandPanelItem(item.command[:72], value=item.job_id, detail=f"[{item.status}] {item.job_id}")
+            for item in jobs
+        )
         self._open_command_panel(
             "Tasks",
-            [CommandPanelItem(item.subject, detail=f"[{item.status}] {item.id}", disabled=True) for item in tasks],
+            items,
+            self._select_shell_job,
+        )
+
+    async def _cmd_bashes(self, _: str) -> None:
+        jobs = self.store.shell_jobs.list()
+        self._open_command_panel(
+            "Shell Jobs",
+            [
+                CommandPanelItem(item.command[:72], value=item.job_id, detail=f"[{item.status}] {item.job_id}")
+                for item in jobs
+            ] or [CommandPanelItem("No shell jobs", disabled=True)],
+            self._select_shell_job,
+        )
+
+    async def _select_shell_job(self, job_id: str) -> None:
+        record = self.store.shell_jobs.read(job_id)
+        if record is None:
+            await self._add_system(f"Shell job not found: {job_id}")
+            return
+        output, next_offset, has_more = self.store.shell_jobs.read_output(job_id, offset=0, limit=2_000)
+        items = [
+            CommandPanelItem("Command", detail=record.command, disabled=True),
+            CommandPanelItem("Status", detail=f"{record.status}; pid={record.pid}; exit={record.return_code}", disabled=True),
+            CommandPanelItem("Output", detail=output[-500:].replace("\n", " "), disabled=True),
+            CommandPanelItem("Artifact", detail=record.output_ref or f"offset={next_offset}; more={has_more}", disabled=True),
+        ]
+        if record.status in {"queued", "running"}:
+            items.append(CommandPanelItem("Stop", value=f"stop:{job_id}", detail="terminate the entire process group"))
+        self._open_command_panel("Shell Job", items, self._select_shell_job_action)
+
+    async def _select_shell_job_action(self, value: str) -> None:
+        action, _, job_id = value.partition(":")
+        if action == "stop" and job_id:
+            record = await self.store.shell_jobs.stop(job_id)
+            await self._add_system(f"Shell job {job_id}: {record.status if record else 'not found'}")
+
+    async def _cmd_sandbox(self, _: str) -> None:
+        shell = shell_config_from_run_config(self.runtime.run_config)
+        context = self.runtime.run_config.permission_context
+        self._open_command_panel(
+            "Sandbox",
+            [
+                CommandPanelItem("Mode", detail=f"backend={shell.sandbox_backend}; enabled={shell.enabled}; autoAllow={shell.auto_allow_sandboxed}", disabled=True),
+                CommandPanelItem("Filesystem", detail=f"allowWrite={list(shell.filesystem.allow_write) or ['workspace']}; denyWrite={list(shell.filesystem.deny_write)}; denyRead={list(shell.filesystem.deny_read)}", disabled=True),
+                CommandPanelItem("Network", detail=f"allow={list(shell.network.allowed_domains)}; deny={list(shell.network.denied_domains)}; session={sorted(self.runtime.run_config.shell_session_allowed_domains)}", disabled=True),
+                CommandPanelItem("Overrides", detail=f"unsandboxed={shell.allow_unsandboxed_commands}; failIfUnavailable={shell.fail_if_unavailable}; trusted={getattr(context, 'project_trusted', False)}", disabled=True),
+            ],
         )
 
     async def _cmd_dock(self, rest: str) -> None:
@@ -2171,6 +2233,15 @@ def _git_branch(cwd: Path) -> str:
 
 def _safe_error(exc: Exception) -> str:
     return " ".join(str(exc).split())[:500] or exc.__class__.__name__
+
+
+def _shell_job_notification(payload: dict[str, Any]) -> str:
+    job_id = str(payload.get("job_id") or "shell job")
+    status = str(payload.get("status") or "completed")
+    return_code = payload.get("return_code")
+    output_ref = str(payload.get("output_ref") or "")
+    suffix = f"; output={output_ref}" if output_ref else ""
+    return f"Shell job {job_id} {status}; exit={return_code}{suffix}"
 
 
 def _mcp_summary(manager: McpManager) -> str:

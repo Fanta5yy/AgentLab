@@ -1,4 +1,4 @@
-"""Runtime composition over independent session stores for v5 sessions.
+"""Runtime composition over independent session stores for v6 sessions.
 
 This object owns no snapshot format.  It coordinates storage services for one
 top-level session (or one child transcript) and projects durable entries for the
@@ -182,10 +182,17 @@ class SessionRuntime:
         self.tasks = TaskStore(self.paths, self.task_list_id)
         self.plans = PlanStore(self.paths)
         self.artifacts = ArtifactStore(self.paths, parent_session_id or self.session_id)
+        from agentlab.shell_environment import ShellEnvironmentSnapshot
+
+        self.shell_environment = ShellEnvironmentSnapshot.for_session(self)
         self.transactions = TransactionStore(self.paths, parent_session_id or self.session_id, self.artifacts)
         self.checkpoints = CheckpointStore(self.paths, parent_session_id or self.session_id, self.artifacts)
         self.active_checkpoint_id = self.checkpoints.current_checkpoint_id
         self.subagents = SubagentStore(self.paths, parent_session_id or self.session_id)
+        self.shell_cwd = self._restore_shell_cwd()
+        from agentlab.shell_jobs import ShellJobManager
+
+        self.shell_jobs = ShellJobManager.for_session(self)
         self.transactions.recover_pending()
         if existing_transcript:
             self._repair_interrupted_tool_uses()
@@ -206,13 +213,13 @@ class SessionRuntime:
 
     @classmethod
     def view_legacy_session(cls, cwd: Path, session_id: str, *, storage_home: Path | None = None) -> list[SessionEvent]:
-        """Read a v4 transcript for display without acquiring a writer lock."""
+        """Read a v4/v5 transcript for display without acquiring a writer lock."""
 
         paths = StoragePaths(cwd, home=storage_home)
         reader = TranscriptReader(paths.transcript_path(session_id), session_id)
         entries = reader.read_all(repair=False)
-        if not entries or entries[0].schema_version != 4:
-            raise ValueError("Session is not a legacy v4 transcript")
+        if not entries or entries[0].schema_version not in {4, 5}:
+            raise ValueError("Session is not a legacy v4/v5 transcript")
         events: list[SessionEvent] = []
         for entry in entries:
             if entry.type == "session_start":
@@ -237,6 +244,24 @@ class SessionRuntime:
         message.setdefault("estimated_tokens", estimate_tokens(str(message.get("content") or "")))
         message.setdefault("content_blocks", self._content_blocks(message))
         return self.append("message", message, force_fsync=force_fsync)
+
+    def _restore_shell_cwd(self) -> Path:
+        candidate = self.cwd
+        for entry in self.reader.active_entries(repair=True):
+            if entry.type == "shell_cwd_changed" and entry.payload.get("cwd"):
+                candidate = Path(str(entry.payload["cwd"])).resolve(strict=False)
+        return candidate if candidate.exists() and candidate.is_dir() else self.cwd
+
+    def set_shell_cwd(self, cwd: Path, *, run_id: str = "", tool_call_id: str = "") -> SessionEvent | None:
+        resolved = cwd.resolve(strict=False)
+        if resolved == self.shell_cwd:
+            return None
+        self.shell_cwd = resolved
+        return self.append(
+            "shell_cwd_changed",
+            {"cwd": str(resolved), "run_id": run_id, "tool_call_id": tool_call_id},
+            force_fsync=True,
+        )
 
     def create_checkpoint(self, message: SessionEvent, *, permission_mode: str) -> Checkpoint:
         """Create the lightweight code baseline that precedes one user turn."""
@@ -930,4 +955,6 @@ class SessionRuntime:
         return self.agent_store(agent_id)
 
     def close(self) -> None:
+        self.shell_jobs.terminate_all_now()
+        self.shell_jobs.release()
         self.writer.close()

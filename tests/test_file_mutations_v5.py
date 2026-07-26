@@ -196,13 +196,8 @@ async def test_failed_shell_change_is_transactional_and_undoable(tmp_path: Path,
     message = session.append_message({"role": "user", "content": "shell"})
     session.create_checkpoint(message, permission_mode="auto")
     result = await registry.run_validated(
-        "run_shell",
-        {
-            "command": "printf changed > failed.txt; exit 7",
-            "purpose": "exercise failed shell transaction",
-            "expected_effect": "write then fail",
-            "write_paths": ["failed.txt"],
-        },
+        "Bash",
+        {"command": "printf changed > failed.txt; exit 7"},
         context,
     )
 

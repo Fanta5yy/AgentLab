@@ -11,6 +11,7 @@ from agentlab.core.models import AgentRunRecord, AgentWorkerStatus
 from agentlab.session_runtime import ApplyTransactionFile, SESSION_SCHEMA_VERSION, SessionRuntime
 from agentlab.storage import StoragePaths
 from agentlab.storage.transcript import TranscriptIntegrityError, TranscriptReader
+from agentlab.shell_jobs import ShellJobRecord
 
 
 def runtime(tmp_path: Path, session_id: str | None = None) -> SessionRuntime:
@@ -19,11 +20,11 @@ def runtime(tmp_path: Path, session_id: str | None = None) -> SessionRuntime:
     return SessionRuntime(workspace, session_id, storage_home=tmp_path / "home")
 
 
-def test_runtime_writes_only_user_scoped_session_v4(tmp_path: Path) -> None:
+def test_runtime_writes_only_user_scoped_session_v6(tmp_path: Path) -> None:
     session = runtime(tmp_path)
     session.append_message({"role": "user", "content": "hello"})
 
-    assert session.schema_version == SESSION_SCHEMA_VERSION == 5
+    assert session.schema_version == SESSION_SCHEMA_VERSION == 6
     assert str(UUID(session.session_id)) == session.session_id
     assert session.transcript_path == session.paths.project_root / f"{session.session_id}.jsonl"
     header = TranscriptReader(session.transcript_path, session.session_id).read_all()[0]
@@ -32,22 +33,22 @@ def test_runtime_writes_only_user_scoped_session_v4(tmp_path: Path) -> None:
     assert header.payload["created_by_version"]
 
 
-def test_runtime_resume_and_catalog_use_v4_transcript(tmp_path: Path) -> None:
+def test_runtime_resume_and_catalog_use_v6_transcript(tmp_path: Path) -> None:
     session = runtime(tmp_path)
     session.append_message({"role": "user", "content": "explain storage"})
     session.append_message({"role": "assistant", "content": "done"})
-    session.set_title("Session v4")
+    session.set_title("Session v6")
     session.close()
 
     restored = runtime(tmp_path, session.session_id)
     summaries = SessionRuntime.list_session_summaries(session.cwd, storage_home=tmp_path / "home")
 
     assert [message["content"] for message in restored.messages()] == ["explain storage", "done"]
-    assert summaries[0].title == "Session v4"
+    assert summaries[0].title == "Session v6"
     assert summaries[0].event_count == 4
 
 
-def test_runtime_rejects_non_v4_data_in_v4_location(tmp_path: Path) -> None:
+def test_runtime_rejects_non_v6_data_in_v6_location(tmp_path: Path) -> None:
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     paths = StoragePaths(workspace, home=tmp_path / "home")
@@ -221,6 +222,38 @@ def test_resume_marks_stale_subagent_interrupted(tmp_path: Path) -> None:
         entry.type == "subagent_event" and entry.payload.get("event") == "interrupted"
         for entry in restored.reader.read_all()
     )
+
+
+def test_resume_marks_stale_shell_job_interrupted_without_pid_reconnect(tmp_path: Path) -> None:
+    session = runtime(tmp_path)
+    job_id = "bash-stale"
+    job_dir = session.shell_jobs.root / job_id
+    job_dir.mkdir()
+    output_path = job_dir / "output.log"
+    output_path.write_text("partial", encoding="utf-8")
+    session.shell_jobs._save(
+        ShellJobRecord(
+            job_id=job_id,
+            command="sleep 10",
+            cwd=str(session.cwd),
+            status="running",
+            pid=999_999,
+            started_at="2026-01-01T00:00:00+00:00",
+            output_path=str(output_path),
+        )
+    )
+    session_id = session.session_id
+    session.close()
+
+    restored = runtime(tmp_path, session_id)
+
+    record = restored.shell_jobs.read(job_id)
+    assert record.status == "interrupted"
+    assert any(
+        entry.type == "shell_job_interrupted" and entry.payload.get("job_id") == job_id
+        for entry in restored.reader.read_all()
+    )
+    restored.close()
 
 
 def test_resume_records_unfinished_tool_use_as_interrupted(tmp_path: Path) -> None:

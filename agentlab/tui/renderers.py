@@ -68,7 +68,7 @@ def default_tool_renderers() -> ToolRendererRegistry:
         render_read,
     )
     registry.register({"web_search", "web_fetch"}, render_web)
-    registry.register({"run_shell"}, render_shell)
+    registry.register({"Bash", "ShellJobRead", "ShellJobStop"}, render_shell)
     registry.register({"write_file", "edit_file", "apply_patch", "sandbox_apply"}, render_write)
     registry.register({"TaskCreate", "TaskUpdate", "TaskList", "TaskGet"}, render_task)
     registry.register({"Agent", "SendMessage"}, render_agent)
@@ -252,7 +252,7 @@ def tool_activity_summary(entry: TranscriptEntry, state: AppState | None = None)
 
     if entry.tool_name == "web_search":
         action, label = "Searching the web", ""
-    elif entry.tool_name == "run_shell":
+    elif entry.tool_name == "Bash":
         action, label = "Running command", ""
     elif entry.tool_name == "Agent":
         action, label = "Starting agent", ""

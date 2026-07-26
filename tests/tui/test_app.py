@@ -128,7 +128,7 @@ async def test_live_and_agent_panes_render_semantic_activity_without_workspace_d
         await app._on_runtime_event("run_started", {"run_id": "run", "user_text": "inspect"})
         await app._on_runtime_event(
             "tool_started",
-            {"run_id": "run", "model_call": 1, "tool_call_id": "shell-1", "name": "run_shell", "arguments": {"command": "pytest " + "x" * 120}},
+            {"run_id": "run", "model_call": 1, "tool_call_id": "shell-1", "name": "Bash", "arguments": {"command": "pytest " + "x" * 120}},
         )
         await pilot.pause()
 

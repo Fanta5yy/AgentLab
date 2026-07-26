@@ -61,11 +61,20 @@ def _session_memory_key(tool_name: str, arguments: dict[str, Any], cwd, *, permi
         except ValueError:
             normalized = str(path)
         return f"{tool_name}:{normalized}"
-    if tool_name == "run_shell":
+    if tool_name == "Bash":
         command = str(arguments.get("command", ""))
         from agentlab.permissions import shell_policy_report
 
-        report = shell_policy_report(command=command, mode=permission_mode, cwd=cwd, run_config=run_config)
+        report = shell_policy_report(
+            command=command,
+            mode=permission_mode,
+            cwd=cwd,
+            run_config=run_config,
+            run_in_background=bool(arguments.get("run_in_background", arguments.get("runInBackground", False))),
+            dangerously_disable_sandbox=bool(arguments.get("dangerously_disable_sandbox", arguments.get("dangerouslyDisableSandbox", False))),
+        )
+        if not report.sandboxed:
+            return None
         return f"{tool_name}:{report.normalized_command}:network={report.network}:write={report.workspace_write}:backend={report.sandbox_backend}"
     return tool_name
 
@@ -148,12 +157,47 @@ class ToolExecutor:
                 run_config=self.run_config,
                 session_id=self.session.session_id,
             )
+        if tool_call.name == "Bash" and outcome.action not in {
+            PermissionAction.HARD_DENY,
+            PermissionAction.BLOCKED_BY_SANDBOX,
+            PermissionAction.BLOCKED_BY_MODE,
+        }:
+            report = shell_policy_report(
+                command=str(tool_call.arguments.get("command") or ""),
+                mode=self.permission_mode,
+                cwd=self.cwd,
+                run_config=self.run_config,
+                run_in_background=bool(tool_call.arguments.get("run_in_background", False)),
+                dangerously_disable_sandbox=bool(tool_call.arguments.get("dangerouslyDisableSandbox", False)),
+            )
+            if report.workspace_write:
+                from agentlab.core.file_mutations import snapshot_write_roots
+
+                try:
+                    snapshot_write_roots(
+                        self.cwd,
+                        ["."],
+                        max_file_bytes=16 * 1024 * 1024,
+                        max_total_bytes=256 * 1024 * 1024,
+                        max_files=20_000,
+                        allow_workspace_root=True,
+                    )
+                except FileMutationError as exc:
+                    action = PermissionAction.BLOCKED_BY_MODE if self.permission_mode == PermissionMode.DONT_ASK else PermissionAction.REVIEW_REQUIRED
+                    outcome = PermissionOutcome(
+                        action,
+                        "Bash workspace snapshot exceeds rewind budget",
+                        risk=outcome.risk,
+                        user_explanation=f"The command can run, but AgentLab cannot capture a complete rewind snapshot: {exc}",
+                        agent_instruction="Wait for explicit approval to run without complete rewind coverage.",
+                        metadata={**outcome.metadata, "requires_non_rewindable_approval": True, "snapshot_error": str(exc), "rewindable": False},
+                    )
         if tool_call.name == "mcp_call_tool":
             outcome = self._mcp_call_permission_outcome(tool_call.arguments, fallback=outcome)
         elif str(tool_call.name).startswith("mcp__"):
             outcome = self._mcp_direct_permission_outcome(tool_call.name, fallback=outcome)
         decision = outcome.decision
-        if decision == PermissionDecision.ASK:
+        if decision == PermissionDecision.ASK and not outcome.metadata.get("requires_non_rewindable_approval"):
             cached = self.session_permissions.get(
                 _session_memory_key(
                     tool_call.name,
@@ -177,12 +221,14 @@ class ToolExecutor:
                 )
         step.permission_decision = decision.value
         step.metadata.update(outcome.metadata_dict())
-        if tool_call.name == "run_shell":
+        if tool_call.name == "Bash":
             report = shell_policy_report(
                 command=str(tool_call.arguments.get("command", "")),
                 mode=self.permission_mode,
                 cwd=self.cwd,
                 run_config=self.run_config,
+                run_in_background=bool(tool_call.arguments.get("run_in_background", tool_call.arguments.get("runInBackground", False))),
+                dangerously_disable_sandbox=bool(tool_call.arguments.get("dangerously_disable_sandbox", tool_call.arguments.get("dangerouslyDisableSandbox", False))),
             )
             step.metadata.update(report.metadata())
         if str(tool_call.name).startswith("mcp__") or tool_call.name == "mcp_call_tool":
@@ -315,11 +361,16 @@ class ToolExecutor:
         )
 
     async def auto_review(self, tool_call, outcome: PermissionOutcome) -> tuple[AutoReviewResult, AutoClassifierAudit | None]:
-        if outcome.risk == PermissionRisk.NETWORK or outcome.metadata.get("web_domain_approval"):
+        if (
+            outcome.risk == PermissionRisk.NETWORK
+            or outcome.metadata.get("web_domain_approval")
+            or outcome.metadata.get("shell_sandboxed") is False
+            or outcome.metadata.get("requires_non_rewindable_approval")
+        ):
             return AutoReviewResult(
                 AutoReviewAction.ESCALATE_TO_USER,
-                "network hostname approval requires human review",
-                outcome.safer_alternative or "Use an already approved public hostname or ask the user to approve this hostname.",
+                "network, unsandboxed, and non-rewindable Bash approvals require human review",
+                outcome.safer_alternative or "Ask the user to approve this exact operation.",
             ), None
         context = permission_context_from_run_config(self.run_config, mode=self.permission_mode)
         if context.disable_auto_mode:
@@ -388,11 +439,41 @@ class ToolExecutor:
         }
 
     def remember_approval(self, tool_call, decision: ApprovalDecision) -> None:
-        if tool_call.name == "web_fetch" and decision.approved and decision.remember in {"none", "user_web_host"}:
-            host = str(tool_call.arguments.get("url") or "")
-            policy = self.run_config.web_config.domain_policy
-            if policy.allow_host(host):
+        if tool_call.name == "Bash" and decision.approved:
+            report = shell_policy_report(
+                command=str(tool_call.arguments.get("command") or ""),
+                mode=self.permission_mode,
+                cwd=self.cwd,
+                run_config=self.run_config,
+                run_in_background=bool(tool_call.arguments.get("run_in_background", False)),
+            )
+            if not report.sandboxed:
                 return
+            self.run_config.shell_session_allowed_domains.update(report.plan.hosts)
+            for host in report.plan.hosts:
+                try:
+                    self.session.append("shell_domain_decision", {"host": host, "decision": "session_allow", "source": "Bash"}, force_fsync=True)
+                except Exception:
+                    pass
+        if tool_call.name == "web_fetch" and decision.approved:
+            from agentlab.shell_proxy import normalize_domain
+            from urllib.parse import urlsplit
+
+            host = normalize_domain(urlsplit(str(tool_call.arguments.get("url") or "")).hostname or "")
+            if host:
+                self.run_config.shell_session_allowed_domains.add(host)
+                try:
+                    self.session.append("shell_domain_decision", {"host": host, "decision": "session_allow", "source": "web_fetch"}, force_fsync=True)
+                except Exception:
+                    pass
+                if decision.remember == "user_web_host":
+                    from agentlab.permission_settings import persist_allowed_domain
+
+                    try:
+                        persist_allowed_domain(self.cwd, host)
+                    except (OSError, ValueError):
+                        pass
+            return
         if decision.approved and decision.remember in {"user_permission", "project_permission", "local_permission"}:
             from agentlab.permission_settings import persist_permission_rule
 
@@ -434,6 +515,7 @@ class ToolExecutor:
         prepared_mutation=None,
         *,
         verification_command: bool = False,
+        shell_execution_origin: str | None = None,
     ) -> ToolResult:
         step.status = "running"
         started_at = monotonic()
@@ -461,10 +543,14 @@ class ToolExecutor:
             prepared_mutation=prepared_mutation,
             verification_command=verification_command,
             shell_execution_origin=(
-                "subagent"
-                if permission_context_from_run_config(self.run_config, mode=self.permission_mode).caller_kind == "subagent"
-                else "agent"
+                shell_execution_origin
+                or (
+                    "subagent"
+                    if permission_context_from_run_config(self.run_config, mode=self.permission_mode).caller_kind == "subagent"
+                    else "agent"
+                )
             ),
+            allow_non_rewindable_shell=bool(step.metadata.get("requires_non_rewindable_approval")),
             mcp_manager=getattr(self.registry, "mcp_manager", None),
             mcp_lock=self.mcp_lock,
             agent_supervisor=self.agent_supervisor,

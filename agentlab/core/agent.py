@@ -36,7 +36,6 @@ from agentlab.session_runtime import SessionRuntime, now_iso
 from agentlab.shell_config import shell_config_from_run_config, validate_shell_config
 from agentlab.shell_errors import SHELL_READ_ONLY_ALTERNATIVES, SHELL_UNAVAILABLE_CODE
 from agentlab.tools import ToolRegistry, ToolResult, ToolStatus
-from agentlab.tools.filesystem import verification_cache_paths
 
 ApprovalCallback = Callable[[ToolCall, PermissionDecision], Awaitable[ApprovalDecision]]
 EventCallback = Callable[[str, dict], Awaitable[None]]
@@ -126,6 +125,11 @@ class CodingAgent:
         self.max_tool_steps = max_tool_steps
         self.max_model_calls = max_model_calls
         self.run_config = run_config or AgentRunConfig(max_model_calls=max_model_calls, max_tool_steps=max_tool_steps)
+        for event in self.session.load():
+            if event.type == "shell_domain_decision" and event.payload.get("decision") == "session_allow":
+                host = str(event.payload.get("host") or "").strip().lower().rstrip(".")
+                if host:
+                    self.run_config.shell_session_allowed_domains.add(host)
         current_plan = self.session.latest_plan()
         if current_plan is not None and current_plan.status in {"entered", "rejected"}:
             permission_mode = PermissionMode.PLAN
@@ -678,7 +682,8 @@ class CodingAgent:
                         planned_steps.append((tool_call, payload, step, decision))
                         continue
                     if decision == PermissionDecision.ASK:
-                        if self.permission_mode == PermissionMode.AUTO:
+                        explicit_ask_rule = outcome.metadata.get("matched_rule_action") == "ask"
+                        if self.permission_mode == PermissionMode.AUTO and not explicit_ask_rule:
                             review, classifier_audit = await self.executor.auto_review(tool_call, outcome)
                             if classifier_audit is not None:
                                 step.metadata.update(
@@ -731,7 +736,7 @@ class CodingAgent:
                             step.status = ToolStatus.DENIED.value
                             step.error_type = "user_denied"
                             denied = ToolResult(ToolStatus.DENIED, f"User denied tool: {tool_call.name}", {"error_type": "user_denied", **outcome.metadata_dict()})
-                            if tool_call.name == "run_shell":
+                            if tool_call.name == "Bash":
                                 command_key = self._shell_command_family(tool_call)
                                 shell_denied_counts[command_key] = shell_denied_counts.get(command_key, 0) + 1
                             planned = PlannedToolCall(step=step, tool_call=tool_call, decision=PermissionDecision.DENY, outcome=outcome, result=denied, prepared_mutation=prepared_mutation)
@@ -815,7 +820,7 @@ class CodingAgent:
                         self.run_config.plan_write_path = str(result.metadata.get("planPath") or "")
                     if result.status == ToolStatus.OK:
                         self._active_progress_evidence.append(self._tool_progress_evidence(tool_call.name, result))
-                    if tool_call.name == "run_shell" and result.metadata.get("error_code") == SHELL_UNAVAILABLE_CODE:
+                    if tool_call.name == "Bash" and result.metadata.get("error_code") == SHELL_UNAVAILABLE_CODE:
                         shell_workspace_unavailable = True
                     self._record_research_tool_error(tool_call.name, result, research_error_counts)
                     self.session.append_message(
@@ -1275,7 +1280,7 @@ class CodingAgent:
         shell_workspace_unavailable: bool,
         shell_denied_counts: dict[str, int],
     ) -> ToolResult | None:
-        if tool_call.name != "run_shell":
+        if tool_call.name != "Bash":
             return None
         command_key = self._shell_command_family(tool_call)
         if shell_workspace_unavailable:
@@ -1285,16 +1290,16 @@ class CodingAgent:
             )
         if shell_denied_counts.get(command_key, 0) >= 2:
             return self._shell_loop_breaker_tool_result(
-                "user denied similar run_shell commands twice in this run",
+                "user denied similar Bash commands twice in this run",
                 global_block=False,
             )
         return None
 
     def _shell_loop_breaker_tool_result(self, blocked_reason: str, *, global_block: bool) -> ToolResult:
-        scope = "all run_shell calls" if global_block else "similar run_shell calls"
+        scope = "all Bash calls" if global_block else "similar Bash calls"
         content = (
             f"Loop breaker denied {scope}: {blocked_reason}.\n\n"
-            "Do not retry run_shell for this path. Use read_file, search_text, glob_files, web_search/web_fetch, or read-only MCP/browser tools instead; "
+            "Do not retry Bash for this path. Use read_file, search_text, glob_files, web_search/web_fetch, or read-only MCP/browser tools instead; "
             "if the existing evidence is enough, summarize it for the user."
         )
         return ToolResult(
@@ -1401,12 +1406,10 @@ class CodingAgent:
                 continue
             tool_call = ToolCall(
                 id=f"verification-{run_state.run_id[:8]}-{index}",
-                name="run_shell",
+                name="Bash",
                 arguments={
                     "command": command,
-                    "purpose": "Run configured verification after workspace transactions",
-                    "expected_effect": "Run verification; only test cache directories may be written",
-                    "write_paths": verification_cache_paths(),
+                    "description": "Run configured verification after workspace transactions",
                 },
             )
             step, _decision, _outcome = self.executor.plan(run_state.run_id, tool_call)

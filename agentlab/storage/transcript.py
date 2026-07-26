@@ -1,4 +1,4 @@
-"""Append-only Transcript v5 implementation with logical branch parents."""
+"""Append-only Transcript v6 implementation with logical branch parents."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ from agentlab import __version__
 from agentlab.storage._atomic import LifecycleLock, LockUnavailableError
 
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 ENTRY_TYPES = {
     "session_start",
     "message",
@@ -32,6 +32,15 @@ ENTRY_TYPES = {
     "checkpoint_created",
     "checkpoint_updated",
     "rewind_event",
+    "shell_job_started",
+    "shell_job_progress",
+    "shell_job_backgrounded",
+    "shell_job_completed",
+    "shell_job_stopped",
+    "shell_job_interrupted",
+    "shell_cwd_changed",
+    "shell_domain_decision",
+    "security_event",
 }
 
 
@@ -73,8 +82,8 @@ class TranscriptEntry:
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> "TranscriptEntry":
         version = int(raw.get("schema_version") or 0)
-        if version not in {4, SCHEMA_VERSION}:
-            raise TranscriptIntegrityError("Unsupported transcript schema; only v4 and v5 are readable")
+        if version not in {4, 5, SCHEMA_VERSION}:
+            raise TranscriptIntegrityError("Unsupported transcript schema; only v4, v5, and v6 are readable")
         payload = raw.get("payload")
         if not isinstance(payload, dict):
             raise TranscriptIntegrityError("Transcript payload must be an object")
@@ -183,7 +192,7 @@ class TranscriptReader:
             elif validate_chain:
                 if entry.seq != previous.seq + 1:
                     raise TranscriptIntegrityError(f"Transcript chain broken at seq {entry.seq}")
-                if entry.schema_version == 4 and entry.parent_id != previous.entry_id:
+                if entry.schema_version in {4, 5} and entry.parent_id != previous.entry_id:
                     raise TranscriptIntegrityError(f"Transcript chain broken at seq {entry.seq}")
                 if entry.schema_version == SCHEMA_VERSION and entry.parent_id not in known_ids:
                     raise TranscriptIntegrityError(f"Transcript chain broken: logical parent is missing at seq {entry.seq}")
@@ -319,7 +328,7 @@ class TranscriptWriter:
         try:
             entries = self.reader.read_all(repair=True) if path.exists() else []
             if entries and entries[0].schema_version != SCHEMA_VERSION:
-                raise TranscriptIntegrityError("Session v4 is legacy read-only and cannot be resumed")
+                raise TranscriptIntegrityError("Session v4/v5 is legacy read-only and cannot be resumed")
             self._tail = entries[-1] if entries else None
             self._logical_head = self._tail
             self._error: BaseException | None = None

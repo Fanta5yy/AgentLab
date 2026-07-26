@@ -79,7 +79,7 @@ def tool_targets(tool_name: str, arguments: dict) -> list[str]:
 def should_use_sandbox(tool_name: str, arguments: dict | None = None, *, permission_mode=None, run_config=None, cwd: Path | None = None) -> bool:
     if tool_name in WRITE_TOOLS:
         return True
-    if tool_name == "run_shell":
+    if tool_name == "Bash":
         command = str((arguments or {}).get("command", ""))
         if permission_mode is None or cwd is None:
             return False
@@ -243,7 +243,7 @@ class GitWorktreeSandbox:
             return ""
         from agentlab.tools.base import ToolExecutionContext
         from agentlab.tools.base import ToolStatus
-        from agentlab.tools.filesystem import RunShellArgs, RunShellTool
+        from agentlab.tools.filesystem import BashArgs, BashTool
 
         await self.ensure_started()
         outputs: list[str] = []
@@ -255,13 +255,12 @@ class GitWorktreeSandbox:
             permission_mode=permission_mode,
             sandbox=self,
         )
-        shell = RunShellTool(self.cwd)
+        shell = BashTool(self.cwd)
         for command in commands:
             result = await shell.run(
-                RunShellArgs(
+                BashArgs(
                     command=command,
-                    purpose="Verify sandbox changes before applying them",
-                    expected_effect="Run the configured verification command inside the sandbox worktree",
+                    description="Verify sandbox changes before applying them",
                 ),
                 ctx,
             )

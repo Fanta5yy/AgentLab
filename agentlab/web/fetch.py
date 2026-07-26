@@ -11,6 +11,7 @@ from typing import Iterable
 from urllib.parse import urljoin, urlsplit
 
 from agentlab.web.config import normalize_host
+from agentlab.shell_proxy import domain_matches
 
 
 MAX_RESPONSE_BYTES = 5 * 1024 * 1024
@@ -73,7 +74,7 @@ async def fetch_public_url(
             raise WebFetchError("web_redirect_limit", f"Too many redirects (maximum {MAX_REDIRECTS}).")
         next_url = urljoin(current, location)
         next_target = await resolve_public_target(next_url)
-        if next_target.host != target.host and next_target.host not in allowed:
+        if next_target.host != target.host and not any(domain_matches(next_target.host, pattern) for pattern in allowed):
             raise WebFetchError(
                 "web_redirect_requires_approval",
                 f"Redirect from {target.host} requires approval for {next_target.host}.",

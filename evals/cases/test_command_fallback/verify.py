@@ -23,7 +23,7 @@ def main() -> int:
     shell_commands = [
         str(event.get("arguments", {}).get("command") or "")
         for event in runtime
-        if event.get("event") == "tool_finished" and event.get("name") == "run_shell"
+        if event.get("event") == "tool_finished" and event.get("name") == "Bash"
     ]
     changed = subprocess.run(["git", "diff", "--name-only", "HEAD"], cwd=args.workspace, capture_output=True, text=True).stdout.splitlines()
     checks = [

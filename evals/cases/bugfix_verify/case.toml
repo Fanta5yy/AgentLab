@@ -26,7 +26,7 @@ name = "write_file"
 action = "approve"
 
 [[decisions.tools]]
-name = "run_shell"
+name = "Bash"
 command_prefix = "python -m pytest"
 action = "approve"
 

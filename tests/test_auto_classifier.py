@@ -37,7 +37,7 @@ async def test_auto_classifier_uses_provider_json_decision(tmp_path) -> None:
     )
     outcome = PermissionOutcome(PermissionAction.REVIEW_REQUIRED, "needs semantic review", risk=PermissionRisk.UNKNOWN)
 
-    review, audit = await executor.auto_review(ToolCall("call-1", "run_shell", {"command": "custom-tool"}), outcome)
+    review, audit = await executor.auto_review(ToolCall("call-1", "Bash", {"command": "custom-tool"}), outcome)
 
     assert review.action.value == "approve"
     assert audit is not None
@@ -53,7 +53,7 @@ async def test_auto_classifier_escalates_background_uncertainty_to_parent(tmp_pa
     )
     outcome = PermissionOutcome(PermissionAction.REVIEW_REQUIRED, "needs semantic review", risk=PermissionRisk.UNKNOWN)
 
-    review, audit = await executor.auto_review(ToolCall("call-1", "run_shell", {"command": "custom-tool"}), outcome)
+    review, audit = await executor.auto_review(ToolCall("call-1", "Bash", {"command": "custom-tool"}), outcome)
 
     assert review.action.value == "escalate_to_user"
     assert audit is not None

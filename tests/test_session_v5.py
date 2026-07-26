@@ -14,7 +14,7 @@ def runtime(tmp_path: Path) -> SessionRuntime:
     return SessionRuntime(tmp_path, storage_home=tmp_path / "home")
 
 
-def test_session_v5_branches_parent_chain_and_keeps_abandoned_audit(tmp_path: Path) -> None:
+def test_session_v6_branches_parent_chain_and_keeps_abandoned_audit(tmp_path: Path) -> None:
     session = runtime(tmp_path)
     first = session.append_message({"role": "user", "content": "first"})
     checkpoint = session.create_checkpoint(first, permission_mode="auto")
@@ -23,7 +23,7 @@ def test_session_v5_branches_parent_chain_and_keeps_abandoned_audit(tmp_path: Pa
     result = session.rewind_checkpoint(checkpoint.checkpoint_id, restore_code=False, restore_conversation=True)
     session.append_message({"role": "assistant", "content": "new branch"})
 
-    assert SESSION_SCHEMA_VERSION == 5
+    assert SESSION_SCHEMA_VERSION == 6
     assert [message["content"] for message in session.messages()] == ["first", "new branch"]
     assert result["logical_entry_id"]
     all_messages = [entry.payload["content"] for entry in session.reader.read_all() if entry.type == "message"]
@@ -56,12 +56,13 @@ def test_rewind_restores_code_and_rejects_external_conflict(tmp_path: Path) -> N
     session.close()
 
 
-def test_v4_transcript_is_viewable_but_writer_refuses_resume(tmp_path: Path) -> None:
+@pytest.mark.parametrize("schema_version", [4, 5])
+def test_legacy_transcript_is_viewable_but_writer_refuses_resume(tmp_path: Path, schema_version: int) -> None:
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     path = tmp_path / "legacy.jsonl"
     start = {
-        "schema_version": 4,
+        "schema_version": schema_version,
         "session_id": "legacy",
         "entry_id": "start",
         "parent_id": None,
@@ -71,7 +72,7 @@ def test_v4_transcript_is_viewable_but_writer_refuses_resume(tmp_path: Path) -> 
         "payload": {"workspace": str(workspace)},
     }
     message = {
-        "schema_version": 4,
+        "schema_version": schema_version,
         "session_id": "legacy",
         "entry_id": "message",
         "parent_id": "start",

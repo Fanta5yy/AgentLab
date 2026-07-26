@@ -25,6 +25,7 @@ from agentlab.evals.models import AttemptResult, EvalRunReport, VerificationChec
 from agentlab.permissions import PermissionMode
 from agentlab.providers import DeepSeekProvider, LLMProvider
 from agentlab.session_runtime import SessionRuntime, estimate_tokens
+from agentlab.shell_config import SandboxNetworkConfig, ShellConfig
 from agentlab.tools import create_default_registry
 
 
@@ -210,7 +211,7 @@ class EvalRunner:
             max_model_calls=manifest.max_model_calls,
             max_tool_steps=manifest.max_tool_steps,
             verification_mode=manifest.verification_mode,
-            shell_network_policy="deny",
+            shell_config=ShellConfig(auto_allow_sandboxed=False, network=SandboxNetworkConfig(denied_domains=("*",))),
             context_window_chars=manifest.context_window_chars,
             compact_trigger_ratio=manifest.compact_trigger_ratio,
             recent_turns_to_keep=manifest.recent_turns_to_keep,

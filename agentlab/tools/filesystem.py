@@ -14,6 +14,8 @@ from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator
 
 from agentlab.permissions import PermissionDecision, PermissionMode, ToolCapability, permission_context_from_run_config, resolve_workspace_path, shell_policy_report
 from agentlab.shell_errors import shell_unavailable_message, shell_unavailable_metadata
+from agentlab.shell_config import shell_config_from_run_config
+from agentlab.shell_jobs import ShellJobManager, ShellJobRecord
 from agentlab.shell_runner import ShellExecutionOrigin, ShellRunRequest, ShellRunner
 from agentlab.core.file_mutations import (
     FileSnapshot,
@@ -578,37 +580,44 @@ def _mutation_success_result(plan, transaction_id: str, content: str) -> ToolRes
     )
 
 
-class RunShellArgs(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+class BashArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
     command: str = Field(min_length=1)
-    purpose: str = Field(min_length=1)
-    expected_effect: str = Field(min_length=1)
-    timeout_seconds: int = Field(default=120, ge=1, le=600)
-    write_paths: list[str] = Field(default_factory=list)
-    # Only DirectShellService sets this. It never bypasses approval: a root
-    # capability still receives an explicit review in permissions.py.
-    direct_shell: bool = False
+    timeout_ms: int = Field(default=120_000, ge=1, le=600_000, alias="timeout")
+    description: str = ""
+    run_in_background: bool = Field(default=False, alias="run_in_background")
+    dangerously_disable_sandbox: bool = Field(default=False, alias="dangerouslyDisableSandbox")
 
 
 def verification_cache_paths() -> list[str]:
     return [".pytest_cache", ".mypy_cache", ".ruff_cache", "__pycache__"]
 
 
-class RunShellTool(WorkspaceTool):
-    name = "run_shell"
-    description = "Run a shell command inside the workspace and return stdout/stderr."
+class BashTool(WorkspaceTool):
+    name = "Bash"
+    description = "Execute a Bash-compatible command through AgentLab's macOS shell runtime."
     prompt_guidance = (
-        "Use only when a dedicated tool cannot perform the required system operation. Provide a concise "
-        "purpose and expected_effect. The active permission mode and sandbox remain authoritative."
+        "Use dedicated file tools for simple reads and edits. Bash supports foreground execution, persistent "
+        "background jobs, timeout-to-background, a session cwd, and one-shot unsandboxed review."
     )
-    args_model = RunShellArgs
+    args_model = BashArgs
     annotations = ToolAnnotations(read_only=False, side_effects=True, capabilities=(ToolCapability.RUN_SHELL,))
 
-    async def run(self, args: RunShellArgs, ctx: ToolExecutionContext) -> ToolResult:
-        cwd = self.effective_cwd(ctx)
+    async def run(self, args: BashArgs, ctx: ToolExecutionContext) -> ToolResult:
+        cwd = self._shell_cwd(ctx)
         mode = PermissionMode.normalize(ctx.permission_mode)
-        policy = shell_policy_report(command=args.command, mode=mode, cwd=self.cwd, run_config=ctx.run_config)
+        config = shell_config_from_run_config(ctx.run_config)
+        requested_timeout = args.timeout_ms if "timeout_ms" in args.model_fields_set else config.default_timeout_ms
+        timeout_ms = min(requested_timeout, config.max_timeout_ms)
+        policy = shell_policy_report(
+            command=args.command,
+            mode=mode,
+            cwd=cwd,
+            run_config=ctx.run_config,
+            run_in_background=args.run_in_background,
+            dangerously_disable_sandbox=args.dangerously_disable_sandbox,
+        )
         if policy.permission_decision == PermissionDecision.DENY:
             if not policy.sandbox_available:
                 return ToolResult(
@@ -617,112 +626,200 @@ class RunShellTool(WorkspaceTool):
                     shell_unavailable_metadata({"error_type": "blocked_by_sandbox", **policy.metadata()}),
                 )
             return ToolResult(ToolStatus.DENIED, f"Permission denied for command: {args.command}", {"error_type": "permission_denied", **policy.metadata()})
-        write_roots: list[Path] = []
         before: dict[str, FileSnapshot] = {}
-        allow_environment_writes = policy.risk == "dependency_install"
+        snapshot_complete = True
+        transactions_before: set[str] = set()
         if policy.workspace_write:
-            if not args.write_paths:
-                return ToolResult(
-                    ToolStatus.ERROR,
-                    "A workspace-writing shell command must declare write_paths.",
-                    {"error_type": "checkpoint_incomplete", "retryable": True, **policy.metadata()},
-                )
+            if ctx.session is None:
+                return ToolResult(ToolStatus.ERROR, "Writable Bash requires an active session transaction store.", {"error_type": "session_required"})
             try:
-                verification = bool(getattr(ctx, "verification_command", False))
-                if verification:
-                    allowed_caches = set(verification_cache_paths())
-                    if any(not set(Path(value).parts) & allowed_caches for value in args.write_paths):
-                        return ToolResult(ToolStatus.ERROR, "Verification commands may write only test cache paths.", {"error_type": "checkpoint_incomplete"})
-                    for value in args.write_paths:
-                        resolve_workspace_path(cwd, value).mkdir(parents=True, exist_ok=True)
-                write_roots, before = snapshot_write_roots(
-                    cwd,
-                    args.write_paths,
-                    allow_test_caches=verification,
-                    allow_environment_paths=allow_environment_writes,
-                    allow_workspace_root=args.direct_shell,
+                _roots, before = snapshot_write_roots(
+                    self.cwd,
+                    ["."],
+                    max_file_bytes=16 * 1024 * 1024,
+                    max_total_bytes=256 * 1024 * 1024,
+                    max_files=20_000,
+                    allow_test_caches=bool(getattr(ctx, "verification_command", False)),
+                    allow_environment_paths=False,
+                    allow_workspace_root=True,
                 )
             except FileMutationError as exc:
-                return _mutation_error_result(exc)
-            if ctx.session is None:
-                return ToolResult(ToolStatus.ERROR, "Writable shell requires an active session transaction store.", {"error_type": "checkpoint_incomplete"})
-            ctx.session.capture_checkpoint_before(list(before.values()))
+                if not ctx.allow_non_rewindable_shell:
+                    return ToolResult(
+                        ToolStatus.ERROR,
+                        f"Workspace snapshot is incomplete: {exc}",
+                        {
+                            "error_type": "checkpoint_incomplete",
+                            "requires_non_rewindable_approval": True,
+                            "rewindable": False,
+                            **policy.metadata(),
+                        },
+                    )
+                snapshot_complete = False
+            if snapshot_complete:
+                ctx.session.capture_checkpoint_before(list(before.values()))
+            transactions_before = {item.transaction_id for item in ctx.session.transactions.list()}
+
+        external_effects = _shell_external_effects(policy)
+
+        async def on_complete(record: ShellJobRecord) -> None:
+            if not policy.workspace_write or ctx.session is None:
+                record.rewindable = not external_effects
+                record.transaction_state = "not_applicable"
+                return
+            if not snapshot_complete:
+                transaction_id, review, files = _record_shell_workspace_transaction(
+                    ctx,
+                    args,
+                    {},
+                    {},
+                    external_effects=["workspace snapshot budget exceeded; changes are audit-only", *external_effects],
+                    record_files=False,
+                )
+                record.transaction_id = transaction_id
+                record.rewindable = False
+                record.transaction_state = "non_rewindable_budget"
+                return
+            try:
+                _roots, after = snapshot_write_roots(
+                    self.cwd,
+                    ["."],
+                    max_file_bytes=16 * 1024 * 1024,
+                    max_total_bytes=256 * 1024 * 1024,
+                    max_files=20_000,
+                    allow_test_caches=bool(getattr(ctx, "verification_command", False)),
+                    allow_environment_paths=False,
+                    allow_workspace_root=True,
+                )
+            except FileMutationError as exc:
+                transaction_id, _review, _files = _record_shell_workspace_transaction(
+                    ctx,
+                    args,
+                    {},
+                    {},
+                    external_effects=[f"post-execution workspace snapshot failed: {exc}", *external_effects],
+                    record_files=False,
+                )
+                record.transaction_id = transaction_id
+                record.rewindable = False
+                record.transaction_state = "non_rewindable_post_snapshot"
+                return
+            concurrent = any(item.transaction_id not in transactions_before for item in ctx.session.transactions.list())
+            effects = list(external_effects)
+            if concurrent and record.backgrounded:
+                effects.insert(0, "background job overlapped another AgentLab workspace transaction")
+            transaction_id, _review, _files = _record_shell_workspace_transaction(
+                ctx,
+                args,
+                before,
+                after,
+                external_effects=effects,
+                record_files=not (concurrent and record.backgrounded),
+            )
+            record.transaction_id = transaction_id
+            record.rewindable = bool(transaction_id) and not effects and not (concurrent and record.backgrounded)
+            record.transaction_state = "non_rewindable_concurrent" if concurrent and record.backgrounded else "recorded"
+
         result = await ShellRunner().run(
             ShellRunRequest(
                 command=args.command,
                 cwd=cwd,
                 workspace=self.cwd,
-                timeout_seconds=args.timeout_seconds,
+                timeout_ms=timeout_ms,
                 policy=policy,
+                config=config,
                 permission_mode=mode,
-                write_roots=tuple(write_roots),
-                verification_command=bool(getattr(ctx, "verification_command", False)),
-                allow_environment_writes=allow_environment_writes,
+                run_in_background=args.run_in_background,
                 origin=(
                     ShellExecutionOrigin.USER_DIRECT
-                    if args.direct_shell
+                    if str(getattr(ctx, "shell_execution_origin", "agent")) == "user_direct"
                     else ShellExecutionOrigin(str(getattr(ctx, "shell_execution_origin", "agent")))
                 ),
+                on_complete=on_complete if policy.workspace_write else None,
+                additional_read_directories=permission_context_from_run_config(
+                    ctx.run_config,
+                    mode=mode,
+                ).additional_read_directories,
             ),
             ctx,
         )
-        if not policy.workspace_write:
-            return result
-        try:
-            _roots, after = snapshot_write_roots(
-                cwd,
-                args.write_paths,
-                allow_test_caches=bool(getattr(ctx, "verification_command", False)),
-                allow_environment_paths=allow_environment_writes,
-                allow_workspace_root=args.direct_shell,
-            )
-        except FileMutationError as exc:
-            result.status = ToolStatus.ERROR
-            result.content += f"\n\nCheckpoint after shell execution is incomplete: {exc}"
-            result.metadata.update({"error_type": "checkpoint_incomplete", "checkpoint_incomplete": True})
-            return result
-        external_effects = (
-            ["dependency installation may change environment state outside rewind coverage"]
-            if policy.risk == "dependency_install"
-            else []
-        )
-        try:
-            transaction_id, review, files = _record_shell_workspace_transaction(
-                ctx,
-                args,
-                before,
-                after,
-                external_effects=external_effects,
-            )
-        except RuntimeError as exc:
-            result.status = ToolStatus.ERROR
-            result.content += f"\n\nWorkspace transaction could not be recorded: {exc}"
-            result.metadata.update({"error_type": "transaction_conflict", "retryable": True})
-            return result
-        if files or transaction_id:
-            result.metadata.update(
-                {
-                    "transaction_id": transaction_id,
-                    "applied_transaction_id": transaction_id,
-                    "files_modified": files,
-                    "file_changes": _shell_file_changes(before, after),
-                    "diff_review": review.to_payload(),
-                    "diff": review.unified(),
-                    "write_roots": [self.display_path(path, cwd) for path in write_roots],
-                    "external_effects": external_effects,
-                    "rewindable": not external_effects,
-                }
-            )
+        result.metadata["external_effects"] = external_effects
         return result
+
+    def _shell_cwd(self, ctx: ToolExecutionContext) -> Path:
+        if getattr(ctx, "sandbox", None) is not None:
+            return self.effective_cwd(ctx)
+        session_cwd = getattr(ctx.session, "shell_cwd", None)
+        return Path(session_cwd).resolve() if session_cwd else self.cwd
+
+
+class ShellJobReadArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    job_id: str = Field(min_length=1)
+    offset: int = Field(default=0, ge=0)
+    limit: int = Field(default=30_000, ge=1, le=150_000)
+
+
+class ShellJobReadTool(WorkspaceTool):
+    name = "ShellJobRead"
+    description = "Read a session Bash job's current status and incremental output."
+    args_model = ShellJobReadArgs
+    read_only = True
+    annotations = ToolAnnotations(read_only=True, side_effects=False, capabilities=(ToolCapability.READ_WORKSPACE,))
+
+    async def run(self, args: ShellJobReadArgs, ctx: ToolExecutionContext) -> ToolResult:
+        if ctx.session is None:
+            return ToolResult(ToolStatus.ERROR, "ShellJobRead requires an active session.", {"error_type": "session_required"})
+        manager = ShellJobManager.for_session(ctx.session)
+        record = manager.read(args.job_id)
+        if record is None:
+            return ToolResult(ToolStatus.ERROR, f"Unknown shell job: {args.job_id}", {"error_type": "job_not_found"})
+        output, next_offset, has_more = manager.read_output(args.job_id, offset=args.offset, limit=args.limit)
+        content = f"job_id={record.job_id}\nstatus={record.status}\nreturn_code={record.return_code}\nnext_offset={next_offset}\n\n{output}"
+        return ToolResult(
+            ToolStatus.OK,
+            content,
+            {
+                "shell_job": record.__dict__ if hasattr(record, "__dict__") else {name: getattr(record, name) for name in record.__dataclass_fields__},
+                "next_offset": next_offset,
+                "truncated": has_more,
+                "output_ref": record.output_ref,
+                "transaction_id": record.transaction_id,
+                "rewindable": record.rewindable,
+            },
+        )
+
+
+class ShellJobStopArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    job_id: str = Field(min_length=1)
+
+
+class ShellJobStopTool(WorkspaceTool):
+    name = "ShellJobStop"
+    description = "Stop a session Bash job's entire process group."
+    args_model = ShellJobStopArgs
+    annotations = ToolAnnotations(read_only=False, side_effects=True, capabilities=(ToolCapability.SESSION_MUTATION,))
+
+    async def run(self, args: ShellJobStopArgs, ctx: ToolExecutionContext) -> ToolResult:
+        if ctx.session is None:
+            return ToolResult(ToolStatus.ERROR, "ShellJobStop requires an active session.", {"error_type": "session_required"})
+        record = await ShellJobManager.for_session(ctx.session).stop(args.job_id)
+        if record is None:
+            return ToolResult(ToolStatus.ERROR, f"Unknown shell job: {args.job_id}", {"error_type": "job_not_found"})
+        return ToolResult(ToolStatus.OK, f"Stopped shell job {args.job_id}; status={record.status}", {"shell_job_id": args.job_id, "status": record.status})
 
 
 def _record_shell_workspace_transaction(
     ctx: ToolExecutionContext,
-    args: RunShellArgs,
+    args: BashArgs,
     before: dict[str, FileSnapshot],
     after: dict[str, FileSnapshot],
     *,
     external_effects: list[str] | None = None,
+    record_files: bool = True,
 ):
     changed = [path for path in sorted(set(before) | set(after)) if _shell_snapshot_changed(before.get(path), after.get(path))]
     diffs = []
@@ -757,8 +854,8 @@ def _record_shell_workspace_transaction(
     if not entries and not external_effects:
         return "", review, []
     transaction = ctx.session.transactions.record(
-        f"run_shell:{ctx.tool_call_id or args.command[:48]}",
-        entries,
+        f"Bash:{ctx.tool_call_id or args.command[:48]}",
+        entries if record_files else [],
         run_id=ctx.run_id,
         tool_call_id=ctx.tool_call_id,
         checkpoint_id=str(getattr(ctx.session, "active_checkpoint_id", "") or ""),
@@ -766,8 +863,25 @@ def _record_shell_workspace_transaction(
         files_modified=changed,
         external_effects=external_effects,
     )
-    ctx.session.workspace_shell_transaction_committed(transaction, after_states, review)
+    ctx.session.workspace_shell_transaction_committed(transaction, after_states if record_files else [], review)
     return transaction.transaction_id, review, changed
+
+
+def _shell_external_effects(policy) -> list[str]:
+    effects: list[str] = []
+    if policy.risk == "dependency_install":
+        effects.append("dependency installation may change environment state outside rewind coverage")
+    if policy.risk == "migration":
+        effects.append("database migration effects are outside workspace rewind coverage")
+    if policy.network:
+        effects.append("network side effects are outside workspace rewind coverage")
+    if not policy.sandboxed:
+        effects.append("unsandboxed command effects outside the workspace are not observable")
+    if policy.plan.external_path_write:
+        effects.append("explicit external path writes are outside workspace rewind coverage")
+    if policy.plan.git_metadata_write:
+        effects.append("Git metadata changes are audited but excluded from workspace rewind")
+    return effects
 
 
 def _shell_snapshot_changed(before: FileSnapshot | None, after: FileSnapshot | None) -> bool:

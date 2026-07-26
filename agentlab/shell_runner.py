@@ -1,9 +1,8 @@
-"""Sandboxed shell command execution."""
+"""Claude Code-style Bash runtime with Seatbelt, domain proxy, cwd, and jobs."""
 
 from __future__ import annotations
 
 import asyncio
-import os
 import shutil
 import subprocess
 import sys
@@ -12,21 +11,21 @@ from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
+from uuid import uuid4
 
-from agentlab.permissions import PermissionMode
+from agentlab.permissions import PermissionMode, permission_context_from_run_config
+from agentlab.shell_config import ShellConfig
+from agentlab.shell_environment import ShellEnvironmentSnapshot
+from agentlab.shell_jobs import ActiveShellJob, ShellJobManager
 from agentlab.shell_policy import ShellPolicyReport
+from agentlab.shell_proxy import DomainPolicy, DomainProxy
 from agentlab.tool_artifacts import preview_with_artifact
 
 if TYPE_CHECKING:
     from agentlab.tools.base import ToolExecutionContext, ToolResult
 
 
-MAX_OUTPUT_BYTES = 1024 * 1024
-
-
 class ShellExecutionOrigin(StrEnum):
-    """Who authored a shell request; only direct user input can escalate."""
-
     AGENT = "agent"
     SUBAGENT = "subagent"
     USER_DIRECT = "user_direct"
@@ -39,13 +38,31 @@ class SandboxStatus:
     reason: str
 
 
+@dataclass(frozen=True, slots=True)
+class SandboxPolicy:
+    workspace: Path
+    cwd: Path
+    runtime_dir: Path
+    config: ShellConfig
+    report: ShellPolicyReport
+    additional_read_directories: tuple[Path, ...] = ()
+    proxy_port: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class SandboxExecution:
+    argv: tuple[str, ...]
+    sandboxed: bool
+    backend: str
+    profile_path: Path | None = None
+
+
 class SandboxBackend(Protocol):
     def status(self) -> SandboxStatus: ...
+    def prepare(self, policy: SandboxPolicy, wrapper_path: Path) -> SandboxExecution: ...
 
 
-class SeatbeltSandboxBackend:
-    """macOS ``sandbox-exec`` backend used by every model shell invocation."""
-
+class SeatbeltBackend:
     def status(self) -> SandboxStatus:
         executable = shutil.which("sandbox-exec")
         if sys.platform != "darwin":
@@ -64,7 +81,17 @@ class SeatbeltSandboxBackend:
         if probe.returncode != 0:
             detail = probe.stderr.decode("utf-8", errors="replace").strip()
             return SandboxStatus("seatbelt", False, f"sandbox-exec profile probe failed: {detail or probe.returncode}")
-        return SandboxStatus("seatbelt", True, "sandbox-exec and a generated profile are usable")
+        return SandboxStatus("seatbelt", True, "sandbox-exec and generated profiles are usable")
+
+    def prepare(self, policy: SandboxPolicy, wrapper_path: Path) -> SandboxExecution:
+        profile_path = policy.runtime_dir / "seatbelt.sb"
+        profile_path.write_text(_seatbelt_profile(policy), encoding="utf-8")
+        return SandboxExecution(
+            ("/usr/bin/sandbox-exec", "-f", str(profile_path), "/bin/zsh", "-df", str(wrapper_path)),
+            True,
+            "seatbelt",
+            profile_path,
+        )
 
 
 @dataclass(slots=True)
@@ -72,302 +99,357 @@ class ShellRunRequest:
     command: str
     cwd: Path
     workspace: Path
-    timeout_seconds: int
+    timeout_ms: int
     policy: ShellPolicyReport
+    config: ShellConfig
     permission_mode: PermissionMode
-    write_roots: tuple[Path, ...] = ()
-    verification_command: bool = False
-    allow_environment_writes: bool = False
+    run_in_background: bool = False
     origin: ShellExecutionOrigin = ShellExecutionOrigin.AGENT
-    unsafe_direct_confirmation: bool = False
+    on_complete: object | None = None
+    additional_read_directories: tuple[Path, ...] = ()
 
 
 class ShellRunner:
     async def run(self, request: ShellRunRequest, ctx: ToolExecutionContext) -> ToolResult:
         from agentlab.tools.base import ToolResult, ToolStatus
 
-        runtime_dir = Path(tempfile.mkdtemp(prefix="agentlab-shell-")).resolve()
-        try:
-            status = SeatbeltSandboxBackend().status()
-            if not status.available:
-                if request.origin == ShellExecutionOrigin.USER_DIRECT and request.unsafe_direct_confirmation:
-                    result = await self._run_plain(request, ctx, runtime_dir)
-                    result.metadata.update(
-                        {
-                            "unsafe_direct_shell": True,
-                            "shell_execution_origin": request.origin.value,
-                            "shell_sandbox_status": status.reason,
-                        }
-                    )
-                    return result
-                return ToolResult(
-                    ToolStatus.ERROR,
-                    "Shell execution was blocked because the macOS Seatbelt backend is unavailable.",
-                    {
-                        "error_type": "blocked_by_sandbox",
-                        "sandbox_backend": status.backend,
-                        "sandbox_available": False,
-                        "sandbox_reason": status.reason,
-                        "shell_execution_origin": request.origin.value,
-                        **request.policy.metadata(),
-                    },
-                )
-            if request.policy.sandbox_backend == "seatbelt":
-                return await self._run_seatbelt(request, ctx, runtime_dir)
+        if ctx.session is None:
+            return ToolResult(ToolStatus.ERROR, "Bash requires an active v6 session.", {"error_type": "session_required"})
+        cwd, cwd_reset = _validated_cwd(request, ctx)
+        runtime_dir = _runtime_dir(ctx.session)
+        environment = (
+            getattr(ctx.session, "shell_environment", None) or ShellEnvironmentSnapshot.for_session(ctx.session)
+            if request.config.environment == "safeSnapshot"
+            else ShellEnvironmentSnapshot.minimal()
+        )
+        command_path, wrapper_path, final_cwd_path = _write_runtime_files(runtime_dir, request.command, environment.bootstrap)
+        del command_path
+
+        session_domains = getattr(ctx.run_config, "shell_session_allowed_domains", set())
+        domain_policy = DomainPolicy(
+            allowed_patterns=request.config.network.allowed_domains,
+            denied_patterns=request.config.network.denied_domains,
+            session_allowed=session_domains,
+        )
+        interactive = (
+            not request.run_in_background
+            and request.origin in {ShellExecutionOrigin.AGENT, ShellExecutionOrigin.USER_DIRECT}
+            and PermissionMode.normalize(request.permission_mode) != PermissionMode.DONT_ASK
+        )
+        proxy = DomainProxy(
+            domain_policy,
+            request_approval=lambda host: _approve_dynamic_host(ctx, request.command, host),
+            interactive=interactive,
+            on_decision=lambda host, decision: _record_domain_decision(ctx, host, decision),
+        )
+
+        sandboxed = request.policy.sandboxed
+        status = SeatbeltBackend().status()
+        if sandboxed and not status.available:
+            shutil.rmtree(runtime_dir, ignore_errors=True)
             return ToolResult(
                 ToolStatus.ERROR,
-                f"Unsupported shell sandbox backend: {request.policy.sandbox_backend}",
-                {"error_type": "sandbox_error", **request.policy.metadata()},
+                "Bash execution was blocked because macOS Seatbelt is unavailable.",
+                {
+                    "error_type": "blocked_by_sandbox",
+                    "sandbox_backend": status.backend,
+                    "sandbox_available": False,
+                    "sandbox_reason": status.reason,
+                    **request.policy.metadata(),
+                },
             )
-        finally:
+        if sandboxed:
+            await proxy.start()
+        env = environment.runtime_env(runtime_dir, proxy_url=proxy.url if sandboxed else "")
+        if sandboxed:
+            execution = SeatbeltBackend().prepare(
+                SandboxPolicy(
+                    request.workspace.resolve(),
+                    cwd,
+                    runtime_dir,
+                    request.config,
+                    request.policy,
+                    request.additional_read_directories,
+                    proxy.port,
+                ),
+                wrapper_path,
+            )
+        else:
+            execution = SandboxExecution(("/bin/zsh", "-df", str(wrapper_path)), False, "none")
+
+        manager = ShellJobManager.for_session(ctx.session)
+
+        async def cleanup() -> None:
+            await proxy.close()
             shutil.rmtree(runtime_dir, ignore_errors=True)
 
-    async def _run_plain(self, request: ShellRunRequest, ctx: ToolExecutionContext, runtime_dir: Path) -> ToolResult:
-        return await _run_process(
-            ["/bin/zsh", "-lc", request.command],
-            cwd=request.cwd,
-            env=_sanitized_env(runtime_dir),
-            timeout_seconds=request.timeout_seconds,
-            ctx=ctx,
-            policy=request.policy,
+        job = await manager.start(
+            argv=list(execution.argv),
+            cwd=cwd,
+            env=env,
+            command=request.command,
+            sandboxed=execution.sandboxed,
+            final_cwd_path=final_cwd_path,
+            emit_progress=ctx.emit_progress,
+            output_limit=request.config.max_output_chars,
+            blocked_hosts=lambda: set(proxy.blocked_hosts),
+            on_complete=request.on_complete,  # type: ignore[arg-type]
+            cleanup=cleanup,
         )
+        if request.run_in_background:
+            job.record.backgrounded = True
+            manager._save(job.record)
+            manager._event("shell_job_backgrounded", job.record)
+            return _background_result(job, request, cwd_reset=cwd_reset)
 
-    async def _run_seatbelt(self, request: ShellRunRequest, ctx: ToolExecutionContext, runtime_dir: Path) -> ToolResult:
-        profile = _seatbelt_profile(request, runtime_dir)
-        profile_path = runtime_dir / "seatbelt.sb"
-        profile_path.write_text(profile, encoding="utf-8")
-        return await _run_process(
-            ["sandbox-exec", "-f", str(profile_path), "/bin/zsh", "-lc", request.command],
-            cwd=request.cwd,
-            env=_sanitized_env(runtime_dir),
-            timeout_seconds=request.timeout_seconds,
-            ctx=ctx,
-            policy=request.policy,
+        try:
+            completed = await manager.wait(job, request.timeout_ms)
+        except asyncio.CancelledError:
+            await manager.interrupt(job.record.job_id)
+            raise
+        if not completed:
+            job.record.timed_out = True
+            if not request.config.background_on_timeout:
+                await manager.stop(job.record.job_id)
+                return _completed_result(job, request, ctx, cwd_reset=cwd_reset)
+            job.record.backgrounded = True
+            manager._save(job.record)
+            manager._event("shell_job_backgrounded", job.record)
+            proxy.interactive = False
+            return _background_result(job, request, cwd_reset=cwd_reset, timed_out=True)
+
+        main_foreground = (
+            request.origin == ShellExecutionOrigin.AGENT
+            and permission_context_from_run_config(ctx.run_config, mode=request.permission_mode).caller_kind == "main"
         )
+        if main_foreground and request.policy.plan.external_cwd_change:
+            propagated, boundary_reset = _propagate_cwd(ctx, request, str(request.workspace.resolve()))
+            job.record.final_cwd = str(propagated)
+            cwd_reset = True
+        elif job.record.return_code == 0 and main_foreground:
+            propagated, boundary_reset = _propagate_cwd(ctx, request, job.record.final_cwd)
+            job.record.final_cwd = str(propagated)
+            cwd_reset = cwd_reset or boundary_reset
+        return _completed_result(job, request, ctx, cwd_reset=cwd_reset)
 
 
-async def _run_process(
-    argv: list[str],
+def _runtime_dir(session: object) -> Path:
+    session_id = str(getattr(session, "session_id", "session"))[:12]
+    path = Path(tempfile.mkdtemp(prefix=f"agentlab-{session_id}-")).resolve()
+    path.chmod(0o700)
+    return path
+
+
+def _write_runtime_files(runtime_dir: Path, command: str, bootstrap: str) -> tuple[Path, Path, Path]:
+    command_path = runtime_dir / "command.zsh"
+    bootstrap_path = runtime_dir / "bootstrap.zsh"
+    wrapper_path = runtime_dir / "wrapper.zsh"
+    final_cwd_path = runtime_dir / "final-cwd"
+    command_path.write_text(command, encoding="utf-8")
+    bootstrap_path.write_text(bootstrap, encoding="utf-8")
+    wrapper_path.write_text(
+        "emulate -L zsh\n"
+        "setopt aliases\n"
+        f"source -- {_zsh_quote(str(bootstrap_path))}\n"
+        f"function _agentlab_final_cwd() {{ print -r -- \"$PWD\" > {_zsh_quote(str(final_cwd_path))}; }}\n"
+        "trap _agentlab_final_cwd EXIT HUP INT TERM\n"
+        f"source -- {_zsh_quote(str(command_path))}\n",
+        encoding="utf-8",
+    )
+    for path in (command_path, bootstrap_path, wrapper_path):
+        try:
+            path.chmod(0o400)
+        except OSError:
+            pass
+    return command_path, wrapper_path, final_cwd_path
+
+
+def _validated_cwd(request: ShellRunRequest, ctx: ToolExecutionContext) -> tuple[Path, bool]:
+    workspace = request.workspace.resolve()
+    candidate = request.cwd.resolve(strict=False)
+    permission = permission_context_from_run_config(ctx.run_config, mode=request.permission_mode)
+    configured = tuple(_resolve_setting_path(workspace, value) for value in request.config.filesystem.allow_write)
+    roots = (workspace, *permission.additional_read_directories, *configured)
+    if candidate.exists() and candidate.is_dir() and any(_is_within(candidate, root) for root in roots):
+        return candidate, False
+    return workspace, True
+
+
+async def _approve_dynamic_host(ctx: ToolExecutionContext, command: str, host: str) -> bool:
+    if ctx.approve is None:
+        return False
+    from agentlab.core.models import ApprovalDecision
+    from agentlab.providers import ToolCall
+    from agentlab.permissions import PermissionDecision
+
+    call = ToolCall(
+        f"shell-domain-{uuid4().hex[:12]}",
+        "Bash",
+        {"command": command, "description": f"Connect to dynamic hostname {host}", "host": host, "domain_approval": True},
+    )
+    decision = await ctx.approve(call, PermissionDecision.ASK)
+    if isinstance(decision, bool):
+        return decision
+    return isinstance(decision, ApprovalDecision) and decision.approved
+
+
+def _record_domain_decision(ctx: ToolExecutionContext, host: str, decision: str) -> None:
+    try:
+        ctx.session.append(
+            "shell_domain_decision",
+            {"host": host, "decision": decision, "run_id": ctx.run_id, "tool_call_id": ctx.tool_call_id},
+            force_fsync=True,
+        )
+    except Exception:
+        pass
+
+
+def _propagate_cwd(ctx: ToolExecutionContext, request: ShellRunRequest, final_cwd: str) -> tuple[Path, bool]:
+    if not final_cwd:
+        return request.workspace.resolve(), False
+    candidate = Path(final_cwd).resolve(strict=False)
+    workspace = request.workspace.resolve()
+    permission = permission_context_from_run_config(ctx.run_config, mode=request.permission_mode)
+    configured = tuple(_resolve_setting_path(workspace, value) for value in request.config.filesystem.allow_write)
+    roots = (workspace, *permission.additional_read_directories, *configured)
+    reset = not candidate.exists() or not candidate.is_dir() or not any(_is_within(candidate, root) for root in roots)
+    if reset:
+        candidate = workspace
+    setter = getattr(ctx.session, "set_shell_cwd", None)
+    if setter is not None:
+        setter(candidate, run_id=ctx.run_id, tool_call_id=ctx.tool_call_id)
+    return candidate, reset
+
+
+def _background_result(
+    job: ActiveShellJob,
+    request: ShellRunRequest,
     *,
-    cwd: Path,
-    env: dict[str, str],
-    timeout_seconds: int,
-    ctx: ToolExecutionContext,
-    policy: ShellPolicyReport,
+    cwd_reset: bool,
+    timed_out: bool = False,
 ) -> ToolResult:
     from agentlab.tools.base import ToolResult, ToolStatus
 
-    process = await asyncio.create_subprocess_exec(
-        *argv,
-        cwd=cwd,
-        env=env,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-        preexec_fn=os.setsid if hasattr(os, "setsid") else None,
-    )
-    stdout_chunks: list[str] = []
-    stderr_chunks: list[str] = []
-    captured_chars = 0
-    capture_truncated = False
-
-    async def read_stream(stream: asyncio.StreamReader | None, channel: str, bucket: list[str]) -> None:
-        nonlocal captured_chars, capture_truncated
-        if stream is None:
-            return
-        while True:
-            chunk = await stream.read(8192)
-            if not chunk:
-                return
-            text = chunk.decode("utf-8", errors="replace")
-            remaining = MAX_OUTPUT_BYTES - captured_chars
-            if remaining > 0:
-                captured = text[:remaining]
-                bucket.append(captured)
-                captured_chars += len(captured)
-                await ctx.emit_progress({"channel": channel, "chunk": captured})
-            if len(text) > max(0, remaining):
-                capture_truncated = True
-
-    try:
-        stdout_task = asyncio.create_task(read_stream(process.stdout, "stdout", stdout_chunks))
-        stderr_task = asyncio.create_task(read_stream(process.stderr, "stderr", stderr_chunks))
-        await asyncio.wait_for(process.wait(), timeout=timeout_seconds)
-        await asyncio.gather(stdout_task, stderr_task)
-    except asyncio.TimeoutError:
-        _terminate_process(process)
-        await process.wait()
-        out = "".join(stdout_chunks)
-        err = "".join(stderr_chunks)
-        content = f"$ {policy.normalized_command}\nstatus=timeout after {timeout_seconds}s\n\nSTDOUT:\n{out}\nSTDERR:\n{err}"
-        metadata = {
-            **policy.metadata(),
-            "timed_out": True,
-            "stdout": out,
-            "stderr": err,
-            "truncated": capture_truncated,
-            "capture_truncated": capture_truncated,
-            "error_type": "timeout",
-        }
-        preview, metadata = preview_with_artifact(ctx=ctx, tool_name="run_shell", full_content=content, metadata=metadata)
-        return ToolResult(
-            ToolStatus.ERROR,
-            preview,
-            metadata,
-        )
-    except asyncio.CancelledError:
-        _terminate_process(process)
-        await process.wait()
-        out = "".join(stdout_chunks)
-        err = "".join(stderr_chunks)
-        content = f"$ {policy.normalized_command}\nstatus=cancelled\n\nSTDOUT:\n{out}\nSTDERR:\n{err}"
-        metadata = {
-            **policy.metadata(),
-            "stdout": out,
-            "stderr": err,
-            "truncated": capture_truncated,
-            "capture_truncated": capture_truncated,
-            "error_type": "cancelled",
-        }
-        preview, metadata = preview_with_artifact(ctx=ctx, tool_name="run_shell", full_content=content, metadata=metadata)
-        return ToolResult(
-            ToolStatus.CANCELLED,
-            preview,
-            metadata,
-        )
-    if ctx.is_cancelled():
-        _terminate_process(process)
-        await process.wait()
-        out = "".join(stdout_chunks)
-        err = "".join(stderr_chunks)
-        content = f"$ {policy.normalized_command}\nstatus=cancelled\n\nSTDOUT:\n{out}\nSTDERR:\n{err}"
-        metadata = {
-            **policy.metadata(),
-            "stdout": out,
-            "stderr": err,
-            "truncated": capture_truncated,
-            "capture_truncated": capture_truncated,
-            "error_type": "cancelled",
-        }
-        preview, metadata = preview_with_artifact(ctx=ctx, tool_name="run_shell", full_content=content, metadata=metadata)
-        return ToolResult(
-            ToolStatus.CANCELLED,
-            preview,
-            metadata,
-        )
-    out = "".join(stdout_chunks)
-    err = "".join(stderr_chunks)
-    content = f"$ {policy.normalized_command}\nexit={process.returncode}\n\nSTDOUT:\n{out}\nSTDERR:\n{err}"
-    limit = ctx.output_limit
-    metadata = {
-        **policy.metadata(),
-        "returncode": process.returncode,
-        "stdout": out,
-        "stderr": err,
-        "truncated": capture_truncated or len(content) > limit,
-        "capture_truncated": capture_truncated,
-        "error_type": None if process.returncode == 0 else "tool_error",
-    }
-    preview, metadata = preview_with_artifact(ctx=ctx, tool_name="run_shell", full_content=content, metadata=metadata, limit=limit)
+    message = f"Bash command is running in background as {job.record.job_id}."
+    if timed_out:
+        message = f"Bash command exceeded {request.timeout_ms} ms and continues in background as {job.record.job_id}."
     return ToolResult(
-        ToolStatus.OK if process.returncode == 0 else ToolStatus.ERROR,
-        preview,
-        metadata,
+        ToolStatus.OK,
+        message,
+        {
+            **request.policy.metadata(),
+            "stdout": "".join(job.stdout),
+            "stderr": "".join(job.stderr),
+            "return_code": None,
+            "interrupted": False,
+            "timed_out": timed_out,
+            "background_job_id": job.record.job_id,
+            "output_ref": "",
+            "final_cwd": "",
+            "sandboxed": job.record.sandboxed,
+            "transaction_id": "",
+            "rewindable": False,
+            "cwd_reset": cwd_reset,
+        },
     )
 
 
-def _sanitized_env(runtime_dir: Path) -> dict[str, str]:
-    keep = {
-        "PATH": os.environ.get("PATH", "/usr/bin:/bin:/usr/sbin:/sbin"),
-        "LANG": os.environ.get("LANG", "C.UTF-8"),
-        "LC_ALL": os.environ.get("LC_ALL", os.environ.get("LANG", "C.UTF-8")),
-        "TERM": os.environ.get("TERM", "xterm-256color"),
-        "HOME": str(runtime_dir / "home"),
-        "TMPDIR": str(runtime_dir / "tmp"),
-        "PYTHONDONTWRITEBYTECODE": "1",
+def _completed_result(job: ActiveShellJob, request: ShellRunRequest, ctx: ToolExecutionContext, *, cwd_reset: bool) -> ToolResult:
+    from agentlab.tools.base import ToolResult, ToolStatus
+
+    stdout = "".join(job.stdout)
+    stderr = "".join(job.stderr)
+    content = (
+        f"$ {request.policy.normalized_command}\n"
+        f"exit={job.record.return_code}\n\nSTDOUT:\n{stdout}\nSTDERR:\n{stderr}"
+    )
+    metadata = {
+        **request.policy.metadata(),
+        "stdout": stdout,
+        "stderr": stderr,
+        "return_code": job.record.return_code,
+        "interrupted": job.record.status == "interrupted",
+        "timed_out": job.record.timed_out,
+        "background_job_id": None,
+        "output_ref": job.record.output_ref,
+        "final_cwd": job.record.final_cwd,
+        "sandboxed": job.record.sandboxed,
+        "transaction_id": job.record.transaction_id,
+        "rewindable": job.record.rewindable,
+        "blocked_hosts": list(job.record.blocked_hosts),
+        "cwd_reset": cwd_reset,
+        "error_type": "timeout" if job.record.timed_out and not job.record.backgrounded else None if job.record.return_code == 0 else "tool_error",
     }
-    Path(keep["HOME"]).mkdir(parents=True, exist_ok=True)
-    Path(keep["TMPDIR"]).mkdir(parents=True, exist_ok=True)
-    for key in ("SYSTEMROOT", "WINDIR"):
-        if key in os.environ:
-            keep[key] = os.environ[key]
-    return keep
+    preview, metadata = preview_with_artifact(
+        ctx=ctx,
+        tool_name="Bash",
+        full_content=content,
+        metadata=metadata,
+        limit=min(ctx.output_limit, request.config.max_output_chars),
+    )
+    return ToolResult(ToolStatus.OK if job.record.return_code == 0 else ToolStatus.ERROR, preview, metadata)
 
 
-def _seatbelt_profile(request: ShellRunRequest, runtime_dir: Path) -> str:
-    workspace = request.workspace.resolve()
-    cwd = request.cwd.resolve()
-    writable_roots = [runtime_dir, *request.write_roots]
-    readable_roots = _readable_roots(workspace, cwd, runtime_dir)
+def _seatbelt_profile(policy: SandboxPolicy) -> str:
+    workspace = policy.workspace.resolve()
+    runtime = policy.runtime_dir.resolve()
+    read_roots = [
+        Path("/usr"),
+        Path("/System"),
+        Path("/Library"),
+        Path("/opt"),
+        Path("/private/etc"),
+        Path("/private/var/db/timezone"),
+        workspace,
+        runtime,
+        *policy.additional_read_directories,
+    ]
+    read_roots.extend(_resolve_setting_path(workspace, value) for value in policy.config.filesystem.allow_read)
+    write_roots = [workspace, runtime]
+    write_roots.extend(_resolve_setting_path(workspace, value) for value in policy.config.filesystem.allow_write)
+    read_roots.extend(write_roots)
     lines = [
         "(version 1)",
         "(deny default)",
         "(allow process*)",
         "(allow sysctl-read)",
         "(allow mach-lookup)",
-        "(allow file-read*",
+        '(allow file-read-data (literal "/"))',
+        '(allow file-read-metadata (literal "/bin"))',
+        '(allow file-read-metadata (literal "/sbin"))',
+        '(allow file-read-metadata (literal "/etc"))',
+        '(allow file-read-metadata (literal "/var"))',
+        '(allow file-read-metadata (literal "/tmp"))',
+        '(allow file-read* (literal "/dev/null"))',
+        '(allow file-read* (literal "/dev/urandom"))',
+        '(allow file-write* (literal "/dev/null"))',
     ]
-    for path in readable_roots:
-        lines.append(f'  (subpath "{_escape_sb(path)}")')
-    lines.append(")")
-    lines.append("(allow file-map-executable")
-    for path in readable_roots:
-        lines.append(f'  (subpath "{_escape_sb(path)}")')
-    lines.append(")")
+    for path in sorted({path.resolve(strict=False) for path in read_roots}, key=str):
+        lines.append(f'(allow file-read* (subpath "{_escape_sb(path)}"))')
+    for path in (Path.home() / ".gitconfig", Path.home() / ".config" / "git" / "config"):
+        if path.exists():
+            lines.append(f'(allow file-read* (literal "{_escape_sb(path.resolve())}"))')
     lines.append("(allow file-write*")
-    for path in writable_roots:
+    for path in sorted({path.resolve(strict=False) for path in write_roots}, key=str):
         lines.append(f'  (subpath "{_escape_sb(path)}")')
     lines.append(")")
-    lines.extend(
-        _sensitive_denies(
-            workspace,
-            cwd,
-            allow_test_caches=request.verification_command,
-            allow_environment_writes=request.allow_environment_writes,
-        )
-    )
-    if request.policy.network_allowed:
-        lines.append("(allow network*)")
-    else:
-        lines.append("(deny network*)")
+    lines.extend(_sensitive_denies(workspace, policy))
+    for value in policy.config.filesystem.deny_read:
+        lines.append(_deny_path("file-read*", _resolve_setting_path(workspace, value)))
+    for value in policy.config.filesystem.deny_write:
+        lines.append(_deny_path("file-write*", _resolve_setting_path(workspace, value)))
+    lines.append("(deny network*)")
+    if policy.proxy_port:
+        lines.append(f'(allow network-outbound (remote ip "localhost:{policy.proxy_port}"))')
     return "\n".join(lines) + "\n"
 
 
-def _readable_roots(workspace: Path, cwd: Path, runtime_dir: Path) -> list[Path]:
-    roots = [
-        Path("/bin"),
-        Path("/sbin"),
-        Path("/usr"),
-        Path("/System"),
-        Path("/Library"),
-        Path("/opt"),
-        workspace,
-        cwd,
-        runtime_dir,
-    ]
-    for part in os.environ.get("PATH", "").split(os.pathsep):
-        if part:
-            path = Path(part).expanduser()
-            if path.exists():
-                roots.append(path)
-                roots.append(path.parent)
-    return sorted({path.resolve() for path in roots if path.exists()}, key=lambda item: str(item))
-
-
-def _sensitive_denies(
-    workspace: Path,
-    cwd: Path,
-    *,
-    allow_test_caches: bool = False,
-    allow_environment_writes: bool = False,
-) -> list[str]:
+def _sensitive_denies(workspace: Path, policy: SandboxPolicy) -> list[str]:
     home = Path.home().resolve()
-    workspace_env = [workspace / ".env", *sorted(workspace.glob(".env*"))]
     paths = [
-        *workspace_env,
-        workspace / ".git",
+        workspace / ".env",
+        *sorted(workspace.glob(".env*")),
         workspace / ".agentlab",
-        workspace / ".venv",
-        workspace / "node_modules",
         home / ".ssh",
         home / ".aws",
         home / ".config" / "gcloud",
@@ -381,40 +463,43 @@ def _sensitive_denies(
     ]
     lines: list[str] = []
     for path in paths:
-        if path == cwd or cwd.is_relative_to(path):
-            continue
-        if path.exists() or path.name.startswith(".env") or path.name in {".git", ".agentlab", ".venv", "node_modules"}:
-            form = "subpath" if path.is_dir() or path.name in {".git", ".agentlab", ".venv", "node_modules", ".ssh", ".aws", "gcloud", ".azure", ".kube"} else "literal"
-            lines.append(f'(deny file-read* ({form} "{_escape_sb(path.resolve())}"))')
-            lines.append(f'(deny file-write* ({form} "{_escape_sb(path.resolve())}"))')
-    protected = [workspace / ".git", workspace / ".agentlab"]
-    if not allow_environment_writes:
-        protected.extend([workspace / ".venv", workspace / "node_modules"])
-    if not allow_test_caches:
-        protected.extend(
+        lines.append(_deny_path("file-read*", path))
+        lines.append(_deny_path("file-write*", path))
+    git = workspace / ".git"
+    if policy.report.plan.git_metadata_write:
+        lines.extend(
             [
-                workspace / "__pycache__",
-                workspace / ".pytest_cache",
-                workspace / ".mypy_cache",
-                workspace / ".ruff_cache",
+                _deny_path("file-write*", git / "hooks"),
+                _deny_path("file-write*", git / "config", literal=True),
+                _deny_path("file-write*", git / "config.worktree", literal=True),
             ]
         )
-    for path in protected:
-        lines.append(f'(deny file-write* (subpath "{_escape_sb(path.resolve())}"))')
+    else:
+        lines.append(_deny_path("file-write*", git))
     return lines
+
+
+def _deny_path(operation: str, path: Path, *, literal: bool = False) -> str:
+    form = "literal" if literal or path.suffix else "subpath"
+    return f'(deny {operation} ({form} "{_escape_sb(path.resolve(strict=False))}"))'
+
+
+def _resolve_setting_path(workspace: Path, value: str) -> Path:
+    path = Path(value).expanduser()
+    return path.resolve(strict=False) if path.is_absolute() else (workspace / path).resolve(strict=False)
+
+
+def _is_within(path: Path, root: Path) -> bool:
+    try:
+        path.resolve(strict=False).relative_to(root.resolve(strict=False))
+        return True
+    except ValueError:
+        return False
 
 
 def _escape_sb(path: Path) -> str:
     return str(path).replace("\\", "\\\\").replace('"', '\\"')
 
 
-def _terminate_process(process: asyncio.subprocess.Process) -> None:
-    if process.returncode is not None:
-        return
-    try:
-        if hasattr(os, "killpg") and process.pid:
-            os.killpg(process.pid, 15)
-        else:
-            process.terminate()
-    except ProcessLookupError:
-        return
+def _zsh_quote(value: str) -> str:
+    return "'" + value.replace("'", "'\\''") + "'"

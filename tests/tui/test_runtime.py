@@ -8,6 +8,7 @@ import pytest
 from agentlab.core.models import AgentRunConfig, AgentRunRecord, ApprovalDecision, UsageInfo
 from agentlab.permissions import PermissionMode
 from agentlab.session_runtime import SessionRuntime
+from agentlab.shell_config import ShellConfig
 from agentlab.tui.runtime import AgentLabRuntime
 from agentlab.tui.state import TranscriptKind
 from tests.conftest import FakeProvider, FakeTurn, init_git_repo
@@ -30,7 +31,7 @@ async def test_runtime_runs_prompt_and_direct_shell_through_one_event_boundary(t
         permission_mode=PermissionMode.DEFAULT,
         approve_callback=approve,
         event_sink=emit,
-        run_config=AgentRunConfig(shell_sandbox_backend="auto", shell_network_policy="deny"),
+        run_config=AgentRunConfig(shell_config=ShellConfig()),
     )
 
     result = await runtime.run_prompt("inspect @README.md", "inspect expanded README")

@@ -244,7 +244,7 @@ async def _populate(app: AgentLabApp, scenario: str) -> None:
             "run_id": "run-tools",
             "model_call": 3,
             "tool_call_id": "shell-1",
-            "name": "run_shell",
+            "name": "Bash",
             "arguments": {"command": "uv run pytest tests/tui -q"},
             "status": "running",
         }
@@ -255,7 +255,7 @@ async def _populate(app: AgentLabApp, scenario: str) -> None:
         request = DecisionRequest(
             "decision-fixed",
             DecisionKind.APPROVAL,
-            {"tool_name": "run_shell", "arguments": {"command": "uv run pytest -q", "purpose": "Run tests"}},
+            {"tool_name": "Bash", "arguments": {"command": "uv run pytest -q", "description": "Run tests"}},
         )
         app.state.composer.mode = ComposerMode.APPROVAL
         app.query_one(ActivityPane).sync()

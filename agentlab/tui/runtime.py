@@ -28,12 +28,11 @@ from agentlab.permissions import PermissionContext, PermissionMode
 from agentlab.providers import DeepSeekProvider, LLMProvider
 from agentlab.session_runtime import SESSION_SCHEMA_VERSION, SessionEvent, SessionRuntime, SessionSummary
 from agentlab.shell_config import (
-    ShellNetworkPolicy,
     ShellSandboxBackend,
     apply_shell_config_overrides,
     validate_shell_config,
 )
-from agentlab.shell_runner import SeatbeltSandboxBackend
+from agentlab.shell_runner import SeatbeltBackend
 from agentlab.tools import create_default_registry
 from agentlab.web.config import load_web_config
 
@@ -67,7 +66,6 @@ class AgentLabRuntime:
         provider: LLMProvider | None = None,
         mcp_manager: McpManager | None = None,
         shell_sandbox_backend: ShellSandboxBackend | None = None,
-        shell_network_policy: ShellNetworkPolicy | None = None,
         shell_auto_allow_sandboxed: bool | None = None,
         dangerously_skip_permissions: bool = False,
         run_config: AgentRunConfig | None = None,
@@ -92,7 +90,6 @@ class AgentLabRuntime:
         self.sandbox_review_callback = sandbox_review_callback
         self.run_config = run_config or self._load_run_config(
             shell_sandbox_backend,
-            shell_network_policy,
             shell_auto_allow_sandboxed,
         )
         context = self.run_config.permission_context
@@ -110,6 +107,12 @@ class AgentLabRuntime:
             )
         provider_name = type(provider).__name__ if provider is not None else "DeepSeekProvider"
         self.store = SessionRuntime(self.cwd, resume_session, provider=provider_name, model=self.model)
+        for event in self.store.load():
+            if event.type == "shell_domain_decision" and event.payload.get("decision") == "session_allow":
+                host = str(event.payload.get("host") or "").strip().lower().rstrip(".")
+                if host:
+                    self.run_config.shell_session_allowed_domains.add(host)
+        self.store.shell_jobs.notify = lambda event, payload: self.event_sink(event, payload)
         self.registry = create_default_registry(self.cwd, mcp_manager=self.mcp_manager, web_config=self.run_config.web_config)
         self.agent: CodingAgent | None = None
         self._run_lock = asyncio.Lock()
@@ -612,27 +615,24 @@ class AgentLabRuntime:
         self._closed = True
         if self.agent is not None:
             await self.agent.subagent_supervisor.pause_all()
+        await self.store.shell_jobs.stop_all()
         await self.mcp_manager.close()
         self.store.close()
 
     def _load_run_config(
         self,
         sandbox_backend: ShellSandboxBackend | None,
-        network_policy: ShellNetworkPolicy | None,
         auto_allow_sandboxed: bool | None,
     ) -> AgentRunConfig:
         loaded = load_permission_settings(self.cwd)
         shell = apply_shell_config_overrides(
             _shell_config_from_permission_settings(loaded),
             sandbox_backend=sandbox_backend,
-            network_policy=network_policy,
             auto_allow_sandboxed=auto_allow_sandboxed,
         )
         validate_shell_config(shell, self.permission_mode)
         return AgentRunConfig(
-            shell_sandbox_backend=shell.sandbox_backend,
-            shell_network_policy=shell.network_policy,
-            shell_auto_allow_sandboxed=shell.auto_allow_sandboxed,
+            shell_config=shell,
             permission_rules=loaded.rules,
             permission_context=PermissionContext(
                 mode=loaded.default_mode or self.permission_mode,
@@ -647,7 +647,7 @@ class AgentLabRuntime:
                 project_settings_digest=loaded.project_settings_digest,
                 project_identity=loaded.project_identity,
                 ignored_untrusted_fields=loaded.ignored_untrusted_fields,
-                sandbox_backend_status=("available" if SeatbeltSandboxBackend().status().available else "unavailable"),
+                sandbox_backend_status=("available" if SeatbeltBackend().status().available else "unavailable"),
             ),
             auto_review_model=loaded.auto_review_model,
             web_config=load_web_config(self.cwd),
@@ -655,21 +655,7 @@ class AgentLabRuntime:
 
 
 def _shell_config_from_permission_settings(settings):
-    """Map the AgentLab JSON sandbox subset onto the existing shell runner."""
-
-    from agentlab.shell_config import ShellConfig
-
-    backend = settings.sandbox_backend if settings.sandbox_backend in {"auto", "seatbelt"} else "auto"
-    network = settings.sandbox_network_policy if settings.sandbox_network_policy in {"deny", "ask", "allow"} else "ask"
-    return ShellConfig(
-        sandbox_backend=backend,
-        network_policy=network,
-        auto_allow_sandboxed=(
-            settings.sandbox_auto_allow_bash_if_sandboxed
-            if settings.sandbox_auto_allow_bash_if_sandboxed is not None
-            else True
-        ),
-    )
+    return settings.shell_config
 
 
 def session_schema_version() -> int:

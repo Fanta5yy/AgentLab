@@ -91,7 +91,7 @@ class PermissionRisk(StrEnum):
 class ToolCapability(StrEnum):
     READ_WORKSPACE = "read_workspace"
     WRITE_WORKSPACE = "write_workspace"
-    RUN_SHELL = "run_shell"
+    RUN_SHELL = "bash"
     NETWORK = "network"
     EXTERNAL_SIDE_EFFECT = "external_side_effect"
     SESSION_MUTATION = "session_mutation"
@@ -336,7 +336,7 @@ READ_TOOL_DEFAULTS = {
 }
 PLAN_ONLY_TOOL_DEFAULTS = {"ExitPlanMode"}
 WRITE_TOOL_DEFAULTS = {"edit_file", "write_file", "apply_patch"}
-SHELL_TOOLS = {"run_shell"}
+SHELL_TOOLS = {"Bash"}
 
 SENSITIVE_NAMES = {
     ".git",
@@ -553,6 +553,8 @@ def decide_tool_permission_outcome(
             mode=mode,
             cwd=cwd,
             run_config=run_config,
+            run_in_background=bool(arguments.get("run_in_background", arguments.get("runInBackground", False))),
+            dangerously_disable_sandbox=bool(arguments.get("dangerously_disable_sandbox", arguments.get("dangerouslyDisableSandbox", False))),
         )
         shell_outcome = shell_report.outcome
         if shell_outcome.action in {PermissionAction.HARD_DENY, PermissionAction.BLOCKED_BY_SANDBOX}:
@@ -565,19 +567,26 @@ def decide_tool_permission_outcome(
                 safer_alternative=shell_outcome.safer_alternative,
                 metadata={**metadata, **shell_outcome.metadata},
             )
-
-        shell_write_path_outcome = _shell_write_paths_outcome(
-            arguments=arguments,
-            cwd=cwd,
-            shell_writes=shell_report.workspace_write,
-            metadata=metadata,
-        )
-        if shell_write_path_outcome is not None:
-            return shell_write_path_outcome
+        if not shell_report.sandboxed and (context.caller_kind != "main" or context.should_avoid_permission_prompts):
+            return _outcome(
+                PermissionAction.BLOCKED_BY_MODE,
+                "subagents and non-interactive contexts cannot run unsandboxed Bash",
+                risk=shell_outcome.risk,
+                agent_instruction="Use sandboxed Bash or a dedicated tool.",
+                metadata={**metadata, **shell_outcome.metadata, "unsandboxed_noninteractive_denied": True},
+            )
 
     rule_match = context.rules.match(descriptor=descriptor, arguments=arguments, cwd=cwd)
     if rule_match is not None:
-        return _outcome_for_rule(tool_name, descriptor, arguments, cwd, mode=mode, rule_match=rule_match, metadata=metadata)
+        mandatory_shell_review = bool(
+            (ToolCapability.RUN_SHELL in descriptor.capabilities or tool_name in SHELL_TOOLS)
+            and (
+                not shell_report.sandboxed
+                or (shell_report.network and not shell_report.network_allowed)
+            )
+        )
+        if rule_match.action != PermissionRuleAction.ALLOW or not mandatory_shell_review:
+            return _outcome_for_rule(tool_name, descriptor, arguments, cwd, mode=mode, rule_match=rule_match, metadata=metadata)
 
     if ToolCapability.DANGEROUS in descriptor.capabilities:
         return _outcome(
@@ -594,6 +603,8 @@ def decide_tool_permission_outcome(
             mode=mode,
             cwd=cwd,
             run_config=run_config,
+            run_in_background=bool(arguments.get("run_in_background", arguments.get("runInBackground", False))),
+            dangerously_disable_sandbox=bool(arguments.get("dangerously_disable_sandbox", arguments.get("dangerouslyDisableSandbox", False))),
         ).outcome
 
     if mode == PermissionMode.PLAN and _is_plan_artifact_write(descriptor, arguments, run_config=run_config):
@@ -751,11 +762,16 @@ def _web_fetch_permission_outcome(*, mode: PermissionMode, arguments: dict, run_
             agent_instruction="Do not retry this URL. Use a public hostname without credentials.",
             metadata={**metadata, "web_domain_approval": True, "web_host": host, "web_permanent_deny": True},
         )
-    web_config = getattr(run_config, "web_config", None)
-    if web_config is None and isinstance(run_config, dict):
-        web_config = run_config.get("web_config")
-    policy = getattr(web_config, "domain_policy", None)
-    policy_decision = policy.decision(host) if policy is not None else "ask"
+    from agentlab.shell_config import shell_config_from_run_config
+    from agentlab.shell_proxy import DomainPolicy
+
+    shell = shell_config_from_run_config(run_config)
+    session_allowed = getattr(run_config, "shell_session_allowed_domains", set())
+    policy_decision = DomainPolicy(
+        allowed_patterns=shell.network.allowed_domains,
+        denied_patterns=shell.network.denied_domains,
+        session_allowed=session_allowed,
+    ).decision(host)
     web_metadata = {**metadata, "web_domain_approval": True, "web_host": host, "web_host_policy": policy_decision}
     if policy_decision == "deny":
         return _outcome(
@@ -790,11 +806,27 @@ def _web_fetch_permission_outcome(*, mode: PermissionMode, arguments: dict, run_
     )
 
 
-def shell_policy_report(*, command: str, mode: PermissionMode, cwd: Path, run_config: object | None = None):
+def shell_policy_report(
+    *,
+    command: str,
+    mode: PermissionMode,
+    cwd: Path,
+    run_config: object | None = None,
+    run_in_background: bool = False,
+    dangerously_disable_sandbox: bool = False,
+):
     from agentlab.shell_config import shell_config_from_run_config
     from agentlab.shell_policy import shell_policy_for_command
 
-    return shell_policy_for_command(command, mode=PermissionMode.normalize(mode), cwd=cwd, config=shell_config_from_run_config(run_config))
+    return shell_policy_for_command(
+        command,
+        mode=PermissionMode.normalize(mode),
+        cwd=cwd,
+        config=shell_config_from_run_config(run_config),
+        session_allowed_domains=set(getattr(run_config, "shell_session_allowed_domains", set())),
+        run_in_background=run_in_background,
+        dangerously_disable_sandbox=dangerously_disable_sandbox,
+    )
 
 
 def _annotation_capabilities(tool_annotations: object | None) -> set[ToolCapability]:
@@ -843,7 +875,7 @@ def _default_subject(tool_name: str, *, arguments: dict) -> str:
         if tool_name == "apply_patch":
             return "Edit(*)"
         return f"Edit({arguments.get('file_path') or '*'})"
-    if tool_name == "run_shell":
+    if tool_name == "Bash":
         return f"Bash({arguments.get('command', '')})"
     if tool_name == "Agent":
         return f"Agent({arguments.get('agent') or arguments.get('agent_name') or 'explore'})"
@@ -975,6 +1007,8 @@ def _rule_matches(rule: PermissionRule, *, descriptor: ToolDescriptor, arguments
             if tool == "Edit" and descriptor.name == "apply_patch":
                 return _patch_rule_matches(rule.specifier, arguments, cwd)
             return _file_rule_matches(rule.specifier, subject_value, cwd)
+        if tool == "Bash":
+            return _bash_rule_matches(rule, arguments)
         return _command_or_name_matches(rule.specifier, subject_value)
     if tool.startswith("mcp__") or descriptor.name.startswith("mcp__") or descriptor.name == "mcp_call_tool":
         subject = descriptor.permission_subject if descriptor.permission_subject.startswith("mcp__") else descriptor.name
@@ -1026,6 +1060,32 @@ def _patch_rule_matches(pattern: str, arguments: dict, cwd: Path) -> bool:
 
 def _command_or_name_matches(pattern: str, value: str) -> bool:
     return value.startswith(pattern) or fnmatch(value, pattern)
+
+
+def _bash_rule_matches(rule: PermissionRule, arguments: dict) -> bool:
+    from agentlab.shell_analysis import analyze_shell_command, strip_for_rule
+
+    specifier = rule.specifier.strip()
+    for parameter, aliases in (
+        ("run_in_background", ("run_in_background", "runInBackground")),
+        ("dangerouslyDisableSandbox", ("dangerously_disable_sandbox", "dangerouslyDisableSandbox")),
+    ):
+        prefix = f"{parameter}:"
+        if specifier.startswith(prefix):
+            expected = specifier[len(prefix) :].strip().lower()
+            value = next((arguments[name] for name in aliases if name in arguments), None)
+            return value is not None and (expected == "*" or str(value).lower() == expected)
+    if specifier.startswith("command:"):
+        return False
+    plan = analyze_shell_command(str(arguments.get("command") or ""))
+    if plan.parse_status != "ok" and rule.action == PermissionRuleAction.ALLOW:
+        return False
+    allow_rule = rule.action == PermissionRuleAction.ALLOW
+    for subcommand in plan.subcommands:
+        subject = strip_for_rule(subcommand.text, allow_rule=allow_rule)
+        if not _command_or_name_matches(specifier, subject):
+            return False
+    return bool(plan.subcommands)
 
 
 def _mcp_rule_matches(pattern: str, subject: str) -> bool:
@@ -1107,76 +1167,6 @@ def _requires_protected_path_review(descriptor: ToolDescriptor, arguments: dict,
     except ValueError:
         return False
     return is_sensitive_path(resolved, cwd)
-
-
-def _shell_write_paths_outcome(
-    *,
-    arguments: dict,
-    cwd: Path,
-    shell_writes: bool,
-    metadata: dict[str, Any],
-) -> PermissionOutcome | None:
-    """Reject invalid shell capabilities before rules or mode defaults apply.
-
-    ``write_paths`` is not an advisory checkpoint list.  It is the exact set
-    of workspace roots passed to Seatbelt, so absolute paths, traversal, and
-    protected files never become capabilities.  Granting the whole workspace
-    is possible only after a one-off human approval and is never auto-allowed.
-    """
-
-    if not shell_writes:
-        return None
-    values = arguments.get("write_paths") or []
-    if not isinstance(values, list):
-        return _outcome(
-            PermissionAction.HARD_DENY,
-            "write_paths must be a workspace-relative string array",
-            risk=PermissionRisk.DANGEROUS,
-            metadata={**metadata, "invalid_shell_write_paths": True},
-        )
-    broad = False
-    for raw in values:
-        value = str(raw)
-        candidate = Path(value)
-        if not value or candidate.is_absolute() or value in {".", "./"} or ".." in candidate.parts:
-            if value in {".", "./"}:
-                broad = True
-                continue
-            return _outcome(
-                PermissionAction.HARD_DENY,
-                f"invalid shell write path: {value or '<empty>'}",
-                risk=PermissionRisk.DANGEROUS,
-                agent_instruction="Declare only workspace-relative, non-root write paths.",
-                metadata={**metadata, "invalid_shell_write_paths": True, "path": value},
-            )
-        try:
-            resolved = resolve_workspace_path(cwd, candidate)
-        except ValueError:
-            return _outcome(
-                PermissionAction.HARD_DENY,
-                f"shell write path escapes workspace: {value}",
-                risk=PermissionRisk.DANGEROUS,
-                metadata={**metadata, "invalid_shell_write_paths": True, "path": value},
-            )
-        if is_sensitive_path(resolved, cwd) or any(
-            part in {".git", ".agentlab", ".venv", "node_modules"} for part in resolved.relative_to(cwd.resolve()).parts
-        ):
-            return _outcome(
-                PermissionAction.HARD_DENY,
-                f"shell writes to protected path are not allowed: {value}",
-                risk=PermissionRisk.DANGEROUS,
-                metadata={**metadata, "protected_path": True, "path": value},
-            )
-    if broad:
-        return _outcome(
-            PermissionAction.REVIEW_REQUIRED,
-            "shell write_paths covers the workspace root and requires explicit approval",
-            risk=PermissionRisk.WORKSPACE_WRITE,
-            user_explanation="This shell command requests write access to the entire workspace.",
-            agent_instruction="Explain why a narrow write path is not possible and wait for explicit approval.",
-            metadata={**metadata, "broad_shell_write_root": True},
-        )
-    return None
 
 
 def _is_plan_artifact_write(descriptor: ToolDescriptor, arguments: dict, *, run_config: object | None = None) -> bool:

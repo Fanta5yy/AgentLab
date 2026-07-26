@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from agentlab.permissions import PermissionMode, PermissionRule, PermissionRuleAction, PermissionRules
+from agentlab.shell_config import SandboxFilesystemConfig, SandboxNetworkConfig, ShellConfig
 from agentlab.storage._atomic import atomic_write_json
 
 
@@ -37,9 +38,22 @@ class PermissionSettings:
     disable_auto_mode: bool = False
     additional_directories: list[Path] = field(default_factory=list)
     allow_managed_permission_rules_only: bool = False
+    sandbox_enabled: bool | None = None
     sandbox_backend: str | None = None
-    sandbox_network_policy: str | None = None
     sandbox_auto_allow_bash_if_sandboxed: bool | None = None
+    sandbox_fail_if_unavailable: bool | None = None
+    sandbox_allow_unsandboxed_commands: bool | None = None
+    filesystem_allow_write: tuple[str, ...] | None = None
+    filesystem_deny_write: tuple[str, ...] | None = None
+    filesystem_deny_read: tuple[str, ...] | None = None
+    filesystem_allow_read: tuple[str, ...] | None = None
+    network_allowed_domains: tuple[str, ...] | None = None
+    network_denied_domains: tuple[str, ...] | None = None
+    shell_default_timeout_ms: int | None = None
+    shell_max_timeout_ms: int | None = None
+    shell_max_output_chars: int | None = None
+    shell_background_on_timeout: bool | None = None
+    shell_environment: str | None = None
     auto_review_model: str = ""
 
 
@@ -52,9 +66,7 @@ class LoadedPermissionSettings:
     disable_bypass_permissions_mode: bool = False
     disable_auto_mode: bool = False
     additional_directories: tuple[Path, ...] = ()
-    sandbox_backend: str | None = None
-    sandbox_network_policy: str | None = None
-    sandbox_auto_allow_bash_if_sandboxed: bool | None = None
+    shell_config: ShellConfig = field(default_factory=ShellConfig)
     auto_review_model: str = ""
     sources: tuple[PermissionSettings, ...] = ()
     diagnostics: tuple[str, ...] = ()
@@ -274,9 +286,44 @@ def load_permission_settings(
         disable_bypass_permissions_mode=any(item.disable_bypass_permissions_mode for item in active),
         disable_auto_mode=any(item.disable_auto_mode for item in active),
         additional_directories=tuple(directories),
-        sandbox_backend=_last("sandbox_backend"),
-        sandbox_network_policy=_last("sandbox_network_policy"),
-        sandbox_auto_allow_bash_if_sandboxed=_last("sandbox_auto_allow_bash_if_sandboxed"),
+        shell_config=ShellConfig(
+            enabled=_last("sandbox_enabled") if _last("sandbox_enabled") is not None else True,
+            sandbox_backend=str(_last("sandbox_backend") or "seatbelt"),  # type: ignore[arg-type]
+            auto_allow_sandboxed=(
+                _last("sandbox_auto_allow_bash_if_sandboxed")
+                if _last("sandbox_auto_allow_bash_if_sandboxed") is not None
+                else True
+            ),
+            fail_if_unavailable=(
+                _last("sandbox_fail_if_unavailable")
+                if _last("sandbox_fail_if_unavailable") is not None
+                else True
+            ),
+            allow_unsandboxed_commands=(
+                _last("sandbox_allow_unsandboxed_commands")
+                if _last("sandbox_allow_unsandboxed_commands") is not None
+                else True
+            ),
+            filesystem=SandboxFilesystemConfig(
+                allow_write=tuple(_last("filesystem_allow_write") or ()),
+                deny_write=tuple(_last("filesystem_deny_write") or ()),
+                deny_read=tuple(_last("filesystem_deny_read") or ()),
+                allow_read=tuple(_last("filesystem_allow_read") or ()),
+            ),
+            network=SandboxNetworkConfig(
+                allowed_domains=tuple(_last("network_allowed_domains") or ()),
+                denied_domains=tuple(_last("network_denied_domains") or ()),
+            ),
+            default_timeout_ms=int(_last("shell_default_timeout_ms") or 120_000),
+            max_timeout_ms=int(_last("shell_max_timeout_ms") or 600_000),
+            max_output_chars=int(_last("shell_max_output_chars") or 30_000),
+            background_on_timeout=(
+                _last("shell_background_on_timeout")
+                if _last("shell_background_on_timeout") is not None
+                else True
+            ),
+            environment=str(_last("shell_environment") or "safeSnapshot"),  # type: ignore[arg-type]
+        ),
         auto_review_model=str(_last("auto_review_model") or ""),
         sources=tuple(parsed),
         diagnostics=tuple(diagnostics),
@@ -310,6 +357,37 @@ def persist_permission_rule(cwd: Path, *, scope: Literal["user", "project", "loc
         values.append(rule)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return path
+
+
+def persist_allowed_domain(cwd: Path, host: str, *, home: Path | None = None) -> Path:
+    from agentlab.shell_proxy import normalize_domain
+
+    normalized = normalize_domain(host)
+    if not normalized:
+        raise ValueError("Invalid hostname")
+    path = settings_path_for_scope(cwd, "user", home=home)
+    try:
+        loaded = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    except (OSError, json.JSONDecodeError):
+        loaded = {}
+    data = dict(loaded) if isinstance(loaded, dict) else {}
+    sandbox = data.setdefault("sandbox", {})
+    if not isinstance(sandbox, dict):
+        sandbox = {}
+        data["sandbox"] = sandbox
+    network = sandbox.setdefault("network", {})
+    if not isinstance(network, dict):
+        network = {}
+        sandbox["network"] = network
+    values = network.get("allowedDomains")
+    if not isinstance(values, list):
+        values = []
+    if normalized not in values:
+        values.append(normalized)
+        values.sort()
+    network["allowedDomains"] = values
+    atomic_write_json(path, data)
     return path
 
 
@@ -377,6 +455,54 @@ def _load_one(path: Path, scope: PermissionSettingsScope, *, cwd: Path) -> tuple
     if not isinstance(sandbox, dict):
         diagnostics.append(f"{path}: sandbox must be an object")
         sandbox = {}
+    filesystem = sandbox.get("filesystem") or {}
+    if not isinstance(filesystem, dict):
+        diagnostics.append(f"{path}: sandbox.filesystem must be an object")
+        filesystem = {}
+    network = sandbox.get("network") or {}
+    if not isinstance(network, dict):
+        diagnostics.append(f"{path}: sandbox.network must be an object")
+        network = {}
+    shell = data.get("shell") or {}
+    if not isinstance(shell, dict):
+        diagnostics.append(f"{path}: shell must be an object")
+        shell = {}
+
+    def _string_tuple(container: dict[str, Any], name: str, label: str) -> tuple[str, ...] | None:
+        if name not in container:
+            return None
+        raw = container.get(name)
+        if not isinstance(raw, list) or not all(isinstance(value, str) for value in raw):
+            diagnostics.append(f"{path}: {label} must be a string array")
+            return None
+        return tuple(value.strip() for value in raw if value.strip())
+
+    def _optional_int(container: dict[str, Any], name: str, label: str) -> int | None:
+        if name not in container:
+            return None
+        value = container.get(name)
+        if isinstance(value, bool) or not isinstance(value, int):
+            diagnostics.append(f"{path}: {label} must be an integer")
+            return None
+        return value
+
+    def _optional_bool(container: dict[str, Any], name: str, label: str) -> bool | None:
+        if name not in container:
+            return None
+        value = container.get(name)
+        if not isinstance(value, bool):
+            diagnostics.append(f"{path}: {label} must be a boolean")
+            return None
+        return value
+
+    backend = str(sandbox.get("backend") or "") or None
+    if backend not in {None, "seatbelt"}:
+        diagnostics.append(f"{path}: sandbox.backend must be seatbelt")
+        backend = None
+    environment = str(shell.get("environment") or "") or None
+    if environment not in {None, "safeSnapshot", "minimal"}:
+        diagnostics.append(f"{path}: shell.environment must be safeSnapshot or minimal")
+        environment = None
     auto = raw_permissions.get("autoReview") or {}
     if not isinstance(auto, dict):
         auto = {}
@@ -392,13 +518,22 @@ def _load_one(path: Path, scope: PermissionSettingsScope, *, cwd: Path) -> tuple
             disable_auto_mode=raw_permissions.get("disableAutoMode") == "disable",
             additional_directories=directories,
             allow_managed_permission_rules_only=bool(data.get("allowManagedPermissionRulesOnly", False)),
-            sandbox_backend=str(sandbox.get("backend") or "") or None,
-            sandbox_network_policy=str(sandbox.get("networkPolicy") or "") or None,
-            sandbox_auto_allow_bash_if_sandboxed=(
-                bool(sandbox["autoAllowBashIfSandboxed"])
-                if "autoAllowBashIfSandboxed" in sandbox
-                else None
-            ),
+            sandbox_enabled=_optional_bool(sandbox, "enabled", "sandbox.enabled"),
+            sandbox_backend=backend,
+            sandbox_auto_allow_bash_if_sandboxed=_optional_bool(sandbox, "autoAllowBashIfSandboxed", "sandbox.autoAllowBashIfSandboxed"),
+            sandbox_fail_if_unavailable=_optional_bool(sandbox, "failIfUnavailable", "sandbox.failIfUnavailable"),
+            sandbox_allow_unsandboxed_commands=_optional_bool(sandbox, "allowUnsandboxedCommands", "sandbox.allowUnsandboxedCommands"),
+            filesystem_allow_write=_string_tuple(filesystem, "allowWrite", "sandbox.filesystem.allowWrite"),
+            filesystem_deny_write=_string_tuple(filesystem, "denyWrite", "sandbox.filesystem.denyWrite"),
+            filesystem_deny_read=_string_tuple(filesystem, "denyRead", "sandbox.filesystem.denyRead"),
+            filesystem_allow_read=_string_tuple(filesystem, "allowRead", "sandbox.filesystem.allowRead"),
+            network_allowed_domains=_string_tuple(network, "allowedDomains", "sandbox.network.allowedDomains"),
+            network_denied_domains=_string_tuple(network, "deniedDomains", "sandbox.network.deniedDomains"),
+            shell_default_timeout_ms=_optional_int(shell, "defaultTimeoutMs", "shell.defaultTimeoutMs"),
+            shell_max_timeout_ms=_optional_int(shell, "maxTimeoutMs", "shell.maxTimeoutMs"),
+            shell_max_output_chars=_optional_int(shell, "maxOutputChars", "shell.maxOutputChars"),
+            shell_background_on_timeout=_optional_bool(shell, "backgroundOnTimeout", "shell.backgroundOnTimeout"),
+            shell_environment=environment,
             auto_review_model=str(auto.get("model") or ""),
         ),
         diagnostics,
@@ -417,12 +552,22 @@ def _restrict_untrusted_workspace_settings(item: PermissionSettings) -> tuple[Pe
         ignored.append("permissions.autoReview")
     if item.sandbox_backend:
         ignored.append("sandbox.backend")
+    if item.sandbox_enabled is not None:
+        ignored.append("sandbox.enabled")
     if item.sandbox_auto_allow_bash_if_sandboxed is not None:
         ignored.append("sandbox.autoAllowBashIfSandboxed")
+    if item.sandbox_fail_if_unavailable is False:
+        ignored.append("sandbox.failIfUnavailable")
+    if item.sandbox_allow_unsandboxed_commands is not None:
+        ignored.append("sandbox.allowUnsandboxedCommands")
+    if item.filesystem_allow_write is not None:
+        ignored.append("sandbox.filesystem.allowWrite")
+    if item.filesystem_allow_read is not None:
+        ignored.append("sandbox.filesystem.allowRead")
+    if item.network_allowed_domains is not None:
+        ignored.append("sandbox.network.allowedDomains")
     if item.allow_managed_permission_rules_only:
         ignored.append("allowManagedPermissionRulesOnly")
-    if item.sandbox_network_policy not in {None, "", "deny"}:
-        ignored.append("sandbox.networkPolicy")
     if item.default_mode not in {None, PermissionMode.PLAN, PermissionMode.DONT_ASK}:
         ignored.append("permissions.defaultMode")
     return (
@@ -435,7 +580,15 @@ def _restrict_untrusted_workspace_settings(item: PermissionSettings) -> tuple[Pe
             disable_bypass_permissions_mode=item.disable_bypass_permissions_mode,
             disable_auto_mode=item.disable_auto_mode,
             allow_managed_permission_rules_only=False,
-            sandbox_network_policy="deny" if item.sandbox_network_policy == "deny" else None,
+            sandbox_fail_if_unavailable=True if item.sandbox_fail_if_unavailable else None,
+            filesystem_deny_write=item.filesystem_deny_write,
+            filesystem_deny_read=item.filesystem_deny_read,
+            network_denied_domains=item.network_denied_domains,
+            shell_default_timeout_ms=item.shell_default_timeout_ms,
+            shell_max_timeout_ms=item.shell_max_timeout_ms,
+            shell_max_output_chars=item.shell_max_output_chars,
+            shell_background_on_timeout=item.shell_background_on_timeout,
+            shell_environment=item.shell_environment,
         ),
         tuple(ignored),
     )

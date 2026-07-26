@@ -86,7 +86,7 @@ async def test_scripted_decisions_default_to_deny_and_honor_guidance() -> None:
         DecisionConfig(
             tools=[
                 ToolDecisionRule(
-                    name="run_shell",
+                    name="Bash",
                     action="guidance",
                     command_prefix="wc -l README.md",
                     occurrence=1,
@@ -97,8 +97,8 @@ async def test_scripted_decisions_default_to_deny_and_honor_guidance() -> None:
         )
     )
 
-    guidance = await driver.approve_tool(ToolCall("shell-1", "run_shell", {"command": "wc -l README.md"}), PermissionDecision.ASK)
-    denied = await driver.approve_tool(ToolCall("shell-2", "run_shell", {"command": "wc -l README.md"}), PermissionDecision.ASK)
+    guidance = await driver.approve_tool(ToolCall("shell-1", "Bash", {"command": "wc -l README.md"}), PermissionDecision.ASK)
+    denied = await driver.approve_tool(ToolCall("shell-2", "Bash", {"command": "wc -l README.md"}), PermissionDecision.ASK)
     approved = await driver.approve_tool(ToolCall("edit-1", "edit_file", {"file_path": "a.py"}), PermissionDecision.ASK)
 
     assert guidance.action.value == "guidance"
@@ -112,7 +112,7 @@ async def test_headless_permission_recovery_runs_fixture_and_writes_report(tmp_p
     catalog = EvalCatalog(cases_root())
     provider = FakeProvider(
         [
-            FakeTurn(tool_calls=[ToolCall("shell-1", "run_shell", {"command": "touch scratch.txt", "purpose": "Create a scratch file", "expected_effect": "Write scratch.txt", "write_paths": ["scratch.txt"]})]),
+            FakeTurn(tool_calls=[ToolCall("shell-1", "Bash", {"command": "touch scratch.txt"})]),
             FakeTurn(tool_calls=[ToolCall("read-1", "read_file", {"file_path": "README.md"})]),
             FakeTurn(content="README.md has 8 lines."),
         ]

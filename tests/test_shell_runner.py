@@ -1,133 +1,341 @@
 from __future__ import annotations
 
+import asyncio
+import os
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 
 from agentlab.core.models import AgentRunConfig
-from agentlab.permissions import PermissionAction, PermissionMode, decide_tool_permission_outcome, shell_policy_report
-from agentlab.shell_runner import SandboxStatus, ShellExecutionOrigin, ShellRunRequest, ShellRunner, SeatbeltSandboxBackend
+from agentlab.permissions import PermissionAction, PermissionContext, PermissionMode, decide_tool_permission_outcome, shell_policy_report
+from agentlab.session_runtime import SessionRuntime
+from agentlab.shell_config import SandboxNetworkConfig, ShellConfig
+from agentlab.shell_runner import SandboxStatus, ShellExecutionOrigin, ShellRunRequest, ShellRunner, SeatbeltBackend
+from agentlab.tools import create_default_registry
 from agentlab.tools.base import ToolExecutionContext, ToolStatus
 
 
 pytestmark = pytest.mark.skipif(sys.platform != "darwin" or shutil.which("sandbox-exec") is None, reason="macOS Seatbelt sandbox required")
 
 
-@pytest.mark.asyncio
-async def test_seatbelt_read_only_profile_blocks_workspace_write(tmp_path: Path) -> None:
-    config = AgentRunConfig(shell_sandbox_backend="seatbelt")
-    policy = shell_policy_report(command="pwd", mode=PermissionMode.PLAN, cwd=tmp_path, run_config=config)
+def _session(tmp_path: Path) -> SessionRuntime:
+    return SessionRuntime(tmp_path, storage_home=tmp_path.parent / f"{tmp_path.name}-storage")
 
-    result = await ShellRunner().run(
-        ShellRunRequest(
-            command="echo no > blocked.txt",
-            cwd=tmp_path,
-            workspace=tmp_path,
-            timeout_seconds=5,
-            policy=policy,
-            permission_mode=PermissionMode.PLAN,
-        ),
-        ToolExecutionContext(run_config=config, permission_mode=PermissionMode.PLAN),
+
+def _context(session: SessionRuntime, config: AgentRunConfig) -> ToolExecutionContext:
+    return ToolExecutionContext(
+        session=session,
+        artifact_session=session,
+        run_config=config,
+        permission_mode=PermissionMode.AUTO,
+        output_limit=4_000,
     )
 
-    assert result.status == ToolStatus.ERROR
-    assert not (tmp_path / "blocked.txt").exists()
+
+@pytest.mark.asyncio
+async def test_seatbelt_allows_workspace_write_and_records_transaction(tmp_path: Path) -> None:
+    session = _session(tmp_path)
+    config = AgentRunConfig(shell_config=ShellConfig())
+    result = await create_default_registry(tmp_path).run_validated(
+        "Bash",
+        {"command": "printf hello > created.txt"},
+        _context(session, config),
+    )
+
+    assert result.status == ToolStatus.OK
+    assert (tmp_path / "created.txt").read_text(encoding="utf-8") == "hello"
+    assert result.metadata["sandboxed"] is True
+    assert result.metadata["transaction_id"]
+    assert result.metadata["rewindable"] is True
+    await session.shell_jobs.stop_all()
+    session.close()
 
 
 @pytest.mark.asyncio
-async def test_seatbelt_blocks_sensitive_file_reads(tmp_path: Path) -> None:
+async def test_seatbelt_blocks_sensitive_file_reads_and_git_controls(tmp_path: Path) -> None:
     (tmp_path / ".env").write_text("SECRET=1\n", encoding="utf-8")
-    config = AgentRunConfig(shell_sandbox_backend="seatbelt")
-    policy = shell_policy_report(command="cat .env", mode=PermissionMode.ASK, cwd=tmp_path, run_config=config)
+    (tmp_path / ".git" / "hooks").mkdir(parents=True)
+    session = _session(tmp_path)
+    config = AgentRunConfig(shell_config=ShellConfig())
+    registry = create_default_registry(tmp_path)
 
-    result = await ShellRunner().run(
-        ShellRunRequest(
-            command="cat .env",
-            cwd=tmp_path,
-            workspace=tmp_path,
-            timeout_seconds=5,
-            policy=policy,
-            permission_mode=PermissionMode.ASK,
-        ),
-        ToolExecutionContext(run_config=config, permission_mode=PermissionMode.ASK),
-    )
+    secret = await registry.run_validated("Bash", {"command": "cat .env"}, _context(session, config))
+    hook = await registry.run_validated("Bash", {"command": "touch .git/hooks/pre-commit"}, _context(session, config))
 
-    assert result.status == ToolStatus.ERROR
-    assert "SECRET=1" not in result.content
+    assert secret.status == ToolStatus.ERROR
+    assert "SECRET=1" not in secret.content
+    assert hook.status == ToolStatus.DENIED
+    await session.shell_jobs.stop_all()
+    session.close()
 
 
 @pytest.mark.asyncio
-async def test_seatbelt_default_network_denied(tmp_path: Path) -> None:
-    config = AgentRunConfig(shell_sandbox_backend="seatbelt", shell_network_policy="deny")
-    policy = shell_policy_report(command="curl https://example.com", mode=PermissionMode.AUTO, cwd=tmp_path, run_config=config)
-    assert policy.network
+async def test_git_add_and_commit_use_reviewed_git_metadata_profile(tmp_path: Path) -> None:
+    subprocess.run(["git", "init"], cwd=tmp_path, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "agentlab@example.invalid"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "config", "user.name", "AgentLab Test"], cwd=tmp_path, check=True)
+    (tmp_path / "tracked.txt").write_text("tracked\n", encoding="utf-8")
+    session = _session(tmp_path)
+    config = AgentRunConfig(shell_config=ShellConfig())
+    registry = create_default_registry(tmp_path)
+    context = _context(session, config)
 
-    result = await ShellRunner().run(
-        ShellRunRequest(
-            command="python3 -c \"import socket; socket.create_connection(('example.com', 80), timeout=1)\"",
-            cwd=tmp_path,
-            workspace=tmp_path,
-            timeout_seconds=5,
-            policy=policy,
-            permission_mode=PermissionMode.AUTO,
-        ),
-        ToolExecutionContext(run_config=config, permission_mode=PermissionMode.AUTO),
-    )
+    added = await registry.run_validated("Bash", {"command": "git add tracked.txt"}, context)
+    committed = await registry.run_validated("Bash", {"command": "git commit -m initial"}, context)
 
-    assert result.status == ToolStatus.ERROR
-    assert result.metadata["shell_network"] is True
+    assert added.status == ToolStatus.OK
+    assert committed.status == ToolStatus.OK
+    assert added.metadata["rewindable"] is False
+    assert committed.metadata["rewindable"] is False
+    assert "Git metadata" in " ".join(committed.metadata["external_effects"])
+    session.close()
 
 
 @pytest.mark.asyncio
-async def test_missing_seatbelt_blocks_every_agent_shell_but_allows_one_direct_escalation(
+async def test_seatbelt_denies_reads_outside_workspace_and_authorized_roots(tmp_path: Path) -> None:
+    outside = tmp_path.parent / f"{tmp_path.name}-outside.txt"
+    outside.write_text("outside-secret", encoding="utf-8")
+    session = _session(tmp_path)
+    config = AgentRunConfig(shell_config=ShellConfig())
+
+    result = await create_default_registry(tmp_path).run_validated(
+        "Bash",
+        {"command": f"cat {outside}"},
+        _context(session, config),
+    )
+
+    assert result.status == ToolStatus.ERROR
+    assert "outside-secret" not in result.content
+    session.close()
+
+
+@pytest.mark.asyncio
+async def test_proxy_allows_approved_https_but_seatbelt_denies_direct_socket(tmp_path: Path) -> None:
+    session = _session(tmp_path)
+    config = AgentRunConfig(
+        shell_config=ShellConfig(network=SandboxNetworkConfig(allowed_domains=("example.com",)))
+    )
+    registry = create_default_registry(tmp_path)
+    proxied = await registry.run_validated(
+        "Bash",
+        {"command": "curl -I --max-time 8 https://example.com"},
+        _context(session, config),
+    )
+    direct = await registry.run_validated(
+        "Bash",
+        {"command": "python3 -c \"import socket; socket.create_connection(('example.com', 80), timeout=1)\""},
+        _context(session, config),
+    )
+
+    assert proxied.status == ToolStatus.OK
+    assert "200" in proxied.metadata["stdout"]
+    assert direct.status == ToolStatus.ERROR
+    await session.shell_jobs.stop_all()
+    session.close()
+
+
+@pytest.mark.asyncio
+async def test_timeout_moves_process_to_background_and_job_read_is_incremental(tmp_path: Path) -> None:
+    session = _session(tmp_path)
+    config = AgentRunConfig(shell_config=ShellConfig())
+    registry = create_default_registry(tmp_path)
+    context = _context(session, config)
+    result = await registry.run_validated(
+        "Bash",
+        {"command": "sleep 0.3; printf done", "timeout": 50},
+        context,
+    )
+
+    assert result.status == ToolStatus.OK
+    assert result.metadata["timed_out"] is True
+    job_id = result.metadata["background_job_id"]
+    await asyncio.sleep(0.5)
+    read = await registry.run_validated("ShellJobRead", {"job_id": job_id, "offset": 0}, context)
+    assert read.status == ToolStatus.OK
+    assert "status=completed" in read.content
+    assert "done" in read.content
+    assert session.shell_jobs.read(job_id).output_ref
+    await session.shell_jobs.stop_all()
+    session.close()
+
+
+@pytest.mark.asyncio
+async def test_timeout_can_stop_instead_of_backgrounding(tmp_path: Path) -> None:
+    session = _session(tmp_path)
+    config = AgentRunConfig(shell_config=ShellConfig(background_on_timeout=False))
+    result = await create_default_registry(tmp_path).run_validated(
+        "Bash",
+        {"command": "sleep 1", "timeout": 25},
+        _context(session, config),
+    )
+
+    assert result.status == ToolStatus.ERROR
+    assert result.metadata["timed_out"] is True
+    assert result.metadata["background_job_id"] is None
+    assert result.metadata["error_type"] == "timeout"
+    session.close()
+
+
+@pytest.mark.asyncio
+async def test_shell_job_stop_terminates_process_group(tmp_path: Path) -> None:
+    session = _session(tmp_path)
+    config = AgentRunConfig(shell_config=ShellConfig())
+    registry = create_default_registry(tmp_path)
+    context = _context(session, config)
+    started = await registry.run_validated(
+        "Bash",
+        {"command": "sleep 10", "run_in_background": True},
+        context,
+    )
+    job_id = started.metadata["background_job_id"]
+    pid = session.shell_jobs.read(job_id).pid
+
+    stopped = await registry.run_validated("ShellJobStop", {"job_id": job_id}, context)
+
+    assert stopped.status == ToolStatus.OK
+    assert session.shell_jobs.read(job_id).status == "stopped"
+    with pytest.raises(ProcessLookupError):
+        os.killpg(pid, 0)
+    session.close()
+
+
+@pytest.mark.asyncio
+async def test_empty_foreground_output_still_has_immutable_artifact(tmp_path: Path) -> None:
+    session = _session(tmp_path)
+    result = await create_default_registry(tmp_path).run_validated(
+        "Bash",
+        {"command": "true"},
+        _context(session, AgentRunConfig(shell_config=ShellConfig())),
+    )
+
+    assert result.status == ToolStatus.OK
+    assert result.metadata["output_ref"].startswith("artifacts/")
+    digest = result.metadata["output_ref"].split("/", 1)[1]
+    assert session.artifacts.read(digest) == b""
+    session.close()
+
+
+@pytest.mark.asyncio
+async def test_background_transaction_degrades_when_another_transaction_overlaps(tmp_path: Path) -> None:
+    session = _session(tmp_path)
+    config = AgentRunConfig(shell_config=ShellConfig())
+    registry = create_default_registry(tmp_path)
+    context = _context(session, config)
+    background = await registry.run_validated(
+        "Bash",
+        {"command": "sleep 0.2; printf bg > background.txt", "run_in_background": True},
+        context,
+    )
+    await registry.run_validated("Bash", {"command": "printf fg > foreground.txt"}, context)
+    job_id = background.metadata["background_job_id"]
+    for _ in range(40):
+        record = session.shell_jobs.read(job_id)
+        if record.status not in {"queued", "running"}:
+            break
+        await asyncio.sleep(0.025)
+
+    assert record.status == "completed"
+    assert record.transaction_state == "non_rewindable_concurrent"
+    assert record.rewindable is False
+    session.close()
+
+
+@pytest.mark.asyncio
+async def test_authorized_additional_directory_can_be_shell_cwd_and_resume(tmp_path: Path) -> None:
+    additional = tmp_path.parent / f"{tmp_path.name}-additional"
+    additional.mkdir()
+    (additional / "marker.txt").write_text("additional-ok", encoding="utf-8")
+    storage_home = tmp_path.parent / f"{tmp_path.name}-storage"
+    session = SessionRuntime(tmp_path, storage_home=storage_home)
+    session.set_shell_cwd(additional)
+    permission_context = PermissionContext(
+        mode=PermissionMode.AUTO,
+        additional_read_directories=(additional.resolve(),),
+    )
+    config = AgentRunConfig(shell_config=ShellConfig(), permission_context=permission_context)
+    result = await create_default_registry(tmp_path).run_validated(
+        "Bash",
+        {"command": "pwd; cat marker.txt"},
+        _context(session, config),
+    )
+    session_id = session.session_id
+
+    assert result.status == ToolStatus.OK
+    assert str(additional.resolve()) in result.metadata["stdout"]
+    assert "additional-ok" in result.metadata["stdout"]
+    session.close()
+
+    restored = SessionRuntime(tmp_path, session_id, storage_home=storage_home)
+    assert restored.shell_cwd == additional.resolve()
+    restored.close()
+
+
+@pytest.mark.asyncio
+async def test_foreground_cwd_persists_but_boundary_and_background_do_not(tmp_path: Path) -> None:
+    (tmp_path / "sub").mkdir()
+    session = _session(tmp_path)
+    config = AgentRunConfig(shell_config=ShellConfig())
+    registry = create_default_registry(tmp_path)
+    context = _context(session, config)
+
+    changed = await registry.run_validated("Bash", {"command": "cd sub"}, context)
+    assert changed.status == ToolStatus.OK
+    assert session.shell_cwd == (tmp_path / "sub").resolve()
+    escaped = await registry.run_validated("Bash", {"command": "cd /tmp"}, context)
+    assert escaped.metadata["cwd_reset"] is True
+    assert session.shell_cwd == tmp_path.resolve()
+    background = await registry.run_validated("Bash", {"command": "cd sub", "run_in_background": True}, context)
+    await asyncio.sleep(0.2)
+    assert background.metadata["background_job_id"]
+    assert session.shell_cwd == tmp_path.resolve()
+    await session.shell_jobs.stop_all()
+    session.close()
+
+
+@pytest.mark.asyncio
+async def test_missing_seatbelt_blocks_agents_but_user_direct_can_request_one_shot_unsandboxed(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr("agentlab.shell_policy._seatbelt_available", lambda: False)
-    monkeypatch.setattr(
-        SeatbeltSandboxBackend,
-        "status",
-        lambda _self: SandboxStatus("seatbelt", False, "test backend unavailable"),
-    )
+    monkeypatch.setattr(SeatbeltBackend, "status", lambda _self: SandboxStatus("seatbelt", False, "test backend unavailable"))
+    config = AgentRunConfig(shell_config=ShellConfig())
     for command in ("pwd", "pytest -q", "touch blocked.txt", "find . -exec touch bypass.txt +"):
         outcome = decide_tool_permission_outcome(
             mode=PermissionMode.AUTO,
-            tool_name="run_shell",
-            arguments={"command": command, "purpose": "test", "expected_effect": "test"},
+            tool_name="Bash",
+            arguments={"command": command},
             cwd=tmp_path,
+            run_config=config,
         )
         assert outcome.action == PermissionAction.BLOCKED_BY_SANDBOX
 
-    policy = shell_policy_report(command="printf direct", mode=PermissionMode.DEFAULT, cwd=tmp_path)
-    blocked = await ShellRunner().run(
-        ShellRunRequest(
-            command="printf blocked",
-            cwd=tmp_path,
-            workspace=tmp_path,
-            timeout_seconds=5,
-            policy=policy,
-            permission_mode=PermissionMode.DEFAULT,
-        ),
-        ToolExecutionContext(permission_mode=PermissionMode.DEFAULT),
+    unsandboxed_policy = shell_policy_report(
+        command="printf direct",
+        mode=PermissionMode.DEFAULT,
+        cwd=tmp_path,
+        run_config=config,
+        dangerously_disable_sandbox=True,
     )
-    assert blocked.status == ToolStatus.ERROR
-    assert blocked.metadata["error_type"] == "blocked_by_sandbox"
-
+    assert unsandboxed_policy.outcome.action == PermissionAction.REVIEW_REQUIRED
+    session = _session(tmp_path)
     direct = await ShellRunner().run(
         ShellRunRequest(
             command="printf direct",
             cwd=tmp_path,
             workspace=tmp_path,
-            timeout_seconds=5,
-            policy=policy,
+            timeout_ms=5_000,
+            policy=unsandboxed_policy,
+            config=config.shell_config,
             permission_mode=PermissionMode.DEFAULT,
             origin=ShellExecutionOrigin.USER_DIRECT,
-            unsafe_direct_confirmation=True,
         ),
-        ToolExecutionContext(permission_mode=PermissionMode.DEFAULT),
+        ToolExecutionContext(session=session, run_config=config, permission_mode=PermissionMode.DEFAULT),
     )
     assert direct.status == ToolStatus.OK
-    assert direct.metadata["unsafe_direct_shell"] is True
+    assert direct.metadata["sandboxed"] is False
     assert "direct" in direct.content
+    session.close()

@@ -122,9 +122,10 @@ def load_web_config(cwd: Path, *, home: Path | None = None) -> WebConfig:
             elif legacy_provider:
                 providers = [legacy_provider]
                 diagnostics.append(f"{path}: [web.search].provider is deprecated; use providers = [\"{legacy_provider}\"] instead.")
-        allow.extend(_hosts(web.get("allow_hosts")))
-        ask.extend(_hosts(web.get("ask_hosts")))
-        deny.extend(_hosts(web.get("deny_hosts")))
+        if any(web.get(name) for name in ("allow_hosts", "ask_hosts", "deny_hosts")):
+            diagnostics.append(
+                f"{path}: legacy [web] host policy is inactive; migrate hosts to sandbox.network.allowedDomains/deniedDomains in settings.json."
+            )
     policy = WebDomainPolicy(
         allow_hosts=list(dict.fromkeys(allow)),
         ask_hosts=list(dict.fromkeys(ask)),

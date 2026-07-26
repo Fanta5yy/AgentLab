@@ -594,6 +594,7 @@ def snapshot_write_roots(
     *,
     max_file_bytes: int = 64 * 1024 * 1024,
     max_total_bytes: int = 512 * 1024 * 1024,
+    max_files: int = 20_000,
     allow_test_caches: bool = False,
     allow_environment_paths: bool = False,
     allow_workspace_root: bool = False,
@@ -635,37 +636,44 @@ def snapshot_write_roots(
             # Environment trees are authorized for an explicitly approved
             # install, but intentionally remain outside rewind/checkpoint data.
             continue
-        for candidate in root.rglob("*"):
-            if candidate.is_symlink():
-                raise FileMutationError(f"Symlinks are not supported in shell checkpoint: {candidate}", error_type="checkpoint_incomplete")
-            if not candidate.is_file():
-                continue
-            relative = candidate.relative_to(workspace).as_posix()
-            excluded = {".git", ".agentlab"}
-            if not allow_environment_paths:
-                excluded.update({".venv", "node_modules"})
-            else:
-                # Do not snapshot environment artifacts even when the root is
-                # broader than the declared environment directory.
-                excluded.update({".venv", "node_modules"})
-            if not allow_test_caches:
-                excluded.update({"__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache"})
-            if is_sensitive_path(candidate, workspace) or any(part in excluded for part in Path(relative).parts):
-                continue
-            info = candidate.stat()
-            if info.st_size > max_file_bytes:
-                raise FileMutationError(f"Shell checkpoint file exceeds 64 MiB: {relative}", error_type="checkpoint_incomplete", path=relative)
-            total += info.st_size
-            if total > max_total_bytes:
-                raise FileMutationError("Shell checkpoint exceeds 512 MiB", error_type="checkpoint_incomplete")
-            raw = candidate.read_bytes()
-            try:
-                text, encoding = decode_text(raw, relative)
-                text = normalize_newlines(text)
-            except FileMutationError:
-                # Shell can checkpoint a binary artifact even when basic file
-                # editing correctly refuses to operate on it.
-                text, encoding = "", "binary"
-            version = FileVersion(relative, True, _digest(raw), len(raw), info.st_mtime_ns, info.st_ino, encoding, detect_line_ending(text))
-            captured[relative] = FileSnapshot(version, raw, text, stat.S_IMODE(info.st_mode))
+        excluded = {".git", ".agentlab", ".venv", "node_modules"}
+        if not allow_test_caches:
+            excluded.update({"__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache"})
+        for current, directories, filenames in os.walk(root, followlinks=False):
+            current_path = Path(current)
+            directories[:] = [
+                name
+                for name in directories
+                if name not in excluded and not is_sensitive_path(current_path / name, workspace)
+            ]
+            for filename in filenames:
+                candidate = current_path / filename
+                relative = candidate.relative_to(workspace).as_posix()
+                if is_sensitive_path(candidate, workspace) or any(part in excluded for part in Path(relative).parts):
+                    continue
+                if candidate.is_symlink():
+                    raise FileMutationError(f"Symlinks are not supported in shell checkpoint: {candidate}", error_type="checkpoint_incomplete")
+                if not candidate.is_file():
+                    continue
+                if len(captured) >= max_files:
+                    raise FileMutationError(
+                        f"Shell checkpoint exceeds {max_files} files",
+                        error_type="checkpoint_incomplete",
+                    )
+                info = candidate.stat()
+                if info.st_size > max_file_bytes:
+                    raise FileMutationError(f"Shell checkpoint file exceeds {max_file_bytes} bytes: {relative}", error_type="checkpoint_incomplete", path=relative)
+                total += info.st_size
+                if total > max_total_bytes:
+                    raise FileMutationError(f"Shell checkpoint exceeds {max_total_bytes} bytes", error_type="checkpoint_incomplete")
+                raw = candidate.read_bytes()
+                try:
+                    text, encoding = decode_text(raw, relative)
+                    text = normalize_newlines(text)
+                except FileMutationError:
+                    # Shell can checkpoint a binary artifact even when basic file
+                    # editing correctly refuses to operate on it.
+                    text, encoding = "", "binary"
+                version = FileVersion(relative, True, _digest(raw), len(raw), info.st_mtime_ns, info.st_ino, encoding, detect_line_ending(text))
+                captured[relative] = FileSnapshot(version, raw, text, stat.S_IMODE(info.st_mode))
     return roots, captured

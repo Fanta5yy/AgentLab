@@ -850,12 +850,19 @@ def _decision_content(request: DecisionRequest) -> tuple[str, str, list[tuple[st
     payload = request.payload
     if request.kind == DecisionKind.APPROVAL:
         tool = str(payload.get("tool_name") or "tool").replace("_", " ")
-        if payload.get("unsafe_direct_shell"):
+        if payload.get("unsandboxed_bash"):
             command = str((payload.get("arguments") or {}).get("command") or "")
             return (
-                "Run unsafe direct shell command?",
-                f"Seatbelt is unavailable. This will execute exactly this user-authored command without OS sandboxing:\n{command}",
+                "Run Bash without sandbox?",
+                f"This command will execute once without macOS Seatbelt and cannot be remembered:\n{command}",
                 [("Run once", "approve"), ("Cancel", "deny")],
+            )
+        if payload.get("shell_domain_approval"):
+            host = str(payload.get("shell_host") or "this hostname")
+            return (
+                f"Allow Bash to connect to {host}?",
+                "The foreground command is paused at the local domain proxy. Approval lasts for this session.",
+                [("Trust for this session", "approve_session"), ("No", "deny")],
             )
         if payload.get("web_domain_approval"):
             host = str(payload.get("web_host") or "this hostname")
@@ -916,6 +923,15 @@ def _approval_body(payload: dict[str, Any]) -> str:
         ("Mode", "matched_mode"),
         ("Risk", "permission_risk"),
         ("Sandbox", "shell_sandbox_backend"),
+        ("Subcommands", "shell_subcommands"),
+        ("Redirects", "shell_redirects"),
+        ("Hosts", "shell_hosts"),
+        ("Workspace write", "shell_workspace_write"),
+        ("Rewindable", "rewindable"),
+        ("Snapshot", "snapshot_error"),
+        ("Allow write", "shell_filesystem_allow_write"),
+        ("Deny write", "shell_filesystem_deny_write"),
+        ("Deny read", "shell_filesystem_deny_read"),
     ):
         value = payload.get(key)
         if value:

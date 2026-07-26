@@ -77,9 +77,12 @@ class DecisionBroker:
             "subagent": source,
             **permission,
         }
-        if arguments.get("unsafe_direct_shell"):
-            payload["unsafe_direct_shell"] = True
+        if arguments.get("dangerouslyDisableSandbox") or payload.get("shell_sandboxed") is False:
+            payload["unsandboxed_bash"] = True
             payload["remember_allowed"] = False
+        if arguments.get("domain_approval") and arguments.get("host"):
+            payload["shell_domain_approval"] = True
+            payload["shell_host"] = str(arguments["host"])
         return await self._ask(DecisionKind.APPROVAL, payload, ApprovalDecision.deny())
 
     async def request_user_input(self, payload: dict[str, Any]) -> dict[str, Any]:

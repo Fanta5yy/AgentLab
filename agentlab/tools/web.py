@@ -11,6 +11,7 @@ from urllib.parse import urlparse
 from pydantic import AnyUrl, BaseModel, ConfigDict, Field
 
 from agentlab.permissions import ToolCapability
+from agentlab.shell_config import shell_config_from_run_config
 from agentlab.tools.artifacts import write_tool_artifact
 from agentlab.tools.base import Tool, ToolAnnotations, ToolExecutionContext, ToolResult, ToolStatus
 from agentlab.web.config import WebConfig
@@ -158,7 +159,10 @@ class WebFetchTool(Tool[WebFetchArgs]):
         try:
             response = await fetch_public_url(
                 url,
-                allowed_hosts=self.config.domain_policy.allow_hosts,
+                allowed_hosts=(
+                    *shell_config_from_run_config(ctx.run_config).network.allowed_domains,
+                    *getattr(ctx.run_config, "shell_session_allowed_domains", set()),
+                ),
                 timeout_seconds=args.timeout_seconds,
             )
             if response.status < 200 or response.status >= 300:

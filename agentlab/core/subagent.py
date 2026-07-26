@@ -1721,7 +1721,7 @@ def _load_custom_profile(path: Path) -> SubagentProfile:
     tools = set(config.tools if isinstance(config.tools, list) else [])
     if not tools:
         tools = {"*"}
-    known_tools = WORKSPACE_READ_TOOLS | RESEARCH_TOOLS | {"edit_file", "apply_patch", "write_file", "run_shell", "TaskCreate", "TaskUpdate", "ask_user_question", "EnterPlanMode", "ExitPlanMode", "*"}
+    known_tools = WORKSPACE_READ_TOOLS | RESEARCH_TOOLS | {"edit_file", "apply_patch", "write_file", "Bash", "ShellJobRead", "ShellJobStop", "TaskCreate", "TaskUpdate", "ask_user_question", "EnterPlanMode", "ExitPlanMode", "*"}
     unknown = tools - known_tools
     if unknown:
         raise ValueError(f"unknown tools: {', '.join(sorted(unknown))}")

@@ -20,13 +20,15 @@ from agentlab.tools.base import Tool, ToolExecutionContext, ToolResult, ToolStat
 from agentlab.tools.filesystem import (
     AgentTool,
     ApplyAgentCandidateTool,
+    BashTool,
     EditFileTool,
     GlobFilesTool,
     ListDirTool,
     ReadArtifactTool,
     ReadFileTool,
     ReadToolResultTool,
-    RunShellTool,
+    ShellJobReadTool,
+    ShellJobStopTool,
     SearchTextTool,
     SendMessageTool,
     WriteFileTool,
@@ -127,7 +129,9 @@ def create_default_registry(cwd: Path, *, mcp_manager=None, web_config: WebConfi
             EditFileTool(cwd),
             ApplyPatchTool(cwd),
             WriteFileTool(cwd),
-            RunShellTool(cwd),
+            BashTool(cwd),
+            ShellJobReadTool(cwd),
+            ShellJobStopTool(cwd),
             WebSearchTool(mcp_manager, config=web_config),
             WebFetchTool(mcp_manager, config=web_config),
             AgentTool(cwd),
@@ -235,7 +239,7 @@ def _bare_rule_hides_name(tool: str, name: str) -> bool:
     if tool == "Edit":
         return name in {"write_file", "edit_file", "apply_patch"}
     if tool == "Bash":
-        return name == "run_shell"
+        return name == "Bash"
     if tool == "Agent":
         return name == "Agent"
     if tool.startswith("mcp__"):

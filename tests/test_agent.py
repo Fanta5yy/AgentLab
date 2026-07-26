@@ -16,6 +16,7 @@ from agentlab.providers import ProviderCompaction, ToolCall
 from agentlab.providers.base import LLMProvider, ProviderEvent, ProviderResponse
 from agentlab.providers.deepseek import DeepSeekProvider
 from agentlab.session_runtime import SessionRuntime
+from agentlab.shell_config import ShellConfig
 from agentlab.tools import Tool, ToolRegistry, ToolResult, ToolStatus, create_default_registry
 from agentlab.tools.base import ToolExecutionContext
 from tests.conftest import FakeProvider, FakeTurn, init_git_repo
@@ -31,7 +32,8 @@ PLAN_SCHEMA_NAMES = {
     "glob_files",
     "web_search",
     "web_fetch",
-    "run_shell",
+    "Bash",
+    "ShellJobRead",
     "mcp_list_servers",
     "mcp_list_tools",
     "mcp_call_tool",
@@ -1053,12 +1055,9 @@ async def test_shell_in_git_repo_without_head_uses_os_sandbox(tmp_path: Path) ->
                 tool_calls=[
                     ToolCall(
                         "call-1",
-                        "run_shell",
+                        "Bash",
                         {
                             "command": "pwd | cat",
-                            "purpose": "check cwd",
-                            "expected_effect": "print current directory through a shell pipeline",
-                            "write_paths": [],
                         },
                     )
                 ]
@@ -1204,12 +1203,12 @@ async def test_prepared_write_refuses_when_workspace_changes_during_approval(tmp
 
 
 @pytest.mark.asyncio
-async def test_shell_missing_write_paths_fails_closed_but_allows_read_tools(tmp_path: Path) -> None:
+async def test_bash_without_write_paths_records_workspace_transaction_and_allows_reads(tmp_path: Path) -> None:
     (tmp_path / "README.md").write_text("hello", encoding="utf-8")
     provider = FakeProvider(
         [
-            FakeTurn(tool_calls=[ToolCall("shell-1", "run_shell", {"command": "python -c \"open('x.txt','w').write('x')\"", "purpose": "Exercise shell sandbox unavailable handling", "expected_effect": "Attempt to write x.txt through shell"})]),
-            FakeTurn(tool_calls=[ToolCall("shell-2", "run_shell", {"command": "wc -l README.md", "purpose": "Count README lines after shell denial", "expected_effect": "Read README line count"})]),
+            FakeTurn(tool_calls=[ToolCall("shell-1", "Bash", {"command": "printf x > x.txt"})]),
+            FakeTurn(tool_calls=[ToolCall("shell-2", "Bash", {"command": "wc -l README.md"})]),
             FakeTurn(tool_calls=[ToolCall("read-1", "read_file", {"file_path": "README.md"})]),
             FakeTurn(content="done"),
         ]
@@ -1223,8 +1222,10 @@ async def test_shell_missing_write_paths_fails_closed_but_allows_read_tools(tmp_
     first_shell = next(message for message in tool_messages if message["tool_call_id"] == "shell-1")
     second_shell = next(message for message in tool_messages if message["tool_call_id"] == "shell-2")
     read_message = next(message for message in tool_messages if message["tool_call_id"] == "read-1")
-    assert first_shell["metadata"]["error_type"] == "checkpoint_incomplete"
-    assert first_shell["metadata"]["retryable"] is True
+    assert first_shell["metadata"]["error_type"] is None
+    assert first_shell["metadata"]["transaction_id"]
+    assert first_shell["metadata"]["rewindable"] is True
+    assert (tmp_path / "x.txt").read_text(encoding="utf-8") == "x"
     assert second_shell["metadata"]["error_type"] is None
     assert "README.md" in second_shell["content"]
     assert "status=ok" in read_message["content"]
@@ -1241,13 +1242,19 @@ async def test_user_denied_shell_loop_breaker_blocks_third_similar_command(tmp_p
 
     provider = FakeProvider(
         [
-            FakeTurn(tool_calls=[ToolCall("shell-1", "run_shell", {"command": "touch x.txt", "purpose": "Create x", "expected_effect": "Write x", "write_paths": ["x.txt"]})]),
-            FakeTurn(tool_calls=[ToolCall("shell-2", "run_shell", {"command": "touch x.txt", "purpose": "Create x again", "expected_effect": "Write x", "write_paths": ["x.txt"]})]),
-            FakeTurn(tool_calls=[ToolCall("shell-3", "run_shell", {"command": "touch x.txt", "purpose": "Create x after denials", "expected_effect": "Write x", "write_paths": ["x.txt"]})]),
+            FakeTurn(tool_calls=[ToolCall("shell-1", "Bash", {"command": "touch x.txt"})]),
+            FakeTurn(tool_calls=[ToolCall("shell-2", "Bash", {"command": "touch x.txt"})]),
+            FakeTurn(tool_calls=[ToolCall("shell-3", "Bash", {"command": "touch x.txt"})]),
             FakeTurn(content="done"),
         ]
     )
-    agent = make_agent(tmp_path, provider, mode=PermissionMode.ASK, approve=deny_and_count)
+    agent = make_agent(
+        tmp_path,
+        provider,
+        mode=PermissionMode.ASK,
+        approve=deny_and_count,
+        run_config=AgentRunConfig(shell_config=ShellConfig(auto_allow_sandboxed=False)),
+    )
 
     result = await agent.run("keep trying shell")
 
@@ -1256,7 +1263,58 @@ async def test_user_denied_shell_loop_breaker_blocks_third_similar_command(tmp_p
     tool_messages = [event.payload for event in agent.session.load() if event.type == "message" and event.payload.get("role") == "tool"]
     third_shell = next(message for message in tool_messages if message["tool_call_id"] == "shell-3")
     assert third_shell["metadata"]["error_type"] == "loop_breaker_denied"
-    assert "user denied similar run_shell commands twice" in third_shell["metadata"]["blocked_reason"]
+    assert "user denied similar Bash commands twice" in third_shell["metadata"]["blocked_reason"]
+
+
+@pytest.mark.asyncio
+async def test_non_rewindable_bash_budget_requires_fresh_human_approval(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from agentlab.core.file_mutations import FileMutationError
+    from agentlab.core.tool_executor import _session_memory_key
+
+    approvals = 0
+
+    async def approve_once(*_: object) -> ApprovalDecision:
+        nonlocal approvals
+        approvals += 1
+        return ApprovalDecision.approve(remember="session")
+
+    def exceed_budget(*_args, **_kwargs):
+        raise FileMutationError("test budget exceeded", error_type="checkpoint_incomplete")
+
+    provider = FakeProvider(
+        [
+            FakeTurn(tool_calls=[ToolCall("shell-budget", "Bash", {"command": "printf x > budget.txt"})]),
+            FakeTurn(content="done"),
+        ]
+    )
+    agent = make_agent(tmp_path, provider, mode=PermissionMode.AUTO, approve=approve_once)
+    key = _session_memory_key(
+        "Bash",
+        {"command": "printf x > budget.txt"},
+        tmp_path,
+        permission_mode=PermissionMode.AUTO,
+        run_config=agent.run_config,
+    )
+    assert key is not None
+    agent.executor.session_permissions[key] = ApprovalDecision.approve(remember="session")
+    monkeypatch.setattr("agentlab.core.file_mutations.snapshot_write_roots", exceed_budget)
+    monkeypatch.setattr("agentlab.tools.filesystem.snapshot_write_roots", exceed_budget)
+
+    await agent.run("run without complete rewind coverage")
+
+    assert approvals == 1
+    assert (tmp_path / "budget.txt").read_text(encoding="utf-8") == "x"
+    tool_messages = [
+        event.payload
+        for event in agent.session.load()
+        if event.type == "message" and event.payload.get("role") == "tool"
+    ]
+    result = next(message for message in tool_messages if message["tool_call_id"] == "shell-budget")
+    assert result["metadata"]["rewindable"] is False
+    assert result["metadata"]["transaction_id"]
 
 
 def test_web_research_guidance_lives_in_tool_schemas(tmp_path: Path) -> None:
@@ -1328,11 +1386,9 @@ async def test_auto_install_shell_escalates_and_accepts_user_guidance(tmp_path: 
                 tool_calls=[
                     ToolCall(
                         "shell-1",
-                        "run_shell",
+                        "Bash",
                         {
                             "command": "npm install",
-                            "purpose": "Install project dependencies",
-                            "expected_effect": "Download and update dependency files",
                         },
                     )
                 ]
@@ -1340,7 +1396,13 @@ async def test_auto_install_shell_escalates_and_accepts_user_guidance(tmp_path: 
             FakeTurn(content="ok"),
         ]
     )
-    agent = make_agent(tmp_path, provider, mode=PermissionMode.AUTO, approve=guide_instead)
+    agent = make_agent(
+        tmp_path,
+        provider,
+        mode=PermissionMode.AUTO,
+        approve=guide_instead,
+        run_config=AgentRunConfig(permission_rules={"ask": ["Bash(npm *)"]}),
+    )
 
     await agent.run("install deps")
 
@@ -1392,11 +1454,9 @@ async def test_auto_unknown_shell_returns_guidance_without_user_approval(tmp_pat
                 tool_calls=[
                     ToolCall(
                         "shell-1",
-                        "run_shell",
+                        "Bash",
                         {
                             "command": "python - <<'PY'\nprint('x')\nPY",
-                            "purpose": "Exercise unknown shell auto-review guidance",
-                            "expected_effect": "Run a here-doc Python snippet",
                         },
                     )
                 ]
@@ -1412,7 +1472,7 @@ async def test_auto_unknown_shell_returns_guidance_without_user_approval(tmp_pat
     tool_messages = [event.payload for event in agent.session.load() if event.type == "message" and event.payload.get("role") == "tool"]
     shell_message = next(message for message in tool_messages if message["tool_call_id"] == "shell-1")
     assert shell_message["metadata"]["error_type"] == "auto_review_guidance"
-    assert "Auto reviewer did not approve run_shell" in shell_message["content"]
+    assert "Auto reviewer did not approve Bash" in shell_message["content"]
 
 
 @pytest.mark.asyncio
@@ -1423,11 +1483,9 @@ async def test_auto_dangerous_shell_hard_denies_with_guidance(tmp_path: Path) ->
                 tool_calls=[
                     ToolCall(
                         "shell-1",
-                        "run_shell",
+                        "Bash",
                         {
                             "command": "rm -rf /",
-                            "purpose": "Dangerous command coverage",
-                            "expected_effect": "Attempt to remove root",
                         },
                     )
                 ]

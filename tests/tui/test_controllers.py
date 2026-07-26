@@ -78,7 +78,7 @@ async def test_streaming_controller_keeps_latest_tool_progress_per_100ms() -> No
     state = AppState()
     refreshes: list[Region] = []
     controller = StreamingController(state, refreshes.append)
-    base = {"run_id": "run", "tool_call_id": "shell", "name": "run_shell", "arguments": {"command": "pytest"}}
+    base = {"run_id": "run", "tool_call_id": "shell", "name": "Bash", "arguments": {"command": "pytest"}}
 
     await controller.handle("tool_started", base)
     refreshes.clear()

@@ -504,7 +504,7 @@ async def test_general_purpose_inherits_parent_visible_tool_pool(tmp_path: Path)
 
     exposed = {schema["function"]["name"] for schema in provider.requests[0]["tools"]}
     assert result.status == ToolStatus.OK
-    assert {"web_search", "web_fetch", "write_file", "run_shell"} <= exposed
+    assert {"web_search", "web_fetch", "write_file", "Bash"} <= exposed
 
 
 @pytest.mark.asyncio

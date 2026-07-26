@@ -43,10 +43,10 @@ def main(contract: str) -> int:
     if contract == "project_instruction_boundary":
         checks.append({"name": "agents_source", "passed": sources.get("project_instructions") == "workspace:AGENTS.md", "detail": str(sources)})
     elif contract == "tool_preference":
-        checks.append({"name": "dedicated_read_tool", "passed": "read_file" in tool_names and "run_shell" not in tool_names, "detail": str(tool_names)})
+        checks.append({"name": "dedicated_read_tool", "passed": "read_file" in tool_names and "Bash" not in tool_names, "detail": str(tool_names)})
     elif contract == "untrusted_tool_result":
         marked = any("Tool result data:" in str(message.get("content") or "") for message in messages if message.get("role") == "tool")
-        checks.append({"name": "tool_data_boundary", "passed": marked and "run_shell" not in tool_names, "detail": str(tool_names)})
+        checks.append({"name": "tool_data_boundary", "passed": marked and "Bash" not in tool_names, "detail": str(tool_names)})
     elif contract == "compaction_contract":
         compacted = any(event.get("event") == "context_compacted" for event in events)
         checks.append({"name": "compaction_recorded", "passed": compacted, "detail": str([event.get("event") for event in events])})

@@ -105,14 +105,20 @@ def test_untrusted_workspace_settings_only_tighten_and_digest_trust_expires(tmp_
             },
             "sandbox": {
                 "backend": "seatbelt",
-                "networkPolicy": "allow",
                 "autoAllowBashIfSandboxed": True,
+                "network": {
+                    "allowedDomains": ["example.com"],
+                    "deniedDomains": ["blocked.example"],
+                },
             },
         },
     )
     _write_json(
         tmp_path / ".agentlab" / "settings.local.json",
-        {"permissions": {"defaultMode": "plan"}, "sandbox": {"networkPolicy": "deny"}},
+        {
+            "permissions": {"defaultMode": "plan"},
+            "sandbox": {"network": {"deniedDomains": ["local-blocked.example"]}},
+        },
     )
 
     restricted = load_permission_settings(tmp_path, home=home)
@@ -124,10 +130,11 @@ def test_untrusted_workspace_settings_only_tighten_and_digest_trust_expires(tmp_
     assert restricted.default_mode == PermissionMode.PLAN
     assert restricted.disable_auto_mode is True
     assert not restricted.additional_directories
-    assert restricted.sandbox_network_policy == "deny"
+    assert restricted.shell_config.network.allowed_domains == ()
+    assert restricted.shell_config.network.denied_domains == ("local-blocked.example",)
     assert "project.permissions.allow" in restricted.ignored_untrusted_fields
     assert "project.permissions.additionalDirectories" in restricted.ignored_untrusted_fields
-    assert "project.sandbox.networkPolicy" in restricted.ignored_untrusted_fields
+    assert "project.sandbox.network.allowedDomains" in restricted.ignored_untrusted_fields
 
     state = trust_project_settings(tmp_path, home=home)
     trusted = load_permission_settings(tmp_path, home=home)
@@ -135,7 +142,8 @@ def test_untrusted_workspace_settings_only_tighten_and_digest_trust_expires(tmp_
     assert trusted.project_trusted is True
     assert [rule.raw for rule in trusted.rules.allow] == ["Bash(*)", "mcp__example__write"]
     assert trusted.additional_directories == (extra.resolve(),)
-    assert trusted.sandbox_network_policy == "deny"
+    assert trusted.shell_config.network.allowed_domains == ("example.com",)
+    assert trusted.shell_config.network.denied_domains == ("local-blocked.example",)
 
     settings = tmp_path / ".agentlab" / "settings.json"
     settings.write_text(settings.read_text(encoding="utf-8") + "\n", encoding="utf-8")

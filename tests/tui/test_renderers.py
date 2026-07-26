@@ -87,7 +87,7 @@ def test_error_preview_is_bounded_even_for_one_line_json() -> None:
 
 def test_streaming_shell_chunk_is_rendered_without_hashing_progress_dict() -> None:
     entry = _entry(
-        "run_shell",
+        "Bash",
         arguments={"command": "ls -la"},
         metadata={"progress": {"channel": "stdout", "chunk": "total 16"}},
         status="running",
@@ -103,7 +103,7 @@ def test_live_tool_activity_uses_renderer_targets_and_semantic_verbs() -> None:
     cases = [
         ("read_file", {"file_path": "README.md"}, "Reading README.md..."),
         ("web_search", {"query": "Textual layout"}, "Searching the web Textual layout..."),
-        ("run_shell", {"command": "uv run pytest -q"}, "Running command uv run pytest -q..."),
+        ("Bash", {"command": "uv run pytest -q"}, "Running command uv run pytest -q..."),
         ("apply_patch", {"path": "agentlab/tui/events.py"}, "Applying patch agentlab/tui/events.py..."),
         ("mcp_call_tool", {"server": "docs", "tool": "search"}, "Calling MCP tool MCP/docs..."),
         ("custom_tool", {"command": "check"}, "Running custom_tool check..."),
@@ -113,6 +113,6 @@ def test_live_tool_activity_uses_renderer_targets_and_semantic_verbs() -> None:
         entry.streaming = True
         assert tool_activity_summary(entry) == expected
 
-    approval = _entry("run_shell", arguments={"command": "rm -rf build"}, status="awaiting_approval")
+    approval = _entry("Bash", arguments={"command": "rm -rf build"}, status="awaiting_approval")
     approval.streaming = True
     assert tool_activity_summary(approval) == "Waiting for approval..."

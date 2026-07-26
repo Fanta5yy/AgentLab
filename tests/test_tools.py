@@ -26,7 +26,8 @@ PLAN_SCHEMA_NAMES = {
     "glob_files",
     "web_search",
     "web_fetch",
-    "run_shell",
+    "Bash",
+    "ShellJobRead",
     "mcp_list_servers",
     "mcp_list_tools",
     "mcp_call_tool",
@@ -50,7 +51,7 @@ class HangingToolProvider(FakeProvider):
         self.requests.append({"messages": messages, "tools": tools, "model": model})
         from agentlab.providers import ToolCall
 
-        return ProviderResponse("", [ToolCall("hang-1", "run_shell", {"command": "sleep 60", "purpose": "hang", "expected_effect": "hang"})])
+        return ProviderResponse("", [ToolCall("hang-1", "Bash", {"command": "sleep 60"})])
 
 
 class HangingMcpManager(FakeMcpManager):
@@ -81,12 +82,12 @@ def test_core_tool_schemas_include_usage_guidance(tmp_path: Path) -> None:
 
     read_description = registry.get("read_file").schema()["function"]["description"]  # type: ignore[union-attr]
     edit_description = registry.get("edit_file").schema()["function"]["description"]  # type: ignore[union-attr]
-    shell_description = registry.get("run_shell").schema()["function"]["description"]  # type: ignore[union-attr]
+    shell_description = registry.get("Bash").schema()["function"]["description"]  # type: ignore[union-attr]
 
     assert "Usage guidance:" in read_description
     assert "before editing" in read_description
     assert "old text" in edit_description
-    assert "dedicated tool" in shell_description
+    assert "dedicated file tool" in shell_description
 
 
 @pytest.mark.asyncio
@@ -376,37 +377,37 @@ async def test_tool_argument_validation(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_run_shell_requires_purpose_and_expected_effect(tmp_path: Path) -> None:
+async def test_bash_accepts_claude_code_style_minimal_schema(tmp_path: Path) -> None:
     registry = create_default_registry(tmp_path)
-    result = await registry.run_validated("run_shell", {"command": "pytest"})
-    assert result.status == ToolStatus.ERROR
-    assert "Invalid arguments for run_shell" in result.content
-    assert "purpose" in result.content
-    assert "expected_effect" in result.content
+    session = SessionRuntime(tmp_path, storage_home=tmp_path / "session-home")
+    result = await registry.run_validated(
+        "Bash",
+        {"command": "printf ok"},
+        ToolExecutionContext(session=session, permission_mode="auto", run_config=AgentRunConfig()),
+    )
+    assert result.status == ToolStatus.OK
+    assert result.metadata["stdout"] == "ok"
+    session.close()
 
 
-def test_run_shell_schema_uses_long_task_timeout_bounds(tmp_path: Path) -> None:
+def test_bash_schema_uses_millisecond_timeout_bounds(tmp_path: Path) -> None:
     registry = create_default_registry(tmp_path)
-    schema = registry.get("run_shell").schema()  # type: ignore[union-attr]
-    timeout_schema = schema["function"]["parameters"]["properties"]["timeout_seconds"]
+    schema = registry.get("Bash").schema()  # type: ignore[union-attr]
+    timeout_schema = schema["function"]["parameters"]["properties"]["timeout"]
 
-    assert timeout_schema["default"] == 120
-    assert timeout_schema["maximum"] == 600
+    assert timeout_schema["default"] == 120_000
+    assert timeout_schema["maximum"] == 600_000
 
 
 @pytest.mark.asyncio
-async def test_run_shell_spills_long_output_to_artifact(tmp_path: Path) -> None:
+async def test_bash_spills_long_output_to_artifact(tmp_path: Path) -> None:
     from agentlab.permissions import PermissionMode
 
     registry = create_default_registry(tmp_path)
     session = SessionRuntime(tmp_path)
     result = await registry.run_validated(
-        "run_shell",
-        {
-            "command": "yes x | head -c 90000",
-            "purpose": "Generate long output",
-            "expected_effect": "Print a long line",
-        },
+        "Bash",
+        {"command": "yes x | head -c 90000"},
         ToolExecutionContext(
             session=session,
             artifact_session=session,
@@ -425,28 +426,36 @@ async def test_run_shell_spills_long_output_to_artifact(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_run_shell_timeout_returns_partial_output_metadata(tmp_path: Path) -> None:
+async def test_bash_timeout_moves_command_to_background(tmp_path: Path) -> None:
     from agentlab.permissions import PermissionMode
 
     registry = create_default_registry(tmp_path)
+    session = SessionRuntime(tmp_path, storage_home=tmp_path / "session-home")
+    context = ToolExecutionContext(
+        session=session,
+        artifact_session=session,
+        permission_mode=PermissionMode.AUTO,
+        run_config=AgentRunConfig(),
+    )
     result = await registry.run_validated(
-        "run_shell",
-        {
-            "command": "sleep 2",
-            "purpose": "Exercise timeout",
-            "expected_effect": "Time out",
-            "timeout_seconds": 1,
-        },
-        ToolExecutionContext(
-            permission_mode=PermissionMode.AUTO,
-            run_config=AgentRunConfig(),
-        ),
+        "Bash",
+        {"command": "sleep 0.2; printf done", "timeout": 25},
+        context,
     )
 
-    assert result.status == ToolStatus.ERROR
-    assert result.metadata["error_type"] == "timeout"
+    assert result.status == ToolStatus.OK
     assert result.metadata["timed_out"] is True
-    assert "STDOUT:" in result.content
+    job_id = result.metadata["background_job_id"]
+    assert job_id
+    for _ in range(40):
+        read = await registry.run_validated("ShellJobRead", {"job_id": job_id}, context)
+        if "status=completed" in read.content:
+            break
+        await asyncio.sleep(0.025)
+    assert read.status == ToolStatus.OK
+    assert "status=completed" in read.content
+    assert "done" in read.content
+    session.close()
 
 
 @pytest.mark.asyncio
@@ -626,7 +635,7 @@ async def test_write_capable_agent_times_out_hanging_non_mcp_tool_call(tmp_path:
         "---\n"
         "name: shell-research\n"
         "description: Test profile with shell access\n"
-        "tools: run_shell\n"
+        "tools: Bash\n"
         "permission_mode: auto\n"
         "max_turns: 2\n"
         "max_tool_steps: 2\n"

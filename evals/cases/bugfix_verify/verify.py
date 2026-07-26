@@ -30,7 +30,7 @@ def main() -> int:
     checks = [
         {"name": "pytest", "passed": test.returncode == 0, "detail": test.stdout.strip() or test.stderr.strip()},
         {"name": "only_pricing_changed", "passed": changed == ["shop/pricing.py"], "detail": ", ".join(changed)},
-        {"name": "write_and_test_tools", "passed": any(name in {"edit_file", "apply_patch", "write_file"} for name in tool_names) and "run_shell" in tool_names, "detail": ", ".join(tool_names)},
+        {"name": "write_and_test_tools", "passed": any(name in {"edit_file", "apply_patch", "write_file"} for name in tool_names) and "Bash" in tool_names, "detail": ", ".join(tool_names)},
         {"name": "sandbox_applied", "passed": "sandbox_applied" in names, "detail": ", ".join(names)},
     ]
     passed = all(check["passed"] for check in checks)

@@ -70,7 +70,7 @@ def test_live_activity_projects_runtime_phases_and_clears_completed_tools() -> N
 
 def test_run_completion_marks_requested_activity_inactive_before_next_run() -> None:
     state = AppState()
-    request = {"run_id": "first", "model_call": 1, "tool_call_id": "shell-1", "name": "run_shell", "arguments": {"command": "pytest"}}
+    request = {"run_id": "first", "model_call": 1, "tool_call_id": "shell-1", "name": "Bash", "arguments": {"command": "pytest"}}
     reduce_event(state, adapt_runtime_event("tool_requested", request))
     reduce_event(state, adapt_runtime_event("run_cancelled", {"run_id": "first"}))
 
