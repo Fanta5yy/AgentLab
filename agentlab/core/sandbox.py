@@ -14,7 +14,7 @@ from agentlab.permissions import resolve_workspace_path, shell_policy_report
 from agentlab.session_runtime import SessionRuntime
 
 
-WRITE_TOOLS = {"write_file", "edit_file", "apply_patch"}
+WRITE_TOOLS = {"Write", "Edit", "NotebookEdit", "write_file", "edit_file", "apply_patch"}
 
 
 class SandboxError(RuntimeError):

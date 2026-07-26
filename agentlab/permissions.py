@@ -323,6 +323,9 @@ def tool_allowlist_may_expose(
 
 
 READ_TOOL_DEFAULTS = {
+    "Read",
+    "Glob",
+    "Grep",
     "read_file",
     "read_tool_result",
     "read_artifact",
@@ -336,6 +339,7 @@ READ_TOOL_DEFAULTS = {
 }
 PLAN_ONLY_TOOL_DEFAULTS = {"ExitPlanMode"}
 WRITE_TOOL_DEFAULTS = {"edit_file", "write_file", "apply_patch"}
+WRITE_TOOL_DEFAULTS |= {"Edit", "Write", "NotebookEdit"}
 SHELL_TOOLS = {"Bash"}
 
 SENSITIVE_NAMES = {
@@ -440,9 +444,9 @@ def describe_tool(*, tool_name: str, tool_annotations: object | None = None, arg
     if not capabilities:
         capabilities = _default_capabilities(tool_name, read_only=read_only, side_effects=side_effects, plan_safe=plan_safe, destructive=destructive)
     if not path_arg:
-        if tool_name in {"read_file", "write_file", "edit_file"}:
+        if tool_name in {"Read", "Write", "Edit", "NotebookEdit", "read_file", "write_file", "edit_file"}:
             path_arg = "file_path"
-        elif tool_name in WRITE_TOOL_DEFAULTS | {"list_dir", "search_text", "glob_files"}:
+        elif tool_name in WRITE_TOOL_DEFAULTS | {"Glob", "Grep", "list_dir", "search_text", "glob_files"}:
             path_arg = "path"
     if not permission_subject:
         permission_subject = _default_subject(tool_name, arguments=arguments)
@@ -867,7 +871,7 @@ def _default_capabilities(tool_name: str, *, read_only: bool, side_effects: bool
 
 
 def _default_subject(tool_name: str, *, arguments: dict) -> str:
-    if tool_name in {"read_file", "read_tool_result", "read_artifact", "list_dir", "search_text", "glob_files"}:
+    if tool_name in {"Read", "Glob", "Grep", "read_file", "read_tool_result", "read_artifact", "list_dir", "search_text", "glob_files"}:
         return f"Read({arguments.get('file_path') or arguments.get('path') or '.'})"
     if tool_name in {"web_search", "web_fetch"}:
         return tool_name
@@ -899,6 +903,9 @@ def _is_builtin_readonly_agent(arguments: dict) -> bool:
     if not allowed_tools:
         return True
     readonly = {
+        "Read",
+        "Glob",
+        "Grep",
         "read_file",
         "read_tool_result",
         "read_artifact",

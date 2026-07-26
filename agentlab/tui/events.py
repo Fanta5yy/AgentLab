@@ -13,6 +13,9 @@ from agentlab.tui.state import AgentViewState, ActivityItem, AppState, Transcrip
 
 
 READ_TOOLS = {
+    "Read",
+    "Glob",
+    "Grep",
     "read_file",
     "read_tool_result",
     "read_artifact",

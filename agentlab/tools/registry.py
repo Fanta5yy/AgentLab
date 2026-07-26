@@ -23,15 +23,21 @@ from agentlab.tools.filesystem import (
     BashTool,
     EditFileTool,
     GlobFilesTool,
+    GlobTool,
+    GrepTool,
     ListDirTool,
     ReadArtifactTool,
     ReadFileTool,
+    ReadTool,
     ReadToolResultTool,
     ShellJobReadTool,
     ShellJobStopTool,
     SearchTextTool,
     SendMessageTool,
     WriteFileTool,
+    WriteTool,
+    EditTool,
+    NotebookEditTool,
 )
 from agentlab.tools.file_edits import ApplyPatchTool
 from agentlab.tools.mcp import (
@@ -65,9 +71,11 @@ class ToolRegistry:
             tools = [tool for tool in tools if _schema_visible_in_read_path(tool, mode=mode)]
         else:
             tools = [tool for tool in tools if not getattr(tool, "plan_only", False)]
+        legacy = {"read_file", "list_dir", "search_text", "glob_files", "edit_file", "write_file"}
         schemas = [
             tool.schema()
             for tool in tools
+            if tool.name not in legacy
             if not _schema_denied(tool.name, run_config)
             and _schema_allowed_by_workflow(tool.name, tool.tool_annotations, run_config)
             and not (tool.name == "web_search" and hasattr(tool, "available") and not tool.available())
@@ -120,6 +128,14 @@ def create_default_registry(cwd: Path, *, mcp_manager=None, web_config: WebConfi
     web_config = web_config or load_web_config(cwd)
     return ToolRegistry(
         [
+            ReadTool(cwd),
+            GlobTool(cwd),
+            GrepTool(cwd),
+            EditTool(cwd),
+            WriteTool(cwd),
+            NotebookEditTool(cwd),
+            # Keep historical implementations addressable for read-only
+            # transcript replay and old tests; they are never provider-visible.
             ReadFileTool(cwd),
             ReadToolResultTool(cwd),
             ReadArtifactTool(cwd),
@@ -183,7 +199,7 @@ class _McpDirectTool(Tool):
 def _schema_visible_in_read_path(tool: Tool, *, mode: PermissionMode) -> bool:
     annotations = tool.tool_annotations
     descriptor = describe_tool(tool_name=tool.name, tool_annotations=annotations, arguments={})
-    if mode == PermissionMode.PLAN and tool.name in {"write_file", "edit_file"}:
+    if mode == PermissionMode.PLAN and tool.name in {"Write", "Edit", "NotebookEdit", "write_file", "edit_file"}:
         return True
     if ToolCapability.RUN_SHELL in descriptor.capabilities:
         return True
@@ -235,9 +251,9 @@ def _bare_rule_hides_name(tool: str, name: str) -> bool:
     if fnmatch(name, tool):
         return True
     if tool == "Read":
-        return name in {"read_file", "read_tool_result", "read_artifact", "list_dir", "search_text", "glob_files"}
+        return name in {"Read", "read_file", "read_tool_result", "read_artifact", "list_dir", "search_text", "glob_files", "Glob", "Grep"}
     if tool == "Edit":
-        return name in {"write_file", "edit_file", "apply_patch"}
+        return name in {"Write", "Edit", "NotebookEdit", "write_file", "edit_file", "apply_patch"}
     if tool == "Bash":
         return name == "Bash"
     if tool == "Agent":

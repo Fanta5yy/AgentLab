@@ -37,7 +37,7 @@ def main(
         case_sensitive=False,
     ),
     resume: Optional[str] = typer.Option(None, "--resume", help="Resume a session id."),
-    continue_session: bool = typer.Option(False, "--continue", help="Continue the most recently updated v6 session for this workspace."),
+    continue_session: bool = typer.Option(False, "--continue", help="Continue the most recently updated v7 session for this workspace."),
     debug: bool = typer.Option(False, "--debug", help="Show provider/tool debug details in the transcript."),
     shell_sandbox_backend: ShellSandboxBackend | None = typer.Option(None, "--shell-sandbox-backend", help="Shell sandbox backend override: seatbelt."),
     shell_auto_allow_sandboxed: bool | None = typer.Option(None, "--shell-auto-allow-sandboxed/--no-shell-auto-allow-sandboxed", help="Auto-allow sandbox-contained Bash commands."),
@@ -59,9 +59,9 @@ def main(
     if continue_session:
         from agentlab.session_runtime import SessionRuntime
 
-        summaries = [item for item in SessionRuntime.list_session_summaries(cwd) if item.schema_version == 6]
+        summaries = [item for item in SessionRuntime.list_session_summaries(cwd) if item.schema_version == 7]
         if not summaries:
-            typer.echo("No resumable v6 session found for this workspace.", err=True)
+            typer.echo("No resumable v7 session found for this workspace.", err=True)
             raise typer.Exit(2)
         resume = summaries[0].session_id
 

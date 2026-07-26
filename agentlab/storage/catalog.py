@@ -19,7 +19,7 @@ class SessionSummary:
     updated_at: str
     event_count: int
     workspace: str
-    schema_version: int = 6
+    schema_version: int = 7
 
 
 def _reverse_lines(path: Path, *, chunk_size: int = 8192) -> Iterator[bytes]:

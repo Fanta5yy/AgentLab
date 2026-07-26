@@ -1,4 +1,4 @@
-"""Append-only Transcript v6 implementation with logical branch parents."""
+"""Append-only Transcript v7 implementation with logical branch parents."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ from agentlab import __version__
 from agentlab.storage._atomic import LifecycleLock, LockUnavailableError
 
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 ENTRY_TYPES = {
     "session_start",
     "message",
@@ -40,6 +40,7 @@ ENTRY_TYPES = {
     "shell_job_interrupted",
     "shell_cwd_changed",
     "shell_domain_decision",
+    "tool_selection",
     "security_event",
 }
 
@@ -82,8 +83,8 @@ class TranscriptEntry:
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> "TranscriptEntry":
         version = int(raw.get("schema_version") or 0)
-        if version not in {4, 5, SCHEMA_VERSION}:
-            raise TranscriptIntegrityError("Unsupported transcript schema; only v4, v5, and v6 are readable")
+        if version not in {4, 5, 6, SCHEMA_VERSION}:
+            raise TranscriptIntegrityError("Unsupported transcript schema; only v4, v5, v6, and v7 are readable")
         payload = raw.get("payload")
         if not isinstance(payload, dict):
             raise TranscriptIntegrityError("Transcript payload must be an object")
@@ -192,7 +193,7 @@ class TranscriptReader:
             elif validate_chain:
                 if entry.seq != previous.seq + 1:
                     raise TranscriptIntegrityError(f"Transcript chain broken at seq {entry.seq}")
-                if entry.schema_version in {4, 5} and entry.parent_id != previous.entry_id:
+                if entry.schema_version in {4, 5, 6} and entry.parent_id != previous.entry_id:
                     raise TranscriptIntegrityError(f"Transcript chain broken at seq {entry.seq}")
                 if entry.schema_version == SCHEMA_VERSION and entry.parent_id not in known_ids:
                     raise TranscriptIntegrityError(f"Transcript chain broken: logical parent is missing at seq {entry.seq}")

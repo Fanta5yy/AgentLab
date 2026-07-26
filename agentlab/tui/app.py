@@ -1671,7 +1671,7 @@ class AgentLabApp(App[None]):
         """Switch runtime storage first, then rebuild every session-derived TUI view."""
         await self.broker.cancel_all()
         summary = next((item for item in self.runtime.list_sessions() if item.session_id == session_id), None)
-        if summary is not None and summary.schema_version in {4, 5}:
+        if summary is not None and summary.schema_version in {4, 5, 6}:
             try:
                 events = self.runtime.view_legacy_session(session_id)
             except Exception as exc:

@@ -43,7 +43,7 @@ SubagentProgressCallback = AgentProgressCallback
 async def _noop_subagent_progress(_: dict[str, Any]) -> None:
     return None
 
-WORKSPACE_READ_TOOLS = {"read_file", "read_tool_result", "read_artifact", "list_dir", "search_text", "glob_files", "TaskList", "TaskGet"}
+WORKSPACE_READ_TOOLS = {"Read", "Glob", "Grep", "read_file", "list_dir", "search_text", "glob_files", "read_tool_result", "read_artifact", "TaskList", "TaskGet"}
 RESEARCH_TOOLS = {"web_search", "web_fetch", "read_tool_result", "read_artifact"}
 READ_ONLY_TOOLS = WORKSPACE_READ_TOOLS | {"web_search", "web_fetch"}
 READ_ONLY_MCP_TOOLS = {"mcp_list_servers", "mcp_list_tools", "mcp_call_tool"}
@@ -1232,6 +1232,9 @@ class SubagentRunner:
 
     def _tool_allowed(self, name: str) -> bool:
         if "*" in self.allowed_tools or name in self.allowed_tools:
+            return True
+        aliases = {"Read": {"read_file"}, "Glob": {"glob_files"}, "Grep": {"search_text"}}
+        if name in aliases and aliases[name] & self.allowed_tools:
             return True
         allowed_direct_mcp = {tool for tool in self.allowed_tools if tool.startswith("mcp__")}
         if allowed_direct_mcp and name.startswith("mcp__"):

@@ -1,4 +1,4 @@
-"""Runtime composition over independent session stores for v6 sessions.
+"""Runtime composition over independent session stores for v7 sessions.
 
 This object owns no snapshot format.  It coordinates storage services for one
 top-level session (or one child transcript) and projects durable entries for the
@@ -218,8 +218,8 @@ class SessionRuntime:
         paths = StoragePaths(cwd, home=storage_home)
         reader = TranscriptReader(paths.transcript_path(session_id), session_id)
         entries = reader.read_all(repair=False)
-        if not entries or entries[0].schema_version not in {4, 5}:
-            raise ValueError("Session is not a legacy v4/v5 transcript")
+        if not entries or entries[0].schema_version not in {4, 5, 6}:
+            raise ValueError("Session is not a legacy v4/v5/v6 transcript")
         events: list[SessionEvent] = []
         for entry in entries:
             if entry.type == "session_start":
@@ -460,6 +460,10 @@ class SessionRuntime:
     @staticmethod
     def _content_blocks(message: dict[str, Any]) -> list[dict[str, Any]]:
         blocks: list[dict[str, Any]] = []
+        metadata = message.get("metadata") or {}
+        for block in metadata.get("content_blocks") or []:
+            if isinstance(block, dict):
+                blocks.append(dict(block))
         content = message.get("content")
         if content not in {None, ""}:
             if message.get("role") == "tool":

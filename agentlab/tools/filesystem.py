@@ -32,6 +32,7 @@ from agentlab.core.file_mutations import (
 from agentlab.core.diff import build_diff_set, build_file_diff
 from agentlab.storage._atomic import atomic_write_bytes
 from agentlab.tools.base import Tool, ToolAnnotations, ToolExecutionContext, ToolResult, ToolStatus
+from agentlab.tools.workspace_files import FileTarget, WorkspaceFileService
 
 SMALL_FILE_READ_BYTES = 50 * 1024
 MAX_READ_BYTES = 80_000
@@ -158,8 +159,175 @@ class ReadFileTool(WorkspaceTool):
                 "truncated": has_more or result_truncated,
                 "complete_read": complete,
                 "version": snapshot.version.summary(),
+                "content_version": snapshot.version.sha256,
             },
         )
+
+
+class ReadArgs(BaseModel):
+    """Claude Code compatible, absolute-path read contract."""
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+    file_path: str
+    offset: int = Field(default=1, ge=1)
+    limit: int = Field(default=MAX_READ_LINES, ge=1, le=MAX_READ_LINES)
+    pages: str | None = None
+
+
+def _target_or_error(tool: WorkspaceTool, value: str, ctx: ToolExecutionContext, *, write: bool = False) -> tuple[FileTarget | None, ToolResult | None]:
+    try:
+        target = WorkspaceFileService(tool.effective_cwd(ctx)).resolve(value, ctx=ctx, write=write)
+    except PermissionError as exc:
+        if getattr(ctx, "session", None) is not None:
+            try:
+                denied_path = Path(value).expanduser()
+                if not denied_path.is_absolute():
+                    denied_path = tool.effective_cwd(ctx) / denied_path
+                ctx.session.append("security_event", {"event": "file_access_denied", "error_type": "sensitive_path", "path": str(denied_path.resolve(strict=False)), "reason": str(exc)})
+            except Exception:
+                pass
+        return None, ToolResult(
+            ToolStatus.DENIED,
+            str(exc),
+            {"error_type": "sensitive_path", "retryable": False, "recommended_next_action": "Choose a non-sensitive workspace file."},
+        )
+    except ValueError as exc:
+        return None, ToolResult(
+            ToolStatus.ERROR,
+            str(exc),
+            {
+                "error_type": "invalid_path_argument",
+                "retryable": True,
+                "recommended_next_action": "Pass an absolute path within the workspace or an authorized additional directory.",
+            },
+        )
+    return target, None
+
+
+def _snapshot_target(target: FileTarget) -> FileSnapshot:
+    if target.relative_path is not None:
+        return snapshot_file(target.root, target.relative_path, allow_binary=True)
+    return snapshot_file(target.absolute_path.parent, target.absolute_path.name, allow_binary=True)
+
+
+class ReadTool(WorkspaceTool):
+    name = "Read"
+    description = "Read an absolute workspace file with line numbers. Supports text, images, PDFs, and Jupyter notebooks."
+    prompt_guidance = "Use Read for file contents (not cat, head, or tail). file_path must be absolute. Use offset/limit to continue a truncated text read."
+    args_model = ReadArgs
+    read_only = True
+    annotations = ToolAnnotations(read_only=True, side_effects=False, capabilities=(ToolCapability.READ_WORKSPACE,), path_arg="file_path")
+
+    async def run(self, args: ReadArgs, ctx: ToolExecutionContext) -> ToolResult:
+        target, error = _target_or_error(self, args.file_path, ctx)
+        if error is not None:
+            return error
+        assert target is not None
+        if not target.absolute_path.exists():
+            return ToolResult(ToolStatus.ERROR, f"File not found: {target.absolute_path}", {"error_type": "path_kind", "retryable": False, "path": str(target.absolute_path)})
+        if target.absolute_path.is_dir():
+            return ToolResult(ToolStatus.ERROR, f"Read requires a file, not a directory: {target.absolute_path}", {"error_type": "path_kind", "retryable": False, "recommended_next_action": "Use Bash with ls for directory contents, or Glob for recursive discovery."})
+        suffix = target.absolute_path.suffix.lower()
+        if suffix == ".ipynb":
+            return self._read_notebook(target, ctx)
+        if suffix in {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".tiff"}:
+            return self._read_media(target, ctx, "image")
+        if suffix == ".pdf":
+            return self._read_pdf(target, args.pages, ctx)
+        snapshot = _snapshot_target(target)
+        if not snapshot.version.exists:
+            return ToolResult(ToolStatus.ERROR, f"File not found: {target.absolute_path}", {"error_type": "path_kind", "retryable": False})
+        binary = _binary_file_error(target.absolute_path, str(target.absolute_path))
+        if binary is not None:
+            binary.metadata["recommended_next_action"] = "Use Read for a supported image or PDF, or choose a text file."
+            return binary
+        lines = snapshot.text.splitlines()
+        start = args.offset - 1
+        selected = lines[start : start + args.limit]
+        rendered = "\n".join(f"{start + index + 1:6d}→{line[:MAX_LINE_CHARS]}" for index, line in enumerate(selected))
+        next_offset = args.offset + len(selected) if start + len(selected) < len(lines) else None
+        clipped = len(rendered) > ctx.output_limit
+        if clipped:
+            rendered = rendered[: ctx.output_limit].rstrip() + "\n[truncated_for_model]"
+        if next_offset is not None:
+            rendered += f"\n[truncated: use offset={next_offset}]"
+        cache = ctx.read_state if isinstance(ctx.read_state, ReadStateCache) else ReadStateCache()
+        ctx.read_state = cache
+        cache.register(ReadReceipt(snapshot.version, next_offset is None and not clipped, ctx.tool_call_id))
+        return ToolResult(
+            ToolStatus.OK,
+            rendered,
+            {
+                "files_read": [str(target.absolute_path)],
+                "path": str(target.absolute_path),
+                "resource_id": target.resource_id,
+                "offset": args.offset,
+                "limit": args.limit,
+                "next_offset": next_offset,
+                "total_lines": len(lines),
+                "truncated": next_offset is not None or clipped,
+                "complete_read": next_offset is None and not clipped,
+                "version": snapshot.version.summary(),
+                "content_version": snapshot.version.sha256,
+            },
+        )
+
+    def _read_notebook(self, target: FileTarget, ctx: ToolExecutionContext) -> ToolResult:
+        try:
+            notebook = json.loads(target.absolute_path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            return ToolResult(ToolStatus.ERROR, f"Cannot parse notebook: {exc}", {"error_type": "notebook_parse", "retryable": False})
+        rows: list[str] = []
+        for index, cell in enumerate(notebook.get("cells") or []):
+            cell_id = str(cell.get("id") or index)
+            source = "".join(cell.get("source") or [])
+            rows.append(f"Cell {index + 1} ({cell.get('cell_type', 'unknown')}, id={cell_id}):\n{source}")
+        content = "\n\n".join(rows)
+        clipped = len(content) > ctx.output_limit
+        return ToolResult(ToolStatus.OK, content[: ctx.output_limit] + ("\n[truncated_for_model]" if clipped else ""), {"files_read": [str(target.absolute_path)], "path": str(target.absolute_path), "resource_id": target.resource_id, "notebook": True, "content_version": _sha256_file(target.absolute_path), "truncated": clipped})
+
+    def _read_media(self, target: FileTarget, ctx: ToolExecutionContext, kind: str) -> ToolResult:
+        data = target.absolute_path.read_bytes()
+        artifact_ref = ""
+        if ctx.session is not None:
+            artifact = ctx.session.artifacts.put(data, media_type=f"image/{target.absolute_path.suffix.lstrip('.')}", display_name=target.absolute_path.name)
+            artifact_ref = f"artifacts/{artifact.sha256}"
+        return ToolResult(ToolStatus.OK, f"[{kind}: {target.absolute_path.name}]", {"files_read": [str(target.absolute_path)], "path": str(target.absolute_path), "resource_id": target.resource_id, "content_version": _sha256_file(target.absolute_path), "artifact_ref": artifact_ref, "content_blocks": [{"type": "image", "artifact_ref": artifact_ref, "path": str(target.absolute_path)}]})
+
+    def _read_pdf(self, target: FileTarget, pages: str | None, ctx: ToolExecutionContext) -> ToolResult:
+        try:
+            from pypdf import PdfReader
+
+            reader = PdfReader(str(target.absolute_path))
+            wanted = _parse_pdf_pages(pages, len(reader.pages))
+            content = "\n\n".join(f"Page {index + 1}:\n{reader.pages[index].extract_text() or ''}" for index in wanted)
+        except Exception as exc:
+            return ToolResult(ToolStatus.ERROR, f"Cannot extract PDF text: {exc}", {"error_type": "pdf_parse", "retryable": False})
+        clipped = len(content) > ctx.output_limit
+        return ToolResult(ToolStatus.OK, content[: ctx.output_limit] + ("\n[truncated_for_model]" if clipped else ""), {"files_read": [str(target.absolute_path)], "path": str(target.absolute_path), "resource_id": target.resource_id, "content_version": _sha256_file(target.absolute_path), "pdf_pages": pages or "all", "truncated": clipped})
+
+
+def _parse_pdf_pages(value: str | None, count: int) -> list[int]:
+    if not value:
+        return list(range(count))
+    pages: set[int] = set()
+    for part in value.split(","):
+        start_text, _, end_text = part.strip().partition("-")
+        start = max(1, int(start_text))
+        end = max(start, int(end_text)) if end_text else start
+        pages.update(range(start - 1, min(count, end)))
+    return sorted(pages)
+
+
+def _sha256_file(path: Path) -> str:
+    import hashlib
+
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def _binary_file_error(path: Path, display_path: str) -> ToolResult | None:
@@ -550,6 +718,84 @@ class EditFileTool(WorkspaceTool):
         return _mutation_success_result(plan, transaction_id, f"Edited {args.file_path}; replacements={replacements}")
 
 
+class WriteTool(WriteFileTool):
+    name = "Write"
+    description = "Create or overwrite a UTF-8 file at an absolute workspace path."
+    prompt_guidance = "Use Write for a new file or a deliberate complete replacement. Use Edit for a precise existing-file change."
+
+    async def run(self, args: WriteFileArgs, ctx: ToolExecutionContext) -> ToolResult:
+        target, error = _target_or_error(self, args.file_path, ctx, write=True)
+        if error is not None:
+            return error
+        assert target is not None and target.relative_path is not None
+        result = await super().run(args.model_copy(update={"file_path": target.relative_path}), ctx)
+        result.metadata["path"] = str(target.absolute_path)
+        result.metadata["resource_id"] = target.resource_id
+        return result
+
+
+class EditTool(EditFileTool):
+    name = "Edit"
+    description = "Replace exact text in an absolute UTF-8 workspace file."
+    prompt_guidance = "Use Edit after Read. old_string must be unique unless replace_all=true."
+
+    async def run(self, args: EditFileArgs, ctx: ToolExecutionContext) -> ToolResult:
+        target, error = _target_or_error(self, args.file_path, ctx, write=True)
+        if error is not None:
+            return error
+        assert target is not None and target.relative_path is not None
+        result = await super().run(args.model_copy(update={"file_path": target.relative_path}), ctx)
+        result.metadata["path"] = str(target.absolute_path)
+        result.metadata["resource_id"] = target.resource_id
+        return result
+
+
+class NotebookEditArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+    notebook_path: str = Field(validation_alias=AliasChoices("notebook_path", "file_path"))
+    cell_id: str = Field(min_length=1)
+    new_source: str | list[str] = Field(validation_alias=AliasChoices("new_source", "newSource"))
+
+
+class NotebookEditTool(WorkspaceTool):
+    name = "NotebookEdit"
+    description = "Replace the source of a Jupyter notebook cell using an absolute notebook path and cell id."
+    prompt_guidance = "Read the notebook first. Use the stable cell id shown by Read, not its display position."
+    args_model = NotebookEditArgs
+    annotations = ToolAnnotations(read_only=False, side_effects=True, capabilities=(ToolCapability.WRITE_WORKSPACE,), path_arg="notebook_path")
+
+    async def run(self, args: NotebookEditArgs, ctx: ToolExecutionContext) -> ToolResult:
+        target, error = _target_or_error(self, args.notebook_path, ctx, write=True)
+        if error is not None:
+            return error
+        assert target is not None and target.relative_path is not None
+        if target.absolute_path.suffix.lower() != ".ipynb":
+            return ToolResult(ToolStatus.ERROR, "NotebookEdit requires an .ipynb file.", {"error_type": "path_kind", "retryable": False})
+        try:
+            before = snapshot_file(self.effective_cwd(ctx), target.relative_path)
+            if not before.version.exists:
+                raise FileMutationError(f"File not found: {target.absolute_path}", error_type="path_kind")
+            payload = json.loads(before.text)
+            cells = payload.get("cells") or []
+            cell = next((item for index, item in enumerate(cells) if str(item.get("id") or index) == args.cell_id), None)
+            if cell is None:
+                return ToolResult(ToolStatus.ERROR, f"Notebook cell not found: {args.cell_id}", {"error_type": "notebook_cell_not_found", "retryable": False})
+            source = args.new_source if isinstance(args.new_source, list) else args.new_source.splitlines(keepends=True)
+            cell["source"] = source
+            content = json.dumps(payload, ensure_ascii=False, indent=1) + "\n"
+            cache = ctx.read_state if isinstance(ctx.read_state, ReadStateCache) else ReadStateCache()
+            ctx.read_state = cache
+            cache.register(ReadReceipt(before.version, True, ctx.tool_call_id))
+            plan = prepare_write(self.effective_cwd(ctx), file_path=target.relative_path, content=content, read_cache=cache, run_id=ctx.run_id, tool_call_id=ctx.tool_call_id)
+            transaction_id = commit_prepared(plan, session=ctx.session, read_cache=cache)
+        except (FileMutationError, OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            return _mutation_error_result(exc) if isinstance(exc, FileMutationError) else ToolResult(ToolStatus.ERROR, f"Cannot edit notebook: {exc}", {"error_type": "notebook_parse", "retryable": False})
+        result = _mutation_success_result(plan, transaction_id, f"Edited notebook cell {args.cell_id} in {target.absolute_path}")
+        result.metadata.update({"path": str(target.absolute_path), "resource_id": target.resource_id, "notebook": True, "cell_id": args.cell_id})
+        return result
+
+
 def _mutation_error_result(exc: FileMutationError) -> ToolResult:
     return ToolResult(
         ToolStatus.ERROR,
@@ -598,7 +844,9 @@ class BashTool(WorkspaceTool):
     name = "Bash"
     description = "Execute a Bash-compatible command through AgentLab's macOS shell runtime."
     prompt_guidance = (
-        "Use dedicated file tools for simple reads and edits. Bash supports foreground execution, persistent "
+        "Use dedicated file tools: Read for file contents (not cat/head/tail), Glob for filename search (not find), Grep for content "
+        "search (not grep/rg), Edit for targeted changes, Write for complete file creation, and NotebookEdit "
+        "for notebook cells. Bash supports foreground execution, persistent "
         "background jobs, timeout-to-background, a session cwd, and one-shot unsandboxed review."
     )
     args_model = BashArgs
@@ -955,6 +1203,107 @@ class GlobFilesTool(WorkspaceTool):
             return ToolResult(ToolStatus.ERROR, stderr.decode("utf-8", errors="replace"), {"error_type": "tool_error"})
         rows = rows[: args.max_results]
         return ToolResult(ToolStatus.OK, "\n".join(rows) or "[no matches]", {"path": self.display_path(path, cwd), "matches": rows, "match_count": len(rows), "truncated": truncated, "next_hint": "Use a narrower pattern or path." if truncated else ""})
+
+
+class GlobArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    pattern: str = Field(min_length=1)
+    path: str | None = None
+
+
+class GlobTool(WorkspaceTool):
+    name = "Glob"
+    description = "Find files by glob pattern and return absolute paths, newest first."
+    prompt_guidance = "Use Glob for filename discovery (not find or recursive ls). path, when provided, must be absolute. .gitignore is not applied."
+    args_model = GlobArgs
+    read_only = True
+    annotations = ToolAnnotations(read_only=True, side_effects=False, capabilities=(ToolCapability.READ_WORKSPACE,), path_arg="path")
+
+    async def run(self, args: GlobArgs, ctx: ToolExecutionContext) -> ToolResult:
+        root_value = args.path or str(self.effective_cwd(ctx))
+        target, error = _target_or_error(self, root_value, ctx)
+        if error is not None:
+            return error
+        assert target is not None
+        root = target.absolute_path
+        if not root.exists() or not root.is_dir():
+            return ToolResult(ToolStatus.ERROR, f"Glob path is not a directory: {root}", {"error_type": "path_kind", "retryable": False})
+        try:
+            matches = [item.resolve() for item in root.glob(args.pattern) if item.is_file() and not _glob_sensitive(item, self.effective_cwd(ctx))]
+        except (OSError, ValueError) as exc:
+            return ToolResult(ToolStatus.ERROR, f"Invalid glob: {exc}", {"error_type": "glob_invalid", "retryable": True})
+        matches.sort(key=lambda item: item.stat().st_mtime, reverse=True)
+        truncated = len(matches) > 100
+        selected = matches[:100]
+        values = [str(item) for item in selected]
+        return ToolResult(ToolStatus.OK, "\n".join(values) or "[no matches]", {"path": str(root), "matches": values, "match_count": len(values), "truncated": truncated, "resource_id": target.resource_id})
+
+
+def _glob_sensitive(path: Path, workspace: Path) -> bool:
+    try:
+        WorkspaceFileService(workspace).resolve(path, require_absolute=True)
+    except (PermissionError, ValueError):
+        return True
+    return False
+
+
+class GrepArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+    pattern: str = Field(min_length=1)
+    path: str | None = None
+    glob: str | None = None
+    type: str | None = None
+    output_mode: str = Field(default="files_with_matches", validation_alias=AliasChoices("output_mode", "outputMode"))
+    case_insensitive: bool = Field(default=False, validation_alias=AliasChoices("case_insensitive", "caseInsensitive"))
+    context: int = Field(default=0, ge=0, le=20)
+
+
+class GrepTool(WorkspaceTool):
+    name = "Grep"
+    description = "Search file contents with ripgrep and return absolute paths or matching content."
+    prompt_guidance = "Use Grep for content search (not grep or rg in Bash). It follows .gitignore; use Glob for filename search."
+    args_model = GrepArgs
+    read_only = True
+    annotations = ToolAnnotations(read_only=True, side_effects=False, capabilities=(ToolCapability.READ_WORKSPACE,), path_arg="path")
+
+    async def run(self, args: GrepArgs, ctx: ToolExecutionContext) -> ToolResult:
+        if args.output_mode not in {"files_with_matches", "content", "count"}:
+            return ToolResult(ToolStatus.ERROR, "output_mode must be files_with_matches, content, or count.", {"error_type": "validation_error", "retryable": True})
+        root_value = args.path or str(self.effective_cwd(ctx))
+        target, error = _target_or_error(self, root_value, ctx)
+        if error is not None:
+            return error
+        assert target is not None
+        if not target.absolute_path.exists():
+            return ToolResult(ToolStatus.ERROR, f"Grep path not found: {target.absolute_path}", {"error_type": "path_kind", "retryable": False})
+        command = ["rg", "--color", "never", "--no-require-git"]
+        if args.case_insensitive:
+            command.append("--ignore-case")
+        if args.glob:
+            command.extend(["--glob", args.glob])
+        if args.type:
+            command.extend(["--type", args.type])
+        if args.output_mode == "files_with_matches":
+            command.append("--files-with-matches")
+        elif args.output_mode == "count":
+            command.append("--count")
+        else:
+            command.extend(["--line-number", "--with-filename"])
+            if args.context:
+                command.extend(["--context", str(args.context)])
+        command.extend([args.pattern, str(target.absolute_path)])
+        process = await asyncio.create_subprocess_exec(*command, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+        stdout, stderr = await process.communicate()
+        if process.returncode not in {0, 1}:
+            return ToolResult(ToolStatus.ERROR, stderr.decode("utf-8", errors="replace"), {"error_type": "grep_error", "retryable": False})
+        values = [line for line in stdout.decode("utf-8", errors="replace").splitlines() if line]
+        if args.output_mode == "files_with_matches":
+            values = [str(Path(item).resolve()) for item in values]
+        content = "\n".join(values)
+        clipped = len(content) > ctx.output_limit
+        return ToolResult(ToolStatus.OK, content[: ctx.output_limit] or "[no matches]", {"path": str(target.absolute_path), "matches": values[:1000], "match_count": len(values), "output_mode": args.output_mode, "truncated": clipped, "resource_id": target.resource_id})
 
 
 class AgentToolArgs(BaseModel):

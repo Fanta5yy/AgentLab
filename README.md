@@ -36,7 +36,7 @@ Agent Loop、工具系统、权限模型、Session 持久化、上下文压缩�
 - **Task List**：结构化的任务拆分与验收跟踪，长任务不再靠一条隐形的待办清单。
 - **Subagent（子代理）**：可以派发只读或沙盒可写的子代理去并行调研/试验，主代理审核后再决定是否采纳子代理的改动。
 - **MCP 客户端**：可接入任意 MCP Server，工具会作为 `mcp__<server>__<tool>` 动态出现在工具列表里。
-- **Session v6 持久化**：对话、Task、Plan、Artifact、Transaction、Checkpoint、Subagent 和 Shell Job 分层落盘；transcript 物理追加但允许逻辑分支，支持 `--resume` / `--continue`、`/undo` 和消息级 `/rewind`。v4/v5 会话只读展示，不再继续写入。
+- **Session v7 持久化**：对话、Task、Plan、Artifact、Transaction、Checkpoint、Subagent 和 Shell Job 分层落盘；transcript 物理追加但允许逻辑分支，支持 `--resume` / `--continue`、`/undo` 和消息级 `/rewind`。v4/v5/v6 会话只读展示，不再继续写入。
 - **Claude Code 风格 Bash 运行时**：Tree-sitter 解析复合命令，macOS Seatbelt 限制文件和 socket，loopback 代理做 hostname 审批，支持安全 Shell 环境、session cwd、后台 job、超时转后台和完整输出 artifact。
 - **Claude Code 风格编辑闭环**：主代理直接编辑真实工作区；已有文件必须先完整读取，审批与提交共享一份 mutation plan，并通过内容哈希 CAS、原子替换和可恢复 transaction 防止覆盖外部改动。
 - **上下文压缩**：达到阈值后自动/手动压缩历史消息，压缩边界可追溯，不改写原始记录。
@@ -137,7 +137,8 @@ TUI 内的基本交互：
 
 | 工具 | 作用 |
 |---|---|
-| `read_file(file_path, offset=0, limit?)` / `list_dir` / `search_text` / `glob_files` | 读文件、列目录、正则搜索（ripgrep）、glob 查找；默认读 2000 行并显示行号 |
+| `Read(file_path, offset?, limit?, pages?)` / `Glob(pattern, path?)` / `Grep(pattern, path?, glob?, type?, output_mode?)` | Claude Code 风格的绝对路径文件读取、文件名查找和内容搜索；Read 默认读 2000 行并显示行号，目录列举仍使用 Bash `ls` |
+| `Edit(file_path, old_string, new_string, replace_all?)` / `Write(file_path, content)` / `NotebookEdit(notebook_path, cell_id, new_source)` | 绝对路径编辑、完整写入和 Jupyter cell 修改；统一进入 transaction/rewind |
 | `edit_file(file_path, old_string, new_string, replace_all=false)` | 基于完整读取凭证做精确文本替换 |
 | `write_file(file_path, content)` | 创建文件，或基于完整读取凭证覆盖已有文件 |
 | `apply_patch` | 原子化的多文件 patch |
@@ -204,7 +205,7 @@ Skills 是 AgentLab 自有的、用一份 Markdown 文件定义的斜杠命令�
 ---
 description: 一句话描述这个 Skill 是做什么的
 argument-hint: <可选，参数提示文案>
-allowed-tools: [read_file, search_text]   # 可选，收窄本次调用可用的工具
+allowed-tools: [Read, Glob, Grep]   # 可选，收窄本次调用可用的工具
 user-invocable: true                       # 可选，false 则不注册为斜杠命令
 ---
 
@@ -229,8 +230,8 @@ user-invocable: true                       # 可选，false 则不注册为斜�
 
 - 会话记录默认存放在用户目录 `~/.agentlab/`，与项目工作区里的 `.agentlab/`（仅存配置）是分开的两套体系。
 - 每个「工作区 + 会话」对应一份 append-only 的 JSONL transcript，配合独立的 artifact、transaction、subagent、plan、task 存储分层落盘，即使中途崩溃也能从 transcript 确定性地重建状态，不依赖某个聚合快照。
-- Session v6 的 `seq` 表示物理追加顺序，`parent_id` 表示当前逻辑分支。rewind 不删历史，而是从旧消息接出新分支，废弃分支仍可审计。
-- v6 新增 `shell_cwd_changed`、`shell_job_*` 和 `shell_domain_decision` 事件。恢复时会还原 session cwd、域名授权和 job 历史；崩溃前仍为 running 的 job 标记为 interrupted，不尝试根据旧 PID 重连。
+- Session v7 的 `seq` 表示物理追加顺序，`parent_id` 表示当前逻辑分支。rewind 不删历史，而是从旧消息接出新分支，废弃分支仍可审计。
+- v7 新增 `shell_cwd_changed`、`shell_job_*`、`shell_domain_decision` 和 `tool_selection` 事件。恢复时会还原 session cwd、域名授权、文件版本和 job 历史；崩溃前仍为 running 的 job 标记为 interrupted，不尝试根据旧 PID 重连。
 - v4/v5 transcript 只进入 legacy viewer。writer、`--resume` 和 `--continue` 都不会把旧会话当成可执行 session，也不做双写或自动转换。
 - 可能写 workspace 的 Bash 在执行前后快照整个 workspace，忽略 `.git`、`.agentlab`、虚拟环境、依赖目录和缓存。默认预算为 20000 个文件、单文件 16 MiB、总内容 256 MiB；超预算必须明确批准“无完整 rewind 运行”。
 - 后台 Bash 保存启动快照，完成后生成 observed diff；如果期间出现其他 AgentLab transaction，则降级为 `non_rewindable_concurrent`，只做审计，不声称全部变化都属于该 job。
@@ -246,7 +247,7 @@ user-invocable: true                       # 可选，false 则不注册为斜�
 AgentLab 不再把所有规则堆进一个固定字符串。每次模型调用前，`PromptBuilder` 会按确定顺序组装五类上下文：稳定协作规则、根目录 `AGENTS.md`、当前权限与运行环境、Plan/Task/Subagent/MCP 状态，以及 compact 后仍需恢复的会话信息。
 
 - 只有工作区根目录 `AGENTS.md` 会作为项目指令加载；`CLAUDE.md` 和 `.claude/settings.json` 不进入模型上下文。
-- `AGENTS.md` 最多注入 64 KiB，超出部分会显示截断标记，模型可以再用 `read_file` 按需读取。
+- `AGENTS.md` 最多注入 64 KiB，超出部分会显示截断标记；模型可用 `Read` 搭配绝对路径按需分页读取（敏感文件仍受保护）。
 - 工具、网页、MCP 和 shell 输出统一标记为数据，不能覆盖平台规则、当前用户请求或项目指令。
 - 工具的使用方式跟随各自 schema 下发；权限、sandbox 和 workspace guard 仍是最终执行边界。
 
@@ -273,7 +274,7 @@ AgentLab 内置 MCP（Model Context Protocol）客户端，可以配置任意 MC
 ```text
 agentlab/
   cli.py                # Typer 入口，负责启动 TUI
-  session_runtime.py     # 组合 Session v6、Transaction、Checkpoint、Shell Job，提供运行时视图
+  session_runtime.py     # 组合 Session v7、Transaction、Checkpoint、Shell Job，提供运行时视图
   env.py                 # .env 多路径加载
   config.py              # 默认模型、上下文窗口等全局常量
   permissions.py         # 集中式权限判定
@@ -282,7 +283,7 @@ agentlab/
   hooks.py                # Hooks 扩展占位
   shell_*.py              # AST、权限报告、环境、Seatbelt、域名代理和后台 Job
   core/                    # Agent Loop、上下文压缩、工具执行、Subagent、Sandbox
-  storage/                 # Session v6：transcript、task、plan、artifact、transaction、checkpoint
+  storage/                 # Session v7：transcript、task、plan、artifact、transaction、checkpoint
   providers/               # LLM Provider 抽象与实现（当前：DeepSeek）
   tools/                   # 内置工具与 ToolRegistry
   tui/                     # Textual 全屏界面：state / reducer / widgets / commands

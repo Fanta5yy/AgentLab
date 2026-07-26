@@ -44,6 +44,20 @@ PlanReviewCallback = Callable[[dict], Awaitable[PlanReviewResult]]
 SandboxReviewCallback = Callable[[dict], Awaitable[SandboxReviewDecision]]
 
 
+def _bash_dedicated_file_tool_hint(command: str) -> str:
+    """Telemetry-only hint; Bash remains executable and is never rejected."""
+    import re
+
+    text = command.strip()
+    if re.search(r"(?:^|[;&|])\s*(?:cat|head|tail)\s+", text):
+        return "Read"
+    if re.search(r"(?:^|[;&|])\s*(?:grep|rg)\s+", text):
+        return "Grep"
+    if re.search(r"(?:^|[;&|])\s*find\s+", text):
+        return "Glob"
+    return ""
+
+
 def _contains_mutable_tool(registry: ToolRegistry, planned: list[PlannedToolCall]) -> bool:
     """Whether an already-approved segment must finish before a new preview."""
 
@@ -632,6 +646,15 @@ class CodingAgent:
                 outcomes: list[tuple[ToolStepState, ToolResult]] = []
                 for tool_index, tool_call in enumerate(provider_event.tool_calls or []):
                     self._raise_if_cancelled()
+                    if tool_call.name == "Bash":
+                        command_text = str(tool_call.arguments.get("command") or "")
+                        dedicated = _bash_dedicated_file_tool_hint(command_text)
+                        if dedicated:
+                            await self._emit_event(
+                                "tool_selection",
+                                run_state,
+                                {"tool_call_id": tool_call.id, "name": "Bash", "recommended_tool": dedicated, "command": command_text, "reason": "dedicated file tool can express this operation"},
+                            )
                     # Write tools are serial. Flush an earlier mutable segment
                     # before preparing the next mutation against the workspace.
                     if _contains_mutable_tool(self.registry, planned_calls):
@@ -822,7 +845,7 @@ class CodingAgent:
                         self._active_progress_evidence.append(self._tool_progress_evidence(tool_call.name, result))
                     if tool_call.name == "Bash" and result.metadata.get("error_code") == SHELL_UNAVAILABLE_CODE:
                         shell_workspace_unavailable = True
-                    self._record_research_tool_error(tool_call.name, result, research_error_counts)
+                    self._record_research_tool_error(tool_call, result, research_error_counts)
                     self.session.append_message(
                         {
                             "role": "tool",
@@ -1299,7 +1322,7 @@ class CodingAgent:
         scope = "all Bash calls" if global_block else "similar Bash calls"
         content = (
             f"Loop breaker denied {scope}: {blocked_reason}.\n\n"
-            "Do not retry Bash for this path. Use read_file, search_text, glob_files, web_search/web_fetch, or read-only MCP/browser tools instead; "
+            "Do not retry Bash for this path. Use Read, Glob, Grep, web_search/web_fetch, or read-only MCP/browser tools instead; "
             "if the existing evidence is enough, summarize it for the user."
         )
         return ToolResult(
@@ -1308,7 +1331,7 @@ class CodingAgent:
             {
                 "error_type": "loop_breaker_denied",
                 "blocked_reason": blocked_reason,
-                "suggested_alternatives": list(SHELL_READ_ONLY_ALTERNATIVES),
+                "suggested_alternatives": ["Read", "Glob", "Grep", "web_search", "web_fetch"],
                 "global_shell_block": global_block,
             },
         )
@@ -1329,9 +1352,9 @@ class CodingAgent:
                 "web research is already blocked by quota or backend availability in this run",
                 blocked_tool=name,
             )
-        if name in {"read_artifact", "read_tool_result", "read_file", "list_dir", "search_text", "glob_files"} and research_error_counts.get("artifact_path", 0) >= 2:
+        if name in {"Read", "Glob", "Grep", "read_artifact", "read_tool_result", "read_file", "list_dir", "search_text", "glob_files"} and any(key.startswith(f"{name}:") and value >= 2 for key, value in research_error_counts.items()):
             return self._research_loop_breaker_tool_result(
-                "similar path/artifact reads already failed repeatedly in this run",
+                "the same normalized file resource and operation already failed repeatedly in this run",
                 blocked_tool=name,
             )
         return None
@@ -1352,7 +1375,8 @@ class CodingAgent:
             },
         )
 
-    def _record_research_tool_error(self, tool_name: str, result: ToolResult, research_error_counts: dict[str, int]) -> None:
+    def _record_research_tool_error(self, tool_call: ToolCall, result: ToolResult, research_error_counts: dict[str, int]) -> None:
+        tool_name = tool_call.name
         error_type = str(result.metadata.get("error_type") or "")
         if error_type in {
             "web_quota_exceeded",
@@ -1364,10 +1388,18 @@ class CodingAgent:
             "web_provider_error",
         } or bool(result.metadata.get("quota_error")):
             research_error_counts["web_terminal"] = research_error_counts.get("web_terminal", 0) + 1
-        if error_type in {"path_escape", "artifact_not_found", "artifact_path_invalid"} or "Tool result not found" in result.content:
-            research_error_counts["artifact_path"] = research_error_counts.get("artifact_path", 0) + 1
-        if tool_name == "read_tool_result" and result.status == ToolStatus.ERROR:
-            research_error_counts["artifact_path"] = research_error_counts.get("artifact_path", 0) + 1
+        # Path corrections and invalid arguments are recoverable; count only
+        # repeated failures for one normalized resource and operation.
+        if error_type in {"invalid_path_argument", "path_escape", "artifact_path_invalid"}:
+            return
+        if result.status not in {ToolStatus.ERROR, ToolStatus.DENIED}:
+            return
+        if error_type not in {"artifact_not_found", "path_kind", "tool_error", "grep_error", "glob_invalid", "notebook_parse", "binary_file", "invalid_utf8", "sensitive_path"} and not result.metadata.get("retryable"):
+            return
+        resource = str(result.metadata.get("resource_id") or result.metadata.get("path") or tool_call.arguments.get("file_path") or tool_call.arguments.get("path") or tool_call.arguments.get("ref") or "unknown")
+        category = error_type or "io_error"
+        key = f"{tool_name}:{resource}:{category}"
+        research_error_counts[key] = research_error_counts.get(key, 0) + 1
 
     def _research_loop_breaker_tool_result(self, blocked_reason: str, *, blocked_tool: str) -> ToolResult:
         content = (

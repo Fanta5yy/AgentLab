@@ -243,7 +243,7 @@ class ContextManager:
         if self._project_instruction_truncated:
             content += (
                 "\n\n[AGENTS.md was truncated to 64 KiB for the model context. "
-                "Use read_file(path=\"AGENTS.md\") if a later section is needed.]"
+                "Use Read(file_path=absolute_path_to_AGENTS.md, offset=...) if a later section is needed.]"
             )
         return content
 

@@ -318,5 +318,5 @@ def _compact_mcp_model_content(tool: McpToolInfo, data: dict[str, Any]) -> str:
                 lines.append(f"   snippet: {content[:700]}")
     if not lines:
         return texts[0][:6000]
-    lines.append("Use these compact results to answer. Do not call read_file for session artifacts; use read_artifact only with an exact artifact_ref/result_ref/transcript_ref if this summary is insufficient.")
+    lines.append("Use these compact results to answer. Do not use Read for session artifacts; use read_artifact only with an exact artifact_ref/result_ref/transcript_ref if this summary is insufficient.")
     return "\n".join(lines)[:8000]

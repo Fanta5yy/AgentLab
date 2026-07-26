@@ -47,8 +47,8 @@ def _session_memory_key(tool_name: str, arguments: dict[str, Any], cwd, *, permi
 
         host = normalize_host(urlsplit(str(arguments.get("url") or "")).hostname or "")
         return f"web_fetch:{host}" if host else None
-    if tool_name in {"write_file", "edit_file", "apply_patch", "read_file", "list_dir", "search_text", "glob_files"}:
-        path = arguments.get("file_path")
+    if tool_name in {"Write", "Edit", "NotebookEdit", "write_file", "edit_file", "apply_patch", "Read", "Glob", "Grep", "read_file", "list_dir", "search_text", "glob_files"}:
+        path = arguments.get("file_path") or arguments.get("notebook_path") or arguments.get("path")
         if tool_name == "apply_patch":
             import hashlib
 
@@ -157,6 +157,17 @@ class ToolExecutor:
                 run_config=self.run_config,
                 session_id=self.session.session_id,
             )
+        if tool_call.name == "Bash":
+            denied_resource = self._previously_denied_file_resource(str(tool_call.arguments.get("command") or ""))
+            if denied_resource:
+                outcome = PermissionOutcome(
+                    PermissionAction.HARD_DENY,
+                    f"Bash cannot bypass a previous sensitive file denial for {denied_resource}",
+                    risk=PermissionRisk.DANGEROUS,
+                    agent_instruction="Use a non-sensitive workspace file; do not retry the denied resource through Bash.",
+                    safer_alternative="Use Read on an authorized workspace path.",
+                    metadata={**outcome.metadata, "sensitive_path": True, "denied_resource": denied_resource},
+                )
         if tool_call.name == "Bash" and outcome.action not in {
             PermissionAction.HARD_DENY,
             PermissionAction.BLOCKED_BY_SANDBOX,
@@ -235,10 +246,24 @@ class ToolExecutor:
             step.metadata.update(self._mcp_permission_metadata(tool_call.name, tool_call.arguments))
         return step, decision, outcome
 
+    def _previously_denied_file_resource(self, command: str) -> str:
+        try:
+            events = self.session.load()
+        except Exception:
+            return ""
+        for event in reversed(events):
+            payload = getattr(event, "payload", {})
+            if not isinstance(payload, dict) or payload.get("error_type") != "sensitive_path":
+                continue
+            path = str(payload.get("path") or "")
+            if path and path in command:
+                return path
+        return ""
+
     def prepare_file_mutation(self, tool_call, *, run_id: str = "") -> tuple[Any | None, ToolResult | None]:
         """Build the immutable edit plan before approval, once per tool call."""
 
-        if tool_call.name not in {"write_file", "edit_file", "apply_patch"}:
+        if tool_call.name not in {"Write", "Edit", "NotebookEdit", "write_file", "edit_file", "apply_patch"}:
             return None, None
         tool = self.registry.get(tool_call.name)
         if tool is None:
@@ -249,19 +274,31 @@ class ToolExecutor:
             return None, ToolResult(ToolStatus.ERROR, f"Invalid arguments for {tool_call.name}: {exc}", {"error_type": "validation_error"})
         workspace = self.sandbox.tool_cwd(self.cwd) if self.sandbox is not None else self.cwd
         try:
-            if tool_call.name == "write_file":
+            if tool_call.name in {"Write", "Edit", "NotebookEdit"}:
+                from agentlab.tools.workspace_files import WorkspaceFileService
+
+                raw_path = getattr(args, "file_path", None) or getattr(args, "notebook_path", None)
+                target = WorkspaceFileService(workspace).resolve(raw_path, ctx=ToolExecutionContext(run_config=self.run_config, permission_mode=self.permission_mode), write=True)
+                if target.relative_path is None:
+                    raise FileMutationError("writes outside the workspace are not allowed", error_type="path_escape", path=str(target.absolute_path))
+                if tool_call.name == "NotebookEdit":
+                    return None, None
+                file_path = target.relative_path
+            else:
+                file_path = None
+            if tool_call.name in {"Write", "write_file"}:
                 plan = prepare_write(
                     workspace,
-                    file_path=args.file_path,
+                    file_path=file_path or args.file_path,
                     content=args.content,
                     read_cache=self.read_state,
                     run_id=run_id,
                     tool_call_id=tool_call.id,
                 )
-            elif tool_call.name == "edit_file":
+            elif tool_call.name in {"Edit", "edit_file"}:
                 plan = prepare_edit(
                     workspace,
-                    file_path=args.file_path,
+                    file_path=file_path or args.file_path,
                     old_string=args.old_string,
                     new_string=args.new_string,
                     replace_all=args.replace_all,
@@ -361,6 +398,16 @@ class ToolExecutor:
         )
 
     async def auto_review(self, tool_call, outcome: PermissionOutcome) -> tuple[AutoReviewResult, AutoClassifierAudit | None]:
+        if tool_call.name == "Bash" and (
+            outcome.risk == PermissionRisk.UNKNOWN
+            or str(outcome.metadata.get("shell_parse_status") or "ok") != "ok"
+            or bool(outcome.metadata.get("shell_unknown"))
+        ):
+            return AutoReviewResult(
+                AutoReviewAction.ESCALATE_TO_USER,
+                "Bash AST parsing or semantic classification is unknown; provider auto-review cannot approve it",
+                "Simplify the command into inspectable subcommands or ask the user for approval.",
+            ), None
         if (
             outcome.risk == PermissionRisk.NETWORK
             or outcome.metadata.get("web_domain_approval")

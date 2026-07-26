@@ -57,7 +57,7 @@ def build_diff_preview(cwd: Path, tool_name: str, arguments: dict[str, Any]) -> 
         ]
         return DiffPreview(path="(multiple files)", review=build_diff_set(source="tool_preview", files=files))
 
-    if tool_name not in {"write_file", "edit_file"}:
+    if tool_name not in {"Write", "Edit", "NotebookEdit", "write_file", "edit_file"}:
         return None
 
     path_value = str(arguments.get("file_path") or "")
@@ -84,7 +84,7 @@ def build_diff_preview(cwd: Path, tool_name: str, arguments: dict[str, Any]) -> 
             return DiffPreview(path=path_value, review=build_diff_set(source="tool_preview", files=[], error=error), error=error)
         before_exists = True
 
-    if tool_name == "write_file":
+    if tool_name in {"Write", "write_file"}:
         new_text = str(arguments.get("content", ""))
     else:
         old = str(arguments.get("old_string", ""))

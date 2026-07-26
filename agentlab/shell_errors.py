@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-SHELL_READ_ONLY_ALTERNATIVES = ["read_file", "search_text", "glob_files", "mcp/read-only tools"]
+SHELL_READ_ONLY_ALTERNATIVES = ["Read", "Glob", "Grep", "mcp/read-only tools"]
 SHELL_UNAVAILABLE_CODE = "shell_unavailable_for_workspace"
 
 
@@ -32,6 +32,6 @@ def shell_unavailable_message(reason: str) -> str:
     return (
         f"{detail}\n\n"
         "Current workspace cannot run shell commands because AgentLab cannot prepare the shell sandbox here. "
-        "Do not retry Bash in this run. Use read_file, search_text, glob_files, web_search/web_fetch, or read-only MCP/browser tools instead; "
+        "Do not retry Bash in this run. Use Read, Glob, Grep, web_search/web_fetch, or read-only MCP/browser tools instead; "
         "or ask the user to initialize/enter a git repository or change the shell sandbox settings."
     )

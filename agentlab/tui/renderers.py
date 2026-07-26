@@ -64,12 +64,12 @@ class ToolRendererRegistry:
 def default_tool_renderers() -> ToolRendererRegistry:
     registry = ToolRendererRegistry()
     registry.register(
-        {"read_file", "read_tool_result", "read_artifact", "list_dir", "search_text", "glob_files"},
+        {"Read", "Glob", "Grep", "NotebookEdit", "read_file", "read_tool_result", "read_artifact", "list_dir", "search_text", "glob_files"},
         render_read,
     )
     registry.register({"web_search", "web_fetch"}, render_web)
     registry.register({"Bash", "ShellJobRead", "ShellJobStop"}, render_shell)
-    registry.register({"write_file", "edit_file", "apply_patch", "sandbox_apply"}, render_write)
+    registry.register({"Write", "Edit", "NotebookEdit", "write_file", "edit_file", "apply_patch", "sandbox_apply"}, render_write)
     registry.register({"TaskCreate", "TaskUpdate", "TaskList", "TaskGet"}, render_task)
     registry.register({"Agent", "SendMessage"}, render_agent)
     registry.register({"mcp_list_servers", "mcp_list_tools", "mcp_call_tool"}, render_mcp)
@@ -82,6 +82,8 @@ def render_read(entry: TranscriptEntry, _: AppState | None = None) -> ToolPresen
         "list_dir": ("Listing", "Listed"),
         "search_text": ("Searching", "Searched"),
         "glob_files": ("Matching", "Matched"),
+        "Glob": ("Matching", "Matched"),
+        "Grep": ("Searching", "Searched"),
     }.get(entry.tool_name, ("Reading", "Read"))[0 if entry.streaming else 1]
     lines = _line_count(entry.content)
     chip = f"{lines} {'line' if lines == 1 else 'lines'}" if lines else ""
@@ -264,7 +266,7 @@ def tool_activity_summary(entry: TranscriptEntry, state: AppState | None = None)
         action, label = "Listing MCP tools", ""
     elif entry.tool_name == "mcp_call_tool":
         action, label = "Calling MCP tool", ""
-    elif entry.tool_name in {"write_file", "edit_file", "apply_patch", "sandbox_apply"}:
+    elif entry.tool_name in {"Write", "Edit", "NotebookEdit", "write_file", "edit_file", "apply_patch", "sandbox_apply"}:
         label = ""
     elif action == "Using":
         action = f"Running {label or entry.tool_name or 'tool'}"
