@@ -1128,6 +1128,11 @@ class AgentLabApp(App[None]):
             return
         entry.expanded = not entry.expanded
         entry.touch()
+        row_id = str(entry.metadata.get("presentation_row_id") or "")
+        row = transcript.presentation.rows.get(row_id)
+        if row is not None:
+            row.expanded = entry.expanded
+            row.touch()
         await self._refresh_regions(Region.TRANSCRIPT)
 
     async def on_transcript_view_load_older(self, _: TranscriptView.LoadOlder) -> None:
@@ -1411,6 +1416,11 @@ class AgentLabApp(App[None]):
             }:
                 entry.expanded = expanded
                 entry.touch()
+                row_id = str(entry.metadata.get("presentation_row_id") or "")
+                row = transcript.presentation.rows.get(row_id)
+                if row is not None:
+                    row.expanded = expanded
+                    row.touch()
         await self._refresh_regions(Region.TRANSCRIPT)
 
     async def action_steer(self) -> None:

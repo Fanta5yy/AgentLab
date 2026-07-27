@@ -48,9 +48,10 @@ def test_task_result_is_semantic_and_collapsed_by_default() -> None:
 
     entry.expanded = True
     expanded = render_task(entry)
-    assert "Arguments:" in expanded.body
-    assert "Result:" in expanded.body
-    assert '"schema_version": 2' in expanded.body
+    assert "Arguments:" not in expanded.body
+    assert "Result:" not in expanded.body
+    assert "Inspect layout · pending" in expanded.body
+    assert "schema_version" not in expanded.body
 
 
 def test_fallback_hides_structured_payload_until_expanded() -> None:
@@ -67,8 +68,29 @@ def test_fallback_hides_structured_payload_until_expanded() -> None:
 
     entry.expanded = True
     expanded = render_fallback(entry)
-    assert '"payload"' in expanded.body
-    assert "long detail" in expanded.body
+    assert expanded.body == "Output:\n  result"
+    assert "payload" not in expanded.body
+    assert "long detail" not in expanded.body
+
+
+def test_expanded_shell_uses_bounded_semantic_output() -> None:
+    entry = _entry(
+        "Bash",
+        arguments={"command": "pytest"},
+        metadata={"exit_code": 0, "duration_ms": 2200},
+        content="\n".join(f"line {index}" for index in range(12)),
+        expanded=True,
+    )
+
+    presentation = render_shell(entry)
+
+    assert "Exit status: 0" in presentation.body
+    assert "Duration: 2s" in presentation.body
+    assert "Output:" in presentation.body
+    assert "line 0" in presentation.body
+    assert "line 11" in presentation.body
+    assert "... 4 lines omitted ..." in presentation.body
+    assert "line 5" not in presentation.body
 
 
 def test_error_preview_is_bounded_even_for_one_line_json() -> None:

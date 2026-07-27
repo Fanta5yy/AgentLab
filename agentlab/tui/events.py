@@ -7,9 +7,20 @@ from enum import IntFlag, auto
 from time import monotonic
 from typing import Any
 
+from agentlab.shell_analysis import classify_shell_display_category, normalize_shell_command
 from agentlab.session_runtime import SessionEvent
 from agentlab.tui.renderers import tool_activity_summary
-from agentlab.tui.state import ActivitySummary, AgentViewState, ActivityItem, AppState, TranscriptEntry, TranscriptKind, TranscriptState
+from agentlab.tui.state import (
+    ActivitySummary,
+    AgentViewState,
+    ActivityItem,
+    AppState,
+    PresentationRow,
+    ToolPresentationBinding,
+    TranscriptEntry,
+    TranscriptKind,
+    TranscriptState,
+)
 
 
 FILE_READ_TOOLS = {
@@ -49,17 +60,23 @@ class UiEvent:
     type: str
     payload: dict[str, Any]
     run_id: str = ""
-    model_call: int = 0
+    model_call: int | None = None
     step_key: str = ""
 
 
 def adapt_runtime_event(event_type: str, payload: dict[str, Any]) -> UiEvent:
     data = dict(payload)
     run_id = str(data.get("run_id") or "")
-    model_call = int(data.get("model_call") or data.get("modelCall") or 0)
+    raw_model_call = data.get("model_call", data.get("modelCall"))
+    model_call = int(raw_model_call) if raw_model_call not in {None, ""} else None
     tool_call_id = str(data.get("tool_call_id") or data.get("toolCallId") or "")
     tool_index = data.get("tool_index", data.get("tool_call_index", ""))
-    step_key = f"{run_id}:model:{model_call}:tool:{tool_call_id or tool_index}" if tool_call_id or tool_index != "" else f"{run_id}:model:{model_call}"
+    if event_type == "tool_progress" and model_call is None:
+        step_key = f"{run_id}:tool:{tool_call_id or tool_index}"
+    elif tool_call_id or tool_index != "":
+        step_key = f"{run_id}:model:{model_call or 0}:tool:{tool_call_id or tool_index}"
+    else:
+        step_key = f"{run_id}:model:{model_call or 0}"
     return UiEvent(event_type, data, run_id, model_call, step_key)
 
 
@@ -125,6 +142,10 @@ def reduce_event(state: AppState, event: UiEvent) -> Region:
     if event_type == "run_started":
         state.live.items.clear()
         state.live.order.clear()
+        state.live.narration.thinking_started_at = None
+        state.live.narration.thinking_visible_until = 0.0
+        state.live.narration.thought_duration_ms = None
+        state.live.narration.thought_visible_until = 0.0
         if "welcome" in state.transcript.entries:
             state.transcript.entries.pop("welcome", None)
             state.transcript.order = [entry_id for entry_id in state.transcript.order if entry_id != "welcome"]
@@ -163,7 +184,10 @@ def reduce_event(state: AppState, event: UiEvent) -> Region:
         item.revision += 1
         state.live.visible = True
         state.live.phase = "waiting"
-        state.live.label = "Preparing context..." if event_type == "model_context_prepared" else "Waiting for model..."
+        state.live.label = _narration_label(
+            state,
+            "Preparing context..." if event_type == "model_context_prepared" else "Waiting for model...",
+        )
         return Region.LIVE | Region.FOOTER
 
     if event_type == "model_completed":
@@ -176,9 +200,7 @@ def reduce_event(state: AppState, event: UiEvent) -> Region:
         entry.touch()
         state.transcript.model_durations_ms[entry.step_key] = duration_ms
         _sync_activity_thinking(state, entry)
-        state.live.phase = "waiting"
-        state.live.visible = False
-        state.live.label = ""
+        _show_completed_thought(state, duration_ms, now=monotonic())
         return Region.TRANSCRIPT | Region.LIVE
 
     if event_type in {"microcompact_start", "full_compact_start", "compact_restore_start"}:
@@ -214,21 +236,35 @@ def reduce_event(state: AppState, event: UiEvent) -> Region:
             entry.content += str(payload.get("delta") or "")
             entry.streaming = True
         else:
+            thought_now = monotonic() if entry.started_at is not None else 0.0
             entry.content = str(payload.get("content") or entry.content)
             entry.streaming = False
             if entry.duration_ms is None and entry.started_at is not None:
-                entry.duration_ms = max(0, round((monotonic() - entry.started_at) * 1000))
+                entry.duration_ms = max(0, round((thought_now - entry.started_at) * 1000))
             entry.status = "ok"
         entry.title = "Thinking"
         entry.touch()
         _sync_activity_thinking(state, entry)
-        state.live.phase = "thinking"
-        state.live.visible = False
+        state.live.phase = "thinking" if event_type == "thinking_delta" or entry.started_at is not None else "waiting"
+        state.live.visible = event_type == "thinking_delta" or entry.started_at is not None
+        if event_type == "thinking_delta":
+            if state.live.narration.thinking_started_at is None:
+                state.live.narration.thinking_started_at = entry.started_at
+                state.live.narration.thinking_visible_until = (entry.started_at or monotonic()) + 2.0
+            state.live.narration.source = "thinking"
+            state.live.label = _narration_label(state, "Thinking...")
+        else:
+            duration = entry.duration_ms or 0
+            if thought_now:
+                _show_completed_thought(state, duration, now=thought_now)
         if event_type == "thinking_message":
             _collapse_old_steps(state)
         return Region.TRANSCRIPT | Region.LIVE
 
     if event_type in {"assistant_delta", "assistant_progress", "assistant_message"}:
+        if str(payload.get("delta") or payload.get("content") or "").strip():
+            assistant_id = f"{run_id}:model:{event.model_call or 0}:assistant"
+            _start_execution_segment(state, run_id, assistant_id, kind="assistant")
         entry = _model_entry(state, event, TranscriptKind.ASSISTANT)
         if event_type == "assistant_delta":
             entry.content += str(payload.get("delta") or "")
@@ -237,10 +273,11 @@ def reduce_event(state: AppState, event: UiEvent) -> Region:
             entry.content = str(payload.get("content") or entry.content)
             entry.streaming = event_type == "assistant_progress"
         entry.title = "AgentLab"
+        entry.metadata["presentation_segment"] = _current_segment_id(state, run_id)
         entry.touch()
         state.live.phase = "composing"
         state.live.visible = entry.streaming
-        state.live.label = "Writing response..." if entry.streaming else ""
+        state.live.label = _narration_label(state, "Writing response...") if entry.streaming else ""
         if event_type == "assistant_message":
             _collapse_old_steps(state)
         return Region.TRANSCRIPT | Region.LIVE
@@ -252,17 +289,26 @@ def reduce_event(state: AppState, event: UiEvent) -> Region:
         entry.arguments_text += str(payload.get("arguments_delta") or "")
         entry.status = "preparing"
         entry.streaming = True
+        if entry.started_at is None:
+            entry.started_at = monotonic()
         entry.touch()
         _update_tool_activity(state, entry)
+        _reduce_exploration_activity(state, entry, event_type, payload)
         _sync_live_tool_activity(state)
         return Region.TRANSCRIPT | Region.LIVE
 
-    if event_type in {"tool_requested", "permission_requested", "tool_started", "tool_progress", "tool_finished"}:
+    if event_type == "tool_progress":
+        return _reduce_tool_progress(state, event, payload)
+
+    if event_type in {"tool_requested", "permission_requested", "tool_started", "tool_finished"}:
         entry = _tool_entry(state, event)
         entry.tool_name = str(payload.get("name") or entry.tool_name or "unknown_tool")
         entry.title = entry.tool_name
         entry.arguments = dict(payload.get("arguments") or entry.arguments)
         entry.metadata.update(dict(payload.get("metadata") or {}))
+        for key in ("source", "user_direct"):
+            if key in payload:
+                entry.metadata[key] = payload[key]
         for key in ("duration_ms", "error_type"):
             if payload.get(key) not in {None, ""}:
                 entry.metadata[key] = payload[key]
@@ -278,6 +324,8 @@ def reduce_event(state: AppState, event: UiEvent) -> Region:
             "tool_finished": str(payload.get("status") or "ok"),
         }[event_type]
         entry.streaming = event_type in {"tool_requested", "permission_requested", "tool_started", "tool_progress"}
+        if entry.started_at is None:
+            entry.started_at = monotonic()
         if payload.get("diff_preview"):
             entry.metadata["diff_preview"] = payload["diff_preview"]
         entry.touch()
@@ -292,6 +340,10 @@ def reduce_event(state: AppState, event: UiEvent) -> Region:
         return regions
 
     if event_type in {"workspace_change_prepared", "workspace_change_committed", "workspace_change_failed", "workspace_recovery_resolved", "run_diff_ready"}:
+        # A durable workspace transaction is a visible structural action. The
+        # Bash or edit that led to it may remain in the preceding compact row,
+        # but later exploration starts a fresh segment.
+        _close_activity_group(state, _current_segment_id(state, run_id))
         transaction_id = str(payload.get("transaction_id") or payload.get("tool_call_id") or "workspace")
         entry = state.transcript.upsert(
             TranscriptEntry(
@@ -327,18 +379,8 @@ def reduce_event(state: AppState, event: UiEvent) -> Region:
         return Region.TRANSCRIPT | Region.LIVE | Region.FOOTER
 
     if event_type == "checkpoint_created":
-        state.transcript.upsert(
-            TranscriptEntry(
-                id=f"checkpoint:{payload.get('checkpoint_id') or run_id}",
-                kind=TranscriptKind.STATUS,
-                run_id=run_id,
-                title="Checkpoint created",
-                content=str(payload.get("message_id") or payload.get("checkpoint_id") or ""),
-                status="ok",
-                metadata=dict(payload),
-            )
-        )
-        return Region.TRANSCRIPT | Region.FOOTER
+        # Checkpoints are durable rewind state, not execution-flow content.
+        return Region.FOOTER
 
     if event_type in {"rewind_started", "rewind_completed", "rewind_failed"}:
         state.transcript.upsert(
@@ -450,18 +492,30 @@ def reduce_event(state: AppState, event: UiEvent) -> Region:
         state.live.visible = False
         state.live.phase = "idle"
         state.live.label = ""
+        state.live.narration.thinking_started_at = None
+        state.live.narration.thinking_visible_until = 0.0
+        state.live.narration.thought_visible_until = 0.0
         active_statuses = {"waiting", "preparing", "requested", "running", "awaiting_approval", "review_ready"}
         for item in state.live.items.values():
             if item.status in active_statuses:
                 item.status = "done" if event_type == "run_finished" else event_type.removeprefix("run_")
                 item.revision += 1
-        for entry in state.transcript.entries.values():
+        for entry in list(state.transcript.entries.values()):
             if entry.run_id == run_id:
                 if entry.kind == TranscriptKind.TOOL and entry.status in active_statuses:
                     entry.status = "done" if event_type == "run_finished" else event_type.removeprefix("run_")
                 entry.streaming = False
                 entry.touch()
-        for entry in state.transcript.entries.values():
+                if (
+                    entry.kind == TranscriptKind.TOOL
+                    # Ordinary execution errors remain evidence in the compact
+                    # exploration row. Only a user-visible refusal, policy
+                    # block, or cancellation must become structural here.
+                    and entry.status in {"denied", "blocked", "cancelled"}
+                    and entry.metadata.get("activity_group_id")
+                ):
+                    _detach_activity_member(state, entry)
+        for entry in list(state.transcript.entries.values()):
             if entry.kind == TranscriptKind.ACTIVITY_GROUP and entry.run_id == run_id:
                 _refresh_activity_group(state, entry)
         return Region.TRANSCRIPT | Region.LIVE | Region.FOOTER
@@ -492,19 +546,171 @@ def reduce_event(state: AppState, event: UiEvent) -> Region:
     return regions
 
 
+def _current_segment_id(state: AppState, run_id: str) -> str:
+    presentation = state.transcript.presentation
+    current = presentation.current_segment_by_run.get(run_id)
+    if current:
+        return current
+    segment_id = f"{run_id}:segment:0"
+    presentation.current_segment_by_run[run_id] = segment_id
+    presentation.segment_counts.setdefault(run_id, 0)
+    return segment_id
+
+
+def _start_execution_segment(state: AppState, run_id: str, anchor_id: str, *, kind: str) -> str:
+    """Advance only when a new visible assistant message starts a segment."""
+
+    presentation = state.transcript.presentation
+    current = _current_segment_id(state, run_id)
+    previous_anchor = presentation.assistant_entry_by_run.get(run_id)
+    if previous_anchor and previous_anchor != anchor_id:
+        next_seq = presentation.segment_counts.get(run_id, 0) + 1
+        presentation.segment_counts[run_id] = next_seq
+        old_segment = current
+        presentation.active_activity_groups.pop(old_segment, None)
+        current = f"{run_id}:segment:{next_seq}"
+        presentation.current_segment_by_run[run_id] = current
+        presentation.segment_has_content.discard(current)
+        try:
+            model_call = int(anchor_id.split(":model:", 1)[1].split(":", 1)[0])
+        except (IndexError, ValueError):
+            model_call = -1
+        if model_call >= 0:
+            for entry in state.transcript.entries.values():
+                if entry.kind == TranscriptKind.THINKING and entry.run_id == run_id and entry.model_call == model_call:
+                    entry.metadata["presentation_segment"] = current
+    presentation.assistant_entry_by_run[run_id] = anchor_id
+    if kind == "assistant":
+        presentation.segment_has_content.add(current)
+    return current
+
+
+def _segment_for_entry(state: AppState, entry: TranscriptEntry) -> str:
+    segment_id = str(entry.metadata.get("presentation_segment") or "")
+    if segment_id:
+        return segment_id
+    segment_id = _current_segment_id(state, entry.run_id)
+    entry.metadata["presentation_segment"] = segment_id
+    return segment_id
+
+
+def _tool_call_binding_key(event: UiEvent) -> str:
+    tool_call_id = str(event.payload.get("tool_call_id") or event.payload.get("toolCallId") or "")
+    return f"{event.run_id}:tool-call:{tool_call_id}" if tool_call_id else ""
+
+
+def _tool_index_binding_keys(event: UiEvent) -> tuple[str, ...]:
+    tool_index = event.payload.get("tool_index", event.payload.get("tool_call_index", ""))
+    if tool_index == "":
+        return ()
+    keys: list[str] = []
+    if event.model_call is not None:
+        keys.append(f"{event.run_id}:model:{event.model_call}:tool-index:{tool_index}")
+    # A progress event is allowed to omit model_call. This key is only used
+    # when it has one unambiguous candidate in the raw transcript.
+    keys.append(f"{event.run_id}:tool-index:{tool_index}")
+    return tuple(keys)
+
+
+def _tool_binding_keys(event: UiEvent) -> tuple[str, ...]:
+    call_key = _tool_call_binding_key(event)
+    return ((call_key,) if call_key else ()) + _tool_index_binding_keys(event)
+
+
+def _bind_tool_entry(state: AppState, event: UiEvent, entry: TranscriptEntry) -> None:
+    for key in _tool_binding_keys(event):
+        state.transcript.presentation.bind_tool(key, entry.id)
+
+
+def _take_pending_progress(state: AppState, event: UiEvent, entry: TranscriptEntry) -> dict[str, Any] | None:
+    presentation = state.transcript.presentation
+    for key in _tool_binding_keys(event):
+        pending = presentation.pending_progress.pop(key, None)
+        if pending is not None:
+            return pending
+    return presentation.pending_progress.pop(entry.id, None)
+
+
+def _bound_tool_entry(state: AppState, event: UiEvent) -> TranscriptEntry | None:
+    payload = event.payload
+    presentation = state.transcript.presentation
+    tool_call_id = str(payload.get("tool_call_id") or payload.get("toolCallId") or "")
+    if tool_call_id:
+        entry_id = presentation.tool_bindings.get(_tool_call_binding_key(event))
+        entry = state.transcript.entries.get(entry_id or "")
+        if entry is not None and entry.kind == TranscriptKind.TOOL:
+            return entry
+        entry = next(
+            (
+                candidate
+                for candidate in state.transcript.entries.values()
+                if candidate.kind == TranscriptKind.TOOL
+                and candidate.run_id == event.run_id
+                and candidate.tool_call_id == tool_call_id
+            ),
+            None,
+        )
+        if entry is not None:
+            _bind_tool_entry(state, event, entry)
+            return entry
+    tool_index = payload.get("tool_index", payload.get("tool_call_index", ""))
+    if tool_index != "":
+        for key in _tool_index_binding_keys(event):
+            entry_id = presentation.tool_bindings.get(key)
+            entry = state.transcript.entries.get(entry_id or "")
+            if entry is not None and entry.kind == TranscriptKind.TOOL:
+                return entry
+        candidates = [
+            candidate
+            for candidate in state.transcript.entries.values()
+            if candidate.kind == TranscriptKind.TOOL
+            and candidate.run_id == event.run_id
+            and candidate.metadata.get("tool_index") == tool_index
+            and (event.model_call is None or candidate.model_call == event.model_call)
+        ]
+        if len(candidates) == 1:
+            _bind_tool_entry(state, event, candidates[0])
+            return candidates[0]
+    return None
+
+
+def _reduce_tool_progress(state: AppState, event: UiEvent, payload: dict[str, Any]) -> Region:
+    presentation = state.transcript.presentation
+    entry = _bound_tool_entry(state, event)
+    progress = payload.get("progress")
+    if entry is None:
+        keys = _tool_binding_keys(event)
+        if keys:
+            presentation.pending_progress[keys[0]] = dict(progress) if isinstance(progress, dict) else {"message": str(progress or "")}
+        return Region.LIVE | Region.FOOTER
+    entry.metadata["progress"] = progress
+    entry.streaming = entry.status not in {"ok", "error", "failed", "denied", "blocked", "cancelled"}
+    entry.touch()
+    _update_tool_activity(state, entry)
+    group_id = str(entry.metadata.get("activity_group_id") or "")
+    group = state.transcript.entries.get(group_id)
+    if group is not None and group.kind == TranscriptKind.ACTIVITY_GROUP:
+        _refresh_activity_group(state, group)
+    _sync_live_tool_activity(state)
+    return Region.TRANSCRIPT | Region.LIVE | Region.FOOTER
+
+
 def _model_entry(state: AppState, event: UiEvent, kind: TranscriptKind) -> TranscriptEntry:
-    entry_id = f"{event.run_id}:model:{event.model_call}:{kind.value}"
-    return state.transcript.upsert(
+    model_call = event.model_call or int(event.payload.get("model_call") or 0)
+    entry_id = f"{event.run_id}:model:{model_call}:{kind.value}"
+    entry = state.transcript.upsert(
         TranscriptEntry(
             id=entry_id,
             kind=kind,
             run_id=event.run_id,
-            model_call=event.model_call,
-            step_key=f"{event.run_id}:model:{event.model_call}",
+            model_call=model_call,
+            step_key=f"{event.run_id}:model:{model_call}",
             streaming=True,
             expanded=state.transcript.all_steps_expanded if kind == TranscriptKind.THINKING else False,
         )
     )
+    entry.metadata.setdefault("presentation_segment", _current_segment_id(state, event.run_id))
+    return entry
 
 
 def _tool_entry(state: AppState, event: UiEvent) -> TranscriptEntry:
@@ -512,7 +718,34 @@ def _tool_entry(state: AppState, event: UiEvent) -> TranscriptEntry:
     tool_call_id = str(payload.get("tool_call_id") or "")
     tool_index = payload.get("tool_call_index", payload.get("tool_index", ""))
     identity = tool_call_id or str(tool_index)
-    entry_id = f"{event.run_id}:model:{event.model_call}:tool:{identity}"
+    presentation = state.transcript.presentation
+    if tool_call_id:
+        bound_id = presentation.tool_bindings.get(_tool_call_binding_key(event))
+        bound = state.transcript.entries.get(bound_id or "")
+        if bound is not None and bound.kind == TranscriptKind.TOOL:
+            return bound
+        existing = next(
+            (
+                entry
+                for entry in state.transcript.entries.values()
+                if entry.kind == TranscriptKind.TOOL
+                and entry.run_id == event.run_id
+                and entry.tool_call_id == tool_call_id
+            ),
+            None,
+        )
+        if existing is not None:
+            _bind_tool_entry(state, event, existing)
+            return existing
+    elif tool_index != "":
+        for key in _tool_index_binding_keys(event):
+            bound_id = presentation.tool_bindings.get(key)
+            bound = state.transcript.entries.get(bound_id or "")
+            if bound is not None and bound.kind == TranscriptKind.TOOL:
+                return bound
+
+    model_call = event.model_call or int(payload.get("model_call") or 0)
+    entry_id = f"{event.run_id}:model:{model_call}:tool:{identity}"
     if tool_call_id and tool_index != "":
         provisional = next(
             (
@@ -520,7 +753,7 @@ def _tool_entry(state: AppState, event: UiEvent) -> TranscriptEntry:
                 for entry in state.transcript.entries.values()
                 if entry.kind == TranscriptKind.TOOL
                 and entry.run_id == event.run_id
-                and entry.model_call == event.model_call
+                and entry.model_call == model_call
                 and entry.metadata.get("tool_index") == tool_index
             ),
             None,
@@ -532,17 +765,24 @@ def _tool_entry(state: AppState, event: UiEvent) -> TranscriptEntry:
             provisional.tool_call_id = tool_call_id
             state.transcript.entries[entry_id] = provisional
             state.transcript.order = [entry_id if candidate == old_id else candidate for candidate in state.transcript.order]
+            state.transcript.presentation.replace_entry_id(old_id, entry_id)
+            provisional.metadata.setdefault("presentation_segment", _current_segment_id(state, event.run_id))
+            _bind_tool_entry(state, event, provisional)
+            pending = _take_pending_progress(state, event, provisional)
+            if pending is not None:
+                provisional.metadata["progress"] = pending
             for group in state.transcript.entries.values():
                 if group.kind == TranscriptKind.ACTIVITY_GROUP:
                     group.member_ids = [entry_id if candidate == old_id else candidate for candidate in group.member_ids]
+                    _refresh_activity_group(state, group)
             return provisional
     entry = state.transcript.upsert(
         TranscriptEntry(
             id=entry_id,
             kind=TranscriptKind.TOOL,
             run_id=event.run_id,
-            model_call=event.model_call,
-            step_key=f"{event.run_id}:model:{event.model_call}",
+            model_call=model_call,
+            step_key=f"{event.run_id}:model:{model_call}",
             tool_call_id=tool_call_id,
             streaming=True,
             expanded=state.transcript.all_steps_expanded,
@@ -550,6 +790,12 @@ def _tool_entry(state: AppState, event: UiEvent) -> TranscriptEntry:
     )
     if tool_index != "":
         entry.metadata["tool_index"] = tool_index
+    entry.metadata.setdefault("presentation_segment", _current_segment_id(state, event.run_id))
+    _bind_tool_entry(state, event, entry)
+    pending = _take_pending_progress(state, event, entry)
+    if pending is not None:
+        entry.metadata["progress"] = pending
+        entry.streaming = True
     return entry
 
 
@@ -559,22 +805,66 @@ def _reduce_exploration_activity(
     event_type: str,
     payload: dict[str, Any],
 ) -> None:
-    """Fold safe exploration steps into one transcript row without hiding approvals."""
+    """Fold a tool lifecycle into one stable exploration presentation row."""
 
-    if event_type == "permission_requested" or str(payload.get("decision") or "") == "ask":
-        _detach_activity_member(state, entry)
-        _close_activity_group(state, entry.step_key)
-        return
-
+    presentation = state.transcript.presentation
+    tool_key = entry.id
     category = _exploration_category(entry)
-    if category is None:
-        _close_activity_group(state, entry.step_key)
+    binding = presentation.tool_projections.get(tool_key)
+
+    # A streamed delta can arrive before the tool name is complete. It must not
+    # mount a provisional raw row or decide a segment boundary.
+    if event_type == "tool_call_delta" and category is None and binding is None:
+        presentation.hide(entry.id)
         return
 
-    group = _activity_group_for(state, entry)
-    if entry.id not in group.member_ids:
-        _add_activity_member(group, entry, category)
-        entry.metadata["activity_group_id"] = group.id
+    if binding is None:
+        entry.metadata["presentation_segment"] = _segment_for_entry(state, entry)
+        segment_id = _segment_for_entry(state, entry)
+        if category is None:
+            presentation.tool_projections[tool_key] = ToolPresentationBinding(
+                disposition="standalone",
+                declared=event_type != "tool_call_delta",
+            )
+            _close_activity_group(state, segment_id)
+            presentation.show(entry.id)
+            return
+        group = _activity_group_for(state, entry)
+        binding = ToolPresentationBinding(
+            disposition="grouped",
+            group_id=group.id,
+            declared=event_type != "tool_call_delta",
+        )
+        presentation.tool_projections[tool_key] = binding
+        if entry.id not in group.member_ids:
+            _add_activity_member(group, entry, category)
+            entry.metadata["activity_group_id"] = group.id
+            presentation.hide(entry.id)
+    else:
+        binding.declared = binding.declared or event_type != "tool_call_delta"
+        if binding.disposition != "grouped":
+            presentation.show(entry.id)
+            return
+        group = state.transcript.entries.get(binding.group_id)
+        if category is None or group is None or group.kind != TranscriptKind.ACTIVITY_GROUP:
+            _detach_activity_member(state, entry)
+            binding.disposition = "standalone"
+            binding.group_id = ""
+            _close_activity_group(state, _segment_for_entry(state, entry))
+            presentation.show(entry.id)
+            return
+
+    if event_type == "tool_finished":
+        binding.terminal = True
+        # Execution errors are useful exploration evidence and remain inside
+        # the compact row. A denial, policy block, or cancellation is a user
+        # visible outcome, so it becomes its own row and ends this segment.
+        if entry.status in {"denied", "blocked", "cancelled"}:
+            _detach_activity_member(state, entry)
+            binding.disposition = "standalone"
+            binding.group_id = ""
+            _close_activity_group(state, _segment_for_entry(state, entry))
+            return
     _refresh_activity_group(state, group)
 
 
@@ -589,41 +879,66 @@ def _exploration_category(entry: TranscriptEntry) -> str | None:
         return "web_search"
     if entry.tool_name in WEB_FETCH_TOOLS:
         return "web_fetch"
-    if entry.tool_name == "Bash" and not bool(
-        entry.arguments.get("run_in_background", entry.arguments.get("runInBackground", False))
-    ):
-        return "shell"
+    if entry.tool_name == "Bash":
+        if entry.metadata.get("user_direct") or bool(
+            entry.arguments.get("run_in_background", entry.arguments.get("runInBackground", False))
+        ):
+            return None
+        return classify_shell_display_category(str(entry.arguments.get("command") or ""))
     return None
 
 
 def _activity_group_for(state: AppState, entry: TranscriptEntry) -> TranscriptEntry:
     transcript = state.transcript
-    group_id = transcript.active_activity_groups.get(entry.step_key)
+    presentation = transcript.presentation
+    segment_id = _segment_for_entry(state, entry)
+    group_id = presentation.active_activity_groups.get(segment_id)
     group = transcript.entries.get(group_id or "")
     if group is not None:
         return group
 
-    index = transcript.activity_group_counts.get(entry.step_key, 0)
-    transcript.activity_group_counts[entry.step_key] = index + 1
+    index = presentation.activity_group_counts.get(segment_id, 0)
+    presentation.activity_group_counts[segment_id] = index + 1
+    # Keep the existing entry id shape for old callers while the presentation
+    # row gets a segment-based identity below.
     group_id = f"{entry.step_key}:activity:{index}"
     group = TranscriptEntry(
         id=group_id,
         kind=TranscriptKind.ACTIVITY_GROUP,
         run_id=entry.run_id,
         model_call=entry.model_call,
-        step_key=entry.step_key,
+        step_key=segment_id,
         title="Activity",
         activity=ActivitySummary(
             thought_duration_ms=transcript.model_durations_ms.get(entry.step_key),
         ),
         expanded=transcript.all_steps_expanded,
     )
-    thinking_id = f"{entry.step_key}:thinking"
-    if thinking_id in transcript.entries:
-        group.member_ids.append(thinking_id)
+    group.metadata["presentation_segment"] = segment_id
+    group.metadata["presentation_row_id"] = f"{entry.run_id}:segment:{presentation.segment_counts.get(entry.run_id, 0)}:group:{index}"
+    for thinking in transcript.entries.values():
+        if (
+            thinking.kind == TranscriptKind.THINKING
+            and thinking.run_id == entry.run_id
+            and thinking.model_call == entry.model_call
+            and str(thinking.metadata.get("presentation_segment") or "") == segment_id
+        ):
+            group.member_ids.append(thinking.id)
+            presentation.hide(thinking.id)
     transcript.entries[group_id] = group
     transcript.order.insert(transcript.order.index(entry.id), group_id)
-    transcript.active_activity_groups[entry.step_key] = group_id
+    presentation.active_activity_groups[segment_id] = group_id
+    presentation.register_row(
+        PresentationRow(
+            id=str(group.metadata["presentation_row_id"]),
+            run_id=entry.run_id,
+            segment_id=segment_id,
+            group_seq=index,
+            member_ids=group.member_ids,
+            expanded=group.expanded,
+        )
+    )
+    presentation.segment_has_content.add(segment_id)
     return group
 
 
@@ -632,9 +947,15 @@ def _add_activity_member(group: TranscriptEntry, entry: TranscriptEntry, categor
     group.member_ids.append(entry.id)
     summary = group.activity
     if category == "read":
-        target = _read_target(entry)
-        if target and target not in summary.read_targets:
-            summary.read_targets.append(target)
+        if entry.tool_name == "Bash":
+            summary.read_operation_count += 1
+        else:
+            target = _read_target(entry)
+            if target:
+                if target not in summary.read_targets:
+                    summary.read_targets.append(target)
+            else:
+                summary.read_operation_count += 1
     elif category == "search":
         summary.search_count += 1
     elif category == "list":
@@ -645,6 +966,8 @@ def _add_activity_member(group: TranscriptEntry, entry: TranscriptEntry, categor
         summary.web_fetch_count += 1
     elif category == "shell":
         summary.shell_count += 1
+        if entry.started_at is not None and summary.shell_started_at is None:
+            summary.shell_started_at = entry.started_at
 
 
 def _read_target(entry: TranscriptEntry) -> str:
@@ -652,49 +975,107 @@ def _read_target(entry: TranscriptEntry) -> str:
         value = entry.arguments.get(key) or entry.metadata.get(key)
         if value:
             return str(value)
-    return entry.tool_name
+    return ""
+
+
+def _activity_hint(entry: TranscriptEntry, category: str) -> str:
+    arguments = entry.arguments
+    if entry.tool_name == "Bash":
+        command = normalize_shell_command(str(arguments.get("command") or ""))
+        return f"$ {command}" if command else ""
+    if category == "read":
+        return _read_target(entry)
+    if category == "search":
+        return str(arguments.get("pattern") or arguments.get("query") or "")
+    if category == "list":
+        return str(arguments.get("path") or arguments.get("directory") or "")
+    if category == "web_search":
+        return str(arguments.get("query") or "web")
+    if category == "web_fetch":
+        return str(arguments.get("url") or "web page")
+    return str(arguments.get("command") or "")
 
 
 def _refresh_activity_group(state: AppState, group: TranscriptEntry) -> None:
+    _rebuild_activity_counts(state, group)
     summary = group.activity
     if summary is None:
         return
     members = [state.transcript.entries[item_id] for item_id in group.member_ids if item_id in state.transcript.entries]
+    thought_durations = [member.duration_ms for member in members if member.kind == TranscriptKind.THINKING and member.duration_ms is not None]
+    if thought_durations:
+        summary.thought_duration_ms = sum(thought_durations)
     tools = [member for member in members if member.kind == TranscriptKind.TOOL]
     active_statuses = {"preparing", "requested", "running", "awaiting_approval", "review_ready"}
-    failures = {"error", "failed", "denied", "blocked"}
+    failures = {"error", "failed"}
     summary.failed_count = sum(member.status in failures for member in tools)
     summary.cancelled_count = sum(member.status == "cancelled" for member in tools)
+    now = monotonic()
+    summary.advance_hint(now=now)
+    for member in tools:
+        category = _exploration_category(member)
+        if category is None:
+            continue
+        summary.update_hint(_activity_hint(member, category), now=now)
+        if category == "shell" and member.started_at is not None and summary.shell_started_at is None:
+            summary.shell_started_at = member.started_at
+    active_member = next((member for member in reversed(tools) if member.streaming or member.status in active_statuses), None)
+    if active_member is not None:
+        summary.live_hint = summary.latest_hint
+    else:
+        summary.live_hint = ""
     group.streaming = any(member.streaming or member.status in active_statuses for member in tools)
     if group.streaming:
         group.status = "running"
-    elif tools and summary.failed_count == len(tools):
+    elif summary.failed_count:
         group.status = "error"
     elif summary.cancelled_count:
         group.status = "cancelled"
     else:
         group.status = "ok"
     group.touch()
+    row_id = str(group.metadata.get("presentation_row_id") or "")
+    row = state.transcript.presentation.row_for(row_id)
+    if row is not None:
+        row.member_ids = list(group.member_ids)
+        row.status = group.status
+        row.expanded = group.expanded
+        row.latest_hint = summary.latest_hint
+        row.hint_visible_until = summary.hint_visible_until
+        row.touch()
 
 
 def _sync_activity_thinking(state: AppState, thinking: TranscriptEntry) -> None:
     if thinking.duration_ms is not None:
         state.transcript.model_durations_ms[thinking.step_key] = thinking.duration_ms
+    segment_id = str(thinking.metadata.get("presentation_segment") or "")
     for group in state.transcript.entries.values():
-        if group.kind != TranscriptKind.ACTIVITY_GROUP or group.step_key != thinking.step_key or group.activity is None:
+        if group.kind != TranscriptKind.ACTIVITY_GROUP or group.activity is None:
+            continue
+        if segment_id and str(group.metadata.get("presentation_segment") or group.step_key) != segment_id:
+            continue
+        if not segment_id and group.step_key != thinking.step_key:
             continue
         group.activity.thought_duration_ms = thinking.duration_ms
         if thinking.id not in group.member_ids:
-            group.member_ids.insert(0, thinking.id)
-        group.touch()
+            group.member_ids.append(thinking.id)
+            order_index = {entry_id: index for index, entry_id in enumerate(state.transcript.order)}
+            group.member_ids.sort(key=lambda entry_id: order_index.get(entry_id, len(order_index)))
+            state.transcript.presentation.hide(thinking.id)
+        _refresh_activity_group(state, group)
 
 
 def _close_activity_group(state: AppState, step_key: str) -> None:
-    state.transcript.active_activity_groups.pop(step_key, None)
+    state.transcript.presentation.active_activity_groups.pop(step_key, None)
 
 
 def _detach_activity_member(state: AppState, entry: TranscriptEntry) -> None:
     group_id = str(entry.metadata.pop("activity_group_id", ""))
+    binding = state.transcript.presentation.tool_projections.get(entry.id)
+    if binding is not None:
+        binding.disposition = "standalone"
+        binding.group_id = ""
+    state.transcript.presentation.show(entry.id)
     group = state.transcript.entries.get(group_id)
     if group is None or group.kind != TranscriptKind.ACTIVITY_GROUP:
         return
@@ -705,9 +1086,15 @@ def _detach_activity_member(state: AppState, entry: TranscriptEntry) -> None:
         if (member := state.transcript.entries.get(member_id)) is not None and member.kind == TranscriptKind.TOOL
     ]
     if not tool_members:
+        for member_id in group.member_ids:
+            state.transcript.presentation.show(member_id)
         state.transcript.entries.pop(group.id, None)
         state.transcript.order = [entry_id for entry_id in state.transcript.order if entry_id != group.id]
-        if state.transcript.active_activity_groups.get(group.step_key) == group.id:
+        row_id = str(group.metadata.get("presentation_row_id") or "")
+        if row_id:
+            state.transcript.presentation.rows.pop(row_id, None)
+            state.transcript.presentation.row_order = [row for row in state.transcript.presentation.row_order if row != row_id]
+        if state.transcript.presentation.active_activity_groups.get(group.step_key) == group.id:
             _close_activity_group(state, group.step_key)
         return
     _rebuild_activity_counts(state, group)
@@ -719,8 +1106,20 @@ def _rebuild_activity_counts(state: AppState, group: TranscriptEntry) -> None:
     if summary is None:
         return
     duration = summary.thought_duration_ms
+    latest_hint = summary.latest_hint
+    pending_hint = summary.pending_hint
+    hint_visible_until = summary.hint_visible_until
+    shell_started_at = summary.shell_started_at
+    live_hint = summary.live_hint
     member_ids = list(group.member_ids)
-    group.activity = ActivitySummary(thought_duration_ms=duration)
+    group.activity = ActivitySummary(
+        thought_duration_ms=duration,
+        latest_hint=latest_hint,
+        pending_hint=pending_hint,
+        hint_visible_until=hint_visible_until,
+        shell_started_at=shell_started_at,
+        live_hint=live_hint,
+    )
     group.member_ids = []
     for member_id in member_ids:
         member = state.transcript.entries.get(member_id)
@@ -741,12 +1140,43 @@ def entry_is_hidden_by_group(
     transcript: TranscriptState | None = None,
 ) -> bool:
     source = transcript or state.transcript
+    if entry_id in source.presentation.hidden_entry_ids:
+        return True
     for entry in source.entries.values():
-        if entry.kind == TranscriptKind.ACTIVITY_GROUP and entry_id in entry.member_ids:
-            return True
         if entry.kind == TranscriptKind.STEP_SUMMARY and not entry.expanded and entry_id in entry.member_ids:
             return True
     return False
+
+
+def _narration_label(state: AppState, fallback: str) -> str:
+    active_tasks = [
+        state.workspace.tasks[task_id]
+        for task_id in state.workspace.task_order
+        if task_id in state.workspace.tasks
+        and str(state.workspace.tasks[task_id].get("status") or "") in {"in_progress", "running"}
+    ]
+    if active_tasks:
+        task = active_tasks[-1]
+        return str(task.get("active_form") or task.get("subject") or fallback)
+    return fallback
+
+
+def _show_completed_thought(state: AppState, duration_ms: int, *, now: float) -> None:
+    """Respect the short thinking dwell before replacing it with its duration."""
+
+    narration = state.live.narration
+    narration.thought_duration_ms = duration_ms
+    if narration.thinking_started_at is not None and now < narration.thinking_visible_until:
+        state.live.phase = "thinking"
+        state.live.visible = True
+        state.live.label = _narration_label(state, "Thinking...")
+        return
+    narration.thinking_started_at = None
+    narration.thinking_visible_until = 0.0
+    narration.thought_visible_until = now + 2.0
+    state.live.phase = "thought"
+    state.live.visible = True
+    state.live.label = _narration_label(state, f"Thought for {max(1, (duration_ms + 999) // 1000)}s")
 
 
 def _collapse_old_steps(state: AppState) -> None:
@@ -815,7 +1245,8 @@ def _sync_live_tool_activity(state: AppState) -> None:
     if active:
         state.live.visible = True
         state.live.phase = "tool"
-        state.live.label = active[-1].label
+        state.live.narration.source = "tool"
+        state.live.label = _narration_label(state, active[-1].label)
         return
     state.live.visible = False
     state.live.phase = "waiting"
@@ -838,6 +1269,8 @@ def _reduce_tasks(state: AppState, payload: dict[str, Any]) -> None:
         state.workspace.tasks[task_id] = {**state.workspace.tasks.get(task_id, {}), **item}
     active = {"pending", "in_progress", "running", "blocked"}
     state.footer.active_tasks = sum(str(item.get("status") or "") in active for item in state.workspace.tasks.values())
+    if state.live.visible and state.live.phase != "idle":
+        state.live.label = _narration_label(state, state.live.label)
 
 
 def _reduce_agent(state: AppState, event: UiEvent, event_type: str, payload: dict[str, Any]) -> None:

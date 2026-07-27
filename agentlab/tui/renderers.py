@@ -13,7 +13,17 @@ from agentlab.tui.state import AppState, TranscriptEntry
 
 PREVIEW_LINE_CHARS = 240
 COLLAPSED_ERROR_LINES = 3
+DETAIL_RESULT_LINES = 8
+DETAIL_RESULT_HEAD_LINES = 5
+DETAIL_RESULT_TAIL_LINES = 3
 FAILED_STATUSES = {"error", "failed", "denied", "blocked"}
+
+READ_TOOLS = {"Read", "read_file", "read_tool_result", "read_artifact"}
+SEARCH_TOOLS = {"Glob", "Grep", "search_text", "glob_files"}
+LIST_TOOLS = {"list_dir"}
+WEB_TOOLS = {"web_search", "web_fetch"}
+WRITE_TOOLS = {"Write", "Edit", "NotebookEdit", "write_file", "edit_file", "apply_patch", "sandbox_apply"}
+TASK_TOOLS = {"TaskCreate", "TaskUpdate", "TaskList", "TaskGet", "task_replan"}
 
 
 @dataclass(frozen=True, slots=True)
@@ -301,17 +311,9 @@ def _presentation(
 
 def _details(entry: TranscriptEntry, *, result: str, include_progress: bool) -> tuple[str, ...]:
     if entry.expanded:
-        lines: list[str] = []
-        arguments = _format_arguments(entry)
-        if arguments:
-            lines.append("Arguments:")
-            lines.extend(f"  {line}" for line in arguments.splitlines())
-        if result:
-            lines.append("Result:")
-            lines.extend(f"  {line}" for line in _format_result(result).splitlines())
-        return tuple(lines)
+        return _semantic_details(entry, result=result, include_progress=include_progress)
     if entry.status in FAILED_STATUSES and result:
-        return _preview(result, COLLAPSED_ERROR_LINES)
+        return _preview(_result_text(result), COLLAPSED_ERROR_LINES)
     if include_progress and entry.streaming:
         progress = _progress_text(entry)
         if progress:
@@ -319,18 +321,157 @@ def _details(entry: TranscriptEntry, *, result: str, include_progress: bool) -> 
     return ()
 
 
-def _format_arguments(entry: TranscriptEntry) -> str:
-    if entry.arguments:
-        return json.dumps(entry.arguments, ensure_ascii=False, indent=2, default=str)
-    return entry.arguments_text
+def _semantic_details(entry: TranscriptEntry, *, result: str, include_progress: bool) -> tuple[str, ...]:
+    """Render tool-specific detail without exposing a generic JSON dump."""
+
+    lines = _semantic_argument_lines(entry)
+    if entry.status in FAILED_STATUSES:
+        error = _result_text(result) or str(entry.metadata.get("error_type") or "Tool failed")
+        lines.append("Error:")
+        lines.extend(f"  {line}" for line in _bounded_detail_lines(error))
+        return tuple(lines)
+
+    lines.extend(_semantic_result_lines(entry, result))
+    if include_progress and entry.streaming:
+        progress = _progress_text(entry)
+        if progress:
+            lines.append("Progress:")
+            lines.extend(f"  {line}" for line in _bounded_detail_lines(progress))
+    return tuple(lines)
 
 
-def _format_result(result: str) -> str:
+def _semantic_argument_lines(entry: TranscriptEntry) -> list[str]:
+    arguments = entry.arguments
+    if entry.tool_name in READ_TOOLS:
+        return _read_range_lines(arguments)
+    if entry.tool_name in SEARCH_TOOLS:
+        root = str(arguments.get("path") or arguments.get("directory") or "")
+        return [f"In {root}"] if root else []
+    if entry.tool_name in LIST_TOOLS:
+        path = str(arguments.get("path") or arguments.get("directory") or "")
+        return [f"Directory: {path}"] if path else []
+    if entry.tool_name == "Bash":
+        lines: list[str] = []
+        exit_status = _exit_status(entry)
+        if exit_status is not None:
+            lines.append(f"Exit status: {exit_status}")
+        duration = _duration(int(entry.metadata.get("duration_ms") or 0))
+        if duration:
+            lines.append(f"Duration: {duration}")
+        return lines
+    if entry.tool_name in WRITE_TOOLS:
+        files = _changed_files(entry)
+        return [f"Changed {len(files)} {'file' if len(files) == 1 else 'files'}"] if files else []
+    if entry.tool_name in {"Agent", "SendMessage"}:
+        task = _first_argument(entry, "task", "description")
+        return [f"Task: {task}"] if task else []
+    return []
+
+
+def _semantic_result_lines(entry: TranscriptEntry, result: str) -> list[str]:
+    output = _result_text(result)
+    if entry.tool_name in READ_TOOLS:
+        count = _line_count(output)
+        return [f"Read {count} {'line' if count == 1 else 'lines'}"] if count else []
+    if entry.tool_name in SEARCH_TOOLS | LIST_TOOLS:
+        count = _line_count(output)
+        if not count:
+            return []
+        singular, plural = ("match", "matches") if entry.tool_name in SEARCH_TOOLS else ("entry", "entries")
+        lines = [f"Found {count} {singular if count == 1 else plural}:"]
+        lines.extend(f"  {line}" for line in _bounded_detail_lines(output))
+        return lines
+    if entry.tool_name in WEB_TOOLS:
+        if not output:
+            return []
+        lines = ["Response:"]
+        lines.extend(f"  {line}" for line in _bounded_detail_lines(output))
+        return lines
+    if entry.tool_name == "Bash":
+        if not output:
+            return []
+        lines = ["Output:"]
+        lines.extend(f"  {line}" for line in _bounded_detail_lines(output))
+        return lines
+    if entry.tool_name in WRITE_TOOLS:
+        diff = str((entry.metadata.get("diff_preview") or {}).get("diff") or output)
+        if not diff:
+            return []
+        lines = ["Changes:"]
+        lines.extend(f"  {line}" for line in _bounded_detail_lines(diff))
+        return lines
+    if entry.tool_name in TASK_TOOLS:
+        tasks = _task_payloads(entry)
+        if not tasks:
+            return []
+        return [f"{task.get('subject') or task.get('id') or 'Task'} · {task.get('status') or 'pending'}" for task in tasks[:DETAIL_RESULT_LINES]]
+    if entry.tool_name in {"Agent", "SendMessage"}:
+        if not output:
+            return []
+        lines = ["Update:"]
+        lines.extend(f"  {line}" for line in _bounded_detail_lines(output))
+        return lines
+    if not output:
+        return []
+    lines = ["Output:"]
+    lines.extend(f"  {line}" for line in _bounded_detail_lines(output))
+    return lines
+
+
+def _read_range_lines(arguments: dict[str, Any]) -> list[str]:
+    offset = arguments.get("offset", arguments.get("line_start"))
+    limit = arguments.get("limit", arguments.get("line_count"))
+    if offset in {None, ""} and limit in {None, ""}:
+        return []
     try:
-        parsed = json.loads(result)
+        start = int(offset or 1)
+        count = int(limit or 0)
     except (TypeError, ValueError):
+        return []
+    if count > 0:
+        return [f"Lines: {start}-{start + count - 1}"]
+    return [f"From line {start}"]
+
+
+def _changed_files(entry: TranscriptEntry) -> list[str]:
+    diff = entry.metadata.get("diff_preview") or {}
+    files = diff.get("changed_files") if isinstance(diff, dict) else None
+    if not isinstance(files, list):
+        files = entry.arguments.get("changed_files") or []
+    return [str(path) for path in files if path]
+
+
+def _exit_status(entry: TranscriptEntry) -> str | None:
+    for key in ("exit_code", "exit_status", "returncode"):
+        value = entry.metadata.get(key)
+        if value not in {None, ""}:
+            return str(value)
+    return None
+
+
+def _result_text(result: str) -> str:
+    """Extract readable output from common structured results without JSON UI."""
+
+    parsed = _json_mapping(result)
+    if not parsed:
         return result
-    return json.dumps(parsed, ensure_ascii=False, indent=2, default=str)
+    for key in ("error", "stderr", "stdout", "output", "message", "summary", "result"):
+        value = parsed.get(key)
+        if isinstance(value, str) and value:
+            return value
+    return ""
+
+
+def _bounded_detail_lines(value: str) -> tuple[str, ...]:
+    lines = [_one_line(line, PREVIEW_LINE_CHARS) for line in value.splitlines() if line.strip()]
+    if len(lines) <= DETAIL_RESULT_LINES:
+        return tuple(lines)
+    omitted = len(lines) - DETAIL_RESULT_HEAD_LINES - DETAIL_RESULT_TAIL_LINES
+    return (
+        *lines[:DETAIL_RESULT_HEAD_LINES],
+        f"... {omitted} lines omitted ...",
+        *lines[-DETAIL_RESULT_TAIL_LINES:],
+    )
 
 
 def _is_expandable(entry: TranscriptEntry, *, result: str) -> bool:

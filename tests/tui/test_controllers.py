@@ -7,7 +7,7 @@ import pytest
 
 from agentlab.tui.controllers import StreamingController, SubmissionController
 from agentlab.tui.decisions import DecisionBroker, DecisionKind
-from agentlab.tui.events import Region
+from agentlab.tui.events import Region, entry_is_hidden_by_group
 from agentlab.storage import PromptHistoryStore, StoragePaths
 from agentlab.tui.state import QueueItem
 from agentlab.tui.state import AppState, PromptSubmission
@@ -55,6 +55,30 @@ async def test_streaming_controller_batches_tool_arguments_for_100ms() -> None:
 
 
 @pytest.mark.asyncio
+async def test_tool_delta_and_request_share_one_presentation_refresh() -> None:
+    state = AppState()
+    refreshes: list[Region] = []
+    controller = StreamingController(state, refreshes.append)
+    base = {
+        "run_id": "run",
+        "model_call": 1,
+        "tool_call_index": 0,
+        "tool_call_id": "read-1",
+        "name": "Read",
+    }
+
+    await controller.handle("tool_call_delta", {**base, "arguments_delta": '{"file_path":"a.py"}'})
+    await controller.handle(
+        "tool_requested",
+        {**base, "arguments": {"file_path": "a.py"}, "status": "requested"},
+    )
+
+    assert len(refreshes) == 1
+    assert state.transcript.visible_ids() == ["run:model:1:activity:0"]
+    await controller.close()
+
+
+@pytest.mark.asyncio
 async def test_partial_tool_call_id_settles_to_one_replay_stable_entry() -> None:
     state = AppState()
     controller = StreamingController(state, lambda _: None)
@@ -91,6 +115,99 @@ async def test_streaming_controller_keeps_latest_tool_progress_per_100ms() -> No
     assert len(refreshes) == 1
     entry = state.transcript.entries["run:model:0:tool:shell"]
     assert entry.metadata["progress"] == {"message": "line two"}
+    await controller.close()
+
+
+@pytest.mark.asyncio
+async def test_progress_without_model_call_merges_into_requested_tool() -> None:
+    state = AppState()
+    refreshes: list[Region] = []
+    controller = StreamingController(state, refreshes.append)
+    base = {
+        "run_id": "run",
+        "model_call": 1,
+        "tool_call_id": "read",
+        "name": "Read",
+        "arguments": {"file_path": "README.md"},
+    }
+
+    await controller.handle("tool_requested", base)
+    refreshes.clear()
+    await controller.handle("tool_progress", {k: v for k, v in base.items() if k != "model_call"} | {"progress": {"message": "README.md"}})
+    await asyncio.sleep(0.11)
+
+    entry = state.transcript.entries["run:model:1:tool:read"]
+    assert entry.metadata["progress"] == {"message": "README.md"}
+    assert not any(item.id.startswith("run:model:0:") for item in state.transcript.entries.values())
+    assert len(refreshes) == 1
+    await controller.close()
+
+
+@pytest.mark.asyncio
+async def test_pending_progress_before_request_is_replayed_into_same_tool() -> None:
+    state = AppState()
+    controller = StreamingController(state, lambda _: None)
+    await controller.handle(
+        "tool_progress",
+        {"run_id": "run", "tool_call_id": "read", "name": "Read", "progress": {"message": "waiting"}},
+    )
+    await asyncio.sleep(0.11)
+    await controller.handle(
+        "tool_requested",
+        {"run_id": "run", "model_call": 1, "tool_call_id": "read", "name": "Read", "arguments": {"file_path": "README.md"}},
+    )
+
+    entry = state.transcript.entries["run:model:1:tool:read"]
+    assert entry.metadata["progress"] == {"message": "waiting"}
+    assert len([item for item in state.transcript.entries.values() if item.kind.value == "tool"]) == 1
+    await controller.close()
+
+
+@pytest.mark.asyncio
+async def test_index_only_progress_is_bound_when_request_arrives() -> None:
+    state = AppState()
+    controller = StreamingController(state, lambda _: None)
+    await controller.handle(
+        "tool_progress",
+        {"run_id": "run", "tool_index": 2, "name": "Read", "progress": {"message": "waiting"}},
+    )
+    await asyncio.sleep(0.11)
+    await controller.handle(
+        "tool_requested",
+        {
+            "run_id": "run",
+            "model_call": 1,
+            "tool_index": 2,
+            "tool_call_id": "read",
+            "name": "Read",
+            "arguments": {"file_path": "README.md"},
+        },
+    )
+
+    assert state.transcript.entries["run:model:1:tool:read"].metadata["progress"] == {"message": "waiting"}
+    await controller.close()
+
+
+@pytest.mark.asyncio
+async def test_permission_request_flushes_pending_tool_delta_once() -> None:
+    state = AppState()
+    refreshes: list[Region] = []
+    controller = StreamingController(state, refreshes.append)
+    payload = {
+        "run_id": "run",
+        "model_call": 1,
+        "tool_index": 0,
+        "tool_call_id": "shell",
+        "name": "Bash",
+        "arguments": {"command": "ls"},
+    }
+
+    await controller.handle("tool_call_delta", {**payload, "arguments_delta": '{"command":"ls"}'})
+    await controller.handle("permission_requested", {**payload, "decision": "ask"})
+
+    assert len(refreshes) == 1
+    assert state.transcript.visible_ids() == ["run:model:1:activity:0"]
+    assert entry_is_hidden_by_group(state, "run:model:1:tool:shell")
     await controller.close()
 
 

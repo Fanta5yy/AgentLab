@@ -8,7 +8,7 @@ import pytest
 from textual.containers import VerticalScroll
 
 from agentlab.tui.app import AgentLabApp
-from agentlab.tui.components import ActivityPane, ComposerSlot, PromptEditor, WorkspacePane
+from agentlab.tui.components import ActivityPane, ComposerSlot, PromptEditor, TranscriptView, WorkspacePane
 from agentlab.tui.decisions import DecisionKind, DecisionRequest
 from agentlab.tui.events import Region
 from agentlab.tui.screens import SubagentScreen
@@ -35,6 +35,7 @@ SNAPSHOT_CASES = [
     ("streaming-dark-80x24", (80, 24), "agentlab-absolutely", "streaming"),
     ("plan-light-80x24", (80, 24), "agentlab-absolutely-light", "plan"),
     ("tools-dark-120x40", (120, 40), "agentlab-absolutely", "tools"),
+    ("exploration-flow-dark-120x40", (120, 40), "agentlab-absolutely", "exploration_flow"),
     ("queue-tasks-dark-80x24", (80, 24), "agentlab-absolutely", "queue_tasks"),
     ("single-agent-dark-80x24", (80, 24), "agentlab-absolutely", "single_agent"),
     ("agent-group-light-120x40", (120, 40), "agentlab-absolutely-light", "agent_group"),
@@ -82,6 +83,10 @@ async def test_tui_svg_snapshot(
             welcome.touch()
         await app._refresh_regions(Region.TRANSCRIPT | Region.LIVE | Region.WORKSPACE | Region.QUEUE | Region.COMPOSER | Region.FOOTER)
         await _populate(app, scenario)
+        await pilot.pause()
+        # Snapshot the product's normal follow mode, rather than whichever
+        # position Textual's deferred scroll callback happened to reach.
+        app.query_one(TranscriptView).scroll_end(animate=False)
         await pilot.pause()
 
         for widget in app.screen.walk_children():
@@ -249,6 +254,60 @@ async def _populate(app: AgentLabApp, scenario: str) -> None:
             "status": "running",
         }
         await app._on_runtime_event("tool_started", shell)
+        return
+    if scenario == "exploration_flow":
+        await app._on_runtime_event("run_started", {"run_id": "run-flow", "user_text": "Inspect the repository"})
+        await app._on_runtime_event("model_completed", {"run_id": "run-flow", "model_call": 1, "duration_ms": 1200})
+        await app._on_runtime_event(
+            "assistant_progress",
+            {"run_id": "run-flow", "model_call": 1, "content": "I will inspect the repository structure first."},
+        )
+        first_tools = (
+            ("shell-1", "Bash", {"command": "ls -la"}, "ok", ""),
+            ("glob-1", "Glob", {"pattern": "**/*.py"}, "ok", "agentlab/tui/events.py"),
+            ("read-1", "Read", {"file_path": "README.md"}, "ok", "AgentLab README"),
+        )
+        for index, (call_id, name, arguments, status, result) in enumerate(first_tools):
+            payload = {
+                "run_id": "run-flow",
+                "model_call": 1,
+                "tool_index": index,
+                "tool_call_id": call_id,
+                "name": name,
+                "arguments": arguments,
+                "decision": "ask" if name == "Bash" else "allow",
+            }
+            await app._on_runtime_event("tool_requested", payload)
+            if name == "Bash":
+                await app._on_runtime_event("permission_requested", payload)
+            await app._on_runtime_event("tool_started", payload)
+            await app._on_runtime_event("tool_finished", {**payload, "status": status, "result": result})
+
+        await app._on_runtime_event(
+            "assistant_progress",
+            {"run_id": "run-flow", "model_call": 2, "content": "Now I will inspect the execution flow."},
+        )
+        await app._on_runtime_event("model_completed", {"run_id": "run-flow", "model_call": 2, "duration_ms": 2500})
+        second_tools = (
+            ("shell-2", "Bash", {"command": "find agentlab -type f | sort"}, "ok", ""),
+            ("read-2", "Read", {"file_path": "notes/missing.md"}, "error", "File not found"),
+            ("read-3", "Read", {"file_path": "agentlab/tui/events.py"}, "ok", "event reducer"),
+        )
+        for index, (call_id, name, arguments, status, result) in enumerate(second_tools):
+            payload = {
+                "run_id": "run-flow",
+                "model_call": 2,
+                "tool_index": index,
+                "tool_call_id": call_id,
+                "name": name,
+                "arguments": arguments,
+                "decision": "ask" if name == "Bash" else "allow",
+            }
+            await app._on_runtime_event("tool_requested", payload)
+            if name == "Bash":
+                await app._on_runtime_event("permission_requested", payload)
+            await app._on_runtime_event("tool_started", payload)
+            await app._on_runtime_event("tool_finished", {**payload, "status": status, "result": result})
         return
     if scenario == "approval":
         await app._on_runtime_event("run_started", {"run_id": "run-approval", "user_text": "Run the focused tests"})

@@ -17,7 +17,7 @@ from agentlab.permissions import (
     resolve_workspace_path,
 )
 from agentlab.core.models import AgentRunConfig
-from agentlab.shell_analysis import analyze_shell_command
+from agentlab.shell_analysis import analyze_shell_command, classify_shell_display_category
 from agentlab.shell_config import SandboxNetworkConfig, ShellConfig, load_shell_config
 from agentlab.permissions import shell_policy_report
 
@@ -357,6 +357,14 @@ def test_shell_parser_failure_is_diagnostic_and_fails_closed(monkeypatch: pytest
     assert plan.parser_error_code == "tree_sitter_unavailable"
     assert not plan.read_only
     assert plan.metadata()["shell_parser_error_code"] == "tree_sitter_unavailable"
+
+
+def test_shell_display_category_mirrors_claude_code_exploration_labels() -> None:
+    assert classify_shell_display_category("ls -la") == "list"
+    assert classify_shell_display_category("find agentlab -type f | sort") == "search"
+    assert classify_shell_display_category("cat README.md | head -20") == "read"
+    assert classify_shell_display_category("git status --short") == "shell"
+    assert classify_shell_display_category("echo ready && mkdir generated") == "shell"
 
 
 def test_shell_policy_structured_outcomes(tmp_path: Path) -> None:

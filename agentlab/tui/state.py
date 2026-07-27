@@ -74,6 +74,7 @@ class ActivitySummary:
 
     thought_duration_ms: int | None = None
     read_targets: list[str] = field(default_factory=list)
+    read_operation_count: int = 0
     search_count: int = 0
     list_count: int = 0
     web_search_count: int = 0
@@ -81,6 +82,127 @@ class ActivitySummary:
     shell_count: int = 0
     failed_count: int = 0
     cancelled_count: int = 0
+    latest_hint: str = ""
+    pending_hint: str = ""
+    hint_visible_until: float = 0.0
+    shell_started_at: float | None = None
+    live_hint: str = ""
+
+    def update_hint(self, hint: str, *, now: float, min_display_ms: int = 700) -> None:
+        """Keep fast-changing tool hints readable instead of flashing them."""
+
+        if not hint:
+            return
+        if not self.latest_hint or now >= self.hint_visible_until:
+            self.latest_hint = hint
+            self.pending_hint = ""
+            self.hint_visible_until = now + min_display_ms / 1000
+        elif hint != self.latest_hint:
+            self.pending_hint = hint
+
+    def advance_hint(self, *, now: float) -> None:
+        if self.pending_hint and now >= self.hint_visible_until:
+            self.latest_hint = self.pending_hint
+            self.pending_hint = ""
+            self.hint_visible_until = now + 0.7
+
+    @property
+    def read_count(self) -> int:
+        """Prefer distinct file reads, with Bash reads as a no-path fallback."""
+
+        return len(self.read_targets) or self.read_operation_count
+
+
+@dataclass(slots=True)
+class ToolPresentationBinding:
+    """One tool call's immutable placement in the compact transcript."""
+
+    disposition: str
+    group_id: str = ""
+    declared: bool = False
+    terminal: bool = False
+
+
+@dataclass(slots=True)
+class ExecutionPresentationState:
+    """Ephemeral projection metadata for the compact execution transcript."""
+
+    hidden_entry_ids: set[str] = field(default_factory=set)
+    active_activity_groups: dict[str, str] = field(default_factory=dict)
+    activity_group_counts: dict[str, int] = field(default_factory=dict)
+    # Presentation rows are ephemeral. Raw TranscriptEntry values remain the
+    # replay/audit source; these fields only describe their compact projection.
+    rows: dict[str, "PresentationRow"] = field(default_factory=dict)
+    row_order: list[str] = field(default_factory=list)
+    current_segment_by_run: dict[str, str] = field(default_factory=dict)
+    segment_counts: dict[str, int] = field(default_factory=dict)
+    segment_has_content: set[str] = field(default_factory=set)
+    assistant_entry_by_run: dict[str, str] = field(default_factory=dict)
+    tool_bindings: dict[str, str] = field(default_factory=dict)
+    tool_binding_keys: dict[str, str] = field(default_factory=dict)
+    tool_projections: dict[str, ToolPresentationBinding] = field(default_factory=dict)
+    pending_progress: dict[str, dict[str, Any]] = field(default_factory=dict)
+
+    def register_row(self, row: "PresentationRow") -> None:
+        if row.id not in self.rows:
+            self.rows[row.id] = row
+            self.row_order.append(row.id)
+
+    def bind_tool(self, key: str, entry_id: str) -> None:
+        if key:
+            self.tool_bindings[key] = entry_id
+            self.tool_binding_keys[entry_id] = key
+
+    def row_for(self, entry_id: str) -> "PresentationRow | None":
+        return self.rows.get(entry_id)
+
+    def replace_entry_id(self, old_id: str, new_id: str) -> None:
+        if old_id in self.hidden_entry_ids:
+            self.hidden_entry_ids.remove(old_id)
+            self.hidden_entry_ids.add(new_id)
+        binding = self.tool_projections.pop(old_id, None)
+        if binding is not None:
+            self.tool_projections[new_id] = binding
+
+    def hide(self, entry_id: str) -> None:
+        self.hidden_entry_ids.add(entry_id)
+
+    def show(self, entry_id: str) -> None:
+        self.hidden_entry_ids.discard(entry_id)
+
+    def visible_ids(self, transcript: "TranscriptState") -> list[str]:
+        mounted: set[str] | None = None
+        if len(transcript.run_order) > transcript.mounted_rounds:
+            mounted = set(transcript.run_order[-transcript.mounted_rounds :])
+        return [
+            entry_id
+            for entry_id in transcript.order
+            if entry_id not in self.hidden_entry_ids
+            and (
+                mounted is None
+                or not transcript.entries[entry_id].run_id
+                or transcript.entries[entry_id].run_id in mounted
+            )
+        ]
+
+
+@dataclass(slots=True)
+class PresentationRow:
+    """Stable identity for a projected execution row."""
+
+    id: str
+    run_id: str
+    segment_id: str
+    group_seq: int = 0
+    member_ids: list[str] = field(default_factory=list)
+    expanded: bool = False
+    status: str = "running"
+    latest_hint: str = ""
+    hint_visible_until: float = 0.0
+    revision: int = 0
+
+    def touch(self) -> None:
+        self.revision += 1
 
 
 @dataclass(slots=True)
@@ -118,8 +240,7 @@ class TranscriptState:
     mounted_rounds: int = 15
     follow: bool = True
     all_steps_expanded: bool = False
-    active_activity_groups: dict[str, str] = field(default_factory=dict)
-    activity_group_counts: dict[str, int] = field(default_factory=dict)
+    presentation: ExecutionPresentationState = field(default_factory=ExecutionPresentationState)
     model_durations_ms: dict[str, int] = field(default_factory=dict)
 
     def upsert(self, entry: TranscriptEntry) -> TranscriptEntry:
@@ -133,10 +254,7 @@ class TranscriptState:
         return current
 
     def visible_ids(self) -> list[str]:
-        if len(self.run_order) <= self.mounted_rounds:
-            return list(self.order)
-        mounted = set(self.run_order[-self.mounted_rounds :])
-        return [entry_id for entry_id in self.order if not self.entries[entry_id].run_id or self.entries[entry_id].run_id in mounted]
+        return self.presentation.visible_ids(self)
 
     def load_older(self, rounds: int = 15) -> bool:
         before = self.mounted_rounds
@@ -154,6 +272,17 @@ class ActivityItem:
 
 
 @dataclass(slots=True)
+class ActivityNarration:
+    """Transient human-facing progress state; never persisted into the session."""
+
+    source: str = "phase"
+    thinking_started_at: float | None = None
+    thinking_visible_until: float = 0.0
+    thought_duration_ms: int | None = None
+    thought_visible_until: float = 0.0
+
+
+@dataclass(slots=True)
 class LivePaneState:
     run_id: str = ""
     items: dict[str, ActivityItem] = field(default_factory=dict)
@@ -161,6 +290,7 @@ class LivePaneState:
     visible: bool = False
     phase: str = "idle"
     label: str = ""
+    narration: ActivityNarration = field(default_factory=ActivityNarration)
 
 
 @dataclass(slots=True)

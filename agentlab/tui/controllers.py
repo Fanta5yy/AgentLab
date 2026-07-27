@@ -67,6 +67,7 @@ class StreamingController:
 
     async def handle(self, event_type: str, payload: dict[str, Any]) -> None:
         event = adapt_runtime_event(event_type, payload)
+        pending_regions = Region.NONE
         if event_type in {"assistant_delta", "thinking_delta"}:
             key = f"{event_type}:{event.run_id}:{event.model_call}"
             self._merge_delta(key, event, "delta")
@@ -78,17 +79,18 @@ class StreamingController:
             self._schedule(key, 0.1)
             return
         if event_type == "tool_progress":
-            key = f"tool_progress:{event.run_id}:{payload.get('tool_call_id', '')}"
+            key = self._tool_progress_key(event)
             self._buffers[key] = event
             self._schedule(key, 0.1)
             return
         if event_type in {"assistant_message", "assistant_progress", "thinking_message"}:
             prefix = "thinking_delta" if event_type == "thinking_message" else "assistant_delta"
-            await self._flush_key(f"{prefix}:{event.run_id}:{event.model_call}")
-        if event_type in {"tool_requested", "tool_started", "tool_finished"}:
-            await self._flush_matching(self._tool_delta_key(event))
-            await self._flush_matching(f"tool_progress:{event.run_id}:{payload.get('tool_call_id', '')}")
-        regions = reduce_event(self.state, event)
+            pending_regions |= await self._flush_key(f"{prefix}:{event.run_id}:{event.model_call}", refresh=False)
+        if event_type in {"tool_requested", "permission_requested", "tool_started", "tool_finished"}:
+            pending_regions |= await self._flush_matching(self._tool_delta_key(event), refresh=False)
+            for key in self._tool_progress_keys(event):
+                pending_regions |= await self._flush_matching(key, refresh=False)
+        regions = pending_regions | reduce_event(self.state, event)
         await self._refresh(regions)
 
     async def replay(self, events: list[UiEvent]) -> Region:
@@ -130,19 +132,24 @@ class StreamingController:
         await asyncio.sleep(delay)
         await self._flush_key(key)
 
-    async def _flush_matching(self, prefix: str) -> None:
-        for key in [candidate for candidate in self._buffers if candidate.startswith(prefix)]:
-            await self._flush_key(key)
+    async def _flush_matching(self, key: str, *, refresh: bool = True) -> Region:
+        regions = Region.NONE
+        if key in self._buffers:
+            regions |= await self._flush_key(key, refresh=refresh)
+        return regions
 
-    async def _flush_key(self, key: str) -> None:
+    async def _flush_key(self, key: str, *, refresh: bool = True) -> Region:
         event = self._buffers.pop(key, None)
         current_task = asyncio.current_task()
         task = self._tasks.pop(key, None)
         if task is not None and task is not current_task and not task.done():
             task.cancel()
         if event is None:
-            return
-        await self._refresh(reduce_event(self.state, event))
+            return Region.NONE
+        regions = reduce_event(self.state, event)
+        if refresh:
+            await self._refresh(regions)
+        return regions
 
     async def _refresh(self, regions: Region) -> None:
         if not regions:
@@ -155,6 +162,22 @@ class StreamingController:
         index = event.payload.get("tool_call_index", event.payload.get("tool_index"))
         identity = f"index:{index}" if index is not None else f"id:{event.payload.get('tool_call_id', '')}"
         return f"tool_call_delta:{event.run_id}:{event.model_call}:{identity}"
+
+    def _tool_progress_key(self, event: UiEvent) -> str:
+        return self._tool_progress_keys(event)[0]
+
+    def _tool_progress_keys(self, event: UiEvent) -> tuple[str, ...]:
+        payload = event.payload
+        keys: list[str] = []
+        tool_call_id = str(payload.get("tool_call_id") or payload.get("toolCallId") or "")
+        if tool_call_id:
+            keys.append(f"tool_progress:{event.run_id}:id:{tool_call_id}")
+        tool_index = payload.get("tool_index", payload.get("tool_call_index", ""))
+        if tool_index != "":
+            keys.append(f"tool_progress:{event.run_id}:index:{tool_index}")
+        if not keys:
+            keys.append(f"tool_progress:{event.run_id}:unbound")
+        return tuple(keys)
 
 
 class SubmissionController:

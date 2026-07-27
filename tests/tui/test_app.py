@@ -412,10 +412,86 @@ async def test_streaming_updates_existing_transcript_widget(tmp_path: Path) -> N
 
 
 @pytest.mark.asyncio
+async def test_active_exploration_keeps_widget_identity_and_renders_live_child_hint(tmp_path: Path) -> None:
+    app = AgentLabApp(cwd=tmp_path, provider=FakeProvider([]))
+    async with app.run_test() as pilot:
+        await app._on_runtime_event("run_started", {"run_id": "run", "user_text": "inspect"})
+        await app._on_runtime_event(
+            "assistant_progress",
+            {"run_id": "run", "model_call": 1, "content": "I will inspect the project."},
+        )
+        payload = {
+            "run_id": "run",
+            "model_call": 1,
+            "tool_call_id": "read",
+            "name": "Read",
+            "arguments": {"file_path": "README.md"},
+        }
+        await app._on_runtime_event("tool_requested", payload)
+        await pilot.pause()
+        view = app.query_one(TranscriptView)
+        group_id = "run:model:1:activity:0"
+        widget = view.widgets[group_id]
+        await app._on_runtime_event(
+            "tool_progress",
+            {"run_id": "run", "tool_call_id": "read", "name": "Read", "progress": {"message": "README.md"}},
+        )
+        await pilot.pause(0.12)
+
+        assert view.widgets[group_id] is widget
+        assert not any(key.startswith("entry-run-model-0") for key in view.widgets)
+        assert "⎿ README.md" in widget.render().plain
+
+
+@pytest.mark.asyncio
+async def test_approval_lifecycle_keeps_one_exploration_widget_for_later_tools(tmp_path: Path) -> None:
+    app = AgentLabApp(cwd=tmp_path, provider=FakeProvider([]))
+    async with app.run_test() as pilot:
+        await app._on_runtime_event("run_started", {"run_id": "run", "user_text": "inspect"})
+        await app._on_runtime_event(
+            "assistant_progress",
+            {"run_id": "run", "model_call": 1, "content": "I will inspect the project."},
+        )
+        shell = {
+            "run_id": "run",
+            "model_call": 1,
+            "tool_call_id": "shell",
+            "name": "Bash",
+            "arguments": {"command": "ls"},
+            "decision": "ask",
+        }
+        await app._on_runtime_event("tool_requested", shell)
+        await pilot.pause()
+        view = app.query_one(TranscriptView)
+        group_id = "run:model:1:activity:0"
+        widget = view.widgets[group_id]
+
+        for event_type, payload in (
+            ("permission_requested", shell),
+            ("tool_started", shell),
+            ("tool_finished", {**shell, "status": "ok"}),
+            ("tool_requested", {"run_id": "run", "model_call": 1, "tool_call_id": "glob", "name": "Glob", "arguments": {"pattern": "**/*.py"}}),
+            ("tool_requested", {"run_id": "run", "model_call": 1, "tool_call_id": "read", "name": "Read", "arguments": {"file_path": "README.md"}}),
+        ):
+            await app._on_runtime_event(event_type, payload)
+            await pilot.pause()
+            assert view.widgets[group_id] is widget
+
+        assert [entry_id for entry_id in view.widgets if ":activity:" in entry_id] == [group_id]
+        assert "run:model:1:tool:shell" not in view.widgets
+        assert "run:model:1:tool:glob" not in view.widgets
+        assert "run:model:1:tool:read" not in view.widgets
+
+
+@pytest.mark.asyncio
 async def test_ctrl_o_collapses_and_expands_read_group_members(tmp_path: Path) -> None:
     app = AgentLabApp(cwd=tmp_path, provider=FakeProvider([]))
     async with app.run_test() as pilot:
         await app._on_runtime_event("run_started", {"run_id": "run", "user_text": "read"})
+        await app._on_runtime_event(
+            "thinking_message",
+            {"run_id": "run", "model_call": 1, "content": "I will inspect both files."},
+        )
         for index, path in enumerate(("a.py", "b.py")):
             payload = {
                 "run_id": "run",
@@ -434,16 +510,24 @@ async def test_ctrl_o_collapses_and_expands_read_group_members(tmp_path: Path) -
         widget = app.query_one(TranscriptView).widgets[group_id]
         assert isinstance(widget, TranscriptEntryWidget)
         initial = widget._render_entry(app.state.transcript.entries[group_id]).plain
+        assert "read 2 files" in initial
         assert "a.py" not in initial
-        assert "ctrl+o to expand" in initial
+        assert "ctrl+o to expand" not in initial
+        assert "run:model:1:thinking" not in app.query_one(TranscriptView).widgets
 
         await app.action_toggle_details()
         expanded = widget._render_entry(app.state.transcript.entries[group_id])
-        assert "a.py" in expanded.plain
+        console = Console(width=100, record=True, file=StringIO())
+        console.print(expanded)
+        expanded_text = console.export_text()
+        assert "I will inspect both files." in expanded_text
+        assert "∴ Thinking..." in expanded_text
+        assert expanded_text.index("I will inspect both files.") < expanded_text.index("● Read")
+        assert "a.py" in expanded_text
 
         await app.action_toggle_details()
         collapsed = widget._render_entry(app.state.transcript.entries[group_id])
-        assert "ctrl+o to expand" in collapsed.plain
+        assert "ctrl+o to expand" not in collapsed.plain
         assert "a.py" not in collapsed.plain
 
 

@@ -1,10 +1,20 @@
 from __future__ import annotations
 
+from io import StringIO
+
+from rich.console import Console
+
 from agentlab.tui import events as tui_events
 from agentlab.tui.components import TranscriptEntryWidget
 from agentlab.tui.events import adapt_runtime_event, entry_is_hidden_by_group, reduce_event
 from agentlab.tui.renderers import default_tool_renderers
 from agentlab.tui.state import AppState, TranscriptEntry, TranscriptKind
+
+
+def _render_text(renderable: object) -> str:
+    console = Console(width=100, record=True, file=StringIO())
+    console.print(renderable)
+    return console.export_text()
 
 
 def test_live_and_replayed_events_use_stable_entry_ids() -> None:
@@ -36,6 +46,9 @@ def test_completed_thinking_tracks_live_duration_without_changing_replay_project
     entry = live.transcript.entries["run:model:1:thinking"]
     assert entry.duration_ms == 1200
     assert not entry.streaming
+    assert live.live.phase == "thinking"
+    assert live.live.visible
+    assert live.live.narration.thinking_visible_until == 12.0
 
     replay = AppState()
     reduce_event(replay, adapt_runtime_event("thinking_message", {"run_id": "run", "model_call": 1, "content": "private reasoning"}))
@@ -68,7 +81,7 @@ def test_live_activity_projects_runtime_phases_and_clears_completed_tools() -> N
 
     reduce_event(state, adapt_runtime_event("thinking_delta", {"run_id": "run", "model_call": 1, "delta": "reasoning"}))
     assert state.live.phase == "thinking"
-    assert not state.live.visible
+    assert state.live.visible
 
     reduce_event(state, adapt_runtime_event("assistant_delta", {"run_id": "run", "model_call": 1, "delta": "answer"}))
     assert state.live.label == "Writing response..."
@@ -82,6 +95,30 @@ def test_live_activity_projects_runtime_phases_and_clears_completed_tools() -> N
     assert state.live.label == ""
 
 
+def test_live_narration_prefers_active_task_over_tool_and_model_phase() -> None:
+    state = AppState()
+    reduce_event(
+        state,
+        adapt_runtime_event(
+            "task_updated",
+            {"task": {"id": "task-1", "status": "in_progress", "active_form": "Inspecting the TUI flow"}},
+        ),
+    )
+    reduce_event(state, adapt_runtime_event("run_started", {"run_id": "run", "user_text": "inspect"}))
+    reduce_event(state, adapt_runtime_event("model_started", {"run_id": "run", "model_call": 1}))
+    assert state.live.label == "Inspecting the TUI flow"
+
+    tool = {
+        "run_id": "run",
+        "model_call": 1,
+        "tool_call_id": "read-1",
+        "name": "Read",
+        "arguments": {"file_path": "events.py"},
+    }
+    reduce_event(state, adapt_runtime_event("tool_started", tool))
+    assert state.live.label == "Inspecting the TUI flow"
+
+
 def test_run_completion_marks_requested_activity_inactive_before_next_run() -> None:
     state = AppState()
     request = {"run_id": "first", "model_call": 1, "tool_call_id": "shell-1", "name": "Bash", "arguments": {"command": "pytest"}}
@@ -89,9 +126,9 @@ def test_run_completion_marks_requested_activity_inactive_before_next_run() -> N
     reduce_event(state, adapt_runtime_event("run_cancelled", {"run_id": "first"}))
 
     assert state.live.items["tool:shell-1"].status == "cancelled"
-    group = state.transcript.entries["first:model:1:activity:0"]
-    assert group.status == "cancelled"
-    assert "1 cancelled" in TranscriptEntryWidget(state, group.id, default_tool_renderers())._render_entry(group).plain
+    assert "first:model:1:activity:0" not in state.transcript.entries
+    cancelled = state.transcript.entries["first:model:1:tool:shell-1"]
+    assert not entry_is_hidden_by_group(state, cancelled.id)
     reduce_event(state, adapt_runtime_event("run_started", {"run_id": "second", "user_text": "next"}))
     assert not state.live.items
     assert state.live.label == "Starting run..."
@@ -109,12 +146,12 @@ def test_thinking_defaults_to_single_line_summary_and_expands_on_demand() -> Non
     widget = TranscriptEntryWidget(state, entry.id, default_tool_renderers())
 
     collapsed = widget._render_entry(entry).plain
-    assert collapsed == "● Thought for 1s"
+    assert collapsed == "∴ Thought for 1s · ctrl+o to expand"
     assert "private reasoning" not in collapsed
 
     entry.expanded = True
-    expanded = widget._render_entry(entry).plain
-    assert expanded.startswith("● Thought for 1s\n  private reasoning")
+    expanded = _render_text(widget._render_entry(entry))
+    assert expanded.startswith("∴ Thought for 1s\n  private reasoning")
     assert "that must stay collapsed" in expanded
 
 
@@ -173,20 +210,20 @@ def test_exploration_summary_combines_thinking_and_semantic_counts() -> None:
     group = state.transcript.entries["run:model:1:activity:0"]
     assert group.activity is not None
     assert group.activity.read_targets == ["README.md"]
-    assert group.activity.search_count == 1
+    assert group.activity.search_count == 2
     assert group.activity.list_count == 1
     assert group.activity.web_search_count == 1
     assert group.activity.web_fetch_count == 1
-    assert group.activity.shell_count == 1
+    assert group.activity.shell_count == 0
     assert entry_is_hidden_by_group(state, "run:model:1:thinking")
 
     rendered = TranscriptEntryWidget(state, group.id, default_tool_renderers())._render_entry(group).plain
     assert rendered.startswith(
-        "● Thought for 1s, read 1 file, searched for 1 pattern, listed 1 directory, searched the web 1 time, fetched 1 page, ran 1 shell command"
+        "● Thought for 1s, searched for 2 patterns, read 1 file, listed 1 directory, searched the web 1 time, fetched 1 page"
     )
 
 
-def test_exploration_groups_break_for_writes_and_keep_approvals_visible() -> None:
+def test_exploration_groups_break_for_writes_but_keep_approval_bash_grouped() -> None:
     state = AppState()
     reduce_event(state, adapt_runtime_event("run_started", {"run_id": "run", "user_text": "inspect"}))
     read = {"run_id": "run", "model_call": 1, "tool_call_id": "read", "name": "read_file", "arguments": {"path": "a.py"}, "status": "ok"}
@@ -203,8 +240,181 @@ def test_exploration_groups_break_for_writes_and_keep_approvals_visible() -> Non
     approval = {"run_id": "run", "model_call": 2, "tool_call_id": "ask", "name": "Bash", "arguments": {"command": "curl example.test"}, "decision": "ask"}
     reduce_event(state, adapt_runtime_event("tool_requested", approval))
     reduce_event(state, adapt_runtime_event("permission_requested", approval))
-    assert "run:model:2:activity:0" not in state.transcript.entries
-    assert not entry_is_hidden_by_group(state, "run:model:2:tool:ask")
+    assert "run:model:1:activity:1" in state.transcript.entries
+    assert entry_is_hidden_by_group(state, "run:model:2:tool:ask")
+
+
+def test_expanded_group_shows_only_latest_thinking_before_tool_details() -> None:
+    state = AppState()
+    reduce_event(state, adapt_runtime_event("run_started", {"run_id": "run", "user_text": "inspect"}))
+    reduce_event(
+        state,
+        adapt_runtime_event("thinking_message", {"run_id": "run", "model_call": 1, "content": "older thought"}),
+    )
+    reduce_event(
+        state,
+        adapt_runtime_event(
+            "tool_finished",
+            {
+                "run_id": "run",
+                "model_call": 1,
+                "tool_call_id": "first",
+                "name": "Read",
+                "arguments": {"file_path": "first.py"},
+                "status": "ok",
+                "result": "first line",
+            },
+        ),
+    )
+    reduce_event(
+        state,
+        adapt_runtime_event("thinking_message", {"run_id": "run", "model_call": 2, "content": "latest thought"}),
+    )
+    reduce_event(
+        state,
+        adapt_runtime_event(
+            "tool_finished",
+            {
+                "run_id": "run",
+                "model_call": 2,
+                "tool_call_id": "second",
+                "name": "Read",
+                "arguments": {"file_path": "second.py"},
+                "status": "ok",
+                "result": "second line",
+            },
+        ),
+    )
+
+    group = state.transcript.entries["run:model:1:activity:0"]
+    group.expanded = True
+    rendered = _render_text(TranscriptEntryWidget(state, group.id, default_tool_renderers())._render_entry(group))
+
+    assert "∴ Thinking..." in rendered
+    assert "latest thought" in rendered
+    assert "older thought" not in rendered
+    assert rendered.index("latest thought") < rendered.index("● Read")
+
+
+def test_tool_progress_without_model_call_updates_bound_tool_without_model_zero_entry() -> None:
+    state = AppState()
+    payload = {
+        "run_id": "run",
+        "model_call": 1,
+        "tool_call_id": "read-1",
+        "name": "Read",
+        "arguments": {"file_path": "README.md"},
+    }
+    reduce_event(state, adapt_runtime_event("assistant_progress", {"run_id": "run", "model_call": 1, "content": "I will inspect the files."}))
+    reduce_event(state, adapt_runtime_event("tool_requested", payload))
+    reduce_event(
+        state,
+        adapt_runtime_event(
+            "tool_progress",
+            {"run_id": "run", "tool_call_id": "read-1", "name": "Read", "progress": {"message": "reading"}},
+        ),
+    )
+
+    entry = state.transcript.entries["run:model:1:tool:read-1"]
+    assert entry.metadata["progress"] == {"message": "reading"}
+    assert not [item for item in state.transcript.entries.values() if item.kind == TranscriptKind.TOOL and item.model_call == 0]
+    assert [item.id for item in state.transcript.entries.values() if item.kind == TranscriptKind.ACTIVITY_GROUP] == ["run:model:1:activity:0"]
+
+
+def test_approval_lifecycle_does_not_rebuild_parallel_exploration_group() -> None:
+    state = AppState()
+    reduce_event(state, adapt_runtime_event("model_completed", {"run_id": "run", "model_call": 1, "duration_ms": 1000}))
+    reduce_event(state, adapt_runtime_event("assistant_progress", {"run_id": "run", "model_call": 1, "content": "I will inspect the project."}))
+    approval = {"run_id": "run", "model_call": 1, "tool_call_id": "shell", "name": "Bash", "arguments": {"command": "ls"}, "decision": "ask"}
+    glob = {"run_id": "run", "model_call": 1, "tool_call_id": "glob", "name": "Glob", "arguments": {"pattern": "**/*.py"}}
+    read = {"run_id": "run", "model_call": 1, "tool_call_id": "read", "name": "Read", "arguments": {"file_path": "README.md"}}
+
+    reduce_event(state, adapt_runtime_event("tool_requested", approval))
+    reduce_event(state, adapt_runtime_event("permission_requested", approval))
+    reduce_event(state, adapt_runtime_event("tool_requested", glob))
+    reduce_event(state, adapt_runtime_event("tool_requested", read))
+    for payload in (approval, glob, read):
+        reduce_event(state, adapt_runtime_event("tool_started", payload))
+        reduce_event(state, adapt_runtime_event("tool_finished", {**payload, "status": "ok"}))
+
+    reduce_event(state, adapt_runtime_event("model_completed", {"run_id": "run", "model_call": 2, "duration_ms": 2000}))
+    later = {"run_id": "run", "model_call": 2, "tool_call_id": "later", "name": "Read", "arguments": {"file_path": "events.py"}}
+    reduce_event(state, adapt_runtime_event("tool_requested", later))
+    reduce_event(state, adapt_runtime_event("tool_finished", {**later, "status": "ok"}))
+
+    groups = [item for item in state.transcript.entries.values() if item.kind == TranscriptKind.ACTIVITY_GROUP]
+    assert [item.id for item in groups] == ["run:model:1:activity:0"]
+    assert groups[0].member_ids == [
+        "run:model:1:thinking",
+        "run:model:1:tool:shell",
+        "run:model:1:tool:glob",
+        "run:model:1:tool:read",
+        "run:model:2:thinking",
+        "run:model:2:tool:later",
+    ]
+    assert entry_is_hidden_by_group(state, "run:model:1:tool:shell")
+    assert state.transcript.presentation.tool_projections["run:model:1:tool:shell"].disposition == "grouped"
+
+
+def test_approval_keeps_a_bash_previously_seen_as_a_tool_delta_grouped() -> None:
+    state = AppState()
+    base = {
+        "run_id": "run",
+        "model_call": 1,
+        "tool_call_id": "shell",
+        "tool_index": 0,
+        "name": "Bash",
+        "arguments": {"command": "ls"},
+    }
+
+    reduce_event(state, adapt_runtime_event("tool_call_delta", {**base, "arguments_delta": '{"command":"ls"}'}))
+    assert entry_is_hidden_by_group(state, "run:model:1:tool:shell")
+
+    reduce_event(state, adapt_runtime_event("tool_requested", {**base, "decision": "ask"}))
+
+    assert "run:model:1:activity:0" in state.transcript.entries
+    assert entry_is_hidden_by_group(state, "run:model:1:tool:shell")
+
+
+def test_exploration_group_survives_multiple_model_calls_without_assistant_text() -> None:
+    state = AppState()
+    first = {"run_id": "run", "model_call": 1, "tool_call_id": "first", "name": "Read", "arguments": {"file_path": "README.md"}}
+    second = {"run_id": "run", "model_call": 2, "tool_call_id": "second", "name": "Glob", "arguments": {"pattern": "**/*.py"}}
+
+    reduce_event(state, adapt_runtime_event("model_completed", {"run_id": "run", "model_call": 1, "duration_ms": 1000}))
+    reduce_event(state, adapt_runtime_event("tool_finished", {**first, "status": "ok"}))
+    reduce_event(state, adapt_runtime_event("model_completed", {"run_id": "run", "model_call": 2, "duration_ms": 2000}))
+    reduce_event(state, adapt_runtime_event("tool_finished", {**second, "status": "ok"}))
+
+    group = state.transcript.entries["run:model:1:activity:0"]
+    assert group.member_ids == [
+        "run:model:1:thinking",
+        "run:model:1:tool:first",
+        "run:model:2:thinking",
+        "run:model:2:tool:second",
+    ]
+    assert group.activity is not None
+    assert group.activity.thought_duration_ms == 3000
+    assert [entry.id for entry in state.transcript.entries.values() if entry.kind == TranscriptKind.ACTIVITY_GROUP] == [group.id]
+
+
+def test_assistant_text_breaks_exploration_segments_and_active_summary_renders_child_hint() -> None:
+    state = AppState()
+    first_text = {"run_id": "run", "model_call": 1, "content": "I will inspect the first files."}
+    second_text = {"run_id": "run", "model_call": 2, "content": "I will inspect the remaining files."}
+    first_read = {"run_id": "run", "model_call": 1, "tool_call_id": "first", "name": "Read", "arguments": {"file_path": "README.md"}}
+    second_read = {"run_id": "run", "model_call": 2, "tool_call_id": "second", "name": "Read", "arguments": {"file_path": "agent.py"}}
+
+    reduce_event(state, adapt_runtime_event("assistant_progress", first_text))
+    reduce_event(state, adapt_runtime_event("tool_started", first_read))
+    reduce_event(state, adapt_runtime_event("assistant_progress", second_text))
+    reduce_event(state, adapt_runtime_event("tool_started", second_read))
+
+    groups = [item for item in state.transcript.entries.values() if item.kind == TranscriptKind.ACTIVITY_GROUP]
+    assert [item.id for item in groups] == ["run:model:1:activity:0", "run:model:2:activity:0"]
+    assert [item.metadata["presentation_segment"] for item in groups] == ["run:segment:0", "run:segment:1"]
+    rendered = TranscriptEntryWidget(state, groups[-1].id, default_tool_renderers())._render_entry(groups[-1]).plain
+    assert "\n  ⎿ agent.py" in rendered
 
 
 def test_background_bash_stays_visible_as_a_shell_job() -> None:
@@ -238,14 +448,147 @@ def test_activity_group_keeps_failed_tool_details_behind_expansion() -> None:
     }
     reduce_event(state, adapt_runtime_event("tool_requested", payload))
     reduce_event(state, adapt_runtime_event("tool_finished", payload))
+    assert "run:model:1:activity:0" in state.transcript.entries
+    failed = state.transcript.entries["run:model:1:tool:shell"]
+    assert entry_is_hidden_by_group(state, failed.id)
     group = state.transcript.entries["run:model:1:activity:0"]
-    widget = TranscriptEntryWidget(state, group.id, default_tool_renderers())
-
-    assert "1 failed" in widget._render_entry(group).plain
+    assert group.status == "error"
+    assert group.activity is not None
+    assert group.activity.failed_count == 1
     group.expanded = True
-    expanded = widget._render_entry(group).plain
-    assert "Command failed" in expanded
-    assert "tests failed" in expanded
+    rendered = _render_text(TranscriptEntryWidget(state, group.id, default_tool_renderers())._render_entry(group))
+    assert "Command failed" in rendered
+    assert "tests failed" in rendered
+
+
+def test_run_completion_keeps_grouped_execution_errors_in_the_summary() -> None:
+    state = AppState()
+    payload = {
+        "run_id": "run",
+        "model_call": 1,
+        "tool_call_id": "read",
+        "name": "Read",
+        "arguments": {"file_path": "missing.py"},
+        "status": "error",
+        "result": "No such file",
+    }
+
+    reduce_event(state, adapt_runtime_event("tool_finished", payload))
+    reduce_event(state, adapt_runtime_event("run_failed", {"run_id": "run"}))
+
+    group = state.transcript.entries["run:model:1:activity:0"]
+    failed = state.transcript.entries["run:model:1:tool:read"]
+    assert group.status == "error"
+    assert group.activity is not None
+    assert group.activity.failed_count == 1
+    assert failed.id in group.member_ids
+    assert entry_is_hidden_by_group(state, failed.id)
+
+
+def test_denied_exploration_tool_stays_visible_and_ends_the_current_group() -> None:
+    state = AppState()
+    first = {"run_id": "run", "model_call": 1, "tool_call_id": "first", "name": "Read", "arguments": {"file_path": "README.md"}}
+    denied = {
+        "run_id": "run",
+        "model_call": 1,
+        "tool_call_id": "denied",
+        "name": "Bash",
+        "arguments": {"command": "curl example.test"},
+        "decision": "ask",
+    }
+    second = {"run_id": "run", "model_call": 2, "tool_call_id": "second", "name": "Read", "arguments": {"file_path": "events.py"}}
+
+    reduce_event(state, adapt_runtime_event("tool_finished", {**first, "status": "ok"}))
+    reduce_event(state, adapt_runtime_event("tool_requested", denied))
+    reduce_event(state, adapt_runtime_event("permission_requested", denied))
+    reduce_event(state, adapt_runtime_event("tool_finished", {**denied, "status": "denied", "result": "User denied Bash."}))
+    reduce_event(state, adapt_runtime_event("tool_finished", {**second, "status": "ok"}))
+
+    groups = [entry for entry in state.transcript.entries.values() if entry.kind == TranscriptKind.ACTIVITY_GROUP]
+    assert [group.id for group in groups] == ["run:model:1:activity:0", "run:model:2:activity:1"]
+    assert groups[0].member_ids == ["run:model:1:tool:first"]
+    assert groups[1].member_ids == ["run:model:2:tool:second"]
+    assert not entry_is_hidden_by_group(state, "run:model:1:tool:denied")
+    assert state.transcript.presentation.tool_projections["run:model:1:tool:denied"].disposition == "standalone"
+
+
+def test_user_direct_bash_remains_a_visible_shell_entry() -> None:
+    state = AppState()
+    payload = {
+        "run_id": "shell-run",
+        "model_call": 0,
+        "tool_call_id": "shell",
+        "name": "Bash",
+        "arguments": {"command": "ls"},
+        "source": "shell",
+        "user_direct": True,
+        "status": "ok",
+    }
+
+    reduce_event(state, adapt_runtime_event("tool_finished", payload))
+
+    entry = state.transcript.entries["shell-run:model:0:tool:shell"]
+    assert not any(item.kind == TranscriptKind.ACTIVITY_GROUP for item in state.transcript.entries.values())
+    assert not entry_is_hidden_by_group(state, entry.id)
+    assert state.transcript.presentation.tool_projections[entry.id].disposition == "standalone"
+
+
+def test_approval_error_and_replay_share_one_exploration_projection() -> None:
+    events = [
+        adapt_runtime_event("run_started", {"run_id": "run", "user_text": "inspect"}),
+        adapt_runtime_event("assistant_progress", {"run_id": "run", "model_call": 1, "content": "I will inspect the project."}),
+        adapt_runtime_event("tool_requested", {"run_id": "run", "model_call": 1, "tool_call_id": "shell", "name": "Bash", "arguments": {"command": "ls"}, "decision": "ask"}),
+        adapt_runtime_event("permission_requested", {"run_id": "run", "model_call": 1, "tool_call_id": "shell", "name": "Bash", "arguments": {"command": "ls"}, "decision": "ask"}),
+        adapt_runtime_event("tool_finished", {"run_id": "run", "model_call": 1, "tool_call_id": "shell", "name": "Bash", "arguments": {"command": "ls"}, "status": "ok"}),
+        adapt_runtime_event("tool_finished", {"run_id": "run", "model_call": 1, "tool_call_id": "missing", "name": "Read", "arguments": {"file_path": "missing.py"}, "status": "error", "result": "No such file"}),
+        adapt_runtime_event("run_failed", {"run_id": "run"}),
+    ]
+    live = AppState()
+    replay = AppState()
+    for event in events:
+        reduce_event(live, event)
+        reduce_event(replay, event)
+
+    live_groups = [entry for entry in live.transcript.entries.values() if entry.kind == TranscriptKind.ACTIVITY_GROUP]
+    replay_groups = [entry for entry in replay.transcript.entries.values() if entry.kind == TranscriptKind.ACTIVITY_GROUP]
+    assert [group.id for group in live_groups] == ["run:model:1:activity:0"]
+    assert [group.id for group in replay_groups] == [group.id for group in live_groups]
+    assert [group.member_ids for group in replay_groups] == [group.member_ids for group in live_groups]
+    assert replay_groups[0].status == "error"
+    assert replay_groups[0].activity is not None
+    assert replay_groups[0].activity.failed_count == 1
+
+
+def test_workspace_transaction_ends_the_current_exploration_group() -> None:
+    state = AppState()
+    shell = {
+        "run_id": "run",
+        "model_call": 1,
+        "tool_call_id": "shell",
+        "name": "Bash",
+        "arguments": {"command": "touch changed.py"},
+    }
+    later_read = {
+        "run_id": "run",
+        "model_call": 2,
+        "tool_call_id": "read",
+        "name": "Read",
+        "arguments": {"file_path": "changed.py"},
+    }
+
+    reduce_event(state, adapt_runtime_event("tool_finished", {**shell, "status": "ok"}))
+    reduce_event(
+        state,
+        adapt_runtime_event(
+            "workspace_change_committed",
+            {"run_id": "run", "transaction_id": "change", "tool_call_id": "shell", "files_modified": ["changed.py"]},
+        ),
+    )
+    reduce_event(state, adapt_runtime_event("tool_finished", {**later_read, "status": "ok"}))
+
+    groups = [entry for entry in state.transcript.entries.values() if entry.kind == TranscriptKind.ACTIVITY_GROUP]
+    assert [group.id for group in groups] == ["run:model:1:activity:0", "run:model:2:activity:1"]
+    assert state.transcript.entries["run:workspace:change"].kind == TranscriptKind.TOOL
 
 
 def test_transcript_mounts_recent_fifteen_rounds_and_loads_older() -> None:
@@ -503,5 +846,5 @@ def test_workspace_transaction_and_rewind_events_project_without_legacy_sandbox(
     )
     reduce_event(state, adapt_runtime_event("rewind_completed", {"run_id": "rewind", "checkpoint_id": "checkpoint-1"}))
 
-    assert state.transcript.entries["checkpoint:checkpoint-1"].status == "ok"
+    assert "checkpoint:checkpoint-1" not in state.transcript.entries
     assert state.transcript.entries["rewind:checkpoint-1"].status == "ok"

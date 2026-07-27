@@ -20,6 +20,11 @@ ShellRisk = Literal[
     "unknown",
 ]
 
+# This classification is deliberately presentation-only. Permission and sandbox
+# decisions continue to use ``ShellCommandPlan.risk``; the TUI only needs a
+# compact way to describe an already-authorized foreground command.
+ShellDisplayCategory = Literal["list", "search", "read", "shell"]
+
 MAX_SECURITY_SUBCOMMANDS = 50
 
 _READ_ONLY = {
@@ -28,6 +33,26 @@ _READ_ONLY = {
     "true", "false", ":", "which", "whereis", "tree", "du",
     "yes", "sleep",
 }
+_DISPLAY_LIST_COMMANDS = {"ls", "tree", "du"}
+_DISPLAY_SEARCH_COMMANDS = {"find", "grep", "rg", "ag", "ack", "locate", "which", "whereis"}
+_DISPLAY_READ_COMMANDS = {
+    "cat",
+    "head",
+    "tail",
+    "less",
+    "more",
+    "wc",
+    "stat",
+    "file",
+    "strings",
+    "jq",
+    "awk",
+    "cut",
+    "sort",
+    "uniq",
+    "tr",
+}
+_DISPLAY_NEUTRAL_COMMANDS = {"echo", "printf", "true", "false", ":"}
 _WORKSPACE_WRITE = {"touch", "mkdir", "cp", "mv", "rm", "rmdir", "ln", "chmod", "chown", "chgrp", "sed"}
 _DEPENDENCY = {"npm", "pnpm", "yarn", "uv", "pip", "pip3", "poetry"}
 _MIGRATION = {"alembic", "django-admin"}
@@ -195,6 +220,33 @@ def analyze_shell_command(command: str) -> ShellCommandPlan:
         environment_state_change=environment_state_change,
         semantic_tags=semantic_tags,
     )
+
+
+def classify_shell_display_category(command: str) -> ShellDisplayCategory:
+    """Classify a foreground Bash call for the compact execution transcript.
+
+    This mirrors Claude Code's collapse labels without becoming a second
+    security policy. Unparsed or mixed commands stay a generic shell command;
+    they are still collapsible when the TUI chooses to group foreground Bash.
+    """
+
+    plan = analyze_shell_command(command)
+    if plan.parse_status != "ok" or not plan.subcommands:
+        return "shell"
+
+    executables = [item.executable for item in plan.subcommands if item.executable not in _DISPLAY_NEUTRAL_COMMANDS]
+    if not executables:
+        return "shell"
+    known = _DISPLAY_LIST_COMMANDS | _DISPLAY_SEARCH_COMMANDS | _DISPLAY_READ_COMMANDS
+    if any(executable not in known for executable in executables):
+        return "shell"
+    # Claude Code gives a mixed command one compact label rather than
+    # incrementing several counters. Keep the same stable priority.
+    if any(executable in _DISPLAY_LIST_COMMANDS for executable in executables):
+        return "list"
+    if any(executable in _DISPLAY_SEARCH_COMMANDS for executable in executables):
+        return "search"
+    return "read"
 
 
 def strip_for_rule(command: str, *, allow_rule: bool) -> str:

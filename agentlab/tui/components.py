@@ -7,6 +7,8 @@ from time import monotonic
 from typing import Any
 
 from rich import box
+from rich.console import Group
+from rich.padding import Padding
 from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
@@ -17,7 +19,6 @@ from textual.message import Message
 from textual.widgets import Static, TextArea
 
 from agentlab.tui.decisions import DecisionKind, DecisionRequest
-from agentlab.tui.events import entry_is_hidden_by_group
 from agentlab.tui.markdown import ThemedMarkdown
 from agentlab.tui.palette import palette_for
 from agentlab.tui.renderers import ToolPresentation, ToolRendererRegistry, default_tool_renderers
@@ -192,7 +193,7 @@ class TranscriptEntryWidget(Static):
         title.append(f"v{version}", style=colors.text_muted)
         return Panel(body, box=box.ROUNDED, border_style=colors.primary, title=title, title_align="left", padding=(1, 1), expand=True)
 
-    def _render_thinking(self, entry: TranscriptEntry) -> Text:
+    def _render_thinking(self, entry: TranscriptEntry):
         colors = palette_for(self.state)
         text = Text()
         if entry.streaming:
@@ -200,15 +201,16 @@ class TranscriptEntryWidget(Static):
             text.append(f"{frame} Thinking...", style=f"italic {colors.text_dim}")
             return text
 
-        text.append("● ", style=colors.text_dim)
+        text.append("∴ ", style=colors.text_dim)
         if entry.duration_ms is None:
             text.append("Thought", style=f"italic {colors.text_dim}")
         else:
             seconds = max(1, (entry.duration_ms + 999) // 1000)
             text.append(f"Thought for {seconds}s", style=f"italic {colors.text_dim}")
         if entry.expanded and entry.content:
-            text.append("\n  ")
-            text.append(entry.content, style=f"italic {colors.text_dim}")
+            return Group(text, Padding(ThemedMarkdown(entry.content, colors), (0, 0, 0, 2)))
+        if entry.content:
+            text.append(" · ctrl+o to expand", style=colors.text_muted)
         return text
 
     def _render_tool(self, entry: TranscriptEntry) -> Text:
@@ -229,8 +231,11 @@ class TranscriptEntryWidget(Static):
             preview = preview[:2]
             while len(preview) < 2:
                 preview.append("")
+        # Unmounted reducer/widget tests have no active Textual app; mounted
+        # entries use their live width while the fallback remains bounded.
+        line_width = max(16, (self.size.width - 4) if self.size.width else 180)
         for line in preview:
-            text.append(f"\n  {line}", style=colors.text_dim)
+            text.append(f"\n  {_one_line(line, line_width)}", style=colors.text_dim)
         return text
 
     def _render_activity_group(self, entry: TranscriptEntry) -> Text:
@@ -239,6 +244,10 @@ class TranscriptEntryWidget(Static):
         if summary is None:
             return Text("● Activity", style=colors.text_dim)
 
+        if entry.expanded:
+            return self._render_expanded_activity_group(entry)
+
+        summary.advance_hint(now=monotonic())
         active = entry.streaming
         failed = summary.failed_count
         cancelled = summary.cancelled_count
@@ -246,27 +255,45 @@ class TranscriptEntryWidget(Static):
         tone = colors.text if active else colors.error if entry.status in {"error", "cancelled"} else colors.success
         text = Text(f"{marker} ", style=tone)
         text.append(_activity_summary_text(summary, active=active), style=f"bold {colors.primary if not failed else tone}")
+        # Keep the live operation on a small indented line under the stable
+        # aggregate. Finished groups stay compact; details remain available
+        # through the existing click and global Ctrl+O affordances.
+        live_hint = summary.latest_hint
+        if active and live_hint:
+            text.append("...", style=colors.text_dim)
+        if active and summary.shell_started_at is not None:
+            elapsed_ms = int((monotonic() - summary.shell_started_at) * 1000)
+            if elapsed_ms >= 2000:
+                text.append(f" · {_format_duration(elapsed_ms)}", style=colors.text_dim)
         if failed:
             text.append(f" · {failed} failed", style=colors.error)
         if cancelled:
             text.append(f" · {cancelled} cancelled", style=colors.warning)
-        if not entry.expanded:
-            text.append(" · ctrl+o to expand", style=colors.text_muted)
-            return text
-
-        for member_id in entry.member_ids:
-            member = self.transcript.entries.get(member_id)
-            if member is None:
-                continue
-            if member.kind == TranscriptKind.THINKING:
-                detail = self._render_thinking(replace(member, expanded=True))
-            elif member.kind == TranscriptKind.TOOL:
-                detail = self._render_tool(replace(member, expanded=True))
-            else:
-                continue
-            text.append("\n  ")
-            text.append_text(detail)
+        if active and live_hint:
+            text.append(f"\n  ⎿ {_one_line(live_hint, 140)}", style=colors.text_dim)
         return text
+
+    def _render_expanded_activity_group(self, entry: TranscriptEntry):
+        """Match Claude Code's verbose flow: a dim thought, then tool rows."""
+
+        colors = palette_for(self.state)
+        members = [self.transcript.entries[item_id] for item_id in entry.member_ids if item_id in self.transcript.entries]
+        latest_thinking = next(
+            (member for member in reversed(members) if member.kind == TranscriptKind.THINKING and member.content.strip()),
+            None,
+        )
+        renderables: list[Any] = []
+        if latest_thinking is not None:
+            heading = Text("∴ Thinking...", style=f"italic {colors.text_dim}")
+            renderables.append(Group(heading, Padding(ThemedMarkdown(latest_thinking.content, colors), (0, 0, 0, 2))))
+
+        for member in members:
+            if member.kind != TranscriptKind.TOOL:
+                continue
+            detail = self._render_tool(replace(member, expanded=True))
+            renderables.append(Padding(detail, (1 if renderables else 0, 0, 0, 0)))
+
+        return Group(*renderables) if renderables else Text("No execution details", style=colors.text_dim)
 
 class TranscriptView(VerticalScroll):
     class LoadOlder(Message):
@@ -291,7 +318,6 @@ class TranscriptView(VerticalScroll):
         desired = [
             entry_id
             for entry_id in transcript.visible_ids()
-            if not entry_is_hidden_by_group(self.state, entry_id, transcript=transcript)
         ]
         desired_set = set(desired)
         for entry_id in list(self.widgets):
@@ -339,16 +365,32 @@ class ActivityPane(Static):
 
     def sync(self) -> None:
         live = self.state.live
+        now = monotonic()
+        if (
+            live.phase == "thinking"
+            and live.narration.thought_duration_ms is not None
+            and now >= live.narration.thinking_visible_until
+        ):
+            duration_ms = live.narration.thought_duration_ms
+            live.narration.thinking_started_at = None
+            live.narration.thinking_visible_until = 0.0
+            live.narration.thought_visible_until = now + 2.0
+            live.phase = "thought"
+            live.label = f"Thought for {max(1, (duration_ms + 999) // 1000)}s"
         self.display = (
             live.visible
-            and live.phase in {"waiting", "tool", "shell", "composing"}
+            and live.phase in {"waiting", "tool", "shell", "composing", "thinking", "thought"}
             and self.state.composer.mode in {ComposerMode.PROMPT, ComposerMode.SHELL}
         )
         if not self.display:
             self.update("")
             return
+        if live.phase == "thought" and now >= live.narration.thought_visible_until:
+            live.visible = False
+            self.update("")
+            return
         colors = palette_for(self.state)
-        frames = BRAILLE_FRAMES if live.phase == "composing" else WORK_FRAMES
+        frames = BRAILLE_FRAMES if live.phase in {"composing", "thinking"} else WORK_FRAMES
         frame = frames[int(monotonic() / 0.08) % len(frames)]
         width = self.size.width or self.app.size.width
         label = _one_line(live.label or "Running...", max(8, width - 3))
@@ -1049,8 +1091,8 @@ def _activity_summary_text(summary: ActivitySummary, *, active: bool) -> str:
             verb = present if active else past
             parts.append(f"{verb} {count} {singular if count == 1 else plural}")
 
-    append_count("reading", "read", len(summary.read_targets), "file", "files")
     append_count("searching for", "searched for", summary.search_count, "pattern", "patterns")
+    append_count("reading", "read", summary.read_count, "file", "files")
     append_count("listing", "listed", summary.list_count, "directory", "directories")
     append_count("searching the web", "searched the web", summary.web_search_count, "time", "times")
     append_count("fetching", "fetched", summary.web_fetch_count, "page", "pages")
