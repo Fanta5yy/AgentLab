@@ -18,8 +18,47 @@ app = typer.Typer(
 )
 
 
+@app.command("cleanup-legacy")
+def cleanup_legacy(
+    cwd: Path = typer.Option(
+        Path.cwd(),
+        "--cwd",
+        help="Workspace whose legacy .agentlab state should be inspected.",
+        resolve_path=True,
+        exists=True,
+        file_okay=False,
+        dir_okay=True,
+    ),
+    delete: bool = typer.Option(False, "--delete", help="Apply the planned removals after confirmation."),
+    yes: bool = typer.Option(False, "--yes", help="Skip the interactive confirmation; requires --delete."),
+    migrate_mcp: bool = typer.Option(False, "--migrate-mcp", help="Move .agentlab/mcp.json to .mcp.json when it is safe."),
+) -> None:
+    """Dry-run or remove workspace-local state that current sessions no longer use."""
+
+    from agentlab.legacy_cleanup import apply_legacy_cleanup, format_legacy_cleanup_plan, plan_legacy_cleanup
+
+    if yes and not delete:
+        typer.echo("--yes requires --delete.", err=True)
+        raise typer.Exit(2)
+    plan = plan_legacy_cleanup(cwd, migrate_mcp=migrate_mcp)
+    typer.echo(format_legacy_cleanup_plan(plan))
+    if plan.errors:
+        raise typer.Exit(2)
+    if not delete:
+        typer.echo("Dry run only. Re-run with --delete to apply these actions.")
+        return
+    if not plan.actions:
+        return
+    if not yes and not typer.confirm("Delete the listed legacy state?", default=False):
+        typer.echo("Legacy cleanup cancelled.")
+        raise typer.Exit(1)
+    applied = apply_legacy_cleanup(plan)
+    typer.echo(f"Removed or migrated {len(applied)} legacy path(s).")
+
+
 @app.callback(invoke_without_command=True)
 def main(
+    ctx: typer.Context,
     cwd: Path = typer.Option(
         Path.cwd(),
         "--cwd",
@@ -44,6 +83,9 @@ def main(
     dangerously_skip_permissions: bool = typer.Option(False, "--dangerously-skip-permissions", help="Enable session-only bypassPermissions mode. This bypasses review prompts but not hard safety boundaries."),
 ) -> None:
     """Launch the terminal UI."""
+
+    if ctx.invoked_subcommand is not None:
+        return
 
     if dangerously_skip_permissions:
         confirmed = typer.confirm(

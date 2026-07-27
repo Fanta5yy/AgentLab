@@ -12,9 +12,8 @@ from pydantic import AliasChoices, BaseModel, ConfigDict, Field, PrivateAttr, Va
 
 ENV_VAR_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
 PROJECT_MCP_CONFIG_PATH = ".mcp.json"
-LEGACY_MCP_CONFIG_PATH = ".agentlab/mcp.json"
 GLOBAL_MCP_CONFIG_PATH = "~/.agentlab/mcp.json"
-MCP_CONFIG_PATH = LEGACY_MCP_CONFIG_PATH
+MCP_CONFIG_PATH = PROJECT_MCP_CONFIG_PATH
 INTERNAL_PROVIDER_MCP_SERVERS = {"tavily", "firecrawl", "exa", "brave", "serpapi"}
 
 
@@ -121,11 +120,9 @@ def load_mcp_config(cwd: Path) -> McpConfig:
 
     global_path = Path.home() / ".agentlab" / "mcp.json"
     project_path = cwd.resolve() / PROJECT_MCP_CONFIG_PATH
-    legacy_path = cwd.resolve() / LEGACY_MCP_CONFIG_PATH
     configs = [
         _load_mcp_config_file(global_path, GLOBAL_MCP_CONFIG_PATH, scope="user"),
         _load_mcp_config_file(project_path, PROJECT_MCP_CONFIG_PATH, scope="project"),
-        _load_mcp_config_file(legacy_path, LEGACY_MCP_CONFIG_PATH, scope="legacy"),
     ]
     merged = McpConfig(path=":".join(str(config.path) for config in configs if config.path))
     for config in configs:
@@ -153,8 +150,6 @@ def _load_mcp_config_file(path: Path, label: str, *, scope: str) -> McpConfig:
     config.path = str(path)
     errors = list(config.errors)
     warnings = list(config.warnings)
-    if scope == "legacy" and config.servers:
-        warnings.append(f"{label}: legacy path loaded; prefer {PROJECT_MCP_CONFIG_PATH}")
     cleaned: dict[str, McpServerConfig] = {}
     for raw_name, server in config.servers.items():
         name = normalize_server_name(raw_name)

@@ -73,6 +73,8 @@ class ShellCommandPlan:
     command: str
     normalized_command: str
     parse_status: Literal["ok", "error", "too_complex"]
+    parser_backend: str
+    parser_error_code: str
     subcommands: tuple[ShellSubcommand, ...]
     operators: tuple[str, ...]
     pipelines: tuple[str, ...]
@@ -104,6 +106,8 @@ class ShellCommandPlan:
     def metadata(self) -> dict[str, object]:
         return {
             "shell_parse_status": self.parse_status,
+            "shell_parser_backend": self.parser_backend,
+            "shell_parser_error_code": self.parser_error_code,
             "shell_subcommands": list(self.rule_subjects),
             "shell_operators": list(self.operators),
             "shell_pipelines": list(self.pipelines),
@@ -130,7 +134,7 @@ def normalize_shell_command(command: str) -> str:
 
 def analyze_shell_command(command: str) -> ShellCommandPlan:
     normalized = normalize_shell_command(command)
-    nodes, parse_status, node_types, syntax = _parse_commands(command)
+    nodes, parse_status, parser_backend, parser_error_code, node_types, syntax = _parse_commands(command)
     if not nodes and normalized:
         nodes = [normalized]
     if len(nodes) > MAX_SECURITY_SUBCOMMANDS:
@@ -162,6 +166,8 @@ def analyze_shell_command(command: str) -> ShellCommandPlan:
         command=command,
         normalized_command=normalized,
         parse_status=parse_status,
+        parser_backend=parser_backend,
+        parser_error_code=parser_error_code,
         subcommands=subcommands,
         operators=operators,
         pipelines=tuple(syntax["pipelines"]),
@@ -203,7 +209,7 @@ def strip_for_rule(command: str, *, allow_rule: bool) -> str:
 
 def _parse_commands(
     command: str,
-) -> tuple[list[str], Literal["ok", "error", "too_complex"], set[str], dict[str, list[str]]]:
+) -> tuple[list[str], Literal["ok", "error", "too_complex"], str, str, set[str], dict[str, list[str]]]:
     try:
         from tree_sitter import Language, Parser
         import tree_sitter_bash
@@ -239,12 +245,17 @@ def _parse_commands(
         syntax["operators"] = list(dict.fromkeys(syntax["operators"]))
         for key in syntax:
             syntax[key] = list(dict.fromkeys(syntax[key]))
-        return commands, "error" if root.has_error else "ok", types, syntax
+        return commands, "error" if root.has_error else "ok", "tree_sitter_bash", "syntax_error" if root.has_error else "", types, syntax
+    except ModuleNotFoundError:
+        parser_error_code = "tree_sitter_unavailable"
     except Exception:
-        # Import/runtime failures stay fail-safe: simple splitting is only used
-        # to improve explanations, while parse_status prevents auto-approval.
-        parts = [part.strip() for part in re.split(r"\s*(?:&&|\|\||\|&|[;|&]|\n)\s*", command) if part.strip()]
-        return parts, "error", set(), {"operators": [], "redirects": [], "pipelines": [], "subshells": [], "heredocs": []}
+        parser_error_code = "tree_sitter_failure"
+    # Fail closed when the parser cannot run. The diagnostic is deliberately a
+    # stable category rather than an exception string, which may contain paths.
+    # Import/runtime failures stay fail-safe: simple splitting is only used
+    # to improve explanations, while parse_status prevents auto-approval.
+    parts = [part.strip() for part in re.split(r"\s*(?:&&|\|\||\|&|[;|&]|\n)\s*", command) if part.strip()]
+    return parts, "error", "tree_sitter_bash", parser_error_code, set(), {"operators": [], "redirects": [], "pipelines": [], "subshells": [], "heredocs": []}
 
 
 def _analyze_subcommand(text: str) -> ShellSubcommand:

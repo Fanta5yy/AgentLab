@@ -17,6 +17,7 @@ Agent Loop、工具系统、权限模型、Session 持久化、上下文压缩�
 - [工具（Tools）](#工具tools)
 - [权限模型](#权限模型)
 - [Skills：自定义斜杠工作流](#skills自定义斜杠工作流)
+- [Legacy 工作区状态清理](#legacy-工作区状态清理)
 - [Plan / Task / Subagent](#plan--task--subagent)
 - [Session 与上下文压缩](#session-与上下文压缩)
 - [MCP 支持](#mcp-支持)
@@ -144,7 +145,7 @@ TUI 内的基本交互：
 
 | 工具 | 作用 |
 |---|---|
-| `Read(file_path, offset?, limit?, pages?)` / `Glob(pattern, path?)` / `Grep(pattern, path?, glob?, type?, output_mode?)` | Claude Code 风格的绝对路径文件读取、文件名查找和内容搜索；Read 默认读 2000 行并显示行号，目录列举仍使用 Bash `ls` |
+| `Read(file_path, offset?, limit?, pages?)` / `Glob(pattern, path?)` / `Grep(pattern, path?, glob?, type?, output_mode?)` | Claude Code 风格的绝对路径文件读取、递归文件名发现和内容搜索；Read 默认读 2000 行并显示行号，目录的即时列举仍使用 Bash `ls` / `ls -la` |
 | `Edit(file_path, old_string, new_string, replace_all?)` / `Write(file_path, content)` / `NotebookEdit(notebook_path, cell_id, new_source)` | 绝对路径编辑、完整写入和 Jupyter cell 修改；统一进入 transaction/rewind |
 | `edit_file(file_path, old_string, new_string, replace_all=false)` | 基于完整读取凭证做精确文本替换 |
 | `write_file(file_path, content)` | 创建文件，或基于完整读取凭证覆盖已有文件 |
@@ -189,7 +190,7 @@ managed-settings.json                     # 组织托管配置
 
 Bash 权限顺序固定为：硬安全边界 → `deny` → `ask` → `allow` → permission mode → sandbox auto-allow。复合命令逐个子命令匹配，安全 wrapper 和环境变量前缀会按规则类型剥离；解析失败、命令替换或超过 50 个子命令时视为 `unknown`，不能自动放行。`rm -rf /`、删除 home、远程脚本 pipe shell、直接写 `.git/*` 等 circuit breaker 不能被规则或 bypass 绕过。
 
-模型和子代理的 `Bash` 在 macOS 以外、或 `sandbox-exec` 不可用时一律 fail closed。Seatbelt 默认允许写整个 workspace 和本次 runtime temp，但拒绝读取真实 home、`.env*`、`.agentlab`、SSH/云凭据和未授权外部路径。Shell 子进程不能直接连接外网，只能连接 AgentLab 的 loopback HTTP/HTTPS CONNECT 代理；Bash 与 `web_fetch` 共用精确 hostname / `*.example.com` 规则和 session 授权缓存，`deny` 始终优先。后台 job 遇到未预批准的动态 hostname 会直接拒绝，不在后台弹审批。
+模型和子代理的 `Bash` 在 macOS 以外、或 `sandbox-exec` 不可用时一律 fail closed。Seatbelt 默认允许写整个 workspace 和本次 runtime temp。真实 home、SSH/云凭据和未授权外部路径拒绝读取和写入；workspace 内 `.env*` 与 `.agentlab` 只允许目录项和文件属性被 `ls -la` / `stat` 看见，内容读取、递归枚举和任何写入仍会被 sandbox 拒绝。Shell 子进程不能直接连接外网，只能连接 AgentLab 的 loopback HTTP/HTTPS CONNECT 代理；Bash 与 `web_fetch` 共用精确 hostname / `*.example.com` 规则和 session 授权缓存，`deny` 始终优先。后台 job 遇到未预批准的动态 hostname 会直接拒绝，不在后台弹审批。
 
 `dangerouslyDisableSandbox=true` 只能逐次人工批准，不能记忆；`dontAsk`、后台命令和子代理会直接拒绝。`!command` 复用同一 Bash runtime 并标记为 `user_direct`：Seatbelt 可用时仍在 sandbox 中运行，只有 backend 不可用时才请求一次性无 sandbox 确认。
 
@@ -276,6 +277,26 @@ AgentLab 内置 MCP（Model Context Protocol）客户端，可以配置任意 MC
 - `/mcp` 查看已连接的 Server 与工具，`/mcp refresh` 重新连接，`/mcp tools` 列出可用工具。
 - 接入后的工具会以 `mcp__<server>__<tool>` 的形式动态出现在工具列表中，和内置工具走同一套权限判定。
 - 也可以通过 `mcp_list_servers` / `mcp_list_tools` / `mcp_call_tool` 让代理自行发现和调用。
+- MCP 只在 `~/.agentlab/mcp.json` 与 workspace 根目录 `.mcp.json` 加载；项目内 `.agentlab/mcp.json` 不再参与运行时配置。
+
+---
+
+## Legacy 工作区状态清理
+
+当前 session transcript 存放在用户目录 `~/.agentlab/`，不是 workspace `.agentlab/sessions/`。旧项目目录不会在启动时自动删除；需要清理时先执行 dry-run：
+
+```bash
+agentlab cleanup-legacy --cwd /path/to/workspace
+```
+
+确认输出后，使用显式删除；省略 `--yes` 时 CLI 会再次确认：
+
+```bash
+agentlab cleanup-legacy --cwd /path/to/workspace --delete
+agentlab cleanup-legacy --cwd /path/to/workspace --migrate-mcp --delete --yes
+```
+
+该命令只会删除 `.agentlab/sessions/`、`.agentlab/checkpoints/`、`.agentlab/apply_transactions/` 和 `.agentlab/.DS_Store`，且拒绝 symlink。它保留 `settings*.json`、`skills/`、`evals/`。`--migrate-mcp` 只会在安全时把旧 `.agentlab/mcp.json` 移到根目录 `.mcp.json`：目标不存在时迁移，内容等价时仅删旧文件；目标冲突或旧 JSON 无效时不做改动。
 
 ---
 

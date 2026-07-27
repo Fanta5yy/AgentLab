@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import builtins
 from pathlib import Path
 
 import pytest
@@ -314,6 +315,10 @@ def test_verification_shell_commands_are_narrow_and_sandboxed(tmp_path: Path) ->
 
 
 def test_shell_policy_mode_semantics(tmp_path: Path) -> None:
+    ls_report = shell_policy_report(command="ls -la", mode=PermissionMode.PLAN, cwd=tmp_path)
+    assert ls_report.plan.read_only
+    assert ls_report.permission_decision == PermissionDecision.ALLOW
+
     assert shell_policy_report(command="rg hello .", mode=PermissionMode.PLAN, cwd=tmp_path).permission_decision == PermissionDecision.ALLOW
     assert shell_policy_report(command="npm install", mode=PermissionMode.PLAN, cwd=tmp_path).permission_decision == PermissionDecision.ASK
     assert shell_policy_report(command="git reset --hard", mode=PermissionMode.PLAN, cwd=tmp_path).permission_decision == PermissionDecision.ASK
@@ -334,6 +339,24 @@ def test_shell_policy_mode_semantics(tmp_path: Path) -> None:
     assert accept_edit_report.permission_decision == PermissionDecision.ALLOW
     accept_install_report = shell_policy_report(command="npm install", mode=PermissionMode.ACCEPT_EDITS, cwd=tmp_path)
     assert accept_install_report.permission_decision == (PermissionDecision.ALLOW if accept_install_report.sandbox_available else PermissionDecision.DENY)
+
+
+def test_shell_parser_failure_is_diagnostic_and_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+    original_import = builtins.__import__
+
+    def blocked_tree_sitter(name, *args, **kwargs):
+        if name in {"tree_sitter", "tree_sitter_bash"}:
+            raise ModuleNotFoundError(name)
+        return original_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", blocked_tree_sitter)
+    plan = analyze_shell_command("ls -la")
+
+    assert plan.parse_status == "error"
+    assert plan.parser_backend == "tree_sitter_bash"
+    assert plan.parser_error_code == "tree_sitter_unavailable"
+    assert not plan.read_only
+    assert plan.metadata()["shell_parser_error_code"] == "tree_sitter_unavailable"
 
 
 def test_shell_policy_structured_outcomes(tmp_path: Path) -> None:

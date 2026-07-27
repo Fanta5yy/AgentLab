@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import shutil
 import subprocess
 import sys
@@ -363,6 +364,7 @@ def _completed_result(job: ActiveShellJob, request: ShellRunRequest, ctx: ToolEx
         f"$ {request.policy.normalized_command}\n"
         f"exit={job.record.return_code}\n\nSTDOUT:\n{stdout}\nSTDERR:\n{stderr}"
     )
+    sandbox_denied = bool(job.record.sandboxed and job.record.return_code not in {0, None} and "Operation not permitted" in stderr)
     metadata = {
         **request.policy.metadata(),
         "stdout": stdout,
@@ -378,7 +380,21 @@ def _completed_result(job: ActiveShellJob, request: ShellRunRequest, ctx: ToolEx
         "rewindable": job.record.rewindable,
         "blocked_hosts": list(job.record.blocked_hosts),
         "cwd_reset": cwd_reset,
-        "error_type": "timeout" if job.record.timed_out and not job.record.backgrounded else None if job.record.return_code == 0 else "tool_error",
+        "error_type": (
+            "timeout"
+            if job.record.timed_out and not job.record.backgrounded
+            else None
+            if job.record.return_code == 0
+            else "sandbox_violation"
+            if sandbox_denied
+            else "tool_error"
+        ),
+        "retryable": False if sandbox_denied else None,
+        "recommended_next_action": (
+            "The sandbox denied a protected path. Do not retry the same Bash command; use Glob, Grep, or Read for workspace discovery."
+            if sandbox_denied
+            else ""
+        ),
     }
     preview, metadata = preview_with_artifact(
         ctx=ctx,
@@ -420,6 +436,9 @@ def _seatbelt_profile(policy: SandboxPolicy) -> str:
         '(allow file-read-metadata (literal "/etc"))',
         '(allow file-read-metadata (literal "/var"))',
         '(allow file-read-metadata (literal "/tmp"))',
+        # `ls -la` stats `..`; granting metadata for only the workspace parent
+        # preserves the workspace boundary without exposing parent contents.
+        f'(allow file-read-metadata (literal "{_escape_sb(workspace.parent)}"))',
         '(allow file-read* (literal "/dev/null"))',
         '(allow file-read* (literal "/dev/urandom"))',
         '(allow file-write* (literal "/dev/null"))',
@@ -446,10 +465,11 @@ def _seatbelt_profile(policy: SandboxPolicy) -> str:
 
 def _sensitive_denies(workspace: Path, policy: SandboxPolicy) -> list[str]:
     home = Path.home().resolve()
-    paths = [
+    workspace_sensitive_paths = [
         workspace / ".env",
-        *sorted(workspace.glob(".env*")),
         workspace / ".agentlab",
+    ]
+    home_sensitive_paths = [
         home / ".ssh",
         home / ".aws",
         home / ".config" / "gcloud",
@@ -462,7 +482,14 @@ def _sensitive_denies(workspace: Path, policy: SandboxPolicy) -> list[str]:
         home / ".git-credentials",
     ]
     lines: list[str] = []
-    for path in paths:
+    # Directory listings require metadata reads on each visible entry. Keep
+    # `.env*` and `.agentlab` discoverable, but deny their contents and writes.
+    lines.append(_deny_workspace_env_paths("file-read-data", workspace))
+    lines.append(_deny_workspace_env_paths("file-write*", workspace))
+    for path in workspace_sensitive_paths:
+        lines.append(_deny_path("file-read-data", path))
+        lines.append(_deny_path("file-write*", path))
+    for path in home_sensitive_paths:
         lines.append(_deny_path("file-read*", path))
         lines.append(_deny_path("file-write*", path))
     git = workspace / ".git"
@@ -484,6 +511,13 @@ def _deny_path(operation: str, path: Path, *, literal: bool = False) -> str:
     return f'(deny {operation} ({form} "{_escape_sb(path.resolve(strict=False))}"))'
 
 
+def _deny_workspace_env_paths(operation: str, workspace: Path) -> str:
+    """Deny all direct workspace `.env*` names, including files created later."""
+
+    pattern = re.escape(str(workspace.resolve() / ".env")) + r"[^/]*"
+    return f'(deny {operation} (regex #"{_escape_sb_regex(pattern)}"))'
+
+
 def _resolve_setting_path(workspace: Path, value: str) -> Path:
     path = Path(value).expanduser()
     return path.resolve(strict=False) if path.is_absolute() else (workspace / path).resolve(strict=False)
@@ -499,6 +533,12 @@ def _is_within(path: Path, root: Path) -> bool:
 
 def _escape_sb(path: Path) -> str:
     return str(path).replace("\\", "\\\\").replace('"', '\\"')
+
+
+def _escape_sb_regex(pattern: str) -> str:
+    """Escape a raw Seatbelt regex without changing its regex backslashes."""
+
+    return pattern.replace('"', '\\"')
 
 
 def _zsh_quote(value: str) -> str:

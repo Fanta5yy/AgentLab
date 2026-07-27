@@ -117,7 +117,7 @@ def test_mcp_config_merges_global_defaults_and_workspace_overrides(tmp_path: Pat
     assert config.servers["github"].transport == "streamable_http"
 
 
-def test_mcp_config_legacy_path_overrides_project_and_warns(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_mcp_config_ignores_legacy_project_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     home = tmp_path / "home"
     workspace = tmp_path / "workspace"
     legacy_config = workspace / ".agentlab"
@@ -136,9 +136,9 @@ def test_mcp_config_legacy_path_overrides_project_and_warns(tmp_path: Path, monk
 
     config = load_mcp_config(workspace)
 
-    assert config.servers["playwright"].args == ["legacy"]
-    assert config.servers["playwright"].scope == "legacy"
-    assert any("legacy path loaded; prefer .mcp.json" in warning for warning in config.warnings)
+    assert config.servers["playwright"].args == ["project"]
+    assert config.servers["playwright"].scope == "project"
+    assert not config.warnings
 
 
 def test_mcp_config_reports_unsupported_transports(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

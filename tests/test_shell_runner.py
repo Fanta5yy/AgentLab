@@ -73,6 +73,38 @@ async def test_seatbelt_blocks_sensitive_file_reads_and_git_controls(tmp_path: P
 
 
 @pytest.mark.asyncio
+async def test_seatbelt_allows_sensitive_workspace_metadata_but_denies_content_and_writes(tmp_path: Path) -> None:
+    (tmp_path / ".env").write_text("SECRET=1\n", encoding="utf-8")
+    agentlab_dir = tmp_path / ".agentlab"
+    agentlab_dir.mkdir()
+    (agentlab_dir / "legacy.jsonl").write_text("private history\n", encoding="utf-8")
+    session = _session(tmp_path)
+    config = AgentRunConfig(shell_config=ShellConfig())
+    registry = create_default_registry(tmp_path)
+    context = _context(session, config)
+
+    listing = await registry.run_validated("Bash", {"command": "ls -la"}, context)
+    secret = await registry.run_validated("Bash", {"command": "cat .agentlab/legacy.jsonl"}, context)
+    write = await registry.run_validated("Bash", {"command": "printf x > .agentlab/blocked.txt"}, context)
+    dynamic_env_write = await registry.run_validated("Bash", {"command": "printf x > .env.generated"}, context)
+
+    assert listing.status == ToolStatus.OK, listing.content
+    assert listing.metadata["return_code"] == 0
+    assert ".agentlab" in listing.content
+    assert ".env" in listing.content
+    assert secret.status == ToolStatus.ERROR
+    assert "private history" not in secret.content
+    assert secret.metadata["error_type"] == "sandbox_violation"
+    assert secret.metadata["retryable"] is False
+    assert write.status == ToolStatus.ERROR
+    assert not (agentlab_dir / "blocked.txt").exists()
+    assert dynamic_env_write.status == ToolStatus.ERROR
+    assert not (tmp_path / ".env.generated").exists()
+    await session.shell_jobs.stop_all()
+    session.close()
+
+
+@pytest.mark.asyncio
 async def test_git_add_and_commit_use_reviewed_git_metadata_profile(tmp_path: Path) -> None:
     subprocess.run(["git", "init"], cwd=tmp_path, check=True, capture_output=True)
     subprocess.run(["git", "config", "user.email", "agentlab@example.invalid"], cwd=tmp_path, check=True)
