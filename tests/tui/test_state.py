@@ -42,6 +42,20 @@ def test_completed_thinking_tracks_live_duration_without_changing_replay_project
     assert replay.transcript.entries["run:model:1:thinking"].duration_ms is None
 
 
+def test_model_completed_makes_thinking_duration_durable_for_replay() -> None:
+    state = AppState()
+    for event in (
+        adapt_runtime_event("model_started", {"run_id": "run", "model_call": 1}),
+        adapt_runtime_event("model_completed", {"run_id": "run", "model_call": 1, "duration_ms": 1250}),
+    ):
+        reduce_event(state, event)
+
+    entry = state.transcript.entries["run:model:1:thinking"]
+    assert entry.duration_ms == 1250
+    assert entry.status == "ok"
+    assert not entry.streaming
+
+
 def test_live_activity_projects_runtime_phases_and_clears_completed_tools() -> None:
     state = AppState()
     reduce_event(state, adapt_runtime_event("run_started", {"run_id": "run", "user_text": "inspect"}))
@@ -75,6 +89,9 @@ def test_run_completion_marks_requested_activity_inactive_before_next_run() -> N
     reduce_event(state, adapt_runtime_event("run_cancelled", {"run_id": "first"}))
 
     assert state.live.items["tool:shell-1"].status == "cancelled"
+    group = state.transcript.entries["first:model:1:activity:0"]
+    assert group.status == "cancelled"
+    assert "1 cancelled" in TranscriptEntryWidget(state, group.id, default_tool_renderers())._render_entry(group).plain
     reduce_event(state, adapt_runtime_event("run_started", {"run_id": "second", "user_text": "next"}))
     assert not state.live.items
     assert state.live.label == "Starting run..."
@@ -118,10 +135,117 @@ def test_read_tools_roll_up_into_expandable_group() -> None:
         reduce_event(state, adapt_runtime_event("tool_requested", payload))
         reduce_event(state, adapt_runtime_event("tool_finished", payload))
 
-    group = state.transcript.entries["run-1:model:1:group:read"]
-    assert group.kind == TranscriptKind.TOOL_GROUP
+    group = state.transcript.entries["run-1:model:1:activity:0"]
+    assert group.kind == TranscriptKind.ACTIVITY_GROUP
     assert group.member_ids == ["run-1:model:1:tool:read-0", "run-1:model:1:tool:read-1"]
+    assert group.activity is not None
+    assert group.activity.read_targets == ["a.py", "b.py"]
     assert all(entry_is_hidden_by_group(state, member_id) for member_id in group.member_ids)
+
+
+def test_exploration_summary_combines_thinking_and_semantic_counts() -> None:
+    state = AppState()
+    reduce_event(state, adapt_runtime_event("run_started", {"run_id": "run", "user_text": "inspect"}))
+    reduce_event(state, adapt_runtime_event("model_completed", {"run_id": "run", "model_call": 1, "duration_ms": 1000}))
+    calls = [
+        ("read-1", "read_file", {"path": "README.md"}),
+        ("read-2", "read_file", {"path": "README.md"}),
+        ("grep-1", "Grep", {"pattern": "ActivitySummary", "path": "."}),
+        ("list-1", "list_dir", {"path": "."}),
+        ("web-1", "web_search", {"query": "Textual"}),
+        ("fetch-1", "web_fetch", {"url": "https://example.test"}),
+        ("shell-1", "Bash", {"command": "rg --files"}),
+    ]
+    for index, (call_id, name, arguments) in enumerate(calls):
+        payload = {
+            "run_id": "run",
+            "model_call": 1,
+            "tool_index": index,
+            "tool_call_id": call_id,
+            "name": name,
+            "arguments": arguments,
+            "status": "ok",
+            "result": "ok",
+        }
+        reduce_event(state, adapt_runtime_event("tool_requested", payload))
+        reduce_event(state, adapt_runtime_event("tool_finished", payload))
+
+    group = state.transcript.entries["run:model:1:activity:0"]
+    assert group.activity is not None
+    assert group.activity.read_targets == ["README.md"]
+    assert group.activity.search_count == 1
+    assert group.activity.list_count == 1
+    assert group.activity.web_search_count == 1
+    assert group.activity.web_fetch_count == 1
+    assert group.activity.shell_count == 1
+    assert entry_is_hidden_by_group(state, "run:model:1:thinking")
+
+    rendered = TranscriptEntryWidget(state, group.id, default_tool_renderers())._render_entry(group).plain
+    assert rendered.startswith(
+        "● Thought for 1s, read 1 file, searched for 1 pattern, listed 1 directory, searched the web 1 time, fetched 1 page, ran 1 shell command"
+    )
+
+
+def test_exploration_groups_break_for_writes_and_keep_approvals_visible() -> None:
+    state = AppState()
+    reduce_event(state, adapt_runtime_event("run_started", {"run_id": "run", "user_text": "inspect"}))
+    read = {"run_id": "run", "model_call": 1, "tool_call_id": "read", "name": "read_file", "arguments": {"path": "a.py"}, "status": "ok"}
+    write = {"run_id": "run", "model_call": 1, "tool_call_id": "write", "name": "write_file", "arguments": {"path": "a.py", "content": "x"}, "status": "ok"}
+    shell = {"run_id": "run", "model_call": 1, "tool_call_id": "shell", "name": "Bash", "arguments": {"command": "git status"}, "status": "ok"}
+    for payload in (read, write, shell):
+        reduce_event(state, adapt_runtime_event("tool_requested", payload))
+        reduce_event(state, adapt_runtime_event("tool_finished", payload))
+
+    assert "run:model:1:activity:0" in state.transcript.entries
+    assert "run:model:1:activity:1" in state.transcript.entries
+    assert not entry_is_hidden_by_group(state, "run:model:1:tool:write")
+
+    approval = {"run_id": "run", "model_call": 2, "tool_call_id": "ask", "name": "Bash", "arguments": {"command": "curl example.test"}, "decision": "ask"}
+    reduce_event(state, adapt_runtime_event("tool_requested", approval))
+    reduce_event(state, adapt_runtime_event("permission_requested", approval))
+    assert "run:model:2:activity:0" not in state.transcript.entries
+    assert not entry_is_hidden_by_group(state, "run:model:2:tool:ask")
+
+
+def test_background_bash_stays_visible_as_a_shell_job() -> None:
+    state = AppState()
+    payload = {
+        "run_id": "run",
+        "model_call": 1,
+        "tool_call_id": "background-shell",
+        "name": "Bash",
+        "arguments": {"command": "pytest", "run_in_background": True},
+        "status": "ok",
+    }
+
+    reduce_event(state, adapt_runtime_event("tool_requested", payload))
+    reduce_event(state, adapt_runtime_event("tool_finished", payload))
+
+    assert not any(entry.kind == TranscriptKind.ACTIVITY_GROUP for entry in state.transcript.entries.values())
+    assert not entry_is_hidden_by_group(state, "run:model:1:tool:background-shell")
+
+
+def test_activity_group_keeps_failed_tool_details_behind_expansion() -> None:
+    state = AppState()
+    payload = {
+        "run_id": "run",
+        "model_call": 1,
+        "tool_call_id": "shell",
+        "name": "Bash",
+        "arguments": {"command": "pytest"},
+        "status": "error",
+        "result": "tests failed",
+    }
+    reduce_event(state, adapt_runtime_event("tool_requested", payload))
+    reduce_event(state, adapt_runtime_event("tool_finished", payload))
+    group = state.transcript.entries["run:model:1:activity:0"]
+    widget = TranscriptEntryWidget(state, group.id, default_tool_renderers())
+
+    assert "1 failed" in widget._render_entry(group).plain
+    group.expanded = True
+    expanded = widget._render_entry(group).plain
+    assert "Command failed" in expanded
+    assert "tests failed" in expanded
 
 
 def test_transcript_mounts_recent_fifteen_rounds_and_loads_older() -> None:
@@ -248,12 +372,8 @@ def test_parallel_background_agent_tools_remain_independent() -> None:
             ),
         )
 
-    group = state.transcript.entries["run:model:1:group:agent"]
-    widget = TranscriptEntryWidget(state, group.id, default_tool_renderers(), transcript=state.transcript)
-    rendered = widget._render_entry(group).plain
-
-    assert "2 background agents launched" in rendered
-    assert "agents finished" not in rendered
+    assert not entry_is_hidden_by_group(state, "run:model:1:tool:agent-1")
+    assert not entry_is_hidden_by_group(state, "run:model:1:tool:agent-2")
     assert [state.workspace.agents[f"worker-{index}"].phase for index in (1, 2)] == ["running", "running"]
 
 

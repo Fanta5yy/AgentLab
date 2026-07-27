@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from time import monotonic
 from typing import Any
 
@@ -20,7 +21,7 @@ from agentlab.tui.events import entry_is_hidden_by_group
 from agentlab.tui.markdown import ThemedMarkdown
 from agentlab.tui.palette import palette_for
 from agentlab.tui.renderers import ToolPresentation, ToolRendererRegistry, default_tool_renderers
-from agentlab.tui.state import IDLE_AGENTS_ROW, AgentViewState, AppState, ComposerMode, TranscriptEntry, TranscriptKind, TranscriptState
+from agentlab.tui.state import ActivitySummary, IDLE_AGENTS_ROW, AgentViewState, AppState, ComposerMode, TranscriptEntry, TranscriptKind, TranscriptState
 
 
 BRAILLE_FRAMES = ("⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏")
@@ -82,7 +83,7 @@ class TranscriptEntryWidget(Static):
         entry = self.transcript.entries[self.entry_id]
         if entry.kind in {
             TranscriptKind.TOOL,
-            TranscriptKind.TOOL_GROUP,
+            TranscriptKind.ACTIVITY_GROUP,
             TranscriptKind.THINKING,
             TranscriptKind.COMPACTION,
             TranscriptKind.STEP_SUMMARY,
@@ -110,8 +111,8 @@ class TranscriptEntryWidget(Static):
             return self._render_thinking(entry)
         if entry.kind == TranscriptKind.TOOL:
             return self._render_tool(entry)
-        if entry.kind == TranscriptKind.TOOL_GROUP:
-            return self._render_tool_group(entry)
+        if entry.kind == TranscriptKind.ACTIVITY_GROUP:
+            return self._render_activity_group(entry)
         if entry.kind == TranscriptKind.STEP_SUMMARY:
             marker = "▾" if entry.expanded else "…"
             return Text(f"{marker} {entry.content}", style=colors.text_dim)
@@ -232,85 +233,40 @@ class TranscriptEntryWidget(Static):
             text.append(f"\n  {line}", style=colors.text_dim)
         return text
 
-    def _render_tool_group(self, entry: TranscriptEntry) -> Text:
-        return self._render_agent_group(entry) if entry.title == "Agents" else self._render_read_group(entry)
-
-    def _render_read_group(self, entry: TranscriptEntry) -> Text:
+    def _render_activity_group(self, entry: TranscriptEntry) -> Text:
         colors = palette_for(self.state)
-        members = [self.transcript.entries[item] for item in entry.member_ids if item in self.transcript.entries]
-        pending = sum(item.streaming for item in members)
-        failed = sum(item.status in {"error", "failed", "denied"} for item in members)
-        line_count = sum(len(item.content.splitlines()) for item in members if item.content)
-        marker = "⠋" if pending else "✗" if failed == len(members) and members else "●"
-        tone = colors.text if pending else colors.error if failed == len(members) and members else colors.success
-        label = f"Reading {len(members)} files..." if pending else f"Read {len(members)} files"
+        summary = entry.activity
+        if summary is None:
+            return Text("● Activity", style=colors.text_dim)
+
+        active = entry.streaming
+        failed = summary.failed_count
+        cancelled = summary.cancelled_count
+        marker = "⠋" if active else "✗" if entry.status == "error" else "⊘" if entry.status == "cancelled" else "●"
+        tone = colors.text if active else colors.error if entry.status in {"error", "cancelled"} else colors.success
         text = Text(f"{marker} ", style=tone)
-        text.append(label, style=f"bold {colors.primary if not failed else tone}")
-        if not pending and line_count:
-            text.append(f" · {line_count} lines", style=colors.text_dim)
-        if failed and failed != len(members):
+        text.append(_activity_summary_text(summary, active=active), style=f"bold {colors.primary if not failed else tone}")
+        if failed:
             text.append(f" · {failed} failed", style=colors.error)
+        if cancelled:
+            text.append(f" · {cancelled} cancelled", style=colors.warning)
         if not entry.expanded:
             text.append(" · ctrl+o to expand", style=colors.text_muted)
             return text
-        for index, member in enumerate(members):
-            branch = "└─" if index == len(members) - 1 else "├─"
-            path = str(member.arguments.get("file_path") or member.arguments.get("path") or member.arguments.get("pattern") or ".")
-            suffix = "reading..." if member.streaming else "failed" if member.status in {"error", "failed", "denied"} else f"{len(member.content.splitlines())} lines"
-            text.append(f"\n  {branch} {path} · {suffix}", style=colors.error if suffix == "failed" else colors.text_dim)
-        return text
 
-    def _render_agent_group(self, entry: TranscriptEntry) -> Text:
-        colors = palette_for(self.state)
-        pairs: list[tuple[TranscriptEntry, AgentViewState | None]] = []
         for member_id in entry.member_ids:
             member = self.transcript.entries.get(member_id)
             if member is None:
                 continue
-            agent_id = str(member.metadata.get("agent_id") or "")
-            pairs.append((member, self.state.workspace.agents.get(agent_id)))
-        # The Agent tool returns immediately for background workers. A missing
-        # worker projection therefore means launch/replay is still catching
-        # up, never that this member has completed.
-        phases = [agent.phase if agent is not None else "launching" for _, agent in pairs]
-        terminal = {"completed", "blocked", "failed", "cancelled"}
-        all_done = bool(pairs) and all(agent is not None and agent.phase in terminal for _, agent in pairs)
-        background_count = sum(
-            agent is not None and agent.background or bool(member.metadata.get("background"))
-            for member, agent in pairs
-        )
-        text = Text("● ", style=colors.success if all_done else colors.text)
-        if all_done:
-            text.append(f"{len(pairs)} agents finished", style=f"bold {colors.primary}")
-        elif background_count:
-            text.append(f"{background_count} background agents launched", style=f"bold {colors.primary}")
-            text.append(" · ↓ to manage", style=colors.text_muted)
-        else:
-            counts = [(name, phases.count(name)) for name in ("completed", "running", "queued", "failed") if phases.count(name)]
-            breakdown = ", ".join(f"{count} {'done' if name == 'completed' else name}" for name, count in counts)
-            text.append(f"Running {len(pairs)} agents{f' ({breakdown})' if breakdown else ''}", style=f"bold {colors.primary}")
-        elapsed = max((_agent_elapsed_ms(agent) for _, agent in pairs if agent is not None), default=0)
-        if elapsed:
-            text.append(f" · {_format_duration(elapsed)}", style=colors.text_dim)
-        if not entry.expanded:
-            text.append(" · ctrl+o to expand", style=colors.text_muted)
-            return text
-        for index, (member, agent) in enumerate(pairs):
-            branch = "└─" if index == len(pairs) - 1 else "├─"
-            name = agent.name if agent is not None else str(member.arguments.get("agent") or "agent")
-            task = agent.task if agent is not None else str(member.arguments.get("task") or member.arguments.get("description") or "")
-            phase = agent.phase if agent is not None else "launching"
-            stats = _agent_stats(agent)
-            label = _agent_phase_label(agent) if agent is not None else _phase_label(phase)
-            text.append(f"\n  {branch} {name} · {_one_line(task, 100)}{stats} · {label}", style=colors.text_dim)
-            if agent is not None and phase not in terminal:
-                continuation = "   " if index == len(pairs) - 1 else "│  "
-                text.append(f"\n  {continuation}    {agent.latest_activity or 'Still working...'}", style=colors.text_muted)
-            elif agent is not None and phase in {"failed", "cancelled"} and agent.error:
-                continuation = "   " if index == len(pairs) - 1 else "│  "
-                text.append(f"\n  {continuation}    Error: {_one_line(agent.error, 120)}", style=colors.error)
+            if member.kind == TranscriptKind.THINKING:
+                detail = self._render_thinking(replace(member, expanded=True))
+            elif member.kind == TranscriptKind.TOOL:
+                detail = self._render_tool(replace(member, expanded=True))
+            else:
+                continue
+            text.append("\n  ")
+            text.append_text(detail)
         return text
-
 
 class TranscriptView(VerticalScroll):
     class LoadOlder(Message):
@@ -1080,6 +1036,26 @@ def _format_duration(milliseconds: int) -> str:
     if seconds < 60:
         return f"{seconds}s"
     return f"{seconds // 60}m{seconds % 60}s"
+
+
+def _activity_summary_text(summary: ActivitySummary, *, active: bool) -> str:
+    parts: list[str] = []
+    if summary.thought_duration_ms is not None:
+        seconds = max(1, (summary.thought_duration_ms + 999) // 1000)
+        parts.append(f"Thought for {seconds}s")
+
+    def append_count(present: str, past: str, count: int, singular: str, plural: str) -> None:
+        if count:
+            verb = present if active else past
+            parts.append(f"{verb} {count} {singular if count == 1 else plural}")
+
+    append_count("reading", "read", len(summary.read_targets), "file", "files")
+    append_count("searching for", "searched for", summary.search_count, "pattern", "patterns")
+    append_count("listing", "listed", summary.list_count, "directory", "directories")
+    append_count("searching the web", "searched the web", summary.web_search_count, "time", "times")
+    append_count("fetching", "fetched", summary.web_fetch_count, "page", "pages")
+    append_count("running", "ran", summary.shell_count, "shell command", "shell commands")
+    return ", ".join(parts) or ("Exploring..." if active else "Explored")
 
 
 def _one_line(value: str, limit: int) -> str:

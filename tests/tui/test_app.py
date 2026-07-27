@@ -430,7 +430,7 @@ async def test_ctrl_o_collapses_and_expands_read_group_members(tmp_path: Path) -
             await app._on_runtime_event("tool_finished", payload)
         await pilot.pause()
 
-        group_id = "run:model:1:group:read"
+        group_id = "run:model:1:activity:0"
         widget = app.query_one(TranscriptView).widgets[group_id]
         assert isinstance(widget, TranscriptEntryWidget)
         initial = widget._render_entry(app.state.transcript.entries[group_id]).plain

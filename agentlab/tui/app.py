@@ -1405,7 +1405,7 @@ class AgentLabApp(App[None]):
             if entry.kind in {
                 TranscriptKind.THINKING,
                 TranscriptKind.TOOL,
-                TranscriptKind.TOOL_GROUP,
+                TranscriptKind.ACTIVITY_GROUP,
                 TranscriptKind.COMPACTION,
                 TranscriptKind.STEP_SUMMARY,
             }:

@@ -29,7 +29,7 @@ Agent Loop、工具系统、权限模型、Session 持久化、上下文压缩�
 
 ## 核心能力
 
-- **全屏终端 UI**：基于 [Textual](https://github.com/Textualize/textual)，包含对话区、任务面板、子代理面板、输入队列、composer，支持 `@path` 引用文件、`!command` 直接跑 shell。
+- **全屏终端 UI**：基于 [Textual](https://github.com/Textualize/textual)，包含对话区、任务面板、子代理面板、输入队列、composer，支持 `@path` 引用文件、`!command` 直接跑 shell；连续读文件、搜索、列目录、Web 调研和前台命令会折叠成一行可展开的执行摘要，避免工具流淹没对话。
 - **完整的工具集**：文件读写、精确编辑、原子多文件 patch、目录/正则/glob 搜索、shell 执行、Web 搜索与抓取、任务列表、MCP 工具调用等，见下方[工具列表](#工具tools)。
 - **分层权限模型**：`default` / `acceptEdits` / `plan` / `auto` / `dontAsk` / `bypassPermissions` 六种模式，配合 workspace 路径守卫、危险命令硬拒绝、Shell Sandbox、SSRF 防护，权限判定全部集中在一个模块里，不散落在各个工具中。
 - **Plan Mode**：先只读探索、写计划文件，经用户确认后再进入可写执行，避免代理边想边改。
@@ -92,6 +92,7 @@ TUI 内的基本交互：
 - `Ctrl+E` → 打开最近一次改动的 diff
 - `Ctrl+G` → 唤起外部编辑器编辑当前输入
 - `Ctrl+-` → 撤销最近一次 transaction 的代码改动
+- `Ctrl+O` → 展开/收起思考、工具和执行流摘要的完整详情
 - `Ctrl+C` → 取消当前运行
 - `Esc Esc` → 忙碌时强制中断；空闲空草稿时打开 rewind；有草稿时保存并清空草稿
 - `↑/↓` → 优先取回可编辑队列，再浏览当前工作区的 prompt history
@@ -238,6 +239,7 @@ user-invocable: true                       # 可选，false 则不注册为斜�
 - 每个「工作区 + 会话」对应一份 append-only 的 JSONL transcript，配合独立的 artifact、transaction、subagent、plan、task 存储分层落盘，即使中途崩溃也能从 transcript 确定性地重建状态，不依赖某个聚合快照。
 - Session v8 的 `seq` 表示物理追加顺序，`parent_id` 表示当前逻辑分支。rewind 不删历史，而是从旧消息接出新分支，废弃分支仍可审计。
 - v8 新增 `compact_boundary`、`microcompact_boundary`、`shell_cwd_changed`、`shell_job_*`、`shell_domain_decision` 和 `tool_selection` 事件。恢复时会还原 session cwd、域名授权、文件版本和 job 历史；崩溃前仍为 running 的 job 标记为 interrupted，不尝试根据旧 PID 重连。
+- 每次模型响应完成还会写入 `model_completed` runtime event，持久化该次 provider 调用耗时；TUI 恢复后据此显示稳定的思考时长。早期 session 缺少该事件时不猜测时长，仍可按旧事件投影工具详情。
 - v8 boundary 保存 trigger/phase、source/retained message ids、preserved segment、token 统计、summary message id、cache telemetry 和 restore warnings。
 - v4-v7 transcript 只进入 legacy viewer。writer、`--resume` 和 `--continue` 都不会把旧会话当成可执行 session，也不做双写或自动转换。
 - 可能写 workspace 的 Bash 在执行前后快照整个 workspace，忽略 `.git`、`.agentlab`、虚拟环境、依赖目录和缓存。默认预算为 20000 个文件、单文件 16 MiB、总内容 256 MiB；超预算必须明确批准“无完整 rewind 运行”。

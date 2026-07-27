@@ -121,6 +121,29 @@ async def test_agent_reads_file_with_tool_call(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_agent_persists_model_completion_duration(tmp_path: Path) -> None:
+    events: list[tuple[str, dict]] = []
+
+    async def capture(event: str, payload: dict) -> None:
+        events.append((event, payload))
+
+    provider = FakeProvider([FakeTurn(content="Done.")])
+    agent = make_agent(tmp_path, provider, emit=capture)
+
+    await agent.run("respond briefly")
+
+    started = next(index for index, (name, _) in enumerate(events) if name == "model_started")
+    completed = next(index for index, (name, _) in enumerate(events) if name == "model_completed")
+    payload = events[completed][1]
+    assert started < completed
+    assert payload["model_call"] == 1
+    assert isinstance(payload["duration_ms"], int)
+    assert payload["duration_ms"] >= 0
+    persisted = [event for event in agent.session.load_runtime_events() if event.event == "model_completed"]
+    assert persisted and persisted[0].payload["duration_ms"] == payload["duration_ms"]
+
+
+@pytest.mark.asyncio
 async def test_budget_segments_auto_continue_after_successful_evidence(tmp_path: Path) -> None:
     (tmp_path / "README.md").write_text("hello", encoding="utf-8")
     events: list[tuple[str, dict]] = []

@@ -16,7 +16,7 @@ class TranscriptKind(StrEnum):
     ASSISTANT = "assistant"
     THINKING = "thinking"
     TOOL = "tool"
-    TOOL_GROUP = "tool_group"
+    ACTIVITY_GROUP = "activity_group"
     STATUS = "status"
     TASKS = "tasks"
     SUBAGENT = "subagent"
@@ -69,6 +69,21 @@ class QueueItem:
 
 
 @dataclass(slots=True)
+class ActivitySummary:
+    """Compact, deterministic facts about a consecutive exploration segment."""
+
+    thought_duration_ms: int | None = None
+    read_targets: list[str] = field(default_factory=list)
+    search_count: int = 0
+    list_count: int = 0
+    web_search_count: int = 0
+    web_fetch_count: int = 0
+    shell_count: int = 0
+    failed_count: int = 0
+    cancelled_count: int = 0
+
+
+@dataclass(slots=True)
 class TranscriptEntry:
     id: str
     kind: TranscriptKind
@@ -84,6 +99,7 @@ class TranscriptEntry:
     arguments_text: str = ""
     metadata: dict[str, Any] = field(default_factory=dict)
     member_ids: list[str] = field(default_factory=list)
+    activity: ActivitySummary | None = None
     streaming: bool = False
     started_at: float | None = None
     duration_ms: int | None = None
@@ -102,6 +118,9 @@ class TranscriptState:
     mounted_rounds: int = 15
     follow: bool = True
     all_steps_expanded: bool = False
+    active_activity_groups: dict[str, str] = field(default_factory=dict)
+    activity_group_counts: dict[str, int] = field(default_factory=dict)
+    model_durations_ms: dict[str, int] = field(default_factory=dict)
 
     def upsert(self, entry: TranscriptEntry) -> TranscriptEntry:
         current = self.entries.get(entry.id)

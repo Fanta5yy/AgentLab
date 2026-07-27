@@ -6,6 +6,7 @@ import asyncio
 import json
 from dataclasses import dataclass
 from pathlib import Path
+from time import monotonic
 from typing import Awaitable, Callable
 from uuid import uuid4
 
@@ -388,6 +389,7 @@ class CodingAgent:
                 run_state.verifications = verifications
                 self._refresh_budget_usage(usage, model_calls)
                 await self._emit_event("model_started", run_state, {"user_text": visible_user_text, "model_call": model_calls, "model": self.model})
+                model_started_at = monotonic()
                 compactions_before = len(self.session.list_compactions())
                 messages = await self._messages_for_model(run_id, run_state, usage, trigger_reason="auto", phase="pre_model")
                 if await self._drain_pending_steers(run_state):
@@ -423,6 +425,14 @@ class CodingAgent:
                 except Exception:
                     raise
                 self._raise_if_cancelled()
+                await self._emit_event(
+                    "model_completed",
+                    run_state,
+                    {
+                        "model_call": model_calls,
+                        "duration_ms": max(0, round((monotonic() - model_started_at) * 1000)),
+                    },
+                )
                 usage.merge(provider_event.usage)
                 usage.merge(self._request_context_status(messages, tools_enabled=not final_budget_turn).usage())
                 if provider_event.protocol_error:
