@@ -8,6 +8,8 @@ import pytest
 from agentlab.tui.controllers import StreamingController, SubmissionController
 from agentlab.tui.decisions import DecisionBroker, DecisionKind
 from agentlab.tui.events import Region
+from agentlab.storage import PromptHistoryStore, StoragePaths
+from agentlab.tui.state import QueueItem
 from agentlab.tui.state import AppState, PromptSubmission
 
 
@@ -176,3 +178,31 @@ def test_shell_draft_is_never_sent_as_steer(tmp_path: Path) -> None:
 
     controller = SubmissionController(state=AppState(), runtime=Runtime(), launch=launch)  # type: ignore[arg-type]
     assert controller.steer("!uv run pytest -q") == 0
+
+
+def test_history_navigation_prefers_queue_and_restores_original_draft(tmp_path: Path) -> None:
+    class Runtime:
+        cwd = tmp_path
+        busy = False
+        session_id = "session"
+
+    state = AppState()
+    store = PromptHistoryStore(StoragePaths(tmp_path, home=tmp_path / "home"))
+    store.append("old", mode="prompt", session_id="old")
+
+    async def launch(_: PromptSubmission) -> None:
+        return None
+
+    controller = SubmissionController(state=state, runtime=Runtime(), launch=launch, prompt_history=store)  # type: ignore[arg-type]
+    state.queue.items.extend([
+        QueueItem(PromptSubmission("queued one", "queued one")),
+        QueueItem(PromptSubmission("shell", "shell", shell=True)),
+        QueueItem(PromptSubmission("queued two", "queued two")),
+    ])
+    recalled = controller.reclaim_editable_queue("draft")
+    assert recalled == "draft\nqueued one\nqueued two"
+    assert [item.submission.model_text for item in state.queue.items] == ["shell"]
+    entry = controller.previous_history(recalled, mode="prompt")
+    assert entry is not None and entry.text == "old"
+    restored = controller.next_history()
+    assert restored is not None and restored.text == recalled

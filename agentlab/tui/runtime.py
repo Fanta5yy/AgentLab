@@ -26,7 +26,7 @@ from agentlab.mcp import McpManager
 from agentlab.permission_settings import load_permission_settings, trust_project_settings
 from agentlab.permissions import PermissionContext, PermissionMode
 from agentlab.providers import DeepSeekProvider, LLMProvider
-from agentlab.session_runtime import SESSION_SCHEMA_VERSION, SessionEvent, SessionRuntime, SessionSummary
+from agentlab.session_runtime import RewindCandidate, SESSION_SCHEMA_VERSION, SessionEvent, SessionRuntime, SessionSummary
 from agentlab.shell_config import (
     ShellSandboxBackend,
     apply_shell_config_overrides,
@@ -390,32 +390,44 @@ class AgentLabRuntime:
     async def rewind(self, target: str = "latest", *, mode: str = "both") -> dict[str, Any]:
         if self.busy:
             raise RuntimeBusyError("Cannot rewind while a run is active.")
-        checkpoints = self.store.list_checkpoints()
-        if not checkpoints:
-            raise ValueError("No code checkpoints are available.")
-        checkpoint = checkpoints[-1] if target == "latest" else self.store.checkpoints.get(target) or self.store.checkpoint_for_message(target)
-        if checkpoint is None:
-            raise ValueError(f"Checkpoint or message not found: {target}")
-        event_payload = {"run_id": "rewind", "checkpoint_id": checkpoint.checkpoint_id, "mode": mode}
-        self.store.append_runtime_event(AgentEvent(event="rewind_started", run_id="rewind", payload={"checkpoint_id": checkpoint.checkpoint_id, "mode": mode}))
-        await self.event_sink("rewind_started", event_payload)
-        if self.agent is not None:
-            await self.agent.subagent_supervisor.pause_all()
-        self.store.mark_active_agents_interrupted()
-        restore_code = mode in {"both", "code"}
-        restore_conversation = mode in {"both", "conversation"}
-        result = self.store.rewind_checkpoint(
-            checkpoint.checkpoint_id,
-            restore_code=restore_code,
-            restore_conversation=restore_conversation,
-        )
-        if restore_conversation:
-            self.permission_mode = PermissionMode.normalize(result["permission_mode"])
-            self.agent = None
-        completed = {"run_id": "rewind", **result, "mode": mode}
-        self.store.append_runtime_event(AgentEvent(event="rewind_completed", run_id="rewind", payload={key: value for key, value in completed.items() if key != "run_id"}))
-        await self.event_sink("rewind_completed", completed)
-        return result
+        if mode not in {"both", "code", "conversation"}:
+            raise ValueError(f"Unknown rewind mode: {mode}")
+        async with self._run_lock:
+            checkpoints = self.store.list_checkpoints()
+            if not checkpoints:
+                raise ValueError("No code checkpoints are available.")
+            checkpoint = checkpoints[-1] if target == "latest" else self.store.checkpoints.get(target) or self.store.checkpoint_for_message(target)
+            if checkpoint is None:
+                raise ValueError(f"Checkpoint or message not found: {target}")
+            event_payload = {"run_id": "rewind", "checkpoint_id": checkpoint.checkpoint_id, "mode": mode}
+            self.store.append_runtime_event(AgentEvent(event="rewind_started", run_id="rewind", payload={"checkpoint_id": checkpoint.checkpoint_id, "mode": mode}))
+            await self.event_sink("rewind_started", event_payload)
+            try:
+                if self.agent is not None:
+                    await self.agent.subagent_supervisor.pause_all()
+                self.store.mark_active_agents_interrupted()
+                restore_code = mode in {"both", "code"}
+                restore_conversation = mode in {"both", "conversation"}
+                result = self.store.rewind_checkpoint(
+                    checkpoint.checkpoint_id,
+                    restore_code=restore_code,
+                    restore_conversation=restore_conversation,
+                )
+                if restore_conversation:
+                    self.permission_mode = PermissionMode.normalize(result["permission_mode"])
+                    self.agent = None
+            except Exception as exc:
+                failed = {"run_id": "rewind", "checkpoint_id": checkpoint.checkpoint_id, "mode": mode, "error": str(exc)}
+                self.store.append_runtime_event(AgentEvent(event="rewind_failed", run_id="rewind", payload={key: value for key, value in failed.items() if key != "run_id"}))
+                await self.event_sink("rewind_failed", failed)
+                raise
+            completed = {"run_id": "rewind", **result, "mode": mode}
+            self.store.append_runtime_event(AgentEvent(event="rewind_completed", run_id="rewind", payload={key: value for key, value in completed.items() if key != "run_id"}))
+            await self.event_sink("rewind_completed", completed)
+            return result
+
+    def list_rewind_candidates(self) -> list[RewindCandidate]:
+        return self.store.list_rewind_candidates()
 
     def rewind_preview(self, target: str) -> dict[str, Any]:
         checkpoint = self.store.checkpoints.get(target) or self.store.checkpoint_for_message(target)

@@ -278,6 +278,7 @@ class CodingAgent:
         self._active_budget_continuations = 0
         self._active_progress_evidence = []
         self._active_stream_content = ""
+        checkpoint_id = ""
         await self._emit_event(
             "run_started",
             run_state,
@@ -297,6 +298,7 @@ class CodingAgent:
                 metadata["display_text"] = visible_user_text
             user_message = self.session.append_message({"role": "user", "content": user_text, "metadata": metadata})
             checkpoint = self.session.create_checkpoint(user_message, permission_mode=self.permission_mode.value)
+            checkpoint_id = checkpoint.checkpoint_id
             await self._emit_event(
                 "checkpoint_created",
                 run_state,
@@ -306,8 +308,6 @@ class CodingAgent:
                     "permission_mode": checkpoint.permission_mode,
                 },
             )
-        await self._preload_mcp_always_load()
-
         model_calls = 0
         verifications = 0
         verify_continuations = 0
@@ -323,6 +323,7 @@ class CodingAgent:
         no_progress_segments = 0
 
         try:
+            await self._preload_mcp_always_load()
             while model_calls < self.max_model_calls or protocol_error_count == 1:
                 self._raise_if_cancelled()
                 segment = max(1, self.run_config.model_call_segment)
@@ -930,6 +931,8 @@ class CodingAgent:
             self.session.writer.flush()
             return AgentRunResult(str(exc), tool_steps, model_calls, verifications, StopReason.ERROR, usage)
         finally:
+            if checkpoint_id:
+                self.session.finalize_checkpoint(checkpoint_id)
             self.run_config.tool_allowlist = previous_allowlist
             self._active_run_id = ""
             self.executor.sandbox = None

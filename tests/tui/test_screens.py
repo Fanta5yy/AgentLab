@@ -5,9 +5,10 @@ from pathlib import Path
 import pytest
 
 from agentlab.core.diff import build_diff_set, build_file_diff
+from agentlab.session_runtime import RewindCandidate
 from agentlab.tui.app import AgentLabApp
 from agentlab.tui.components import TranscriptEntryWidget
-from agentlab.tui.screens import DiffScreen, SubagentScreen
+from agentlab.tui.screens import DiffScreen, RewindCheckpointScreen, SubagentScreen
 from agentlab.tui.state import AgentViewState, SubagentDetail, TranscriptEntry, TranscriptKind, TranscriptState
 from tests.conftest import FakeProvider
 
@@ -72,6 +73,25 @@ async def test_subagent_screen_closes_with_ctrl_x(tmp_path: Path) -> None:
         await pilot.press("ctrl+x")
         await pilot.pause()
         assert not isinstance(app.screen, SubagentScreen)
+
+
+@pytest.mark.asyncio
+async def test_rewind_checkpoint_screen_navigates_and_renders_net_stats(tmp_path: Path) -> None:
+    app = AgentLabApp(cwd=tmp_path, provider=FakeProvider([]))
+    candidates = [
+        RewindCandidate("cp-new", "m-new", "e-new", "new prompt", "2026-01-01T00:00:00Z", 1, 2, 1, 0, True),
+        RewindCandidate("cp-old", "m-old", "e-old", "old prompt", "2025-01-01T00:00:00Z", 0, 0, 0, 0, False),
+    ]
+    async with app.run_test(size=(80, 24)) as pilot:
+        screen = RewindCheckpointScreen(candidates)
+        app.push_screen(screen)
+        await pilot.pause()
+        assert "+2 -1" in screen.query_one("#rewind-checkpoint-items").render().plain
+        await pilot.press("down")
+        assert screen.selected == 1
+        await pilot.press("enter")
+        await pilot.pause()
+        assert not isinstance(app.screen, RewindCheckpointScreen)
 
 
 def test_subagent_detail_includes_provider_attempts() -> None:

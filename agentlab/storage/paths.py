@@ -19,7 +19,7 @@ def _safe_component(value: str, *, fallback: str) -> str:
 
 @dataclass(frozen=True, slots=True)
 class StoragePaths:
-    """All v4 paths are derived here so callers cannot escape a store root."""
+    """All user-scoped storage paths are derived here and remain root-bound."""
 
     workspace: Path
     home: Path | None = None
@@ -51,8 +51,12 @@ class StoragePaths:
     def tasks_root(self) -> Path:
         return self.root / "tasks"
 
+    @property
+    def prompt_history_root(self) -> Path:
+        return self.root / "prompt-history"
+
     def ensure_roots(self) -> None:
-        for path in (self.root, self.root / "projects", self.project_root, self.plans_root, self.tasks_root):
+        for path in (self.root, self.root / "projects", self.project_root, self.plans_root, self.tasks_root, self.prompt_history_root):
             path.mkdir(parents=True, exist_ok=True)
             try:
                 path.chmod(0o700)
@@ -93,6 +97,12 @@ class StoragePaths:
 
     def task_path(self, task_list_id: str, task_id: str) -> Path:
         return self.task_list_root(task_list_id) / f"{self._validate_id(task_id, label='task id')}.json"
+
+    def prompt_history_path(self) -> Path:
+        return self.prompt_history_root / f"{self.project_key}.jsonl"
+
+    def prompt_history_lock_path(self) -> Path:
+        return self.prompt_history_root / f".{self.project_key}.lock"
 
     def is_plan_path(self, path: Path, slug: str) -> bool:
         try:

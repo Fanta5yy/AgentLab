@@ -14,7 +14,7 @@ def runtime(tmp_path: Path) -> SessionRuntime:
     return SessionRuntime(tmp_path, storage_home=tmp_path / "home")
 
 
-def test_session_v6_branches_parent_chain_and_keeps_abandoned_audit(tmp_path: Path) -> None:
+def test_session_v7_branches_parent_chain_and_keeps_abandoned_audit(tmp_path: Path) -> None:
     session = runtime(tmp_path)
     first = session.append_message({"role": "user", "content": "first"})
     checkpoint = session.create_checkpoint(first, permission_mode="auto")
@@ -23,11 +23,27 @@ def test_session_v6_branches_parent_chain_and_keeps_abandoned_audit(tmp_path: Pa
     result = session.rewind_checkpoint(checkpoint.checkpoint_id, restore_code=False, restore_conversation=True)
     session.append_message({"role": "assistant", "content": "new branch"})
 
-    assert SESSION_SCHEMA_VERSION == 6
+    assert SESSION_SCHEMA_VERSION == 7
     assert [message["content"] for message in session.messages()] == ["first", "new branch"]
     assert result["logical_entry_id"]
     all_messages = [entry.payload["content"] for entry in session.reader.read_all() if entry.type == "message"]
     assert all_messages == ["first", "old branch", "new branch"]
+    session.close()
+
+
+def test_conversation_rewind_does_not_read_or_overwrite_workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    session = runtime(tmp_path)
+    first = session.append_message({"role": "user", "content": "first"})
+    checkpoint = session.create_checkpoint(first, permission_mode="default")
+    (tmp_path / "external.txt").write_text("external", encoding="utf-8")
+
+    def fail_snapshot(*_args, **_kwargs):
+        raise AssertionError("conversation rewind must not inspect workspace")
+
+    monkeypatch.setattr("agentlab.session_runtime.snapshot_file", fail_snapshot)
+    result = session.rewind_checkpoint(checkpoint.checkpoint_id, restore_code=False, restore_conversation=True)
+    assert result["logical_entry_id"]
+    assert (tmp_path / "external.txt").read_text(encoding="utf-8") == "external"
     session.close()
 
 

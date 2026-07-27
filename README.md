@@ -93,6 +93,9 @@ TUI 内的基本交互：
 - `Ctrl+G` → 唤起外部编辑器编辑当前输入
 - `Ctrl+-` → 撤销最近一次 transaction 的代码改动
 - `Ctrl+C` → 取消当前运行
+- `Esc Esc` → 忙碌时强制中断；空闲空草稿时打开 rewind；有草稿时保存并清空草稿
+- `↑/↓` → 优先取回可编辑队列，再浏览当前工作区的 prompt history
+- `Shift+↑/↓` → 选择后台 Agent；`Enter`/`f` 查看详情，`k` 停止选中 Agent
 
 ---
 
@@ -124,7 +127,7 @@ TUI 内的基本交互：
 | `/agents [show\|stop\|run]` | 管理子代理 |
 | `/skills [reload]` | 查看/重新加载 Skills |
 | `/undo [latest\|ID]` | 撤销某次 apply |
-| `/rewind [MESSAGE_OR_CHECKPOINT]` | 从消息 checkpoint 恢复代码、会话或两者 |
+| `/rewind [MESSAGE_OR_CHECKPOINT] [both\|code\|conversation]` | 打开消息 rewind 菜单，或从指定 checkpoint 恢复代码、会话或两者 |
 | `/recovery` | 查看并安全处理阻塞写入的 transaction 恢复冲突 |
 | `/parallel research ...` | 派发并行调研子代理 |
 | `/exit` | 退出 |
@@ -232,10 +235,11 @@ user-invocable: true                       # 可选，false 则不注册为斜�
 - 每个「工作区 + 会话」对应一份 append-only 的 JSONL transcript，配合独立的 artifact、transaction、subagent、plan、task 存储分层落盘，即使中途崩溃也能从 transcript 确定性地重建状态，不依赖某个聚合快照。
 - Session v7 的 `seq` 表示物理追加顺序，`parent_id` 表示当前逻辑分支。rewind 不删历史，而是从旧消息接出新分支，废弃分支仍可审计。
 - v7 新增 `shell_cwd_changed`、`shell_job_*`、`shell_domain_decision` 和 `tool_selection` 事件。恢复时会还原 session cwd、域名授权、文件版本和 job 历史；崩溃前仍为 running 的 job 标记为 interrupted，不尝试根据旧 PID 重连。
-- v4/v5 transcript 只进入 legacy viewer。writer、`--resume` 和 `--continue` 都不会把旧会话当成可执行 session，也不做双写或自动转换。
+- v4-v6 transcript 只进入 legacy viewer。writer、`--resume` 和 `--continue` 都不会把旧会话当成可执行 session，也不做双写或自动转换。
 - 可能写 workspace 的 Bash 在执行前后快照整个 workspace，忽略 `.git`、`.agentlab`、虚拟环境、依赖目录和缓存。默认预算为 20000 个文件、单文件 16 MiB、总内容 256 MiB；超预算必须明确批准“无完整 rewind 运行”。
 - 后台 Bash 保存启动快照，完成后生成 observed diff；如果期间出现其他 AgentLab transaction，则降级为 `non_rewindable_concurrent`，只做审计，不声称全部变化都属于该 job。
-- 每条用户消息都会创建 checkpoint；文件首次在该轮被修改前，before-state 会进入内容寻址 ArtifactStore。`/rewind` 先展示 diff 并校验 workspace 没有外部漂移，再恢复“代码和会话”“仅代码”或“仅会话”。
+- 每条 Agent 用户消息都会创建 checkpoint；文件首次在该轮被修改前，before-state 会进入内容寻址 ArtifactStore，回合结束时冻结 end manifest。`/rewind` 的菜单只投影当前逻辑分支，显示该回合最终净 diff 的文件数和增删行数；选中代码作用域后才展示 diff 并校验 workspace 外部漂移，再恢复“代码和会话”“仅代码”或“仅会话”。
+- prompt history 独立存放在 `~/.agentlab/prompt-history/<project-key>.jsonl`，保存原始 prompt、shell 模式、session ID 和时间，不把 `@file` 展开的模型文本写入历史。历史记录不自动去重或裁剪；损坏行会被跳过。
 - Transaction 保存 before/after artifact、digest、diff、run/tool/checkpoint 关联。`/undo` 只撤销单次 transaction；`/diff` 聚合同一 run 的实际 transaction。
 - journal 无法确认外部混合状态时会阻止后续写入；`/recovery` 只提供“保留当前 workspace”的安全解锁，不会静默覆盖文件。
 - 工具调用会先持久化「即将执行」再真正执行；如果进程在执行途中崩溃，恢复时会把这类调用标记为 interrupted，不会自动重跑一遍。

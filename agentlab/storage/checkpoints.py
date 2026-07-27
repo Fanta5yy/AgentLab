@@ -40,6 +40,8 @@ class Checkpoint:
     plan_state: dict[str, Any] = field(default_factory=dict)
     manifest: dict[str, CheckpointFile] = field(default_factory=dict)
     created_at: str = ""
+    end_manifest: dict[str, CheckpointFile] = field(default_factory=dict)
+    finalized_at: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -52,6 +54,8 @@ class Checkpoint:
             "plan_state": self.plan_state,
             "manifest": {key: value.to_dict() for key, value in self.manifest.items()},
             "created_at": self.created_at,
+            "end_manifest": {key: value.to_dict() for key, value in self.end_manifest.items()},
+            "finalized_at": self.finalized_at,
         }
 
     @classmethod
@@ -66,12 +70,12 @@ class Checkpoint:
             plan_state=dict(value.get("plan_state") or {}),
             manifest={str(key): CheckpointFile(**dict(item)) for key, item in dict(value.get("manifest") or {}).items()},
             created_at=str(value.get("created_at") or ""),
+            end_manifest={str(key): CheckpointFile(**dict(item)) for key, item in dict(value.get("end_manifest") or {}).items()},
+            finalized_at=str(value.get("finalized_at") or ""),
         )
 
 
 class CheckpointStore:
-    MAX_CHECKPOINTS = 100
-
     def __init__(self, paths: StoragePaths, session_id: str, artifacts: ArtifactStore) -> None:
         self.paths = paths
         self.session_id = session_id
@@ -152,9 +156,6 @@ class CheckpointStore:
             )
             atomic_write_json(self._path(checkpoint.checkpoint_id), checkpoint.to_dict())
             ids = [str(item) for item in index.get("checkpoints", [])] + [checkpoint.checkpoint_id]
-            while len(ids) > self.MAX_CHECKPOINTS:
-                retired = ids.pop(0)
-                self._path(retired).unlink(missing_ok=True)
             index["checkpoints"] = ids
             index["current_checkpoint_id"] = checkpoint.checkpoint_id
             self._write_index(index)
@@ -194,6 +195,24 @@ class CheckpointStore:
                 ).to_dict()
             index["head_manifest"] = head
             self._write_index(index)
+
+    def finalize(self, checkpoint_id: str) -> Checkpoint | None:
+        """Freeze the tracked workspace state at the end of a user turn."""
+
+        if not checkpoint_id:
+            return None
+        with exclusive_lock(self.lock_path):
+            checkpoint = self.get(checkpoint_id)
+            if checkpoint is None:
+                return None
+            index = self._read_index()
+            checkpoint.end_manifest = {
+                str(key): CheckpointFile(**dict(item))
+                for key, item in dict(index.get("head_manifest") or {}).items()
+            }
+            checkpoint.finalized_at = now_iso()
+            atomic_write_json(self._path(checkpoint_id), checkpoint.to_dict())
+            return checkpoint
 
     def set_head_to_checkpoint(self, checkpoint: Checkpoint) -> None:
         with exclusive_lock(self.lock_path):

@@ -35,6 +35,7 @@ from agentlab.permission_settings import persist_permission_rule, remove_permiss
 from agentlab.permissions import PermissionMode, PermissionRuleAction, resolve_workspace_path
 from agentlab.providers import LLMProvider
 from agentlab.session_runtime import SessionRuntime
+from agentlab.storage import PromptHistoryEntry, PromptHistoryStore
 from agentlab.shell_config import ShellSandboxBackend, shell_config_from_run_config
 from agentlab.tui.clipboard import copy_to_system_clipboard
 from agentlab.skills import LoadedSkill, SkillCatalog, SkillDiagnostic
@@ -60,7 +61,7 @@ from agentlab.tui.events import Region, adapt_session_event
 from agentlab.tui.mentions import quote_mention, workspace_candidates
 from agentlab.tui.palette import PALETTES, palette_for_name
 from agentlab.tui.runtime import AgentLabRuntime
-from agentlab.tui.screens import CommandPanelItem, CommandPanelScreen, DiffScreen, ResumeSessionScreen, SubagentScreen
+from agentlab.tui.screens import CommandPanelItem, CommandPanelScreen, DiffScreen, ResumeSessionScreen, RewindCheckpointScreen, SubagentScreen
 from agentlab.tui.state import (
     IDLE_AGENTS_ROW,
     AppState,
@@ -417,7 +418,12 @@ class AgentLabApp(App[None]):
         self.startup_prompt = startup_prompt.strip()
         self.run_completed_callback = run_completed_callback
         self.streaming = StreamingController(self.state, self._refresh_regions)
-        self.submissions = SubmissionController(state=self.state, runtime=self.runtime, launch=self._launch_submission)
+        self.submissions = SubmissionController(
+            state=self.state,
+            runtime=self.runtime,
+            launch=self._launch_submission,
+            prompt_history=PromptHistoryStore(self.runtime.store.paths),
+        )
         self.commands = SlashCommandRegistry()
         self.skills = SkillCatalog()
         self.current_task: asyncio.Task[Any] | None = None
@@ -426,6 +432,10 @@ class AgentLabApp(App[None]):
         self._completion_flush_task: asyncio.Task[None] | None = None
         self._system_index = 0
         self._interrupt_armed_at = 0.0
+        self._escape_gesture = ""
+        self._history_navigation_update = False
+        self._preserve_composer_mode_once = False
+        self._rewind_in_progress = False
         self._last_copied = ""
         self._provider_startup_error = ""
         self._register_commands()
@@ -536,6 +546,8 @@ class AgentLabApp(App[None]):
         self._completion_flush_task = None
 
     async def _on_runtime_event(self, event_type: str, payload: dict[str, Any]) -> None:
+        if event_type in {"run_started", "run_finished", "run_failed", "run_cancelled", "run_paused"}:
+            self._reset_escape_gesture()
         if event_type == "model_context_prepared":
             self.state.footer.context_tokens = int(payload.get("estimated_input_tokens") or 0)
             self.state.footer.context_window = int(payload.get("context_window_tokens") or 0)
@@ -903,7 +915,13 @@ class AgentLabApp(App[None]):
                 await self._launch_background_notification_if_idle()
 
     async def on_prompt_editor_submitted(self, message: PromptEditor.Submitted) -> None:
-        text = message.text.strip()
+        self._reset_escape_gesture()
+        raw_text = message.text
+        text = raw_text.strip()
+        if self._rewind_in_progress:
+            self.state.footer.notice = "Rewind is in progress"
+            await self._refresh_regions(Region.FOOTER)
+            return
         if self.state.composer.completion_items and not self._executes_immediately_from_completion(text):
             self._accept_completion()
             return
@@ -913,6 +931,9 @@ class AgentLabApp(App[None]):
             return
         if not text:
             return
+        self.submissions.record_history(raw_text, mode="shell" if text.startswith("!") else "prompt")
+        self.submissions.reset_history_navigation()
+        editor.remove_class("history-navigation")
         editor.load_text("")
         self.state.composer.draft = ""
         self._clear_completions()
@@ -949,11 +970,19 @@ class AgentLabApp(App[None]):
         if not isinstance(event.text_area, PromptEditor):
             return
         text = event.text_area.text
+        preserve_composer_mode = self._preserve_composer_mode_once
+        self._preserve_composer_mode_once = False
+        if self._history_navigation_update:
+            self._history_navigation_update = False
+        else:
+            self.submissions.reset_history_navigation()
+            event.text_area.remove_class("history-navigation")
+        self._reset_escape_gesture()
         self.state.composer.draft = text
         if text.startswith("!"):
             self.state.composer.mode = ComposerMode.SHELL
             self.state.composer.placeholder = "Run shell command"
-        elif self.state.composer.mode == ComposerMode.SHELL:
+        elif self.state.composer.mode == ComposerMode.SHELL and not preserve_composer_mode:
             self.state.composer.mode = ComposerMode.PROMPT
             self.state.composer.placeholder = "Ask AgentLab, type / for commands"
         self._update_completions(text)
@@ -963,21 +992,43 @@ class AgentLabApp(App[None]):
         self.call_after_refresh(self._sync_flow_layout)
 
     async def on_prompt_editor_shell_cancelled(self, _: PromptEditor.ShellCancelled) -> None:
+        self._reset_escape_gesture()
         self.state.composer.mode = ComposerMode.PROMPT
         self.state.composer.placeholder = "Ask AgentLab, type / for commands"
         await self._refresh_regions(Region.COMPOSER)
 
-    async def on_prompt_editor_recall_requested(self, _: PromptEditor.RecallRequested) -> None:
+    async def on_prompt_editor_history_navigation_requested(self, message: PromptEditor.HistoryNavigationRequested) -> None:
+        self._reset_escape_gesture()
+        editor = self.query_one(PromptEditor)
+        if message.direction == "up":
+            recalled_queue = self.submissions.reclaim_editable_queue(editor.text)
+            if recalled_queue:
+                self._load_history_entry(PromptHistoryEntry(recalled_queue, "prompt", "", ""))
+                editor.add_class("history-navigation")
+                self.state.footer.notice = "Recalled queued messages"
+                await self._refresh_regions(Region.QUEUE | Region.COMPOSER | Region.FOOTER)
+                return
+            entry = self.submissions.previous_history(editor.text, mode=self.state.composer.mode.value)
+        else:
+            entry = self.submissions.next_history()
+        if entry is None:
+            if message.direction == "down" and self.state.panel_background_agent_ids():
+                await self.on_prompt_editor_agent_navigation_requested(PromptEditor.AgentNavigationRequested("down"))
+            return
+        self._load_history_entry(entry)
+        self.state.footer.notice = "Recalled prompt history"
+        await self._refresh_regions(Region.QUEUE | Region.COMPOSER | Region.FOOTER)
+
+    async def on_prompt_editor_recall_latest_requested(self, _: PromptEditor.RecallLatestRequested) -> None:
+        self._reset_escape_gesture()
         recalled = self.submissions.recall_latest()
         if not recalled:
             return
-        editor = self.query_one(PromptEditor)
-        editor.load_text(recalled)
-        editor.focus()
-        self.state.footer.notice = "Recalled queued message"
+        self._load_history_entry(PromptHistoryEntry(recalled, "prompt", "", ""))
         await self._refresh_regions(Region.QUEUE | Region.COMPOSER | Region.FOOTER)
 
     async def on_prompt_editor_agent_navigation_requested(self, message: PromptEditor.AgentNavigationRequested) -> None:
+        self._reset_escape_gesture()
         active = self.state.panel_background_agent_ids()
         if not active:
             return
@@ -1002,12 +1053,28 @@ class AgentLabApp(App[None]):
         await self._refresh_regions(Region.AGENT_PANEL)
 
     async def on_prompt_editor_stop_selected_agent_requested(self, _: PromptEditor.StopSelectedAgentRequested) -> None:
+        self._reset_escape_gesture()
         agent_id = self.state.navigation.selected_subagent_id
         if not agent_id or agent_id == IDLE_AGENTS_ROW:
             return
         stopped = await self.runtime.stop_subagent(agent_id)
         self.state.footer.notice = "Stopping subagent" if stopped else "Subagent is no longer running"
         await self._refresh_regions(Region.AGENT_PANEL | Region.FOOTER)
+
+    async def on_prompt_editor_open_selected_agent_requested(self, _: PromptEditor.OpenSelectedAgentRequested) -> None:
+        self._reset_escape_gesture()
+        await self._open_selected_agent_view()
+
+    def _load_history_entry(self, entry: PromptHistoryEntry) -> None:
+        editor = self.query_one(PromptEditor)
+        self._history_navigation_update = True
+        shell = entry.mode == "shell"
+        self._preserve_composer_mode_once = shell
+        self.state.composer.mode = ComposerMode.SHELL if shell else ComposerMode.PROMPT
+        self.state.composer.placeholder = "Run shell command" if shell else "Ask AgentLab, type / for commands"
+        editor.set_class(self.submissions.history_navigation_active, "history-navigation")
+        editor.load_text(entry.text)
+        editor.focus()
 
     async def _open_selected_agent_view(self) -> None:
         navigation = self.state.navigation
@@ -1144,6 +1211,7 @@ class AgentLabApp(App[None]):
             event.stop()
             await self._handle_escape()
             return
+        self._reset_escape_gesture()
         if self.state.composer.completion_items and event.key in {"up", "down"}:
             event.stop()
             size = len(self.state.composer.completion_items)
@@ -1160,10 +1228,12 @@ class AgentLabApp(App[None]):
 
     async def _handle_escape(self) -> None:
         if self.state.composer.completion_items:
+            self._reset_escape_gesture()
             self._clear_completions()
             await self._refresh_regions(Region.COMPOSER)
             return
         if self.broker.current is not None:
+            self._reset_escape_gesture()
             request = self.broker.current
             if request.kind == DecisionKind.APPROVAL:
                 await self.broker.resolve(request.id, ApprovalDecision.deny())
@@ -1177,27 +1247,54 @@ class AgentLabApp(App[None]):
                 await self.broker.resolve(request.id, SandboxReviewDecision(False))
             return
         if self.state.navigation.agent_panel_active:
+            self._reset_escape_gesture()
             self.state.navigation.agent_panel_active = False
             self.state.navigation.selected_subagent_id = ""
             self.state.navigation.idle_agents_expanded = False
             await self._refresh_regions(Region.AGENT_PANEL)
             return
         if self.state.navigation.view == "agent":
+            self._reset_escape_gesture()
             await self._show_main_transcript()
             return
         if self.state.composer.mode == ComposerMode.SHELL and not self.query_one(PromptEditor).text:
+            self._reset_escape_gesture()
             self.state.composer.mode = ComposerMode.PROMPT
+            self.state.composer.placeholder = "Ask AgentLab, type / for commands"
             await self._refresh_regions(Region.COMPOSER)
             return
-        if not self.busy:
+        if self._rewind_in_progress:
             return
+        editor = self.query_one(PromptEditor)
+        gesture = "interrupt" if self.busy else "clear" if editor.text else "rewind"
         now = monotonic()
-        if now - self._interrupt_armed_at > 0.6:
+        if self._escape_gesture != gesture or now - self._interrupt_armed_at > 0.6:
             self._interrupt_armed_at = now
-            self.state.footer.notice = "Press Esc again to interrupt"
+            self._escape_gesture = gesture
+            self.state.footer.notice = {
+                "interrupt": "Press Esc again to interrupt",
+                "clear": "Press Esc again to clear and save the draft",
+                "rewind": "Press Esc again to open rewind",
+            }[gesture]
             await self._refresh_regions(Region.FOOTER)
             return
-        await self.action_cancel_run()
+        self._reset_escape_gesture()
+        if gesture == "interrupt":
+            await self.action_cancel_run()
+            return
+        if gesture == "clear":
+            self.submissions.record_history(editor.text, mode=self.state.composer.mode.value)
+            self._preserve_composer_mode_once = True
+            editor.load_text("")
+            self.state.composer.draft = ""
+            self.state.footer.notice = "Draft saved to prompt history"
+            await self._refresh_regions(Region.COMPOSER | Region.FOOTER)
+            return
+        await self._open_rewind_candidates()
+
+    def _reset_escape_gesture(self) -> None:
+        self._interrupt_armed_at = 0.0
+        self._escape_gesture = ""
 
     def _update_completions(self, text: str) -> None:
         items: list[dict[str, str]] = []
@@ -1354,6 +1451,8 @@ class AgentLabApp(App[None]):
         await self._refresh_regions(Region.WORKSPACE)
 
     async def action_cancel_run(self) -> None:
+        if self._rewind_in_progress:
+            return
         if not self.busy:
             self.exit()
             return
@@ -1441,7 +1540,12 @@ class AgentLabApp(App[None]):
             mcp_summary=_mcp_summary(self.runtime.mcp_manager),
         )
         self.streaming = StreamingController(self.state, self._refresh_regions)
-        self.submissions = SubmissionController(state=self.state, runtime=self.runtime, launch=self._launch_submission)
+        self.submissions = SubmissionController(
+            state=self.state,
+            runtime=self.runtime,
+            launch=self._launch_submission,
+            prompt_history=PromptHistoryStore(self.runtime.store.paths),
+        )
         self._rebind_components()
         await self._restore_session()
         self._restore_workspace()
@@ -1994,11 +2098,14 @@ class AgentLabApp(App[None]):
     async def _cmd_rewind(self, rest: str) -> None:
         parts = rest.split()
         if len(parts) == 2 and parts[1] in {"both", "code", "conversation"}:
-            await self._run_rewind(parts[0], parts[1])
-            return
-        checkpoints = self.store.list_checkpoints()
-        if not checkpoints:
-            await self._add_system("rewind: no checkpoints")
+            target = self.store.checkpoints.get(parts[0]) or self.store.checkpoint_for_message(parts[0])
+            if target is None:
+                await self._add_system(f"rewind: checkpoint or message not found: {parts[0]}")
+                return
+            if parts[1] == "conversation":
+                await self._run_rewind(target.checkpoint_id, parts[1])
+            else:
+                await self._select_rewind_action(f"{target.checkpoint_id}|{parts[1]}")
             return
         if parts:
             target = self.store.checkpoints.get(parts[0]) or self.store.checkpoint_for_message(parts[0])
@@ -2007,25 +2114,45 @@ class AgentLabApp(App[None]):
                 return
             self._open_rewind_actions(target.checkpoint_id)
             return
-        items = [
-            CommandPanelItem(
-                checkpoint.message_id or checkpoint.checkpoint_id,
-                value=checkpoint.checkpoint_id,
-                detail=f"{checkpoint.created_at} · {len(checkpoint.manifest)} tracked files",
-            )
-            for checkpoint in reversed(checkpoints)
-        ]
-        self._open_command_panel("Rewind to message", items, self._select_rewind_checkpoint)
+        await self._open_rewind_candidates()
+
+    async def _open_rewind_candidates(self) -> None:
+        if self._rewind_in_progress:
+            return
+        try:
+            candidates = self.runtime.list_rewind_candidates()
+        except Exception as exc:
+            await self._add_system(f"rewind: could not list checkpoints: {_safe_error(exc)}")
+            return
+        if not candidates:
+            await self._add_system("rewind: no checkpoints")
+            return
+
+        def selected(checkpoint_id: str | None) -> None:
+            if checkpoint_id:
+                self._open_rewind_actions(checkpoint_id)
+
+        self.push_screen(RewindCheckpointScreen(candidates), selected)
 
     async def _select_rewind_checkpoint(self, checkpoint_id: str) -> None:
         self._open_rewind_actions(checkpoint_id)
 
     def _open_rewind_actions(self, checkpoint_id: str) -> None:
+        code_disabled = False
+        code_detail = "restore tracked workspace files"
+        try:
+            preview = self.runtime.rewind_preview(checkpoint_id)
+            if not preview.get("files"):
+                code_disabled = True
+                code_detail = "no current tracked code difference"
+        except Exception as exc:
+            code_disabled = True
+            code_detail = f"code unavailable: {_safe_error(exc)}"
         self._open_command_panel(
             "Rewind scope",
             [
-                CommandPanelItem("Code and conversation", value=f"{checkpoint_id}|both", detail="restore files, task/plan state, mode, and branch"),
-                CommandPanelItem("Code only", value=f"{checkpoint_id}|code", detail="restore tracked workspace files"),
+                CommandPanelItem("Code and conversation", value=f"{checkpoint_id}|both", detail="restore files, task/plan state, mode, and branch" if not code_disabled else code_detail, disabled=code_disabled),
+                CommandPanelItem("Code only", value=f"{checkpoint_id}|code", detail=code_detail, disabled=code_disabled),
                 CommandPanelItem("Conversation only", value=f"{checkpoint_id}|conversation", detail="branch transcript and restore session state"),
                 CommandPanelItem("Cancel", value=f"{checkpoint_id}|cancel"),
             ],
@@ -2065,15 +2192,20 @@ class AgentLabApp(App[None]):
         await self._run_rewind(checkpoint_id, mode)
 
     async def _run_rewind(self, target: str, mode: str) -> None:
+        if self._rewind_in_progress:
+            return
+        self._rewind_in_progress = True
         try:
             result = await self.runtime.rewind(target, mode=mode)
         except Exception as exc:
             await self._add_system(f"rewind failed: {_safe_error(exc)}")
-            return
-        if mode in {"both", "conversation"}:
-            await self._reset_session_projection()
-        suffix = f" transaction={result['transaction_id']}" if result.get("transaction_id") else ""
-        await self._add_system(f"rewound {result['checkpoint_id']} mode={mode}{suffix}")
+        else:
+            if mode in {"both", "conversation"}:
+                await self._reset_session_projection()
+            suffix = f" transaction={result['transaction_id']}" if result.get("transaction_id") else ""
+            await self._add_system(f"rewound {result['checkpoint_id']} mode={mode}{suffix}")
+        finally:
+            self._rewind_in_progress = False
 
     async def _cmd_agents(self, rest: str) -> None:
         parts = rest.split(maxsplit=1)

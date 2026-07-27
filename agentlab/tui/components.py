@@ -552,7 +552,12 @@ class PromptEditor(TextArea):
     class ShellCancelled(Message):
         pass
 
-    class RecallRequested(Message):
+    class HistoryNavigationRequested(Message):
+        def __init__(self, direction: str) -> None:
+            super().__init__()
+            self.direction = direction
+
+    class RecallLatestRequested(Message):
         pass
 
     class AgentNavigationRequested(Message):
@@ -561,6 +566,9 @@ class PromptEditor(TextArea):
             self.direction = direction
 
     class StopSelectedAgentRequested(Message):
+        pass
+
+    class OpenSelectedAgentRequested(Message):
         pass
 
     def __init__(self, **kwargs: Any) -> None:
@@ -577,7 +585,12 @@ class PromptEditor(TextArea):
             event.prevent_default()
             self.insert("\n")
             return
-        if event.key in {"escape", "backspace"} and not self.text and self.has_class("shell-mode"):
+        if event.key in {"shift+up", "shift+down"} and not self.text:
+            event.stop()
+            event.prevent_default()
+            self.post_message(self.AgentNavigationRequested("up" if event.key == "shift+up" else "down"))
+            return
+        if event.key == "backspace" and not self.text and self.has_class("shell-mode"):
             event.stop()
             event.prevent_default()
             self.post_message(self.ShellCancelled())
@@ -585,17 +598,22 @@ class PromptEditor(TextArea):
         if event.key == "ctrl+up" and not self.text:
             event.stop()
             event.prevent_default()
-            self.post_message(self.RecallRequested())
+            self.post_message(self.RecallLatestRequested())
             return
-        if event.key in {"up", "down"} and not self.text:
+        if event.key in {"up", "down"} and (not self.text or self.has_class("history-navigation")):
             event.stop()
             event.prevent_default()
-            self.post_message(self.AgentNavigationRequested(event.key))
+            self.post_message(self.HistoryNavigationRequested(event.key))
             return
-        if event.key == "x" and not self.text and self.has_class("agent-panel-active"):
+        if event.key == "k" and not self.text and self.has_class("agent-panel-active"):
             event.stop()
             event.prevent_default()
             self.post_message(self.StopSelectedAgentRequested())
+            return
+        if event.key == "f" and not self.text and self.has_class("agent-panel-active"):
+            event.stop()
+            event.prevent_default()
+            self.post_message(self.OpenSelectedAgentRequested())
 
     def on_text_area_changed(self, _: TextArea.Changed) -> None:
         lines = max(1, self.text.count("\n") + 1)

@@ -14,6 +14,7 @@ from textual.screen import Screen
 from textual.widgets import Input, Static
 
 from agentlab.core.diff import DiffFile, DiffSet, unified_file
+from agentlab.session_runtime import RewindCandidate
 from agentlab.tui.clipboard import copy_to_system_clipboard
 from agentlab.tui.components import TranscriptEntryWidget
 from agentlab.tui.events import entry_is_hidden_by_group
@@ -92,6 +93,69 @@ class CommandPanelScreen(Screen[str | None]):
                 body.append(f"  {item.detail}", style=colors.text_dim)
         self.query_one("#command-panel-items", Static).update(body or Text("No entries", style=colors.text_dim))
         self.query_one("#command-panel-footer", Static).update(Text(self.footer, style=colors.text_dim))
+
+
+class RewindCheckpointScreen(Screen[str | None]):
+    """A pure, scrollable projection of active-branch rewind candidates."""
+
+    BINDINGS = [
+        Binding("escape", "dismiss", "Close", priority=True),
+        Binding("up", "previous", "Previous", show=False, priority=True),
+        Binding("down", "next", "Next", show=False, priority=True),
+        Binding("enter", "select", "Select", priority=True),
+    ]
+
+    def __init__(self, candidates: list[RewindCandidate]) -> None:
+        super().__init__()
+        self.candidates = candidates
+        self.selected = 0
+
+    def compose(self) -> ComposeResult:
+        yield Static("Rewind to a message", id="rewind-checkpoint-title", classes="screen-title")
+        with VerticalScroll(id="rewind-checkpoint-scroll", classes="screen-body"):
+            yield Static("", id="rewind-checkpoint-items")
+        yield Static("Up/Down select  Enter continue  Esc close", id="rewind-checkpoint-footer", classes="screen-footer")
+
+    def on_mount(self) -> None:
+        self._sync()
+
+    def action_previous(self) -> None:
+        if self.candidates:
+            self.selected = (self.selected - 1) % len(self.candidates)
+            self._sync()
+
+    def action_next(self) -> None:
+        if self.candidates:
+            self.selected = (self.selected + 1) % len(self.candidates)
+            self._sync()
+
+    def action_select(self) -> None:
+        if self.candidates:
+            self.dismiss(self.candidates[self.selected].checkpoint_id)
+
+    def _sync(self) -> None:
+        colors = palette_for(self.app.state)  # type: ignore[attr-defined]
+        body = Text()
+        for index, candidate in enumerate(self.candidates):
+            if index:
+                body.append("\n")
+            selected = index == self.selected
+            prompt = " ".join(candidate.prompt.split()) or "(empty prompt)"
+            if len(prompt) > 96:
+                prompt = prompt[:93].rstrip() + "..."
+            body.append("❯ " if selected else "  ", style=colors.accent if selected else colors.text)
+            body.append(prompt, style="reverse" if selected else colors.text)
+            detail = f"{candidate.created_at}  {candidate.changed_files} files  +{candidate.additions} -{candidate.deletions}"
+            if not candidate.has_code_changes:
+                detail += "  no tracked code changes"
+            elif candidate.binary_files:
+                detail += f"  {candidate.binary_files} binary"
+            body.append("\n    " + detail, style=colors.text_dim)
+        if not body.plain:
+            body.append("No messages can be rewound in this session.", style=colors.text_dim)
+        self.query_one("#rewind-checkpoint-items", Static).update(body)
+        if self.candidates:
+            self.query_one("#rewind-checkpoint-scroll", VerticalScroll).scroll_to(y=self.selected * 2, animate=False)
 
 
 class ResumeSessionScreen(Screen[str | None]):

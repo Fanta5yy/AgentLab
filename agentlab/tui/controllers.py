@@ -7,6 +7,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from typing import Any
 
+from agentlab.storage import PromptHistoryEntry, PromptHistoryStore
 from agentlab.tui.events import Region, UiEvent, adapt_runtime_event, reduce_event
 from agentlab.tui.mentions import expand_file_mentions
 from agentlab.tui.runtime import AgentLabRuntime
@@ -15,6 +16,44 @@ from agentlab.tui.state import AppState, PromptSubmission, QueueItem
 
 RefreshCallback = Callable[[Region], Awaitable[None] | None]
 LaunchCallback = Callable[[PromptSubmission], Awaitable[None]]
+
+
+class PromptHistoryNavigator:
+    """Stateful up/down traversal that restores the draft at the lower bound."""
+
+    def __init__(self, store: PromptHistoryStore) -> None:
+        self.store = store
+        self._entries: list[PromptHistoryEntry] = []
+        self._index: int | None = None
+        self._original = PromptHistoryEntry("", "prompt", "", "")
+
+    @property
+    def active(self) -> bool:
+        return self._index is not None
+
+    def reset(self) -> None:
+        self._entries = []
+        self._index = None
+
+    def previous(self, text: str, *, mode: str) -> PromptHistoryEntry | None:
+        if self._index is None:
+            self._entries = list(reversed(self.store.read()))
+            self._original = PromptHistoryEntry(text, mode, "", "")
+            if not self._entries:
+                return None
+            self._index = 0
+        elif self._index < len(self._entries) - 1:
+            self._index += 1
+        return self._entries[self._index]
+
+    def next(self) -> PromptHistoryEntry | None:
+        if self._index is None:
+            return None
+        if self._index == 0:
+            self._index = None
+            return self._original
+        self._index -= 1
+        return self._entries[self._index]
 
 
 class StreamingController:
@@ -121,10 +160,19 @@ class StreamingController:
 class SubmissionController:
     """Own FIFO queueing, recall, and steer transfer rules."""
 
-    def __init__(self, *, state: AppState, runtime: AgentLabRuntime, launch: LaunchCallback) -> None:
+    def __init__(
+        self,
+        *,
+        state: AppState,
+        runtime: AgentLabRuntime,
+        launch: LaunchCallback,
+        prompt_history: PromptHistoryStore | None = None,
+    ) -> None:
         self.state = state
         self.runtime = runtime
         self.launch = launch
+        self.prompt_history = prompt_history
+        self.history = PromptHistoryNavigator(prompt_history) if prompt_history is not None else None
 
     async def submit(self, text: str) -> str:
         raw = text.strip()
@@ -163,10 +211,45 @@ class SubmissionController:
         await self.launch(item.submission)
         return True
 
+    def record_history(self, text: str, *, mode: str) -> None:
+        if self.prompt_history is not None:
+            self.prompt_history.append(text, mode=mode, session_id=self.runtime.session_id)
+
+    def reclaim_editable_queue(self, draft: str = "") -> str:
+        """Return all queued model prompts to the editor and keep shell work queued."""
+
+        editable: list[PromptSubmission] = []
+        retained: list[QueueItem] = []
+        for item in self.state.queue.items:
+            if item.submission.shell:
+                retained.append(item)
+            else:
+                editable.append(item.submission)
+        if not editable:
+            return ""
+        self.state.queue.items = retained
+        self.reset_history_navigation()
+        values = [draft.strip(), *(item.display_text for item in editable)]
+        return "\n".join(value for value in values if value)
+
     def recall_latest(self) -> str:
         if not self.state.queue.items:
             return ""
         return self.state.queue.items.pop().submission.display_text
+
+    def previous_history(self, text: str, *, mode: str) -> PromptHistoryEntry | None:
+        return self.history.previous(text, mode=mode) if self.history is not None else None
+
+    def next_history(self) -> PromptHistoryEntry | None:
+        return self.history.next() if self.history is not None else None
+
+    def reset_history_navigation(self) -> None:
+        if self.history is not None:
+            self.history.reset()
+
+    @property
+    def history_navigation_active(self) -> bool:
+        return bool(self.history and self.history.active)
 
     def steer(self, draft: str = "") -> int:
         candidates: list[PromptSubmission] = []

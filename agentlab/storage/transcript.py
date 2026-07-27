@@ -222,11 +222,16 @@ class TranscriptReader:
         return [dict(entry.payload) for entry in self.active_entries(repair=repair) if entry.type == "message"]
 
     def active_entries(self, *, repair: bool = False) -> list[TranscriptEntry]:
+        return self._active_entries_with_compaction(self.logical_entries(repair=repair))
+
+    def logical_entries(self, *, repair: bool = False) -> list[TranscriptEntry]:
+        """Return the current parent lineage without applying compaction hiding."""
+
         entries = self.read_all(repair=repair)
         if not entries:
             return []
         if entries[0].schema_version == 4:
-            return self._active_entries_with_compaction(entries)
+            return entries
         by_id = {entry.entry_id: entry for entry in entries}
         lineage: list[TranscriptEntry] = []
         current: TranscriptEntry | None = entries[-1]
@@ -238,7 +243,7 @@ class TranscriptReader:
             lineage.append(current)
             current = by_id.get(current.parent_id) if current.parent_id else None
         lineage.reverse()
-        return self._active_entries_with_compaction(lineage)
+        return lineage
 
     def _active_entries_with_compaction(self, entries: list[TranscriptEntry]) -> list[TranscriptEntry]:
         boundary = next((entry for entry in reversed(entries) if entry.type == "compact_boundary"), None)
@@ -329,7 +334,7 @@ class TranscriptWriter:
         try:
             entries = self.reader.read_all(repair=True) if path.exists() else []
             if entries and entries[0].schema_version != SCHEMA_VERSION:
-                raise TranscriptIntegrityError("Session v4/v5 is legacy read-only and cannot be resumed")
+                raise TranscriptIntegrityError("Session v4-v6 is legacy read-only and cannot be resumed")
             self._tail = entries[-1] if entries else None
             self._logical_head = self._tail
             self._error: BaseException | None = None

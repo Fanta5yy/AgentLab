@@ -11,12 +11,14 @@ import pytest
 from rich.console import Console
 from textual.widgets import Static
 
-from agentlab.session_runtime import SessionRuntime
+from agentlab.session_runtime import RewindCandidate, SessionRuntime
+from agentlab.storage import PromptHistoryStore, StoragePaths
 from agentlab.tui.app import AgentLabApp
 from agentlab.tui.components import AgentPanel, ActivityPane, CompletionMenu, PromptEditor, PromptFrame, TranscriptEntryWidget, TranscriptView, TwoLineFooter, WorkspacePane
 from agentlab.tui.decisions import DecisionKind
 from agentlab.tui.events import Region
-from agentlab.tui.screens import CommandPanelScreen, ResumeSessionScreen
+from agentlab.tui.controllers import PromptHistoryNavigator
+from agentlab.tui.screens import CommandPanelScreen, ResumeSessionScreen, RewindCheckpointScreen
 from agentlab.tui.state import AgentViewState, PromptSubmission, QueueItem, ThemeName, TranscriptKind
 from tests.conftest import FakeProvider, FakeTurn
 
@@ -699,3 +701,58 @@ async def test_rename_without_title_returns_focus_to_command_input(tmp_path: Pat
         await pilot.pause()
         assert app.query_one(PromptEditor).text == "/rename "
         assert app.query_one(PromptEditor).has_focus
+
+
+@pytest.mark.asyncio
+async def test_double_escape_opens_rewind_screen_when_idle_and_empty(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    app = AgentLabApp(cwd=tmp_path, provider=FakeProvider([]))
+    candidate = RewindCandidate("cp-1", "m-1", "e-1", "make change", "2026-01-01T00:00:00Z", 1, 1, 0, 0, True)
+    monkeypatch.setattr(app.runtime, "list_rewind_candidates", lambda: [candidate])
+    async with app.run_test() as pilot:
+        await pilot.press("escape")
+        assert "Press Esc again" in app.state.footer.notice
+        await pilot.press("escape")
+        await pilot.pause()
+        assert isinstance(app.screen, RewindCheckpointScreen)
+        await pilot.press("escape")
+
+
+@pytest.mark.asyncio
+async def test_double_escape_saves_draft_and_up_recovers_it(tmp_path: Path) -> None:
+    app = AgentLabApp(cwd=tmp_path, provider=FakeProvider([]))
+    history = PromptHistoryStore(StoragePaths(tmp_path, home=tmp_path / "home"))
+    app.submissions.prompt_history = history
+    app.submissions.history = PromptHistoryNavigator(history)
+    async with app.run_test() as pilot:
+        editor = app.query_one(PromptEditor)
+        editor.load_text("draft with  spaces")
+        await pilot.pause()
+        await pilot.press("escape")
+        await pilot.press("escape")
+        await pilot.pause()
+        assert editor.text == ""
+        assert history.read()[-1].text == "draft with  spaces"
+        await pilot.press("up")
+        await pilot.pause()
+        assert editor.text == "draft with  spaces"
+
+
+@pytest.mark.asyncio
+async def test_busy_double_escape_dispatches_force_cancel(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    app = AgentLabApp(cwd=tmp_path, provider=FakeProvider([]))
+    calls: list[str] = []
+
+    async def cancel() -> None:
+        calls.append("cancel")
+
+    monkeypatch.setattr(app, "action_cancel_run", cancel)
+    await app.runtime._run_lock.acquire()
+    try:
+        async with app.run_test() as pilot:
+            await pilot.press("escape")
+            assert "interrupt" in app.state.footer.notice.lower()
+            await pilot.press("escape")
+            await pilot.pause()
+            assert calls == ["cancel"]
+    finally:
+        app.runtime._run_lock.release()

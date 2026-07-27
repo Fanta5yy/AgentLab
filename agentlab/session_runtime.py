@@ -57,6 +57,22 @@ class SessionEvent:
     entry_id: str = ""
 
 
+@dataclass(frozen=True, slots=True)
+class RewindCandidate:
+    """One user turn that can be selected from the rewind UI."""
+
+    checkpoint_id: str
+    message_id: str
+    entry_id: str
+    prompt: str
+    created_at: str
+    changed_files: int
+    additions: int
+    deletions: int
+    binary_files: int
+    has_code_changes: bool
+
+
 @dataclass(slots=True)
 class CompactionRecord:
     compaction_id: str
@@ -125,7 +141,7 @@ class PlanState:
         return self.slug
 
 class SessionRuntime:
-    """Compose v5 storage services without recreating a persistence god object."""
+    """Compose Session v7 storage services without recreating a persistence god object."""
 
     def __init__(
         self,
@@ -213,13 +229,13 @@ class SessionRuntime:
 
     @classmethod
     def view_legacy_session(cls, cwd: Path, session_id: str, *, storage_home: Path | None = None) -> list[SessionEvent]:
-        """Read a v4/v5 transcript for display without acquiring a writer lock."""
+        """Read a v4-v6 transcript for display without acquiring a writer lock."""
 
         paths = StoragePaths(cwd, home=storage_home)
         reader = TranscriptReader(paths.transcript_path(session_id), session_id)
         entries = reader.read_all(repair=False)
         if not entries or entries[0].schema_version not in {4, 5, 6}:
-            raise ValueError("Session is not a legacy v4/v5/v6 transcript")
+            raise ValueError("Session is not a legacy v4-v6 transcript")
         events: list[SessionEvent] = []
         for entry in entries:
             if entry.type == "session_start":
@@ -303,6 +319,22 @@ class SessionRuntime:
                 force_fsync=True,
             )
 
+    def finalize_checkpoint(self, checkpoint_id: str) -> Checkpoint | None:
+        """Persist the tracked end state for a completed, failed, or cancelled turn."""
+
+        checkpoint = self.checkpoints.finalize(checkpoint_id)
+        if checkpoint is not None:
+            self.writer.append(
+                "checkpoint_updated",
+                {
+                    "checkpoint_id": checkpoint.checkpoint_id,
+                    "finalized_at": checkpoint.finalized_at,
+                    "end_manifest": True,
+                },
+                force_fsync=True,
+            )
+        return checkpoint
+
     def workspace_transaction_committed(self, transaction, plan: PreparedMutation, after_snapshots: list[FileSnapshot]) -> None:
         self.checkpoints.update_head(after_snapshots)
         entry = self.writer.append(
@@ -343,6 +375,107 @@ class SessionRuntime:
 
     def list_checkpoints(self) -> list[Checkpoint]:
         return self.checkpoints.list()
+
+    def list_rewind_candidates(self) -> list[RewindCandidate]:
+        """Project rewindable user turns from the active logical transcript branch.
+
+        This deliberately uses only transcript, checkpoint, and artifact state.  A
+        rewind menu must remain safe to browse even if the workspace changed
+        outside AgentLab; CAS checks happen only when a code action is chosen.
+        """
+
+        lineage = self.reader.logical_entries(repair=True)
+        messages = {
+            entry.entry_id: entry.payload
+            for entry in lineage
+            if entry.type == "message" and str(entry.payload.get("role") or "") == "user"
+        }
+        positions = {entry.entry_id: index for index, entry in enumerate(lineage)}
+        checkpoints = [item for item in self.checkpoints.list() if item.entry_id in messages]
+        checkpoints.sort(key=lambda item: positions.get(item.entry_id, -1))
+        head = self.checkpoints.head_manifest()
+        candidates: list[RewindCandidate] = []
+        for index, checkpoint in enumerate(checkpoints):
+            if checkpoint.finalized_at:
+                end_manifest = checkpoint.end_manifest
+            elif index + 1 < len(checkpoints):
+                # Compatibility for v7 checkpoints written before turn-end
+                # manifests existed.  The next user turn starts from this one.
+                end_manifest = checkpoints[index + 1].manifest
+            else:
+                end_manifest = head
+            changed_files, additions, deletions, binary_files = self._manifest_diff_stats(
+                checkpoint.manifest,
+                end_manifest,
+            )
+            message = messages[checkpoint.entry_id]
+            metadata = message.get("metadata")
+            display = metadata.get("display_text") if isinstance(metadata, dict) else ""
+            prompt = str(display or message.get("content") or "")
+            created_at = str(message.get("created_at") or checkpoint.created_at)
+            candidates.append(
+                RewindCandidate(
+                    checkpoint_id=checkpoint.checkpoint_id,
+                    message_id=checkpoint.message_id,
+                    entry_id=checkpoint.entry_id,
+                    prompt=prompt,
+                    created_at=created_at,
+                    changed_files=changed_files,
+                    additions=additions,
+                    deletions=deletions,
+                    binary_files=binary_files,
+                    has_code_changes=bool(changed_files),
+                )
+            )
+        return list(reversed(candidates))
+
+    def _manifest_diff_stats(
+        self,
+        before_manifest: dict[str, CheckpointFile],
+        after_manifest: dict[str, CheckpointFile],
+    ) -> tuple[int, int, int, int]:
+        changed_files = 0
+        additions = 0
+        deletions = 0
+        binary_files = 0
+        for path in sorted(set(before_manifest) | set(after_manifest)):
+            before = before_manifest.get(path, CheckpointFile(path, False))
+            after = after_manifest.get(path, CheckpointFile(path, False))
+            if (
+                before.exists == after.exists
+                and before.digest == after.digest
+                and before.mode == after.mode
+            ):
+                continue
+            changed_files += 1
+            before_text = self._manifest_text(before)
+            after_text = self._manifest_text(after)
+            if before_text is None or after_text is None:
+                binary_files += 1
+                continue
+            diff = build_file_diff(
+                path=path,
+                before=before_text,
+                after=after_text,
+                before_exists=before.exists,
+                after_exists=after.exists,
+            )
+            if diff is not None:
+                additions += diff.additions
+                deletions += diff.deletions
+        return changed_files, additions, deletions, binary_files
+
+    def _manifest_text(self, item: CheckpointFile) -> str | None:
+        if not item.exists:
+            return ""
+        if not item.artifact:
+            return None
+        try:
+            raw = self.artifacts.read(item.artifact)
+            text, _encoding = decode_text(raw, item.path)
+        except (FileMutationError, OSError, RuntimeError, ValueError):
+            return None
+        return normalize_newlines(text)
 
     def recovery_required_transactions(self):
         return self.transactions.recovery_required()
@@ -389,8 +522,10 @@ class SessionRuntime:
         checkpoint = self.checkpoints.get(checkpoint_id)
         if checkpoint is None:
             raise FileMutationError("Checkpoint not found", error_type="rewind_conflict")
-        self.rewind_preview(checkpoint_id)
-        head = self.checkpoints.head_manifest()
+        head: dict[str, CheckpointFile] = {}
+        if restore_code:
+            self.rewind_preview(checkpoint_id)
+            head = self.checkpoints.head_manifest()
         transaction_id = ""
         if restore_code:
             files: list[MutationFile] = []

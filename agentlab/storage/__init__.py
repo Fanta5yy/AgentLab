@@ -1,9 +1,10 @@
-"""Claude Code style, user-scoped persistence for AgentLab session v5."""
+"""Claude Code style, user-scoped persistence for AgentLab Session v7."""
 
 from agentlab.storage.artifacts import ArtifactRef, ArtifactStore
 from agentlab.storage.catalog import SessionCatalog, SessionSummary
 from agentlab.storage.checkpoints import Checkpoint, CheckpointFile, CheckpointStore
 from agentlab.storage.paths import StoragePaths
+from agentlab.storage.prompt_history import PromptHistoryEntry, PromptHistoryStore
 from agentlab.storage.plans import PlanDocument, PlanStore
 from agentlab.storage.subagents import SubagentStore
 from agentlab.storage.tasks import Task, TaskStore
@@ -24,6 +25,8 @@ __all__ = [
     "CheckpointStore",
     "PlanDocument",
     "PlanStore",
+    "PromptHistoryEntry",
+    "PromptHistoryStore",
     "SessionCatalog",
     "SessionSummary",
     "StoragePaths",
