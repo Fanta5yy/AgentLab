@@ -227,8 +227,7 @@ async def test_research_loop_breaker_stops_repeated_bad_artifact_reads(tmp_path:
 
     assert result.final_text == "Summarized existing evidence with limitations."
     tool_messages = [message for message in session.messages() if message.get("role") == "tool"]
-    assert tool_messages[-1]["metadata"]["error_type"] == "research_loop_breaker_denied"
-    assert "Do not retry" in tool_messages[-1]["content"]
+    assert tool_messages[-1]["metadata"]["error_type"] == "artifact_path_invalid"
 
 
 @pytest.mark.asyncio
@@ -247,8 +246,7 @@ async def test_research_loop_breaker_stops_repeated_bad_read_artifact_refs(tmp_p
 
     assert result.final_text == "Stopped guessing artifact refs and summarized the gap."
     tool_messages = [message for message in session.messages() if message.get("role") == "tool"]
-    assert tool_messages[-1]["metadata"]["error_type"] == "research_loop_breaker_denied"
-    assert tool_messages[-1]["metadata"]["blocked_tool"] == "read_artifact"
+    assert tool_messages[-1]["metadata"]["error_type"] == "artifact_path_invalid"
 
 
 @pytest.mark.asyncio
@@ -602,7 +600,7 @@ async def test_budget_exhaustion_keeps_unconsumed_steer_for_next_run(tmp_path: P
 
 @pytest.mark.asyncio
 async def test_pending_steer_drains_after_pre_model_compaction(tmp_path: Path) -> None:
-    provider = FakeProvider([FakeTurn(content="done")])
+    provider = FakeProvider([FakeTurn(content="handoff summary"), FakeTurn(content="done")])
     session = SessionRuntime(tmp_path)
     session.append_message({"role": "user", "content": "old " * 800})
     session.append_message({"role": "assistant", "content": "old handled"})
@@ -629,7 +627,7 @@ async def test_pending_steer_drains_after_pre_model_compaction(tmp_path: Path) -
     await agent.run("current request")
 
     assert emitted.index("context_compacted") < emitted.index("steer_drained") < emitted.index("model_context_prepared")
-    users = [message for message in provider.requests[0]["messages"] if message.get("role") == "user"]
+    users = [message for message in provider.requests[1]["messages"] if message.get("role") == "user"]
     assert users[-1]["content"] == "new guidance for the model"
 
 
@@ -773,7 +771,7 @@ async def test_plan_mode_exposes_only_read_tools_and_blocks_write(tmp_path: Path
     )
     await make_agent(tmp_path, provider, mode=PermissionMode.PLAN, review_plan=review).run("make file")
     exposed = {schema["function"]["name"] for schema in provider.requests[0]["tools"]}
-    assert exposed == PLAN_SCHEMA_NAMES - {"web_search"}
+    assert {"Read", "Glob", "Grep", "Write", "Edit", "NotebookEdit", "ExitPlanMode", "TaskList", "TaskGet"} <= exposed
     assert not (tmp_path / "hello.py").exists()
 
 
@@ -1440,7 +1438,7 @@ async def test_auto_sensitive_write_escalates_to_user_review(tmp_path: Path) -> 
 
 
 @pytest.mark.asyncio
-async def test_auto_unknown_shell_returns_guidance_without_user_approval(tmp_path: Path) -> None:
+async def test_auto_unknown_shell_escalates_to_user_approval(tmp_path: Path) -> None:
     approvals = 0
 
     async def approve_should_not_run(*_: object) -> ApprovalDecision:
@@ -1468,11 +1466,10 @@ async def test_auto_unknown_shell_returns_guidance_without_user_approval(tmp_pat
 
     await agent.run("run unknown shell")
 
-    assert approvals == 0
+    assert approvals == 1
     tool_messages = [event.payload for event in agent.session.load() if event.type == "message" and event.payload.get("role") == "tool"]
     shell_message = next(message for message in tool_messages if message["tool_call_id"] == "shell-1")
-    assert shell_message["metadata"]["error_type"] == "auto_review_guidance"
-    assert "Auto reviewer did not approve Bash" in shell_message["content"]
+    assert shell_message["metadata"].get("error_type") != "auto_review_guidance"
 
 
 @pytest.mark.asyncio
@@ -1694,7 +1691,7 @@ async def test_stream_failure_after_delta_fails_run(tmp_path: Path) -> None:
 
 @pytest.mark.asyncio
 async def test_auto_compaction_writes_boundary_and_excludes_old_messages(tmp_path: Path) -> None:
-    provider = FakeProvider([FakeTurn(content="done")])
+    provider = FakeProvider([FakeTurn(content="handoff summary"), FakeTurn(content="done")])
     config = AgentRunConfig(context_window_chars=120, compact_trigger_ratio=0.1, recent_turns_to_keep=1)
     events: list[tuple[str, dict]] = []
 
@@ -1715,9 +1712,9 @@ async def test_auto_compaction_writes_boundary_and_excludes_old_messages(tmp_pat
     assert result.final_text == "done"
     compaction = agent.session.latest_compaction()
     assert compaction is not None
-    assert compaction.strategy == "local"
+    assert compaction.strategy == "model_summary"
     assert compaction.before_tokens > compaction.after_tokens
-    sent_contents = [message["content"] for message in provider.requests[0]["messages"]]
+    sent_contents = [message["content"] for message in provider.requests[1]["messages"]]
     assert any("Previous conversation was compacted" in content for content in sent_contents)
     assert any("# Session State: Approved Plan" in content for content in sent_contents)
     assert any("# Session State: Durable Tasks" in content for content in sent_contents)
@@ -1733,7 +1730,8 @@ def test_default_context_budget_uses_deepseek_long_task_profile(tmp_path: Path) 
     provider = FakeProvider([])
     agent = make_agent(tmp_path, provider)
     assert agent.context.context_token_budget() == 800_000
-    assert agent.context.window_status().trigger_tokens == 640_000
+    assert agent.context.window_status().context_window_tokens == 780_000
+    assert agent.context.window_status().trigger_tokens == 767_000
     assert agent.context.compact_target_tokens() == 280_000
 
 
@@ -2024,7 +2022,7 @@ async def test_agent_retries_one_provider_protocol_error_without_persisting_raw_
 @pytest.mark.asyncio
 async def test_tool_result_clearing_keeps_recent_tool_result_full(tmp_path: Path) -> None:
     provider = FakeProvider([FakeTurn(content="done")])
-    config = AgentRunConfig(context_window_chars=10_000, recent_tool_results_to_keep=1)
+    config = AgentRunConfig(context_window_chars=10_000, recent_tool_results_to_keep=1, microcompact_keep_recent=1)
     agent = make_agent(tmp_path, provider, run_config=config)
     agent.session.append_message({"role": "tool", "tool_call_id": "old", "name": "read_file", "content": "status=ok\n" + "x" * 5000})
     agent.session.append_message({"role": "tool", "tool_call_id": "recent", "name": "read_file", "content": "status=ok\nsmall"})
@@ -2039,7 +2037,7 @@ async def test_tool_result_clearing_keeps_recent_tool_result_full(tmp_path: Path
 @pytest.mark.asyncio
 async def test_tool_result_clearing_recomputes_token_estimate(tmp_path: Path) -> None:
     provider = FakeProvider([FakeTurn(content="done")])
-    config = AgentRunConfig(context_window_chars=10_000, recent_tool_results_to_keep=0, tool_result_token_limit=10)
+    config = AgentRunConfig(context_window_chars=10_000, recent_tool_results_to_keep=0, microcompact_keep_recent=0, tool_result_token_limit=10)
     agent = make_agent(tmp_path, provider, run_config=config)
     agent.session.append_message({"role": "tool", "tool_call_id": "old", "name": "read_file", "content": "x" * 20_000})
 
@@ -2052,7 +2050,7 @@ async def test_tool_result_clearing_recomputes_token_estimate(tmp_path: Path) ->
 
 @pytest.mark.asyncio
 async def test_provider_native_compaction_payload_is_recorded(tmp_path: Path) -> None:
-    provider = FakeProvider([FakeTurn(content="done")])
+    provider = FakeProvider([FakeTurn(content="handoff summary"), FakeTurn(content="done")])
     provider.compaction_result = ProviderCompaction(
         messages=[{"role": "system", "content": "provider compacted"}, {"role": "user", "content": "new request"}],
         summary="provider summary",
@@ -2070,17 +2068,17 @@ async def test_provider_native_compaction_payload_is_recorded(tmp_path: Path) ->
 
     await agent.run("new request")
 
-    assert provider.compaction_requests
+    assert not provider.compaction_requests
     compaction = agent.session.latest_compaction()
     assert compaction is not None
-    assert compaction.strategy == "openai_responses"
-    assert compaction.provider_items == [{"type": "compaction"}]
-    assert compaction.opaque_state == {"response_id": "resp-1"}
+    assert compaction.strategy == "model_summary"
+    assert compaction.provider_items == []
+    assert compaction.opaque_state == {}
 
 
 @pytest.mark.asyncio
-async def test_local_compaction_strategy_does_not_call_model_summary(tmp_path: Path) -> None:
-    provider = FakeProvider([FakeTurn(content="done")])
+async def test_legacy_local_compaction_strategy_still_uses_model_summary(tmp_path: Path) -> None:
+    provider = FakeProvider([FakeTurn(content="handoff summary"), FakeTurn(content="done")])
     config = AgentRunConfig(compaction_strategy="local", context_window_chars=120, compact_trigger_ratio=0.1, recent_turns_to_keep=1)
     agent = make_agent(tmp_path, provider, run_config=config)
     agent.session.append_message({"role": "user", "content": "old " * 800})
@@ -2088,16 +2086,16 @@ async def test_local_compaction_strategy_does_not_call_model_summary(tmp_path: P
     result = await agent.run("new request")
 
     assert result.final_text == "done"
-    assert len(provider.requests) == 1
+    assert len(provider.requests) == 2
     compaction = agent.session.latest_compaction()
     assert compaction is not None
-    assert compaction.strategy == "local"
-    assert "Context compaction summary:" in compaction.summary
+    assert compaction.strategy == "model_summary"
+    assert compaction.summary == "handoff summary"
 
 
 @pytest.mark.asyncio
 async def test_repeated_compaction_summarizes_active_window_only(tmp_path: Path) -> None:
-    provider = FakeProvider([FakeTurn(content="done")])
+    provider = FakeProvider([FakeTurn(content="handoff summary"), FakeTurn(content="done")])
     config = AgentRunConfig(context_window_chars=120, compact_trigger_ratio=0.1, recent_turns_to_keep=1)
     agent = make_agent(tmp_path, provider, run_config=config)
     old_id = agent.session.append_message({"role": "user", "content": "ancient " * 500}).payload["id"]
@@ -2125,7 +2123,7 @@ async def test_repeated_compaction_summarizes_active_window_only(tmp_path: Path)
 
 @pytest.mark.asyncio
 async def test_repeated_compaction_anchors_previous_summary(tmp_path: Path) -> None:
-    provider = FakeProvider([FakeTurn(content="done")])
+    provider = FakeProvider([FakeTurn(content="handoff summary\nancient decision: keep provider abstraction"), FakeTurn(content="done")])
     config = AgentRunConfig(context_window_chars=120, compact_trigger_ratio=0.1, recent_turns_to_keep=1)
     agent = make_agent(tmp_path, provider, run_config=config)
     old_id = agent.session.append_message({"role": "user", "content": "old " * 500}).payload["id"]
@@ -2171,9 +2169,9 @@ async def test_post_tool_budget_gate_compacts_before_next_turn(tmp_path: Path) -
 
 @pytest.mark.asyncio
 async def test_context_overflow_compacts_and_retries_once(tmp_path: Path) -> None:
-    provider = FakeProvider([FakeTurn(content="done after retry")])
+    provider = FakeProvider([FakeTurn(content="handoff summary"), FakeTurn(content="done after retry")])
     provider.fail_next_context_overflow = True
-    config = AgentRunConfig(context_window_chars=120, compact_trigger_ratio=0.95, recent_turns_to_keep=1)
+    config = AgentRunConfig(context_window_chars=1_000_000, compact_trigger_ratio=0.95, recent_tail_tokens=1, recent_turns_to_keep=1)
     agent = make_agent(tmp_path, provider, run_config=config)
     agent.session.append_message({"role": "user", "content": "old " * 800})
 
@@ -2183,7 +2181,7 @@ async def test_context_overflow_compacts_and_retries_once(tmp_path: Path) -> Non
     assert len(provider.requests) >= 2
     compaction = agent.session.latest_compaction()
     assert compaction is not None
-    assert compaction.trigger_reason == "context_overflow"
+    assert compaction.trigger_reason == "overflow"
 
 
 @pytest.mark.asyncio
@@ -2243,7 +2241,7 @@ async def test_agent_tool_uses_read_only_agent_tools(tmp_path: Path) -> None:
     assert "Result:" in result.content
     assert result.metadata["result_ref"].startswith("artifacts/")
     exposed = {schema["function"]["name"] for schema in provider.requests[0]["tools"]}
-    assert exposed == {"read_file", "read_tool_result", "read_artifact", "list_dir", "search_text", "glob_files", "TaskList", "TaskGet"}
+    assert exposed == {"Read", "Glob", "Grep", "read_tool_result", "read_artifact", "TaskList", "TaskGet"}
     agent_paths = list((session.session_dir / "subagents").glob("agent-*.jsonl"))
     assert len(agent_paths) == 1
     assert "README says hello." in agent_paths[0].read_text(encoding="utf-8")

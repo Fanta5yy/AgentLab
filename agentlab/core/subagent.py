@@ -818,7 +818,15 @@ class SubagentRunner:
             schemas = [] if finalization else self._schemas()
             schema_tokens = self.context.estimate_request_tokens([], schemas)
             if self.context.window_status(messages=messages, extra_tokens=schema_tokens).needs_compaction and self.context.has_compactable_messages():
-                compacted = self.context.compact(focus=self.delegated_task or "subagent task", trigger_reason="auto", phase="agent")
+                summary, summary_usage = await self._model_generated_compact_summary(self.delegated_task or "subagent task")
+                self.usage.merge(summary_usage)
+                compacted = self.context.compact(
+                    focus=self.delegated_task or "subagent task",
+                    trigger_reason="auto",
+                    phase="pre_model",
+                    summary_override=summary,
+                    usage=summary_usage,
+                )
                 self.session.append_compaction({"run_id": self.sub_run_id, **compacted.payload})
                 messages = self.context.build_messages()
             model_calls += 1
@@ -966,6 +974,52 @@ class SubagentRunner:
             status=final_status,
             termination_reason=self._forced_finalization_reason,
         )
+
+    async def _model_generated_compact_summary(self, focus: str) -> tuple[str, UsageInfo | None]:
+        """Create the same handoff summary contract used by the main agent."""
+
+        messages = self.session.active_messages_after_compaction()
+        retained = self.context._retained_messages(messages)
+        retained_ids = {str(item.get("id") or "") for item in retained}
+        source = [message for message in messages if str(message.get("id") or "") not in retained_ids]
+        previous = self.session.latest_compaction()
+        if not source and not (previous and previous.summary):
+            raise RuntimeError("Not enough subagent messages to compact")
+        sections = (
+            "Primary Request and Intent",
+            "All User Requirements",
+            "User Feedback That Changed Direction",
+            "Key Technical Concepts",
+            "Files and Code Sections",
+            "Errors and Fixes",
+            "Active Approved Plan",
+            "Constraints and Preferences",
+            "Progress",
+            "Tests and Verification",
+            "Blockers",
+            "Current Work Before Compaction",
+            "Pending Tasks",
+            "Next Steps",
+        )
+        prompt_parts = [
+            "Create a detailed handoff summary for continuing a coding-agent session.",
+            "Keep this exact section order:\n" + "\n".join(f"## {section}" for section in sections),
+            "Preserve exact files, commands, tool errors, verified evidence, pending work, and constraints. Never call tools. Return only Markdown.",
+            f"Focus: {focus}" if focus else "",
+            f"<previous-summary>\n{previous.summary}\n</previous-summary>" if previous and previous.summary else "",
+            f"<conversation>\n{self.context._serialize_messages(source)}\n</conversation>",
+        ]
+        request = [
+            {"role": "system", "content": "You summarize coding-agent sessions into anchored Markdown context."},
+            {"role": "user", "content": "\n\n".join(part for part in prompt_parts if part)},
+        ]
+        if self.provider is None:
+            raise RuntimeError("Subagent provider is unavailable for compact summary")
+        response = await self.provider.complete(messages=request, tools=[], model=self.model)
+        summary = response.content.strip()
+        if not summary:
+            raise RuntimeError("subagent compact summary provider returned empty content")
+        return summary, response.usage
 
     def _has_turn_remaining(self, model_calls: int, *, reserve_final: bool = False) -> bool:
         if self.max_turns is None:

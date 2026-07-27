@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import platform
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
+from uuid import uuid4
 
 from agentlab.config import AUTO_COMPACT_THRESHOLD, MODEL_CONTEXT_WINDOW_TOKENS
 from agentlab.core.models import AgentRunConfig, UsageInfo
+from agentlab.core.compaction.budget import CompactionBudget
+from agentlab.core.compaction.coordinator import CompactionCoordinator
+from agentlab.core.compaction.micro import MicroCompactionResult, MicroCompactor
 from agentlab.core.prompting import MAX_PROJECT_INSTRUCTION_BYTES, PROMPT_SCHEMA_VERSION, PromptBuildContext, PromptBuilder, PromptSection
 from agentlab.permissions import PermissionMode
 from agentlab.session_runtime import SessionRuntime, estimate_tokens
@@ -55,6 +58,7 @@ class ContextManager:
     mcp_snapshot: Callable[[], str] | None = None
     permission_mode: str = "default"
     prompt_builder: PromptBuilder = field(default_factory=PromptBuilder)
+    model_max_output_tokens: int | None = None
     _last_prompt_sections: tuple[PromptSection, ...] = field(default_factory=tuple, init=False)
     _project_instruction_bytes: int = field(default=0, init=False)
     _project_instruction_truncated: bool = field(default=False, init=False)
@@ -87,6 +91,12 @@ class ContextManager:
         messages.extend(self._prepare_active_messages(active_messages))
         return messages
 
+    def microcompact(self) -> MicroCompactionResult:
+        return CompactionCoordinator(self.run_config).microcompact(
+            self.session.active_messages_after_compaction(),
+            already_cleared=self.session.active_microcompact_ids(),
+        )
+
     def needs_compaction(self) -> bool:
         if self.run_config.compaction_strategy == "off":
             return False
@@ -107,30 +117,31 @@ class ContextManager:
         focus: str = "",
         *,
         trigger_reason: str = "manual",
-        phase: str = "standalone",
+        phase: str = "pre_model",
         summary_override: str | None = None,
         usage: UsageInfo | None = None,
     ) -> CompactedContext:
         messages = self.session.active_messages_after_compaction()
         retained = self._retained_messages(messages)
         source = [message for message in messages if str(message.get("id", "")) not in {str(item.get("id", "")) for item in retained}]
-        previous = self.session.latest_compaction()
         recent_tail = self._serialize_messages(retained)
-        if summary_override is not None:
-            summary = summary_override.strip()
-        else:
-            summary = self._summarize(source, focus, previous_summary=previous.summary if previous else "")
+        if summary_override is None:
+            raise RuntimeError("full compact requires a model-generated summary")
+        summary = summary_override.strip()
+        if not summary:
+            raise RuntimeError("full compact requires a non-empty model-generated summary")
         summary = self._fit_summary_to_budget(summary)
         cleared_tool_results = self._cleared_tool_result_ids(source)
         before_window = self.build_messages(include_project_files=True)
         before_tokens = self.estimate_tokens(before_window)
         payload = {
-            "strategy": self._resolved_strategy(),
+            "strategy": "model_summary",
             "focus": focus,
             "summary": summary,
             "summary_markdown": summary,
             "recent_tail": recent_tail,
             "trigger_reason": trigger_reason,
+            "trigger": trigger_reason,
             "phase": phase,
             "source_message_ids": [str(message.get("id", "")) for message in source if message.get("id")],
             "retained_message_ids": [str(message.get("id", "")) for message in retained if message.get("id")],
@@ -141,6 +152,20 @@ class ContextManager:
             "model_context_window_tokens": self.context_token_budget(),
             "target_tokens": self.compact_target_tokens(),
             "quality_warnings": [],
+            "pre_tokens": before_tokens,
+            "post_tokens": 0,
+            "summary_tokens": estimate_tokens(summary),
+            "messages_summarized": len(source),
+            "last_pre_compact_message_id": str(source[-1].get("id") or "") if source else "",
+            "summary_message_id": f"compact-summary-{uuid4().hex[:12]}",
+            "pre_compact_discovered_tools": sorted(
+                {
+                    str(call.get("name") or "")
+                    for message in messages
+                    for call in (message.get("tool_calls") or [])
+                    if isinstance(call, dict) and call.get("name")
+                }
+            ),
         }
         compacted = self._base_messages(include_project_files=True)
         if summary:
@@ -149,8 +174,19 @@ class ContextManager:
         payload["after_chars"] = self.estimate_chars(compacted)
         payload["after_tokens"] = self.estimate_tokens(compacted)
         payload["active_tokens_after"] = payload["after_tokens"]
+        payload["post_tokens"] = payload["after_tokens"]
+        payload["tokens_freed"] = max(0, before_tokens - payload["after_tokens"])
+        payload["preserved_segment"] = {
+            "head_message_id": str(retained[0].get("id") or "") if retained else "",
+            "anchor_message_id": payload["summary_message_id"],
+            "tail_message_id": str(retained[-1].get("id") or "") if retained else "",
+        }
         if usage is not None:
             payload["compaction_usage"] = usage.to_dict()
+            payload["cache_hit_tokens"] = usage.cache_hit_tokens
+            payload["cache_miss_tokens"] = usage.cache_miss_tokens
+            payload["cache_read_tokens"] = usage.cache_read_tokens
+            payload["cache_write_tokens"] = usage.cache_write_tokens
         else:
             payload["compaction_usage"] = {}
         if payload["after_tokens"] > self.compact_target_tokens() + self.run_config.recent_tail_tokens:
@@ -190,6 +226,12 @@ class ContextManager:
             return max(1, self.run_config.context_window_chars // 4)
         return max(1, self.context_window_tokens or self.run_config.model_context_window_tokens)
 
+    def compaction_budget(self) -> CompactionBudget:
+        return CompactionCoordinator(self.run_config).budget(
+            self.context_token_budget(),
+            model_max_output_tokens=self.model_max_output_tokens,
+        )
+
     def compact_target_tokens(self) -> int:
         configured = int(self.run_config.compact_target_tokens or 0)
         if configured > 0:
@@ -211,9 +253,9 @@ class ContextManager:
         # from budget estimates through the legacy flag.
         current = messages if messages is not None else self.build_messages(include_project_files=True)
         active = self.estimate_tokens(current) + max(0, extra_tokens)
-        window = self.context_token_budget()
-        trigger_ratio = self.run_config.compact_trigger_ratio or self.auto_compact_threshold
-        trigger = min(window, max(1, int(window * trigger_ratio)))
+        window = self.compaction_budget().effective_context_tokens
+        budget = self.compaction_budget()
+        trigger = budget.auto_compact_tokens
         target = self.compact_target_tokens()
         remaining = max(0, window - active)
         return ContextWindowStatus(
@@ -399,86 +441,6 @@ class ContextManager:
             text = text.replace(cwd_text, ".")
         return text[:240]
 
-    def _summarize(self, messages: list[dict[str, Any]], focus: str = "", previous_summary: str = "") -> str:
-        if not messages and not previous_summary and self.session.latest_approved_plan() is None:
-            return ""
-        lines = ["Context compaction summary:"]
-        lines.append(
-            "Evidence convention: classify claims as Verified fact, Model inference, or Pending verification. "
-            "Tool results can support facts; assistant statements remain unverified unless corroborated."
-        )
-        if focus:
-            lines.append(f"Focus: {focus}")
-        if previous_summary:
-            lines.extend(
-                [
-                    "Anchored previous summary:",
-                    previous_summary.strip(),
-                ]
-            )
-        lines.extend(
-            [
-                "## Goal",
-                *self._message_lines(messages, {"user"}, 4),
-                "## Active Approved Plan",
-                *self._plan_summary_lines(),
-                "## Constraints & Preferences",
-                *self._constraint_lines(messages, 4),
-                "## Progress",
-                *self._message_lines(messages, {"assistant"}, 6),
-                "## Key Decisions",
-                *self._decision_lines(messages, 6),
-                "## Relevant Files",
-                *self._file_lines(messages, 12),
-                "## Tests & Verification",
-                *self._test_lines(messages, 6),
-                "## Blockers",
-                *self._blocker_lines(messages, 4),
-                "## Next Steps",
-                *self._message_lines(messages[-6:], {"user", "assistant"}, 4),
-            ]
-        )
-        return "\n".join(lines)
-
-    def _plan_summary_lines(self) -> list[str]:
-        plan = self.session.latest_approved_plan()
-        if plan is None:
-            return ["- none"]
-        lines = [f"- {plan.slug}: {plan.title}"]
-        lines.append(f"- file: {self.session.plans.read(plan.slug).path}")
-        sections = self._extract_plan_sections(plan.markdown, {"Goal", "Validation", "Done When", "Risks / Questions"})
-        for title, body in sections:
-            lines.append(f"- {title}: {self._single_line(body)[:360]}")
-        if len(lines) == 1 and plan.markdown:
-            lines.append(f"- summary: {self._single_line(plan.markdown)[:360]}")
-        return lines
-
-    def _extract_plan_sections(self, markdown: str, wanted: set[str]) -> list[tuple[str, str]]:
-        sections: list[tuple[str, list[str]]] = []
-        current_title = ""
-        current_lines: list[str] = []
-        for raw in markdown.splitlines():
-            stripped = raw.strip()
-            if stripped.startswith("#"):
-                title = stripped.lstrip("#").strip()
-                if current_title:
-                    sections.append((current_title, current_lines))
-                current_title = title
-                current_lines = []
-                continue
-            if current_title:
-                current_lines.append(raw)
-        if current_title:
-            sections.append((current_title, current_lines))
-        result: list[tuple[str, str]] = []
-        normalized_wanted = {self._normalize_section_title(item) for item in wanted}
-        for title, body_lines in sections:
-            if self._normalize_section_title(title) in normalized_wanted:
-                body = "\n".join(line.strip() for line in body_lines if line.strip()).strip()
-                if body:
-                    result.append((title, body))
-        return result
-
     def _fit_summary_to_budget(self, summary: str) -> str:
         budget_tokens = self.compact_target_tokens()
         budget_chars = max(512, budget_tokens * 4)
@@ -559,24 +521,35 @@ class ContextManager:
     def _prepare_active_messages(self, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
         prepared: list[dict[str, Any]] = []
         tool_seen = 0
+        microcompact_ids = self.session.active_microcompact_ids()
         for message in reversed(messages):
             if message.get("role") == "tool":
                 tool_seen += 1
-            copy = self._prepare_message(message, recent_tool_index=tool_seen)
+            copy = self._prepare_message(
+                message,
+                recent_tool_index=tool_seen,
+                microcompact_ids=microcompact_ids,
+            )
             prepared.append(copy)
         prepared.reverse()
         return prepared
 
-    def _prepare_message(self, message: dict[str, Any], *, recent_tool_index: int) -> dict[str, Any]:
+    def _prepare_message(
+        self,
+        message: dict[str, Any],
+        *,
+        recent_tool_index: int,
+        microcompact_ids: set[str] | None = None,
+    ) -> dict[str, Any]:
         copy = dict(message)
         metadata = dict(copy.get("metadata") or {})
         content = str(copy.get("content", ""))
         if copy.get("role") == "tool":
-            should_clear = (
-                recent_tool_index > self.run_config.recent_tool_results_to_keep
-                or estimate_tokens(content) > self.run_config.tool_result_token_limit
-                or len(content) > self.run_config.tool_result_token_limit * 4
-            )
+            # Tool-result clearing is a durable pre-request phase.  Do not
+            # repeat the old size/count heuristic while merely rebuilding the
+            # provider prompt: doing so made the prompt projection mutate on
+            # every call and could split the compact decision from its record.
+            should_clear = str(copy.get("id") or copy.get("tool_call_id") or "") in (microcompact_ids or set())
             if should_clear:
                 content = self._cleared_tool_content(copy)
                 copy["content"] = content
@@ -591,29 +564,17 @@ class ContextManager:
         return copy
 
     def _cleared_tool_result_ids(self, messages: list[dict[str, Any]]) -> list[str]:
-        return [
-            str(message.get("tool_call_id") or message.get("id"))
-            for message in messages
-            if message.get("role") == "tool" and (message.get("tool_call_id") or message.get("id"))
-        ]
+        cleared: list[str] = []
+        for message in self._prepare_active_messages(messages):
+            metadata = dict(message.get("metadata") or {})
+            if message.get("role") == "tool" and metadata.get("context_cleared"):
+                identifier = str(message.get("tool_call_id") or message.get("id") or "")
+                if identifier:
+                    cleared.append(identifier)
+        return cleared
 
     def _cleared_tool_content(self, message: dict[str, Any]) -> str:
-        content = str(message.get("content", ""))
-        metadata = dict(message.get("metadata") or {})
-        digest = hashlib.sha256(content.encode("utf-8", errors="replace")).hexdigest()[:16]
-        summary = {
-            "status": self._first_line(content),
-            "tool": message.get("name") or metadata.get("tool_name") or "",
-            "tool_call_id": message.get("tool_call_id") or metadata.get("tool_call_id") or "",
-            "chars": len(content),
-            "lines": content.count("\n") + (1 if content else 0),
-            "sha256": digest,
-            "files_read": metadata.get("files_read", []),
-            "files_modified": metadata.get("files_modified", []),
-            "truncated": metadata.get("truncated", False),
-            "note": "Older or large tool result cleared from active context; full content remains in its content-addressed artifact or transcript entry.",
-        }
-        return "context_cleared_tool_result=" + json.dumps(summary, ensure_ascii=False)
+        return MicroCompactor.index_card(message)
 
     def _truncate_content(self, content: str, max_tokens: int) -> str:
         max_chars = max(0, max_tokens * 4)
@@ -631,77 +592,6 @@ class ContextManager:
             lines.append(f"{prefix} {self._single_line(str(message.get('content', '')))[:1000]}")
         return "\n\n".join(lines)
 
-    def _message_lines(self, messages: list[dict[str, Any]], roles: set[str], limit: int) -> list[str]:
-        lines: list[str] = []
-        for message in messages:
-            if message.get("role") not in roles:
-                continue
-            content = self._single_line(str(message.get("content", "")))
-            if content:
-                lines.append(f"- {message.get('role')}: {content[:320]}")
-            if len(lines) >= limit:
-                break
-        return lines or ["- none recorded"]
-
-    def _tool_lines(self, messages: list[dict[str, Any]], limit: int) -> list[str]:
-        lines: list[str] = []
-        for message in messages:
-            if message.get("role") != "tool":
-                continue
-            metadata = dict(message.get("metadata") or {})
-            name = message.get("name") or metadata.get("tool_name") or "tool"
-            content = self._single_line(str(message.get("content", "")))
-            lines.append(f"- {name}: {content[:240]}")
-            if len(lines) >= limit:
-                break
-        return lines or ["- none recorded"]
-
-    def _constraint_lines(self, messages: list[dict[str, Any]], limit: int) -> list[str]:
-        keywords = ("must", "should", "不要", "必须", "需要", "希望", "prefer", "constraint", "要求")
-        return self._keyword_lines(messages, {"user", "system"}, keywords, limit)
-
-    def _decision_lines(self, messages: list[dict[str, Any]], limit: int) -> list[str]:
-        keywords = ("decid", "choose", "because", "方案", "决定", "取舍", "原因", "改成")
-        return self._keyword_lines(messages, {"assistant"}, keywords, limit)
-
-    def _file_lines(self, messages: list[dict[str, Any]], limit: int) -> list[str]:
-        files: list[str] = []
-        seen: set[str] = set()
-        for message in messages:
-            metadata = dict(message.get("metadata") or {})
-            for key in ("files_read", "files_modified"):
-                for path in metadata.get(key, []) or []:
-                    value = str(path)
-                    if value and value not in seen:
-                        seen.add(value)
-                        files.append(f"- {value}: {key}")
-                    if len(files) >= limit:
-                        return files
-        return files or ["- none recorded"]
-
-    def _test_lines(self, messages: list[dict[str, Any]], limit: int) -> list[str]:
-        keywords = ("pytest", "test", "uv run", "failed", "passed", "验证", "测试", "失败", "通过")
-        return self._keyword_lines(messages, {"assistant", "tool"}, keywords, limit)
-
-    def _blocker_lines(self, messages: list[dict[str, Any]], limit: int) -> list[str]:
-        keywords = ("blocked", "error", "failed", "cannot", "无法", "错误", "失败", "阻塞")
-        return self._keyword_lines(messages, {"assistant", "tool"}, keywords, limit)
-
-    def _keyword_lines(self, messages: list[dict[str, Any]], roles: set[str], keywords: tuple[str, ...], limit: int) -> list[str]:
-        lines: list[str] = []
-        lowered = tuple(keyword.lower() for keyword in keywords)
-        for message in messages:
-            if message.get("role") not in roles:
-                continue
-            content = self._single_line(str(message.get("content", "")))
-            if not content:
-                continue
-            if any(keyword in content.lower() for keyword in lowered):
-                lines.append(f"- {content[:320]}")
-            if len(lines) >= limit:
-                break
-        return lines or ["- none recorded"]
-
     def _format_compaction_summary(self, summary: str) -> str:
         return (
             "# Session State: Compacted Conversation\n"
@@ -711,29 +601,5 @@ class ContextManager:
             + summary
         )
 
-    def _resolved_strategy(self) -> str:
-        strategy = self.run_config.compaction_strategy
-        return "local" if strategy == "auto" else strategy
-
     def _single_line(self, value: str) -> str:
         return " ".join(value.strip().split())
-
-    def _normalize_section_title(self, value: str) -> str:
-        normalized = " ".join(value.strip().lower().replace("_", " ").replace("-", " ").replace("/", " ").split())
-        aliases = {
-            "acceptance criteria": "done when",
-            "done criteria": "done when",
-            "done when": "done when",
-            "goal": "goal",
-            "open questions": "risks / questions",
-            "purpose": "goal",
-            "risks and questions": "risks / questions",
-            "risks questions": "risks / questions",
-            "test plan": "validation",
-            "validation": "validation",
-            "verification": "validation",
-        }
-        return aliases.get(normalized, normalized)
-
-    def _first_line(self, value: str) -> str:
-        return value.strip().splitlines()[0][:160] if value.strip() else ""

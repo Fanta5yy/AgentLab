@@ -98,6 +98,8 @@ def adapt_session_event(event: SessionEvent, *, fallback_index: int = 0) -> UiEv
         return None
     if event.type == "compact_boundary":
         return adapt_runtime_event("compaction_finished", {"run_id": str(event.payload.get("run_id") or ""), **event.payload})
+    if event.type == "microcompact_boundary":
+        return adapt_runtime_event("microcompaction_finished", {"run_id": str(event.payload.get("run_id") or ""), **event.payload})
     if event.type == "plan_state":
         return adapt_runtime_event("plan_replayed", {"status": event.payload.get("state", ""), **event.payload})
     if event.type == "transaction_event":
@@ -158,6 +160,31 @@ def reduce_event(state: AppState, event: UiEvent) -> Region:
         state.live.visible = True
         state.live.phase = "waiting"
         state.live.label = "Preparing context..." if event_type == "model_context_prepared" else "Waiting for model..."
+        return Region.LIVE | Region.FOOTER
+
+    if event_type in {"microcompact_start", "full_compact_start", "compact_restore_start"}:
+        labels = {
+            "microcompact_start": ("Microcompacting", "Clearing old tool results"),
+            "full_compact_start": ("Compacting conversation", "Generating handoff summary"),
+            "compact_restore_start": ("Restoring context", "Reattaching durable session state"),
+        }
+        title, detail = labels[event_type]
+        item_id = f"{run_id}:compact:{event_type}"
+        state.live.items[item_id] = ActivityItem(item_id, title, detail, status="waiting")
+        if item_id not in state.live.order:
+            state.live.order.append(item_id)
+        state.live.visible = True
+        state.live.phase = "waiting"
+        state.live.label = detail
+        return Region.LIVE | Region.FOOTER
+
+    if event_type in {"microcompact_end", "full_compact_end", "compact_restore_end", "compact_failed", "compact_circuit_breaker"}:
+        for item in state.live.items.values():
+            if ":compact:" in item.id and item.status in {"waiting", "running", "preparing"}:
+                item.status = "error" if event_type in {"compact_failed", "compact_circuit_breaker"} else "done"
+                item.revision += 1
+        state.live.label = "" if event_type not in {"compact_failed", "compact_circuit_breaker"} else "Compaction failed"
+        state.live.visible = event_type in {"compact_failed", "compact_circuit_breaker"}
         return Region.LIVE | Region.FOOTER
 
     if event_type in {"thinking_delta", "thinking_message"}:
@@ -381,14 +408,14 @@ def reduce_event(state: AppState, event: UiEvent) -> Region:
             current.touch()
         return Region.TRANSCRIPT | Region.COMPOSER
 
-    if event_type in {"compaction_finished", "context_compacted"}:
+    if event_type in {"compaction_finished", "context_compacted", "microcompaction_finished", "microcompact_end"}:
         compaction_id = str(payload.get("compaction_id") or f"{run_id}:{len(state.transcript.order)}")
         state.transcript.upsert(
             TranscriptEntry(
                 id=f"compaction:{compaction_id}",
                 kind=TranscriptKind.COMPACTION,
                 run_id=run_id,
-                title="Context compacted",
+                title="Context microcompacted" if event_type in {"microcompaction_finished", "microcompact_end"} else "Context compacted",
                 content=str(payload.get("summary_markdown") or payload.get("summary") or ""),
                 status=str(payload.get("strategy") or "completed"),
                 metadata=dict(payload),

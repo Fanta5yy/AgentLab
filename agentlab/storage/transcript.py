@@ -1,4 +1,4 @@
-"""Append-only Transcript v7 implementation with logical branch parents."""
+"""Append-only Transcript v8 implementation with logical branch parents."""
 
 from __future__ import annotations
 
@@ -17,12 +17,14 @@ from agentlab import __version__
 from agentlab.storage._atomic import LifecycleLock, LockUnavailableError
 
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
+LEGACY_SCHEMA_VERSIONS = frozenset({4, 5, 6, 7})
 ENTRY_TYPES = {
     "session_start",
     "message",
     "session_metadata",
     "compact_boundary",
+    "microcompact_boundary",
     "plan_state",
     "plan_file_reference",
     "task_reminder",
@@ -83,8 +85,8 @@ class TranscriptEntry:
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> "TranscriptEntry":
         version = int(raw.get("schema_version") or 0)
-        if version not in {4, 5, 6, SCHEMA_VERSION}:
-            raise TranscriptIntegrityError("Unsupported transcript schema; only v4, v5, v6, and v7 are readable")
+        if version not in {*LEGACY_SCHEMA_VERSIONS, SCHEMA_VERSION}:
+            raise TranscriptIntegrityError("Unsupported transcript schema; only v4-v8 are readable")
         payload = raw.get("payload")
         if not isinstance(payload, dict):
             raise TranscriptIntegrityError("Transcript payload must be an object")
@@ -195,7 +197,7 @@ class TranscriptReader:
                     raise TranscriptIntegrityError(f"Transcript chain broken at seq {entry.seq}")
                 if entry.schema_version in {4, 5, 6} and entry.parent_id != previous.entry_id:
                     raise TranscriptIntegrityError(f"Transcript chain broken at seq {entry.seq}")
-                if entry.schema_version == SCHEMA_VERSION and entry.parent_id not in known_ids:
+                if entry.schema_version >= 7 and entry.parent_id not in known_ids:
                     raise TranscriptIntegrityError(f"Transcript chain broken: logical parent is missing at seq {entry.seq}")
             previous = entry
             known_ids.add(entry.entry_id)
@@ -249,26 +251,42 @@ class TranscriptReader:
         boundary = next((entry for entry in reversed(entries) if entry.type == "compact_boundary"), None)
         if boundary is None:
             return entries
-        retained_ids = [str(item) for item in boundary.payload.get("retained_entry_ids", [])]
-        retained_set = set(retained_ids)
-        retained_by_id: dict[str, TranscriptEntry] = {}
-        tail: list[TranscriptEntry] = []
-        for entry in entries:
-            if entry.entry_id in retained_set and entry.seq < boundary.seq:
-                retained_by_id[entry.entry_id] = entry
-            elif entry.seq > boundary.seq:
-                tail.append(entry)
-        missing = [entry_id for entry_id in retained_ids if entry_id not in retained_by_id]
-        if missing:
-            raise TranscriptIntegrityError(f"Compact boundary references missing retained entries: {', '.join(missing)}")
-        # Compaction replaces old conversational messages, not durable state such
-        # as plans, tasks, transactions, or checkpoints.
+        # v8 boundaries identify retained conversation by message id.  Resolve
+        # those ids against the immutable lineage instead of copying entry ids
+        # into the public payload.  ``retained_entry_ids`` is accepted only for
+        # hand-authored/early-v8 records.
+        retained_message_ids = [str(item) for item in boundary.payload.get("retained_message_ids", []) if item]
+        message_by_id = {
+            str(entry.payload.get("id") or ""): entry
+            for entry in entries
+            if entry.seq < boundary.seq and entry.type == "message" and entry.payload.get("id")
+        }
+        if retained_message_ids:
+            retained_entries_by_key = {message_id: message_by_id[message_id] for message_id in retained_message_ids if message_id in message_by_id}
+            missing = [message_id for message_id in retained_message_ids if message_id not in retained_entries_by_key]
+            if missing:
+                raise TranscriptIntegrityError(f"Compact boundary references missing retained messages: {', '.join(missing)}")
+            retained_entries = [retained_entries_by_key[item] for item in retained_message_ids]
+        else:
+            retained_entry_ids = [str(item) for item in boundary.payload.get("retained_entry_ids", []) if item]
+            entry_by_id = {entry.entry_id: entry for entry in entries if entry.seq < boundary.seq and entry.type == "message"}
+            missing = [entry_id for entry_id in retained_entry_ids if entry_id not in entry_by_id]
+            if missing:
+                raise TranscriptIntegrityError(f"Compact boundary references missing retained entries: {', '.join(missing)}")
+            retained_entries = [entry_by_id[item] for item in retained_entry_ids]
+
+        tail = [entry for entry in entries if entry.seq > boundary.seq]
+        # Compaction replaces old conversational messages, not durable state
+        # such as plans, tasks, transactions, or checkpoints.  Older compact
+        # boundaries are intentionally hidden; only the latest summary anchors
+        # the active projection and the append-only transcript remains auditable.
         state_before_boundary = [
             entry
             for entry in entries
-            if entry.seq < boundary.seq and entry.type not in {"session_start", "message"}
+            if entry.seq < boundary.seq
+            and entry.type not in {"session_start", "message", "compact_boundary", "microcompact_boundary"}
         ]
-        return [*state_before_boundary, boundary, *(retained_by_id[item] for item in retained_ids), *tail]
+        return [*state_before_boundary, boundary, *retained_entries, *tail]
 
     def active_messages(self, *, repair: bool = False) -> list[dict[str, Any]]:
         messages: list[dict[str, Any]] = []
@@ -276,12 +294,31 @@ class TranscriptReader:
             if entry.type == "message":
                 messages.append(dict(entry.payload))
             elif entry.type == "compact_boundary" and entry.payload.get("summary"):
-                messages.insert(0, {"role": "system", "content": str(entry.payload["summary"]), "metadata": {"synthetic": True, "source": "compact_boundary"}})
+                messages.insert(
+                    0,
+                    {
+                        "role": "system",
+                        "content": str(entry.payload["summary"]),
+                        "metadata": {
+                            "synthetic": True,
+                            "source": "compact_boundary",
+                            "compaction_id": entry.payload.get("compaction_id", entry.entry_id),
+                            "preserved_segment": entry.payload.get("preserved_segment", {}),
+                        },
+                    },
+                )
         return messages
 
     def audit(self) -> dict[str, Any]:
         entries = self.read_all(repair=False)
-        return {"schema_version": entries[0].schema_version if entries else SCHEMA_VERSION, "session_id": self.session_id or (entries[0].session_id if entries else ""), "entries": len(entries), "head": entries[-1].entry_id if entries else None}
+        version = entries[0].schema_version if entries else SCHEMA_VERSION
+        return {
+            "schema_version": version,
+            "legacy": version in LEGACY_SCHEMA_VERSIONS,
+            "session_id": self.session_id or (entries[0].session_id if entries else ""),
+            "entries": len(entries),
+            "head": entries[-1].entry_id if entries else None,
+        }
 
 
 @dataclass(slots=True)
@@ -334,7 +371,7 @@ class TranscriptWriter:
         try:
             entries = self.reader.read_all(repair=True) if path.exists() else []
             if entries and entries[0].schema_version != SCHEMA_VERSION:
-                raise TranscriptIntegrityError("Session v4-v6 is legacy read-only and cannot be resumed")
+                raise TranscriptIntegrityError("legacy read-only transcript cannot be resumed")
             self._tail = entries[-1] if entries else None
             self._logical_head = self._tail
             self._error: BaseException | None = None

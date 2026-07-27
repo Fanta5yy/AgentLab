@@ -114,7 +114,7 @@ class ShellRunner:
         from agentlab.tools.base import ToolResult, ToolStatus
 
         if ctx.session is None:
-            return ToolResult(ToolStatus.ERROR, "Bash requires an active v7 session.", {"error_type": "session_required"})
+            return ToolResult(ToolStatus.ERROR, "Bash requires an active v8 session.", {"error_type": "session_required"})
         cwd, cwd_reset = _validated_cwd(request, ctx)
         runtime_dir = _runtime_dir(ctx.session)
         environment = (

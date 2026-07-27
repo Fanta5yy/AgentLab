@@ -17,14 +17,12 @@ from tests.conftest import FakeMcpManager, FakeProvider, FakeTurn, init_git_repo
 
 
 PLAN_SCHEMA_NAMES = {
-    "edit_file",
-    "read_file",
+    "Edit",
+    "Read",
     "read_tool_result",
     "read_artifact",
-    "list_dir",
-    "search_text",
-    "glob_files",
-    "web_search",
+    "Glob",
+    "Grep",
     "web_fetch",
     "Bash",
     "ShellJobRead",
@@ -35,7 +33,8 @@ PLAN_SCHEMA_NAMES = {
     "ExitPlanMode",
     "TaskList",
     "TaskGet",
-    "write_file",
+    "Write",
+    "NotebookEdit",
 }
 
 
@@ -464,7 +463,7 @@ async def test_plan_mode_schemas_include_plan_artifact_writers(tmp_path: Path) -
 
     registry = create_default_registry(tmp_path)
     names = {schema["function"]["name"] for schema in registry.schemas(PermissionMode.PLAN)}
-    assert names == PLAN_SCHEMA_NAMES - {"web_search"}
+    assert names == PLAN_SCHEMA_NAMES
 
 
 @pytest.mark.asyncio
@@ -607,7 +606,7 @@ You are a reviewer.
     assert result.status == ToolStatus.OK
     assert result.metadata["agent_name"] == "reviewer"
     exposed = {schema["function"]["name"] for schema in provider.requests[0]["tools"]}
-    assert exposed == {"read_file", "TaskList"}
+    assert exposed == {"Read", "TaskList"}
 
 
 @pytest.mark.asyncio

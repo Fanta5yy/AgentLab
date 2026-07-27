@@ -13,7 +13,7 @@ from openai import AsyncOpenAI
 from agentlab.config import DEFAULT_BASE_URL
 from agentlab.core.models import AgentRunConfig, UsageInfo
 from agentlab.env import load_agentlab_env
-from agentlab.providers.base import LLMProvider, ModelContextProfile, ProviderEvent, ProviderResponse, ToolCall
+from agentlab.providers.base import LLMProvider, ModelContextProfile, ProviderCacheCapabilities, ProviderEvent, ProviderResponse, ToolCall
 
 
 MAX_TOOL_CALL_DELTA_BYTES = 64 * 1024
@@ -51,6 +51,9 @@ class DeepSeekProvider(LLMProvider):
             max_output_tokens=max_output,
             tokenizer="estimated",
         )
+
+    def cache_capabilities(self, model: str, run_config: AgentRunConfig | None = None) -> ProviderCacheCapabilities:
+        return ProviderCacheCapabilities(automatic_prefix_cache=True)
 
     async def complete(
         self,
@@ -337,9 +340,22 @@ def _usage_from_response(response: Any) -> UsageInfo | None:
     usage = getattr(response, "usage", None)
     if usage is None:
         return None
+
+    def value(name: str) -> int:
+        if isinstance(usage, dict):
+            raw = usage.get(name, 0)
+        else:
+            raw = getattr(usage, name, 0)
+        try:
+            return int(raw or 0)
+        except (TypeError, ValueError):
+            return 0
+
     return UsageInfo(
-        input_tokens=int(getattr(usage, "prompt_tokens", 0) or 0),
-        output_tokens=int(getattr(usage, "completion_tokens", 0) or 0),
+        input_tokens=value("prompt_tokens"),
+        output_tokens=value("completion_tokens"),
+        cache_hit_tokens=value("prompt_cache_hit_tokens"),
+        cache_miss_tokens=value("prompt_cache_miss_tokens"),
     )
 
 

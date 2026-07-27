@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from agentlab.core.context import ContextManager
 from agentlab.core.models import AgentRunRecord, AgentWorkerStatus
 from agentlab.core.models import AgentRunConfig
@@ -97,7 +99,14 @@ def test_compaction_summary_preserves_active_plan_sections(tmp_path: Path) -> No
     store.append_message({"role": "user", "content": "Please do it"})
     context = ContextManager(tmp_path, store)
 
-    compacted = context.compact("feature")
+    compacted = context.compact(
+        "feature",
+        summary_override=(
+            "## Primary Request and Intent\n- Ship feature.\n"
+            f"## Active Approved Plan\n- {plan.slug}: uv run pytest -q; Tests pass.\n"
+            "## Tests and Verification\n- uv run pytest -q; Tests pass."
+        ),
+    )
 
     assert "## Active Approved Plan" in compacted.summary
     assert plan.slug in compacted.summary
@@ -131,7 +140,9 @@ def test_compaction_never_splits_tool_use_from_tool_result(tmp_path: Path) -> No
         run_config=AgentRunConfig(recent_tail_tokens=20, recent_turns_to_keep=1),
     )
 
-    compacted = context.compact()
+    compacted = context.compact(
+        summary_override="## Primary Request and Intent\n- Preserve complete tool call/result pairs.",
+    )
 
     retained = compacted.payload["retained_message_ids"]
     by_id = {message["id"]: message for message in store.messages()}
@@ -153,7 +164,10 @@ def test_three_consecutive_compactions_resume_the_same_active_context(tmp_path: 
     )
 
     for index in range(3):
-        compacted = context.compact(f"pass {index}")
+        compacted = context.compact(
+            f"pass {index}",
+            summary_override=f"## Primary Request and Intent\n- Model handoff pass {index}.",
+        )
         assert compacted.payload["source_message_ids"]
         store.append_compaction(compacted.payload)
         if index < 2:
@@ -234,7 +248,7 @@ def test_compaction_budget_includes_project_instructions(tmp_path: Path) -> None
     assert context.window_status(include_project_files=False).active_tokens == context.window_status().active_tokens
 
 
-def test_local_compaction_summary_preserves_evidence_classes(tmp_path: Path) -> None:
+def test_compaction_requires_model_generated_summary(tmp_path: Path) -> None:
     store = SessionRuntime(tmp_path)
     store.append_message({"role": "user", "content": "Inspect the current behavior."})
     store.append_message({"role": "assistant", "content": "The behavior may be correct."})
@@ -246,9 +260,34 @@ def test_local_compaction_summary_preserves_evidence_classes(tmp_path: Path) -> 
         run_config=AgentRunConfig(recent_tail_tokens=1, recent_turns_to_keep=1),
     )
 
-    compacted = context.compact("prompt contract")
+    with pytest.raises(RuntimeError, match="model-generated summary"):
+        context.compact("prompt contract")
 
-    assert "Verified fact, Model inference, or Pending verification" in compacted.summary
+
+def test_model_summary_payload_preserves_evidence_classes(tmp_path: Path) -> None:
+    store = SessionRuntime(tmp_path)
+    store.append_message({"role": "user", "content": "Inspect the current behavior."})
+    store.append_message({"role": "assistant", "content": "The behavior may be correct."})
+    store.append_message({"role": "user", "content": "Continue with the current request."})
+    store.append_message({"role": "assistant", "content": "Current work is still pending."})
+    context = ContextManager(
+        tmp_path,
+        store,
+        run_config=AgentRunConfig(recent_tail_tokens=1, recent_turns_to_keep=1),
+    )
+
+    compacted = context.compact(
+        "prompt contract",
+        summary_override=(
+            "## Primary Request and Intent\n- Verified fact: inspect current behavior.\n"
+            "## Progress\n- Model inference: work is pending.\n"
+            "## Blockers\n- Pending verification: no test result yet."
+        ),
+    )
+
+    assert "Verified fact" in compacted.summary
+    assert "Model inference" in compacted.summary
+    assert "Pending verification" in compacted.summary
 
 
 def test_prompt_diagnostics_include_durable_plan_and_task_sources(tmp_path: Path) -> None:

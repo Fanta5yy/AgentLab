@@ -371,9 +371,8 @@ class AgentLabRuntime:
         self.store.set_title(title)
         return title
 
-    def compact(self, focus: str = "") -> SessionEvent:
-        compacted = self.ensure_agent().context.compact(focus, trigger_reason="manual", phase="standalone")
-        return self.store.append_compaction({"run_id": "local", **compacted.payload})
+    async def compact(self, focus: str = "") -> SessionEvent:
+        return await self.ensure_agent().compact_now(focus)
 
     def undo(self, target: str = "latest"):
         transaction = self.store.latest_apply_transaction() if target == "latest" else self.store.get_apply_transaction(target)
@@ -620,6 +619,21 @@ class AgentLabRuntime:
     def context_usage(self) -> tuple[int, int]:
         status = self.ensure_agent().context.window_status()
         return status.active_tokens, status.context_window_tokens
+
+    def context_details(self) -> dict[str, Any]:
+        status = self.ensure_agent().context.window_status()
+        latest = self.store.latest_compaction()
+        micro = self.store.list_microcompactions()
+        return {
+            "active_tokens": status.active_tokens,
+            "effective_window": status.context_window_tokens,
+            "remaining_tokens": status.remaining_tokens,
+            "auto_compact_threshold": status.trigger_tokens,
+            "warning_threshold": self.ensure_agent().context.compaction_budget().warning_tokens,
+            "blocking_threshold": self.ensure_agent().context.compaction_budget().blocking_tokens,
+            "last_compact_type": "full" if latest is not None else ("micro" if micro else "none"),
+            "last_compaction_id": latest.compaction_id if latest is not None else (str(micro[-1].get("compaction_id") or "") if micro else ""),
+        }
 
     async def close(self) -> None:
         if self._closed:

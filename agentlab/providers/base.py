@@ -58,6 +58,13 @@ class ProviderCompaction:
     opaque_state: dict[str, Any] | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class ProviderCacheCapabilities:
+    automatic_prefix_cache: bool = False
+    explicit_cache_breakpoints: bool = False
+    server_side_segment_delete: bool = False
+
+
 @dataclass(slots=True)
 class ModelContextProfile:
     """Provider/model context limits in tokens."""
@@ -112,6 +119,11 @@ class LLMProvider(ABC):
             effective_context_window_tokens=configured,
         )
 
+    def cache_capabilities(self, model: str, run_config: Any | None = None) -> ProviderCacheCapabilities:
+        """Describe cache behavior without coupling core compaction to a provider protocol."""
+
+        return ProviderCacheCapabilities()
+
     def count_tokens(self, messages: list[dict[str, Any]], model: str) -> int | None:
         """Return provider/tokenizer-specific prompt tokens when available."""
 
@@ -127,8 +139,9 @@ class LLMProvider(ABC):
     ) -> ProviderCompaction | None:
         """Provider-native manual compaction hook.
 
-        Most chat-completion providers do not support this; callers fall back
-        to local summary compaction when None is returned.
+        Most chat-completion providers do not support this. The default
+        AgentLab chain deliberately ignores this extension and uses a normal,
+        tool-free model handoff summary instead.
         """
 
         return None

@@ -551,6 +551,10 @@ class AgentLabApp(App[None]):
         if event_type == "model_context_prepared":
             self.state.footer.context_tokens = int(payload.get("estimated_input_tokens") or 0)
             self.state.footer.context_window = int(payload.get("context_window_tokens") or 0)
+            self.state.footer.context_remaining = int(payload.get("remaining_tokens") or 0)
+            self.state.footer.context_auto_threshold = int(payload.get("compact_trigger_tokens") or 0)
+        if event_type in {"context_compacted", "microcompact_end", "microcompaction_finished"}:
+            self.state.footer.context_last_compact = "micro" if event_type != "context_compacted" else "full"
         if event_type in {"run_auto_continued", "run_paused", "run_finished"}:
             usage = dict(payload.get("usage") or {})
             self.state.footer.main_model_calls = int(usage.get("main_model_calls") or payload.get("main_model_calls") or payload.get("model_calls") or 0)
@@ -1499,11 +1503,14 @@ class AgentLabApp(App[None]):
 
     def _refresh_context(self) -> None:
         try:
-            active, window = self.runtime.context_usage()
+            details = self.runtime.context_details()
         except Exception:
             return
-        self.state.footer.context_tokens = active
-        self.state.footer.context_window = window
+        self.state.footer.context_tokens = int(details["active_tokens"])
+        self.state.footer.context_window = int(details["effective_window"])
+        self.state.footer.context_remaining = int(details["remaining_tokens"])
+        self.state.footer.context_auto_threshold = int(details["auto_compact_threshold"])
+        self.state.footer.context_last_compact = str(details["last_compact_type"])
 
     def _update_active_counts(self) -> None:
         self.state.footer.active_tasks = sum(
@@ -1775,7 +1782,7 @@ class AgentLabApp(App[None]):
         """Switch runtime storage first, then rebuild every session-derived TUI view."""
         await self.broker.cancel_all()
         summary = next((item for item in self.runtime.list_sessions() if item.session_id == session_id), None)
-        if summary is not None and summary.schema_version in {4, 5, 6}:
+        if summary is not None and summary.schema_version != self.runtime.store.schema_version:
             try:
                 events = self.runtime.view_legacy_session(session_id)
             except Exception as exc:
@@ -1840,14 +1847,27 @@ class AgentLabApp(App[None]):
         await self.action_open_diff()
 
     async def _cmd_context(self, _: str) -> None:
-        active, window = self.runtime.context_usage()
+        details = self.runtime.context_details()
         records = self.store.list_compactions()
+        context_line = (
+            f"effective window {details['effective_window']:,}; active {details['active_tokens']:,}; "
+            f"remaining {details['remaining_tokens']:,}"
+        )
         self._open_command_panel(
             "Context",
             [
-                CommandPanelItem("Context usage", detail=format_context_usage(active, window), disabled=True),
+                CommandPanelItem("Context usage", detail=context_line, disabled=True),
+                CommandPanelItem(
+                    "Compaction thresholds",
+                    detail=(
+                        f"auto {details['auto_compact_threshold']:,}; warning {details['warning_threshold']:,}; "
+                        f"blocking {details['blocking_threshold']:,}"
+                    ),
+                    disabled=True,
+                ),
+                CommandPanelItem("Last compact", detail=details["last_compact_type"], disabled=True),
                 CommandPanelItem("Compactions", detail=str(len(records)), disabled=True),
-                CommandPanelItem("Compact now", value="compact", detail="create a local summary"),
+                CommandPanelItem("Compact now", value="compact", detail="generate a model handoff summary"),
             ],
             lambda value: self._cmd_compact("") if value == "compact" else self._cmd_context(""),
         )
@@ -2041,14 +2061,39 @@ class AgentLabApp(App[None]):
     async def _cmd_compact(self, rest: str) -> None:
         if rest == "list":
             records = self.store.list_compactions()
-            await self._add_system("Compactions:\n" + "\n".join(f"- {item.compaction_id} {item.strategy} {item.before_tokens}->{item.after_tokens}" for item in records))
+            micro = self.store.list_microcompactions()
+            lines = [f"- {item.compaction_id} {item.strategy} {item.before_tokens}->{item.after_tokens}" for item in records]
+            lines.extend(f"- {item.get('compaction_id', 'microcompact')} microcompact freed={item.get('tokens_freed', 0)}" for item in micro)
+            await self._add_system("Compactions:\n" + "\n".join(lines))
             return
         if rest.startswith("show"):
             target = rest.partition(" ")[2] or "latest"
             record = self.store.latest_compaction() if target == "latest" else self.store.get_compaction(target)
-            await self._add_system("Compaction: none" if record is None else record.summary_markdown or record.summary)
+            if record is None:
+                await self._add_system("Compaction: none")
+                return
+            warnings = ", ".join(record.restore_warnings or record.quality_warnings) or "none"
+            await self._add_system(
+                "\n".join(
+                    [
+                        f"Compaction {record.compaction_id} ({record.strategy})",
+                        f"trigger={record.trigger_reason} phase={record.phase}",
+                        f"tokens={record.before_tokens:,}->{record.after_tokens:,} freed={record.tokens_freed:,} summary={record.summary_tokens:,}",
+                        f"messages={record.messages_summarized} source={len(record.source_message_ids)} retained={len(record.retained_message_ids)}",
+                        f"preserved_segment={record.preserved_segment}",
+                        f"summary_message_id={record.summary_message_id}",
+                        f"restore_warning={warnings}",
+                        "",
+                        record.summary_markdown or record.summary,
+                    ]
+                )
+            )
             return
-        event = self.runtime.compact(rest)
+        try:
+            event = await self.runtime.compact(rest)
+        except Exception as exc:
+            await self._add_system(f"compact failed: {str(exc)}")
+            return
         adapted = adapt_session_event(event)
         if adapted is not None:
             await self.streaming.replay([adapted])

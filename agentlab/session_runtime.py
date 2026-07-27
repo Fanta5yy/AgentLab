@@ -1,4 +1,4 @@
-"""Runtime composition over independent session stores for v7 sessions.
+"""Runtime composition over independent session stores for v8 sessions.
 
 This object owns no snapshot format.  It coordinates storage services for one
 top-level session (or one child transcript) and projects durable entries for the
@@ -33,7 +33,7 @@ from agentlab.storage import (
     now_iso,
 )
 from agentlab.storage.subagents import SubagentStore
-from agentlab.storage.transcript import SCHEMA_VERSION
+from agentlab.storage.transcript import LEGACY_SCHEMA_VERSIONS, SCHEMA_VERSION
 from agentlab.core.diff import build_diff_set, build_file_diff
 from agentlab.core.file_mutations import FileMutationError, FileSnapshot, FileVersion, MutationFile, PreparedMutation, ReadStateCache, commit_prepared, decode_text, normalize_newlines, snapshot_file
 
@@ -98,6 +98,19 @@ class CompactionRecord:
     quality_warnings: list[str] = field(default_factory=list)
     provider_items: list[dict[str, Any]] = field(default_factory=list)
     opaque_state: dict[str, Any] = field(default_factory=dict)
+    pre_tokens: int = 0
+    post_tokens: int = 0
+    summary_tokens: int = 0
+    messages_summarized: int = 0
+    last_pre_compact_message_id: str = ""
+    summary_message_id: str = ""
+    pre_compact_discovered_tools: list[str] = field(default_factory=list)
+    preserved_segment: dict[str, Any] = field(default_factory=dict)
+    restore_failed: bool = False
+    restore_warnings: list[str] = field(default_factory=list)
+    tokens_freed: int = 0
+    cache_hit_tokens: int = 0
+    cache_miss_tokens: int = 0
     created_at: str = ""
 
 
@@ -141,7 +154,7 @@ class PlanState:
         return self.slug
 
 class SessionRuntime:
-    """Compose Session v7 storage services without recreating a persistence god object."""
+    """Compose Session v8 storage services without recreating a persistence god object."""
 
     def __init__(
         self,
@@ -229,13 +242,13 @@ class SessionRuntime:
 
     @classmethod
     def view_legacy_session(cls, cwd: Path, session_id: str, *, storage_home: Path | None = None) -> list[SessionEvent]:
-        """Read a v4-v6 transcript for display without acquiring a writer lock."""
+        """Read a legacy transcript for display without acquiring a writer lock."""
 
         paths = StoragePaths(cwd, home=storage_home)
         reader = TranscriptReader(paths.transcript_path(session_id), session_id)
         entries = reader.read_all(repair=False)
-        if not entries or entries[0].schema_version not in {4, 5, 6}:
-            raise ValueError("Session is not a legacy v4-v6 transcript")
+        if not entries or entries[0].schema_version not in LEGACY_SCHEMA_VERSIONS:
+            raise ValueError("Session is not a legacy transcript")
         events: list[SessionEvent] = []
         for entry in entries:
             if entry.type == "session_start":
@@ -709,21 +722,89 @@ class SessionRuntime:
         self.writer.flush()
         data = dict(payload)
         data.setdefault("compaction_id", f"compact-{uuid4().hex[:10]}")
+        data.setdefault("trigger", str(data.get("trigger_reason") or "manual"))
+        data.setdefault("trigger_reason", data["trigger"])
+        phase = str(data.get("phase") or "pre_model")
+        data["phase"] = phase if phase in {"pre_model", "post_tool", "on_context_overflow"} else "pre_model"
         entries = list(self.reader.active_entries(repair=True))
         by_message_id = {
             str(entry.payload.get("id") or ""): entry.entry_id
             for entry in entries
             if entry.type == "message" and entry.payload.get("id")
         }
-        retained = list(data.pop("retained_message_ids", data.get("retained_entry_ids", [])))
-        sources = list(data.get("source_message_ids", []))
-        data["retained_entry_ids"] = [by_message_id.get(str(item), str(item)) for item in retained]
+        raw_retained = data.get("retained_message_ids")
+        if raw_retained is None:
+            entry_to_message_id = {
+                entry.entry_id: str(entry.payload.get("id") or entry.entry_id)
+                for entry in entries
+                if entry.type == "message"
+            }
+            retained = [entry_to_message_id.get(str(item), str(item)) for item in data.get("retained_entry_ids", []) if item]
+        else:
+            retained = [str(item) for item in raw_retained if item]
+        sources = [str(item) for item in data.get("source_message_ids", []) if item]
+        data["retained_message_ids"] = retained
+        # Keep this private lineage aid for audit/export of early v8 records;
+        # active projection and CompactionRecord use message ids.
+        data["retained_entry_ids"] = [by_message_id.get(item, item) for item in retained]
         if sources:
             data.setdefault("compacted_through_entry_id", by_message_id.get(str(sources[-1]), str(sources[-1])))
+        data.setdefault("messages_summarized", len(sources))
+        data.setdefault("last_pre_compact_message_id", sources[-1] if sources else "")
+        data.setdefault("summary_message_id", f"compact-summary-{uuid4().hex[:12]}")
+        data.setdefault(
+            "preserved_segment",
+            {
+                "head_message_id": retained[0] if retained else "",
+                "anchor_message_id": str(data["summary_message_id"]),
+                "tail_message_id": retained[-1] if retained else "",
+            },
+        )
+        data.setdefault("pre_tokens", int(data.get("before_tokens") or 0))
+        data.setdefault("post_tokens", int(data.get("after_tokens") or 0))
+        data.setdefault("summary_tokens", 0)
+        data.setdefault("pre_compact_discovered_tools", [])
+        data.setdefault("compaction_usage", {})
+        data.setdefault("quality_warnings", [])
+        data.setdefault("restore_failed", False)
+        data.setdefault("restore_warnings", [])
+        data.setdefault("tokens_freed", max(0, int(data.get("pre_tokens") or 0) - int(data.get("post_tokens") or 0)))
         entry = self.writer.append("compact_boundary", data, force_fsync=True)
         self.append_plan_reference()
         self.append_task_reminder(reason="compact")
         return SessionEvent("compact_boundary", data, entry.timestamp, entry.entry_id)
+
+    def append_microcompaction(self, payload: dict[str, Any]) -> SessionEvent:
+        """Persist a cheap tool-result cleanup without changing the message projection."""
+
+        self.writer.flush()
+        data = dict(payload)
+        data.setdefault("compaction_id", f"microcompact-{uuid4().hex[:10]}")
+        data.setdefault("trigger", "auto")
+        phase = str(data.get("phase") or "pre_model")
+        data["phase"] = phase if phase in {"pre_model", "post_tool", "on_context_overflow"} else "pre_model"
+        data.setdefault("pre_tokens", 0)
+        data.setdefault("post_tokens", 0)
+        data.setdefault("summary_tokens", 0)
+        data.setdefault("messages_summarized", 0)
+        data.setdefault("source_message_ids", [])
+        data.setdefault("retained_message_ids", [])
+        data.setdefault("quality_warnings", [])
+        entry = self.writer.append("microcompact_boundary", data, force_fsync=True)
+        return SessionEvent("microcompact_boundary", data, entry.timestamp, entry.entry_id)
+
+    def active_microcompact_ids(self) -> set[str]:
+        """Return tool/message ids cleared after the latest full compact."""
+
+        entries = self.reader.logical_entries(repair=True)
+        boundary_seq = max((entry.seq for entry in entries if entry.type == "compact_boundary"), default=-1)
+        result: set[str] = set()
+        for entry in entries:
+            if entry.type != "microcompact_boundary" or entry.seq <= boundary_seq:
+                continue
+            result.update(str(item) for item in entry.payload.get("cleared_message_ids", []) if item)
+            result.update(str(item) for item in entry.payload.get("cleared_tool_call_ids", []) if item)
+        return result
 
     def messages(self) -> list[dict[str, Any]]:
         return self.reader.messages(repair=True)
@@ -732,11 +813,14 @@ class SessionRuntime:
         return [dict(entry.payload) for entry in self.reader.active_entries(repair=True) if entry.type == "message"]
 
     def latest_compaction(self) -> CompactionRecord | None:
-        entry = self.reader.latest_of_type("compact_boundary", repair=True)
+        entry = next((item for item in reversed(self.reader.logical_entries(repair=True)) if item.type == "compact_boundary"), None)
         return self._compaction(entry) if entry else None
 
     def list_compactions(self) -> list[CompactionRecord]:
-        return [self._compaction(entry) for entry in self.reader.active_entries(repair=True) if entry.type == "compact_boundary"]
+        return [self._compaction(entry) for entry in self.reader.logical_entries(repair=True) if entry.type == "compact_boundary"]
+
+    def list_microcompactions(self) -> list[dict[str, Any]]:
+        return [dict(entry.payload) for entry in self.reader.logical_entries(repair=True) if entry.type == "microcompact_boundary"]
 
     def get_compaction(self, compaction_id: str) -> CompactionRecord | None:
         return next((item for item in self.list_compactions() if item.compaction_id == compaction_id), None)
@@ -746,9 +830,46 @@ class SessionRuntime:
         fields = {item.name for item in CompactionRecord.__dataclass_fields__.values()}
         values = {key: value for key, value in payload.items() if key in fields}
         values["compaction_id"] = str(payload.get("compaction_id") or entry.entry_id)
-        values["retained_message_ids"] = [str(item) for item in payload.get("retained_entry_ids", [])]
+        values["retained_message_ids"] = [
+            str(item) for item in payload.get("retained_message_ids", payload.get("retained_entry_ids", []))
+        ]
+        values["trigger_reason"] = str(payload.get("trigger_reason") or payload.get("trigger") or "")
+        restore_warnings: list[str] = [str(item) for item in payload.get("restore_warnings", []) if item]
+        restore_failed = bool(payload.get("restore_failed", False))
+        for candidate in self.reader.logical_entries(repair=True):
+            if candidate.type != "session_metadata" or candidate.payload.get("kind") != "compact_restore":
+                continue
+            if str(candidate.payload.get("compaction_id") or "") != values["compaction_id"]:
+                continue
+            restore_failed = restore_failed or bool(candidate.payload.get("restore_failed", False))
+            restore_warnings.extend(str(item) for item in candidate.payload.get("restore_warnings", []) if item)
+        values["restore_failed"] = restore_failed
+        values["restore_warnings"] = list(dict.fromkeys(restore_warnings))
         values["created_at"] = entry.timestamp
         return CompactionRecord(**values)
+
+    def record_compaction_restore(
+        self,
+        compaction_id: str,
+        warnings: list[str],
+        *,
+        metadata: dict[str, Any] | None = None,
+        usage: dict[str, Any] | None = None,
+        restored_sources: list[str] | None = None,
+    ) -> SessionEvent:
+        """Durably record post-boundary restore diagnostics without rewriting history."""
+
+        data = {
+            "kind": "compact_restore",
+            "compaction_id": str(compaction_id),
+            "restore_failed": bool(warnings),
+            "restore_warnings": list(dict.fromkeys(str(item) for item in warnings if item)),
+            "metadata": dict(metadata or {}),
+            "usage": dict(usage or {}),
+            "restored_sources": list(restored_sources or []),
+        }
+        entry = self.writer.append("session_metadata", data, force_fsync=True)
+        return SessionEvent("compact_restore", data, entry.timestamp, entry.entry_id)
 
     def load(self) -> list[SessionEvent]:
         projected: list[SessionEvent] = []
@@ -764,6 +885,29 @@ class SessionRuntime:
 
     def load_runtime_events(self) -> list[AgentEvent]:
         return [AgentEvent(str(event.payload.get("event") or ""), str(event.payload.get("run_id") or ""), {key: value for key, value in event.payload.items() if key not in {"event", "run_id"}}) for event in self.load() if event.type == "runtime_event"]
+
+    def consecutive_auto_compaction_failures(self) -> int:
+        """Return the current durable automatic-compact failure streak.
+
+        A successful full compact, a manual compact, or a non-compaction event
+        does not erase historical audit events; only the latest relevant
+        compact outcome controls the automatic circuit breaker.
+        """
+
+        failures = 0
+        for entry in reversed(self.reader.logical_entries(repair=True)):
+            if entry.type != "session_metadata" or entry.payload.get("kind") != "runtime_event":
+                continue
+            event = str(entry.payload.get("event") or "")
+            trigger = str(entry.payload.get("trigger") or entry.payload.get("trigger_reason") or "")
+            if event == "full_compact_end":
+                return 0
+            if event != "compact_failed":
+                continue
+            if trigger == "manual":
+                return failures
+            failures += 1
+        return failures
 
     def latest_context_summary(self) -> str:
         compact = self.latest_compaction()
@@ -897,27 +1041,30 @@ class SessionRuntime:
                 (entry for entry in reversed(entries) if entry.type == "plan_file_reference" and entry.seq > boundary_seq),
                 None,
             )
-            if reference is not None:
-                markdown = plan.markdown
-                try:
-                    document = self.plans.read(plan.slug)
-                    if document.sha256 == reference.payload.get("sha256"):
-                        markdown = document.markdown
-                except FileNotFoundError:
-                    pass
-                messages.append(
-                    {
-                        "role": "system",
-                        "content": (
-                            "# Session State: Approved Plan\n"
-                            "Source: sealed AgentLab plan state reattached after compaction.\n"
-                            + (f"Integrity warning: {plan.integrity_warning}\n\n" if plan.integrity_warning else "")
-                            + "The approved plan was reattached after compaction. Follow it as execution context:\n\n"
-                            + markdown
-                        ),
-                        "metadata": {"synthetic": True, "source": "plan_file_reference", "slug": plan.slug},
-                    }
-                )
+            # A compact boundary is fsynced before its follow-up references.
+            # If a process dies in that narrow interval, reattach the sealed
+            # plan from its durable state instead of silently losing it; the
+            # normal compact restore will append a fresh reference afterwards.
+            markdown = plan.markdown
+            try:
+                document = self.plans.read(plan.slug)
+                if reference is None or document.sha256 == reference.payload.get("sha256"):
+                    markdown = document.markdown
+            except FileNotFoundError:
+                pass
+            messages.append(
+                {
+                    "role": "system",
+                    "content": (
+                        "# Session State: Approved Plan\n"
+                        "Source: sealed AgentLab plan state reattached after compaction.\n"
+                        + (f"Integrity warning: {plan.integrity_warning}\n\n" if plan.integrity_warning else "")
+                        + "The approved plan was reattached after compaction. Follow it as execution context:\n\n"
+                        + markdown
+                    ),
+                    "metadata": {"synthetic": True, "source": "plan_file_reference", "slug": plan.slug},
+                }
+            )
         reminder = next(
             (entry for entry in reversed(entries) if entry.type == "task_reminder" and entry.seq > boundary_seq),
             None,

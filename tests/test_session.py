@@ -20,11 +20,11 @@ def runtime(tmp_path: Path, session_id: str | None = None) -> SessionRuntime:
     return SessionRuntime(workspace, session_id, storage_home=tmp_path / "home")
 
 
-def test_runtime_writes_only_user_scoped_session_v6(tmp_path: Path) -> None:
+def test_runtime_writes_only_user_scoped_session_v8(tmp_path: Path) -> None:
     session = runtime(tmp_path)
     session.append_message({"role": "user", "content": "hello"})
 
-    assert session.schema_version == SESSION_SCHEMA_VERSION == 6
+    assert session.schema_version == SESSION_SCHEMA_VERSION == 8
     assert str(UUID(session.session_id)) == session.session_id
     assert session.transcript_path == session.paths.project_root / f"{session.session_id}.jsonl"
     header = TranscriptReader(session.transcript_path, session.session_id).read_all()[0]
@@ -33,22 +33,22 @@ def test_runtime_writes_only_user_scoped_session_v6(tmp_path: Path) -> None:
     assert header.payload["created_by_version"]
 
 
-def test_runtime_resume_and_catalog_use_v6_transcript(tmp_path: Path) -> None:
+def test_runtime_resume_and_catalog_use_v8_transcript(tmp_path: Path) -> None:
     session = runtime(tmp_path)
     session.append_message({"role": "user", "content": "explain storage"})
     session.append_message({"role": "assistant", "content": "done"})
-    session.set_title("Session v6")
+    session.set_title("Session v8")
     session.close()
 
     restored = runtime(tmp_path, session.session_id)
     summaries = SessionRuntime.list_session_summaries(session.cwd, storage_home=tmp_path / "home")
 
     assert [message["content"] for message in restored.messages()] == ["explain storage", "done"]
-    assert summaries[0].title == "Session v6"
+    assert summaries[0].title == "Session v8"
     assert summaries[0].event_count == 4
 
 
-def test_runtime_rejects_non_v6_data_in_v6_location(tmp_path: Path) -> None:
+def test_runtime_rejects_invalid_transcript_data(tmp_path: Path) -> None:
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     paths = StoragePaths(workspace, home=tmp_path / "home")

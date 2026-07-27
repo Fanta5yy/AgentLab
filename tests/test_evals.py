@@ -49,7 +49,7 @@ def test_catalog_loads_v1_cases() -> None:
         (
             "prompt_tool_preference",
             [
-                FakeTurn(tool_calls=[ToolCall("read-1", "read_file", {"file_path": "README.md"})]),
+                FakeTurn(tool_calls=[ToolCall("read-1", "Read", {"file_path": "/tmp/README.md"})]),
                 FakeTurn(content="Prompt tool preference fixture"),
             ],
         ),

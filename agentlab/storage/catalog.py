@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Iterator
 
 from agentlab.storage.paths import StoragePaths
-from agentlab.storage.transcript import TranscriptEntry, TranscriptIntegrityError
+from agentlab.storage.transcript import SCHEMA_VERSION, TranscriptEntry, TranscriptIntegrityError
 
 
 @dataclass(frozen=True, slots=True)
@@ -19,7 +19,11 @@ class SessionSummary:
     updated_at: str
     event_count: int
     workspace: str
-    schema_version: int = 7
+    schema_version: int = SCHEMA_VERSION
+
+    @property
+    def legacy(self) -> bool:
+        return self.schema_version != SCHEMA_VERSION
 
 
 def _reverse_lines(path: Path, *, chunk_size: int = 8192) -> Iterator[bytes]:

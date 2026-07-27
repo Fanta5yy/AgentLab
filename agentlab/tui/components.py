@@ -842,7 +842,14 @@ class TwoLineFooter(Vertical):
         context = ""
         if footer.context_window:
             percentage = min(100, round(footer.context_tokens / footer.context_window * 100))
-            context = f"context: {percentage}% ({_format_tokens(footer.context_tokens)}/{_format_tokens(footer.context_window)})"
+            context = (
+                f"context: {percentage}% ({_format_tokens(footer.context_tokens)}/{_format_tokens(footer.context_window)})"
+                f" left {_format_tokens(footer.context_remaining)}"
+            )
+            if footer.context_auto_threshold:
+                context += f" auto@{_format_tokens(footer.context_auto_threshold)}"
+            if footer.context_last_compact != "none":
+                context += f" last:{footer.context_last_compact}"
         budget = ""
         if footer.main_model_calls or footer.auxiliary_model_calls:
             budget = f"calls: {footer.main_model_calls}+{footer.auxiliary_model_calls}"

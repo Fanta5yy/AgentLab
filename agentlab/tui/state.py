@@ -269,6 +269,9 @@ class FooterState:
     active_agents: int = 0
     context_tokens: int = 0
     context_window: int = 0
+    context_remaining: int = 0
+    context_auto_threshold: int = 0
+    context_last_compact: str = "none"
     main_model_calls: int = 0
     auxiliary_model_calls: int = 0
     budget_continuations: int = 0

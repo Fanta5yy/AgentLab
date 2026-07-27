@@ -95,6 +95,10 @@ class UsageInfo:
     input_tokens: int = 0
     output_tokens: int = 0
     cost_usd: float = 0.0
+    cache_read_tokens: int = 0
+    cache_write_tokens: int = 0
+    cache_hit_tokens: int = 0
+    cache_miss_tokens: int = 0
     context_percent: float | None = None
     active_tokens: int | None = None
     context_window_tokens: int | None = None
@@ -113,6 +117,10 @@ class UsageInfo:
         self.input_tokens += other.input_tokens
         self.output_tokens += other.output_tokens
         self.cost_usd += other.cost_usd
+        self.cache_read_tokens += other.cache_read_tokens
+        self.cache_write_tokens += other.cache_write_tokens
+        self.cache_hit_tokens += other.cache_hit_tokens
+        self.cache_miss_tokens += other.cache_miss_tokens
         if other.context_percent is not None:
             self.context_percent = other.context_percent
         if other.active_tokens is not None:
@@ -160,11 +168,22 @@ class AgentRunConfig:
     single_item_token_limit: int = SINGLE_ITEM_TOKEN_LIMIT
     tool_result_token_limit: int = TOOL_RESULT_TOKEN_LIMIT
     reserved_output_tokens: int = RESERVED_OUTPUT_TOKENS
+    compact_summary_reserved_tokens: int = 20_000
+    auto_compact_buffer_tokens: int = 13_000
+    warning_buffer_tokens: int = 20_000
+    manual_compact_buffer_tokens: int = 3_000
+    time_based_microcompact_enabled: bool = False
+    time_based_microcompact_gap_minutes: int = 60
+    microcompact_keep_recent: int = 5
+    max_compaction_failures: int = 3
     verification_mode: Literal["auto", "always", "off"] = "auto"
     max_verify_continuations: int = 8
     max_stop_guard_continuations: int = 8
-    compaction_strategy: Literal["auto", "local", "openai_responses", "anthropic_context_editing", "off"] = "auto"
-    compact_trigger_ratio: float = AUTO_COMPACT_THRESHOLD
+    # Full compact is always an ordinary, tool-free model handoff summary.
+    # ``local`` and provider-native values remain accepted configuration
+    # aliases for old settings, but they do not select a second runtime path.
+    compaction_strategy: Literal["auto", "model_summary", "local", "openai_responses", "anthropic_context_editing", "off"] = "model_summary"
+    compact_trigger_ratio: float = 0.0
     compact_target_ratio: float = 0.20
     recent_turns_to_keep: int = 6
     recent_tool_results_to_keep: int = 3
