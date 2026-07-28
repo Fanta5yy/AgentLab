@@ -11,7 +11,7 @@ from typing import Awaitable, Callable
 from uuid import uuid4
 
 from agentlab.config import MAX_MODEL_CALLS, MAX_TOOL_STEPS
-from agentlab.core.verification import RunVerifier, VerificationDecision, VerificationGate, VerificationGateDecision
+from agentlab.core.verification import RunVerifier, VerificationDecision, VerificationGate
 from agentlab.core.context import CompactedContext, ContextManager
 from agentlab.core.models import (
     AgentEvent,
@@ -530,12 +530,6 @@ class CodingAgent:
                         run_id=run_id,
                         has_verifier_continuation=has_verifier_continuation,
                     )
-                    if self.permission_mode == PermissionMode.PLAN and gate.action == "finish":
-                        gate = VerificationGateDecision(
-                            action="continue",
-                            reason="plan_mode_requires_question_or_plan",
-                            next_action="Continue read-only planning. Write the plan file, ask a clarifying question if needed, or call ExitPlanMode for approval.",
-                        )
                     if gate.action == "finish":
                         await self._emit_verification_skipped(
                             run_state,

@@ -128,7 +128,13 @@ class ToolExecutor:
     def set_permission_mode(self, mode: PermissionMode) -> None:
         self.permission_mode = PermissionMode.normalize(mode)
 
-    def plan(self, run_id: str, tool_call) -> tuple[ToolStepState, PermissionDecision, PermissionOutcome]:
+    def plan(
+        self,
+        run_id: str,
+        tool_call,
+        *,
+        user_direct_shell: bool = False,
+    ) -> tuple[ToolStepState, PermissionDecision, PermissionOutcome]:
         step = ToolStepState(run_id=run_id, tool_call_id=tool_call.id, name=tool_call.name, arguments=tool_call.arguments)
         tool = self.registry.get(tool_call.name)
         annotations = tool.tool_annotations if tool is not None else None
@@ -156,6 +162,7 @@ class ToolExecutor:
                 cwd=self.cwd,
                 run_config=self.run_config,
                 session_id=self.session.session_id,
+                user_direct_shell=user_direct_shell,
             )
         if tool_call.name == "Bash":
             denied_resource = self._previously_denied_file_resource(str(tool_call.arguments.get("command") or ""))
@@ -180,6 +187,7 @@ class ToolExecutor:
                 run_config=self.run_config,
                 run_in_background=bool(tool_call.arguments.get("run_in_background", False)),
                 dangerously_disable_sandbox=bool(tool_call.arguments.get("dangerouslyDisableSandbox", False)),
+                user_direct_shell=user_direct_shell,
             )
             if report.workspace_write:
                 from agentlab.core.file_mutations import snapshot_write_roots
@@ -240,6 +248,7 @@ class ToolExecutor:
                 run_config=self.run_config,
                 run_in_background=bool(tool_call.arguments.get("run_in_background", tool_call.arguments.get("runInBackground", False))),
                 dangerously_disable_sandbox=bool(tool_call.arguments.get("dangerously_disable_sandbox", tool_call.arguments.get("dangerouslyDisableSandbox", False))),
+                user_direct_shell=user_direct_shell,
             )
             step.metadata.update(report.metadata())
         if str(tool_call.name).startswith("mcp__") or tool_call.name == "mcp_call_tool":

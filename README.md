@@ -86,7 +86,7 @@ TUI 内的基本交互：
 
 - 直接输入文字 → 发给代理
 - `@path/to/file` → 把文件内容注入到当前输入
-- `!ls -la` → 以独立的直接 shell 权限链路执行命令
+- `!ls -la` → 以独立的直接 shell 权限链路执行命令；输入本身是 sandbox 内本地命令的一次性授权
 - `Shift+Tab` → 在权限模式之间循环切换
 - `Ctrl+T` → 打开/收起任务面板
 - `Ctrl+X` → 打开子代理面板
@@ -189,11 +189,11 @@ managed-settings.json                     # 组织托管配置
 
 用户级和 managed 设置可以完整生效。项目级与本地 settings 默认不可信：未信任时只能添加 `deny`/`ask`、关闭 auto/bypass、使用 `plan`/`dontAsk`、增加 filesystem deny 或增加 `sandbox.network.deniedDomains`；`allow`、额外读取目录、自动审查、filesystem allow 和联网放行等扩大权限的字段会被忽略并显示在 `/permissions`。TUI 只会信任“当前工作区 + Git 身份 + 两份 settings 摘要”的组合；settings 或 Git 身份变化后自动失效。CLI/headless 保持受限，不会替项目文件写入信任记录。
 
-Bash 权限顺序固定为：硬安全边界 → `deny` → `ask` → `allow` → permission mode → sandbox auto-allow。复合命令逐个子命令匹配，安全 wrapper 和环境变量前缀会按规则类型剥离；解析失败、命令替换或超过 50 个子命令时视为 `unknown`，不能自动放行。`rm -rf /`、删除 home、远程脚本 pipe shell、直接写 `.git/*` 等 circuit breaker 不能被规则或 bypass 绕过。
+Bash 权限顺序固定为：硬安全边界 → `deny` → `ask` → `allow` → permission mode → sandbox auto-allow。复合命令逐个子命令匹配，安全 wrapper 和环境变量前缀会按规则类型剥离；解析失败、命令替换或超过 50 个子命令时视为 `unknown`，不能自动放行。`rm -rf /`、删除 home、远程脚本 pipe shell、直接写 `.git/*` 等 circuit breaker 不能被规则或 bypass 绕过。`/doctor` 会检查 `tree-sitter` / `tree-sitter-bash` 是否可用；若显示 parser unavailable，执行 `uv sync` 后重启。不会自动安装依赖，模型发起的 Bash 在解析器不可用时仍会 fail closed。
 
 模型和子代理的 `Bash` 在 macOS 以外、或 `sandbox-exec` 不可用时一律 fail closed。Seatbelt 默认允许写整个 workspace 和本次 runtime temp。真实 home、SSH/云凭据和未授权外部路径拒绝读取和写入；workspace 内 `.env*` 与 `.agentlab` 只允许目录项和文件属性被 `ls -la` / `stat` 看见，内容读取、递归枚举和任何写入仍会被 sandbox 拒绝。Shell 子进程不能直接连接外网，只能连接 AgentLab 的 loopback HTTP/HTTPS CONNECT 代理；Bash 与 `web_fetch` 共用精确 hostname / `*.example.com` 规则和 session 授权缓存，`deny` 始终优先。后台 job 遇到未预批准的动态 hostname 会直接拒绝，不在后台弹审批。
 
-`dangerouslyDisableSandbox=true` 只能逐次人工批准，不能记忆；`dontAsk`、后台命令和子代理会直接拒绝。`!command` 复用同一 Bash runtime 并标记为 `user_direct`：Seatbelt 可用时仍在 sandbox 中运行，只有 backend 不可用时才请求一次性无 sandbox 确认。
+`dangerouslyDisableSandbox=true` 只能逐次人工批准，不能记忆；`dontAsk`、后台命令和子代理会直接拒绝。`!command` 复用同一 Bash runtime 并标记为 `user_direct`：Seatbelt 可用时，用户输入命令本身就是一次性授权，即使 AST 暂时无法分类，也不会再弹重复确认。硬拒绝、用户显式 `deny` / `ask` 规则、未授权网络 hostname、无 sandbox 和无法完整 rewind 的命令仍保留原有阻断或人工确认；这条直接命令规则也不会放宽模型或子代理 Bash 的权限。
 
 ---
 
@@ -227,7 +227,7 @@ user-invocable: true                       # 可选，false 则不注册为斜�
 
 ## Plan / Task / Subagent
 
-- **Plan Mode**：进入后代理只能只读探索，并把方案写入一个专属的 Plan 文件，你确认后再退出 Plan Mode 进入正常执行，避免代理在没有共识的情况下直接开始改代码。
+- **Plan Mode**：进入后代理只能只读探索，并把方案写入一个专属的 Plan 文件，你确认后再退出 Plan Mode 进入正常执行，避免代理在没有共识的情况下直接开始改代码。代理的普通终答会正常结束当前轮，但不会提交或批准 Plan；提交边界始终是 `ExitPlanMode`。用户亲自输入的 `!command` 仍按 direct-shell 策略单独判定。
 - **Task List**：把长任务拆成结构化的、带状态的子任务，代理和你都能随时用 `/tasks` 查看进度，而不是靠一条隐藏在上下文里的待办列表。
 - **Subagent**：主代理可以派发子代理去并行做只读调研，或者在隔离的 sandbox / git worktree 里做可写试验；子代理的改动需要主代理显式审核（`apply_agent_candidate`）后才会真正落到工作区。
 

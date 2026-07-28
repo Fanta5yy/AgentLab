@@ -12,6 +12,7 @@ from rich.console import Console
 from textual.widgets import Static
 
 from agentlab.core.diff import build_diff_set, build_file_diff
+from agentlab.shell_analysis import ShellParserDiagnostic
 from agentlab.session_runtime import RewindCandidate, SessionRuntime
 from agentlab.storage import PromptHistoryStore, StoragePaths
 from agentlab.tui.app import AgentLabApp
@@ -59,6 +60,27 @@ async def test_missing_provider_key_is_reported_inside_tui(tmp_path: Path, monke
         messages = [entry.content for entry in app.state.transcript.entries.values()]
         assert any("Provider is not configured" in message for message in messages)
         assert "DEEPSEEK_API_KEY" in app._provider_startup_error
+
+
+@pytest.mark.asyncio
+async def test_shell_parser_diagnostic_is_shown_at_startup_and_in_doctor(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "agentlab.tui.app.shell_parser_diagnostic",
+        lambda: ShellParserDiagnostic("tree_sitter_bash", False, "tree_sitter_unavailable"),
+    )
+    app = AgentLabApp(cwd=tmp_path, provider=FakeProvider([]))
+
+    async with app.run_test(size=(80, 24)) as pilot:
+        await pilot.pause()
+        startup_messages = [entry.content for entry in app.state.transcript.entries.values()]
+        assert any("Shell AST parser is unavailable" in message and "uv sync" in message for message in startup_messages)
+
+        await app._cmd_doctor("")
+        doctor_messages = [entry.content for entry in app.state.transcript.entries.values()]
+        assert any("shell AST parser: unavailable (tree_sitter_unavailable); run uv sync" in message for message in doctor_messages)
 
 
 @pytest.mark.asyncio

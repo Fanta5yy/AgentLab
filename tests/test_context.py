@@ -151,6 +151,31 @@ def test_compaction_never_splits_tool_use_from_tool_result(tmp_path: Path) -> No
     assert retained_messages[-1]["tool_call_id"] == "recent-call"
 
 
+def test_context_projects_legacy_direct_shell_result_without_orphan_tool_message(tmp_path: Path) -> None:
+    store = SessionRuntime(tmp_path)
+    store.append_message({"role": "user", "content": "!ls -la", "metadata": {"source": "shell"}})
+    store.append_message(
+        {
+            "role": "tool",
+            "tool_call_id": "shell-call-legacy",
+            "name": "Bash",
+            "content": "STDOUT:\nREADME.md",
+        }
+    )
+
+    messages = ContextManager(tmp_path, store).build_messages()
+    repaired = [
+        message
+        for message in messages
+        if message.get("metadata", {}).get("source") == "legacy_direct_shell_result"
+    ]
+
+    assert len(repaired) == 1
+    assert repaired[0]["role"] == "assistant"
+    assert "STDOUT:\nREADME.md" in repaired[0]["content"]
+    assert not [message for message in messages if message.get("role") == "tool" and message.get("tool_call_id") == "shell-call-legacy"]
+
+
 def test_three_consecutive_compactions_resume_the_same_active_context(tmp_path: Path) -> None:
     store = SessionRuntime(tmp_path)
     store.append_message({"role": "user", "content": "turn 0 request"})

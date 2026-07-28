@@ -36,6 +36,7 @@ from agentlab.permissions import PermissionMode, PermissionRuleAction, resolve_w
 from agentlab.providers import LLMProvider
 from agentlab.session_runtime import SessionRuntime
 from agentlab.storage import PromptHistoryEntry, PromptHistoryStore
+from agentlab.shell_analysis import shell_parser_diagnostic
 from agentlab.shell_config import ShellSandboxBackend, shell_config_from_run_config
 from agentlab.tui.clipboard import copy_to_system_clipboard
 from agentlab.skills import LoadedSkill, SkillCatalog, SkillDiagnostic
@@ -505,6 +506,12 @@ class AgentLabApp(App[None]):
             await self._add_system(
                 "Provider is not configured. Set DEEPSEEK_API_KEY in the shell, active workspace .env, or ~/.agentlab/.env, then restart AgentLab.\n"
                 f"Details: {self._provider_startup_error}"
+            )
+        parser = shell_parser_diagnostic()
+        if not parser.available:
+            await self._add_system(
+                f"Shell AST parser is unavailable ({parser.error_code or 'tree_sitter_failure'}). "
+                "Agent-issued Bash commands will require approval. Run `uv sync`, then restart AgentLab."
             )
         await self._refresh_regions(Region.TRANSCRIPT | Region.LIVE | Region.WORKSPACE | Region.QUEUE | Region.COMPOSER | Region.FOOTER | Region.AGENT_PANEL)
         self.query_one(PromptEditor).focus()
@@ -2331,7 +2338,17 @@ class AgentLabApp(App[None]):
 
     async def _cmd_doctor(self, _: str) -> None:
         key = "set" if os.getenv("DEEPSEEK_API_KEY") else "missing"
-        await self._add_system(f"Doctor:\n- workspace: {self.cwd}\n- DEEPSEEK_API_KEY: {key}\n- session schema: {self.store.schema_version}\n- MCP: {len(self.runtime.mcp_manager.server_statuses())} servers")
+        parser = shell_parser_diagnostic()
+        parser_status = (
+            f"ready ({parser.backend})"
+            if parser.available
+            else f"unavailable ({parser.error_code or 'tree_sitter_failure'}); run uv sync"
+        )
+        await self._add_system(
+            f"Doctor:\n- workspace: {self.cwd}\n- DEEPSEEK_API_KEY: {key}\n"
+            f"- shell AST parser: {parser_status}\n- session schema: {self.store.schema_version}\n"
+            f"- MCP: {len(self.runtime.mcp_manager.server_statuses())} servers"
+        )
 
     async def _cmd_theme(self, rest: str) -> None:
         if not rest:

@@ -27,7 +27,7 @@ async def test_runtime_runs_prompt_and_direct_shell_through_one_event_boundary(t
 
     runtime = AgentLabRuntime(
         cwd=tmp_path,
-        provider=FakeProvider([FakeTurn(content="done")]),
+        provider=FakeProvider([FakeTurn(content="done"), FakeTurn(content="follow-up done")]),
         permission_mode=PermissionMode.DEFAULT,
         approve_callback=approve,
         event_sink=emit,
@@ -36,11 +36,18 @@ async def test_runtime_runs_prompt_and_direct_shell_through_one_event_boundary(t
 
     result = await runtime.run_prompt("inspect @README.md", "inspect expanded README")
     shell = await runtime.run_shell("printf hello")
+    follow_up = await runtime.run_prompt("what just ran?", "what just ran?")
 
     assert result.final_text == "done"
+    assert follow_up.final_text == "follow-up done"
     assert "STDOUT:\nhello" in shell.output
     shell_events = [name for name, payload in events if payload.get("run_id", "").startswith("shell-")]
     assert shell_events.index("tool_started") < shell_events.index("tool_finished")
+    assert "permission_requested" not in shell_events
+    direct_result = next(message for message in runtime.store.messages() if message.get("metadata", {}).get("direct_shell_result"))
+    assert direct_result["role"] == "assistant"
+    assert not [message for message in runtime.store.messages() if message.get("role") == "tool" and str(message.get("tool_call_id") or "").startswith("shell-call-")]
+    assert not [message for message in runtime.provider.requests[-1]["messages"] if message.get("role") == "tool"]
     await runtime.close()
 
 

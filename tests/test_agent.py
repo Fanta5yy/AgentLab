@@ -11,7 +11,7 @@ from pydantic import BaseModel
 from agentlab.core.agent import CodingAgent
 from agentlab.core.prompting import PROMPT_SCHEMA_VERSION
 from agentlab.core.models import AgentRunConfig, ApprovalDecision, PlanDecision, PlanReviewResult, SandboxReviewDecision, StopReason, UsageInfo
-from agentlab.permissions import PermissionMode
+from agentlab.permissions import PermissionDecision, PermissionMode
 from agentlab.providers import ProviderCompaction, ToolCall
 from agentlab.providers.base import LLMProvider, ProviderEvent, ProviderResponse
 from agentlab.providers.deepseek import DeepSeekProvider
@@ -925,30 +925,45 @@ async def test_active_approved_plan_from_previous_run_triggers_verifier(tmp_path
 
 
 @pytest.mark.asyncio
-async def test_plan_mode_plain_final_is_continued_until_plan_is_submitted(tmp_path: Path) -> None:
-    async def review(_: dict) -> PlanReviewResult:
-        return PlanReviewResult(decision=PlanDecision.APPROVE_DEFAULT)
+async def test_plan_mode_plain_final_finishes_without_submitting_plan(tmp_path: Path) -> None:
+    events: list[str] = []
 
-    provider = FakeProvider(
-        [
-            FakeTurn(content="Here is a plan but I forgot the tool."),
-            FakeTurn(tool_calls=[ToolCall("plan-1", "ExitPlanMode", {})]),
-            FakeTurn(content="done"),
-        ],
-        verification_turns=[FakeTurn(content='{"status":"complete","reason":"approved plan satisfied","final_text":"done","next_action":""}')],
-    )
+    async def emit(event: str, _: dict) -> None:
+        events.append(event)
 
-    agent = make_agent(tmp_path, provider, mode=PermissionMode.PLAN, review_plan=review)
+    provider = FakeProvider([FakeTurn(content="Here is a plan but I am not submitting it yet.")])
+    agent = make_agent(tmp_path, provider, mode=PermissionMode.PLAN, emit=emit)
     draft = agent.session.latest_plan()
     agent.session.plans.write(draft.slug, "## Goal\nDo it\n## Validation\nNone\n## Done When\nApproved")
     result = await agent.run("plan")
 
-    assert result.final_text == "done"
-    assert any(
-        "plan_mode_requires_question_or_plan" in str(message.get("content", ""))
-        for request in provider.requests
-        for message in request["messages"]
+    assert result.final_text == "Here is a plan but I am not submitting it yet."
+    assert len(provider.requests) == 1
+    assert "run_continued" not in events
+    assert agent.session.latest_plan().status == "entered"
+
+
+def test_user_direct_shell_snapshot_over_budget_still_requires_review(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from agentlab.core.file_mutations import FileMutationError
+
+    def over_budget(*_: object, **__: object) -> None:
+        raise FileMutationError("snapshot too large", error_type="snapshot_budget")
+
+    monkeypatch.setattr("agentlab.shell_policy.resolve_shell_backend", lambda _: ("seatbelt", True))
+    monkeypatch.setattr("agentlab.core.file_mutations.snapshot_write_roots", over_budget)
+    agent = make_agent(tmp_path, FakeProvider([]))
+
+    _step, decision, outcome = agent.executor.plan(
+        "direct-shell",
+        ToolCall("shell-call-test", "Bash", {"command": "touch generated.txt"}),
+        user_direct_shell=True,
     )
+
+    assert decision == PermissionDecision.ASK
+    assert outcome.metadata["requires_non_rewindable_approval"] is True
 
 
 @pytest.mark.asyncio

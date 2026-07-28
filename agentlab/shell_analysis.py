@@ -153,8 +153,28 @@ class ShellCommandPlan:
         }
 
 
+@dataclass(frozen=True, slots=True)
+class ShellParserDiagnostic:
+    """Stable parser health reported by startup and ``/doctor``."""
+
+    backend: str
+    available: bool
+    error_code: str = ""
+
+
 def normalize_shell_command(command: str) -> str:
     return " ".join(command.strip().split())
+
+
+def shell_parser_diagnostic() -> ShellParserDiagnostic:
+    """Probe the same AST backend used for shell authorization without executing Bash."""
+
+    _, status, backend, error_code, _, _ = _parse_commands(":")
+    return ShellParserDiagnostic(
+        backend=backend,
+        available=status == "ok" and not error_code,
+        error_code=error_code,
+    )
 
 
 def analyze_shell_command(command: str) -> ShellCommandPlan:

@@ -64,6 +64,7 @@ def shell_policy_for_command(
     session_allowed_domains: set[str] | None = None,
     run_in_background: bool = False,
     dangerously_disable_sandbox: bool = False,
+    user_direct_shell: bool = False,
 ) -> ShellPolicyReport:
     del cwd
     config = config or ShellConfig()
@@ -80,6 +81,7 @@ def shell_policy_for_command(
         dangerously_disable_sandbox=dangerously_disable_sandbox,
         run_in_background=run_in_background,
         session_allowed_domains=session_allowed_domains or set(),
+        user_direct_shell=user_direct_shell,
     )
     outcome = replace(
         outcome,
@@ -88,6 +90,7 @@ def shell_policy_for_command(
             "shell_sandboxed": sandboxed,
             "shell_dangerously_disable_sandbox": dangerously_disable_sandbox,
             "shell_run_in_background": run_in_background,
+            "shell_user_direct": user_direct_shell,
             "shell_filesystem_allow_write": ["<workspace>", *config.filesystem.allow_write],
             "shell_filesystem_deny_write": list(config.filesystem.deny_write),
             "shell_filesystem_deny_read": ["<real-home>", *config.filesystem.deny_read],
@@ -147,6 +150,7 @@ def _outcome_for(
     dangerously_disable_sandbox: bool,
     run_in_background: bool,
     session_allowed_domains: set[str],
+    user_direct_shell: bool,
 ) -> PermissionOutcome:
     if not plan.normalized_command:
         return _outcome(PermissionAction.HARD_DENY, "empty Bash command", plan)
@@ -214,6 +218,12 @@ def _outcome_for(
         if mode == PermissionMode.DONT_ASK:
             return _outcome(PermissionAction.BLOCKED_BY_MODE, "network hosts are not pre-approved in dontAsk mode", plan)
         return _outcome(PermissionAction.REVIEW_REQUIRED, "Bash network access requires hostname approval", plan)
+    if user_direct_shell and sandboxed and not run_in_background:
+        return _outcome(
+            PermissionAction.ALLOW,
+            "user-authored direct Bash command is a one-shot sandboxed authorization",
+            plan,
+        )
     if mode == PermissionMode.PLAN:
         if plan.read_only:
             return _outcome(PermissionAction.ALLOW, "AST-proven read-only Bash command in plan mode", plan)

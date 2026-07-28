@@ -17,7 +17,7 @@ from agentlab.permissions import (
     resolve_workspace_path,
 )
 from agentlab.core.models import AgentRunConfig
-from agentlab.shell_analysis import analyze_shell_command, classify_shell_display_category
+from agentlab.shell_analysis import analyze_shell_command, classify_shell_display_category, shell_parser_diagnostic
 from agentlab.shell_config import SandboxNetworkConfig, ShellConfig, load_shell_config
 from agentlab.permissions import shell_policy_report
 
@@ -341,7 +341,10 @@ def test_shell_policy_mode_semantics(tmp_path: Path) -> None:
     assert accept_install_report.permission_decision == (PermissionDecision.ALLOW if accept_install_report.sandbox_available else PermissionDecision.DENY)
 
 
-def test_shell_parser_failure_is_diagnostic_and_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_shell_parser_failure_is_diagnostic_and_fails_closed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     original_import = builtins.__import__
 
     def blocked_tree_sitter(name, *args, **kwargs):
@@ -357,6 +360,99 @@ def test_shell_parser_failure_is_diagnostic_and_fails_closed(monkeypatch: pytest
     assert plan.parser_error_code == "tree_sitter_unavailable"
     assert not plan.read_only
     assert plan.metadata()["shell_parser_error_code"] == "tree_sitter_unavailable"
+    diagnostic = shell_parser_diagnostic()
+    assert not diagnostic.available
+    assert diagnostic.error_code == "tree_sitter_unavailable"
+
+    monkeypatch.setattr("agentlab.shell_policy.resolve_shell_backend", lambda _: ("seatbelt", True))
+    normal = decide_tool_permission(
+        mode=PermissionMode.DEFAULT,
+        tool_name="Bash",
+        arguments={"command": "ls -la"},
+        cwd=tmp_path,
+    )
+    direct = decide_tool_permission(
+        mode=PermissionMode.DEFAULT,
+        tool_name="Bash",
+        arguments={"command": "ls -la"},
+        cwd=tmp_path,
+        user_direct_shell=True,
+    )
+    assert normal == PermissionDecision.ASK
+    assert direct == PermissionDecision.ALLOW
+
+
+@pytest.mark.parametrize(
+    "mode",
+    [
+        PermissionMode.DEFAULT,
+        PermissionMode.ACCEPT_EDITS,
+        PermissionMode.PLAN,
+        PermissionMode.AUTO,
+        PermissionMode.DONT_ASK,
+    ],
+)
+def test_user_direct_sandboxed_shell_is_one_shot_authorization(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mode: PermissionMode,
+) -> None:
+    monkeypatch.setattr("agentlab.shell_policy.resolve_shell_backend", lambda _: ("seatbelt", True))
+
+    outcome = decide_tool_permission_outcome(
+        mode=mode,
+        tool_name="Bash",
+        arguments={"command": "python -c 'print(1)'"},
+        cwd=tmp_path,
+        user_direct_shell=True,
+    )
+
+    assert outcome.action == PermissionAction.ALLOW
+    assert outcome.metadata["shell_user_direct"] is True
+
+
+def test_user_direct_shell_preserves_explicit_and_os_safety_boundaries(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("agentlab.shell_policy.resolve_shell_backend", lambda _: ("seatbelt", True))
+    rules = AgentRunConfig(permission_rules={"ask": ["Bash(python)"], "deny": ["Bash(rm)"]})
+
+    explicit_ask = decide_tool_permission_outcome(
+        mode=PermissionMode.AUTO,
+        tool_name="Bash",
+        arguments={"command": "python -c 'print(1)'"},
+        cwd=tmp_path,
+        run_config=rules,
+        user_direct_shell=True,
+    )
+    explicit_deny = decide_tool_permission_outcome(
+        mode=PermissionMode.DEFAULT,
+        tool_name="Bash",
+        arguments={"command": "rm scratch.txt"},
+        cwd=tmp_path,
+        run_config=rules,
+        user_direct_shell=True,
+    )
+    network = decide_tool_permission_outcome(
+        mode=PermissionMode.DEFAULT,
+        tool_name="Bash",
+        arguments={"command": "curl https://example.com"},
+        cwd=tmp_path,
+        user_direct_shell=True,
+    )
+    unsandboxed = decide_tool_permission_outcome(
+        mode=PermissionMode.DEFAULT,
+        tool_name="Bash",
+        arguments={"command": "printf hello", "dangerouslyDisableSandbox": True},
+        cwd=tmp_path,
+        user_direct_shell=True,
+    )
+
+    assert explicit_ask.action == PermissionAction.REVIEW_REQUIRED
+    assert explicit_deny.action == PermissionAction.HARD_DENY
+    assert network.action == PermissionAction.REVIEW_REQUIRED
+    assert unsandboxed.action == PermissionAction.REVIEW_REQUIRED
 
 
 def test_shell_display_category_mirrors_claude_code_exploration_labels() -> None:

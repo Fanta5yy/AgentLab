@@ -472,6 +472,7 @@ def decide_tool_permission(
     cwd: Path,
     run_config: object | None = None,
     session_id: str = "",
+    user_direct_shell: bool = False,
 ) -> PermissionDecision:
     """Classify whether a tool can run immediately, needs approval, or is denied."""
 
@@ -483,6 +484,7 @@ def decide_tool_permission(
         cwd=cwd,
         run_config=run_config,
         session_id=session_id,
+        user_direct_shell=user_direct_shell,
     ).decision
 
 
@@ -495,6 +497,7 @@ def decide_tool_permission_outcome(
     cwd: Path,
     run_config: object | None = None,
     session_id: str = "",
+    user_direct_shell: bool = False,
 ) -> PermissionOutcome:
     """Return a structured permission outcome for tool execution."""
 
@@ -514,6 +517,7 @@ def decide_tool_permission_outcome(
         "project_identity": list(context.project_identity),
         "ignored_untrusted_settings": list(context.ignored_untrusted_fields),
         "sandbox_backend_status": context.sandbox_backend_status,
+        "user_direct_shell": user_direct_shell,
     }
 
     if mode == PermissionMode.BYPASS_PERMISSIONS and (
@@ -559,6 +563,7 @@ def decide_tool_permission_outcome(
             run_config=run_config,
             run_in_background=bool(arguments.get("run_in_background", arguments.get("runInBackground", False))),
             dangerously_disable_sandbox=bool(arguments.get("dangerously_disable_sandbox", arguments.get("dangerouslyDisableSandbox", False))),
+            user_direct_shell=user_direct_shell,
         )
         shell_outcome = shell_report.outcome
         if shell_outcome.action in {PermissionAction.HARD_DENY, PermissionAction.BLOCKED_BY_SANDBOX}:
@@ -609,6 +614,7 @@ def decide_tool_permission_outcome(
             run_config=run_config,
             run_in_background=bool(arguments.get("run_in_background", arguments.get("runInBackground", False))),
             dangerously_disable_sandbox=bool(arguments.get("dangerously_disable_sandbox", arguments.get("dangerouslyDisableSandbox", False))),
+            user_direct_shell=user_direct_shell,
         ).outcome
 
     if mode == PermissionMode.PLAN and _is_plan_artifact_write(descriptor, arguments, run_config=run_config):
@@ -818,6 +824,7 @@ def shell_policy_report(
     run_config: object | None = None,
     run_in_background: bool = False,
     dangerously_disable_sandbox: bool = False,
+    user_direct_shell: bool = False,
 ):
     from agentlab.shell_config import shell_config_from_run_config
     from agentlab.shell_policy import shell_policy_for_command
@@ -830,6 +837,7 @@ def shell_policy_report(
         session_allowed_domains=set(getattr(run_config, "shell_session_allowed_domains", set())),
         run_in_background=run_in_background,
         dangerously_disable_sandbox=dangerously_disable_sandbox,
+        user_direct_shell=user_direct_shell,
     )
 
 
