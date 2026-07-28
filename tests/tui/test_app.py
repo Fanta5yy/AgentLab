@@ -703,6 +703,30 @@ async def test_background_completions_are_batched_without_creating_user_entries(
 
 
 @pytest.mark.asyncio
+async def test_only_background_shell_job_completion_adds_a_system_notification(tmp_path: Path) -> None:
+    app = AgentLabApp(cwd=tmp_path, provider=FakeProvider([]))
+    payload = {
+        "job_id": "bash-123",
+        "status": "failed",
+        "return_code": 1,
+        "output_ref": "artifacts/log",
+    }
+
+    async with app.run_test() as pilot:
+        await app._on_runtime_event("shell_job_completed", payload)
+        await pilot.pause()
+        assert not any(entry.content.startswith("Shell job bash-123") for entry in app.state.transcript.entries.values())
+
+        await app._on_runtime_event("shell_job_completed", {**payload, "backgrounded": True})
+        await pilot.pause()
+        assert [
+            entry.content
+            for entry in app.state.transcript.entries.values()
+            if entry.content.startswith("Shell job bash-123")
+        ] == ["Shell job bash-123 failed; exit=1; output=artifacts/log"]
+
+
+@pytest.mark.asyncio
 async def test_background_completion_debounce_includes_late_same_burst_worker(tmp_path: Path) -> None:
     app = AgentLabApp(cwd=tmp_path, provider=FakeProvider([FakeTurn(content="Processed completed workers.")]))
     async with app.run_test() as pilot:

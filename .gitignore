@@ -11,6 +11,8 @@ build/
 .agentlab/
 agentlab/.workbuddy/
 AGENTS.md
+CLAUDE.md
+.DS_Store
 .gitignore
 notes/
 .env

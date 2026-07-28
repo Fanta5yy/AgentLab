@@ -553,7 +553,9 @@ class AgentLabApp(App[None]):
         await self.streaming.handle(event_type, payload)
         if event_type in {"agent_finished", "agent_failed", "agent_blocked", "agent_paused"} and payload.get("background"):
             self._queue_background_completion(payload)
-        if event_type in {"shell_job_completed", "shell_job_stopped", "shell_job_interrupted"}:
+        # Foreground Bash results are already rendered in the tool transcript. Only
+        # surface completion notifications for commands that kept running in background.
+        if event_type in {"shell_job_completed", "shell_job_stopped", "shell_job_interrupted"} and payload.get("backgrounded"):
             if self.state.footer.busy:
                 self._shell_job_completions.append(dict(payload))
             else:
