@@ -68,24 +68,15 @@ class WorkspaceTool(Tool):
 
     def resolve_read_path(self, path: str | Path, ctx: ToolExecutionContext | None = None) -> tuple[Path | None, ToolResult | None]:
         try:
-            return self.resolve_for_context(path, ctx), None
-        except ValueError as exc:
-            context = permission_context_from_run_config(getattr(ctx, "run_config", None), mode=getattr(ctx, "permission_mode", PermissionMode.DEFAULT))
-            candidate = Path(path).expanduser()
-            if candidate.is_absolute():
-                resolved = candidate.resolve()
-                for root in context.additional_read_directories:
-                    try:
-                        resolved.relative_to(root.resolve())
-                        return resolved, None
-                    except ValueError:
-                        continue
+            target = WorkspaceFileService(self.effective_cwd(ctx)).resolve(path, ctx=ctx, require_absolute=False)
+            return target.absolute_path, None
+        except (ValueError, PermissionError) as exc:
             return None, ToolResult(
-                ToolStatus.ERROR,
+                ToolStatus.DENIED if isinstance(exc, PermissionError) else ToolStatus.ERROR,
                 str(exc),
                 {
-                    "error_type": "path_escape",
-                    "model_content": f"{exc}. Use a workspace-relative path. Session artifacts are not workspace files; use read_artifact only with an exact artifact_ref/result_ref/transcript_ref returned by a tool.",
+                    "error_type": "sensitive_path" if isinstance(exc, PermissionError) else "invalid_path_argument",
+                    "model_content": f"{exc}. Session artifacts are not ordinary files; use read_artifact only with an exact artifact_ref/result_ref/transcript_ref returned by a tool.",
                 },
             )
 
@@ -119,11 +110,14 @@ class ReadFileTool(WorkspaceTool):
     annotations = ToolAnnotations(read_only=True, side_effects=False, capabilities=(ToolCapability.READ_WORKSPACE,), path_arg="file_path")
 
     async def run(self, args: ReadFileArgs, ctx: ToolExecutionContext) -> ToolResult:
-        cwd = self.effective_cwd(ctx)
         cache = ctx.read_state if isinstance(ctx.read_state, ReadStateCache) else ReadStateCache()
         ctx.read_state = cache
+        target, error = _target_or_error(self, args.file_path, ctx, require_absolute=False)
+        if error is not None:
+            return error
+        assert target is not None
         try:
-            snapshot = snapshot_file(cwd, args.file_path)
+            snapshot = _snapshot_target(target, allow_binary=False)
         except FileMutationError as exc:
             return _mutation_error_result(exc)
         if not snapshot.version.exists:
@@ -146,12 +140,14 @@ class ReadFileTool(WorkspaceTool):
         next_offset = args.offset + len(selected) if has_more else None
         if has_more:
             rendered += f"\n[truncated: next_offset={next_offset}]"
+        display_path = target.relative_path or str(target.absolute_path)
         return ToolResult(
             ToolStatus.OK,
             rendered,
             {
-                "files_read": [snapshot.version.path],
-                "path": snapshot.version.path,
+                "files_read": [display_path],
+                "path": display_path,
+                "resource_id": target.resource_id,
                 "offset": args.offset,
                 "limit": args.limit,
                 "next_offset": next_offset,
@@ -175,9 +171,21 @@ class ReadArgs(BaseModel):
     pages: str | None = None
 
 
-def _target_or_error(tool: WorkspaceTool, value: str, ctx: ToolExecutionContext, *, write: bool = False) -> tuple[FileTarget | None, ToolResult | None]:
+def _target_or_error(
+    tool: WorkspaceTool,
+    value: str,
+    ctx: ToolExecutionContext,
+    *,
+    write: bool = False,
+    require_absolute: bool = True,
+) -> tuple[FileTarget | None, ToolResult | None]:
     try:
-        target = WorkspaceFileService(tool.effective_cwd(ctx)).resolve(value, ctx=ctx, write=write)
+        target = WorkspaceFileService(tool.effective_cwd(ctx)).resolve(
+            value,
+            ctx=ctx,
+            write=write,
+            require_absolute=require_absolute,
+        )
     except PermissionError as exc:
         if getattr(ctx, "session", None) is not None:
             try:
@@ -205,10 +213,10 @@ def _target_or_error(tool: WorkspaceTool, value: str, ctx: ToolExecutionContext,
     return target, None
 
 
-def _snapshot_target(target: FileTarget) -> FileSnapshot:
+def _snapshot_target(target: FileTarget, *, allow_binary: bool = True) -> FileSnapshot:
     if target.relative_path is not None:
-        return snapshot_file(target.root, target.relative_path, allow_binary=True)
-    return snapshot_file(target.absolute_path.parent, target.absolute_path.name, allow_binary=True)
+        return snapshot_file(target.root, target.relative_path, allow_binary=allow_binary)
+    return snapshot_file(target.absolute_path.parent, target.absolute_path.name, allow_binary=allow_binary)
 
 
 class ReadTool(WorkspaceTool):
@@ -728,7 +736,21 @@ class WriteTool(WriteFileTool):
         if error is not None:
             return error
         assert target is not None and target.relative_path is not None
-        result = await super().run(args.model_copy(update={"file_path": target.relative_path}), ctx)
+        cache = ctx.read_state if isinstance(ctx.read_state, ReadStateCache) else ReadStateCache()
+        ctx.read_state = cache
+        try:
+            plan = ctx.prepared_mutation or prepare_write(
+                target.root,
+                file_path=target.relative_path,
+                content=args.content,
+                read_cache=cache,
+                run_id=ctx.run_id,
+                tool_call_id=ctx.tool_call_id,
+            )
+            transaction_id = commit_prepared(plan, session=ctx.session, read_cache=cache)
+        except FileMutationError as exc:
+            return _mutation_error_result(exc)
+        result = _mutation_success_result(plan, transaction_id, f"Wrote {target.absolute_path}")
         result.metadata["path"] = str(target.absolute_path)
         result.metadata["resource_id"] = target.resource_id
         return result
@@ -744,7 +766,24 @@ class EditTool(EditFileTool):
         if error is not None:
             return error
         assert target is not None and target.relative_path is not None
-        result = await super().run(args.model_copy(update={"file_path": target.relative_path}), ctx)
+        cache = ctx.read_state if isinstance(ctx.read_state, ReadStateCache) else ReadStateCache()
+        ctx.read_state = cache
+        try:
+            plan = ctx.prepared_mutation or prepare_edit(
+                target.root,
+                file_path=target.relative_path,
+                old_string=args.old_string,
+                new_string=args.new_string,
+                replace_all=args.replace_all,
+                read_cache=cache,
+                run_id=ctx.run_id,
+                tool_call_id=ctx.tool_call_id,
+            )
+            transaction_id = commit_prepared(plan, session=ctx.session, read_cache=cache)
+        except FileMutationError as exc:
+            return _mutation_error_result(exc)
+        replacements = int(plan.metadata.get("replacements") or 1)
+        result = _mutation_success_result(plan, transaction_id, f"Edited {target.absolute_path}; replacements={replacements}")
         result.metadata["path"] = str(target.absolute_path)
         result.metadata["resource_id"] = target.resource_id
         return result
@@ -773,7 +812,7 @@ class NotebookEditTool(WorkspaceTool):
         if target.absolute_path.suffix.lower() != ".ipynb":
             return ToolResult(ToolStatus.ERROR, "NotebookEdit requires an .ipynb file.", {"error_type": "path_kind", "retryable": False})
         try:
-            before = snapshot_file(self.effective_cwd(ctx), target.relative_path)
+            before = snapshot_file(target.root, target.relative_path)
             if not before.version.exists:
                 raise FileMutationError(f"File not found: {target.absolute_path}", error_type="path_kind")
             payload = json.loads(before.text)
@@ -787,7 +826,7 @@ class NotebookEditTool(WorkspaceTool):
             cache = ctx.read_state if isinstance(ctx.read_state, ReadStateCache) else ReadStateCache()
             ctx.read_state = cache
             cache.register(ReadReceipt(before.version, True, ctx.tool_call_id))
-            plan = prepare_write(self.effective_cwd(ctx), file_path=target.relative_path, content=content, read_cache=cache, run_id=ctx.run_id, tool_call_id=ctx.tool_call_id)
+            plan = prepare_write(target.root, file_path=target.relative_path, content=content, read_cache=cache, run_id=ctx.run_id, tool_call_id=ctx.tool_call_id)
             transaction_id = commit_prepared(plan, session=ctx.session, read_cache=cache)
         except (FileMutationError, OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
             return _mutation_error_result(exc) if isinstance(exc, FileMutationError) else ToolResult(ToolStatus.ERROR, f"Cannot edit notebook: {exc}", {"error_type": "notebook_parse", "retryable": False})
@@ -865,6 +904,7 @@ class BashTool(WorkspaceTool):
             run_config=ctx.run_config,
             run_in_background=args.run_in_background,
             dangerously_disable_sandbox=args.dangerously_disable_sandbox,
+            tool_call_id=ctx.tool_call_id,
         )
         if policy.permission_decision == PermissionDecision.DENY:
             if not policy.sandbox_available:

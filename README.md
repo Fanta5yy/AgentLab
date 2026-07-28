@@ -32,7 +32,7 @@ Agent Loop、工具系统、权限模型、Session 持久化、上下文压缩�
 
 - **全屏终端 UI**：基于 [Textual](https://github.com/Textualize/textual)，包含对话区、任务面板、子代理面板、输入队列、composer，支持 `@path` 引用文件、`!command` 直接跑 shell；连续读文件、搜索、列目录、Web 调研和前台命令会折叠成一行可展开的执行摘要，避免工具流淹没对话。
 - **完整的工具集**：文件读写、精确编辑、原子多文件 patch、目录/正则/glob 搜索、shell 执行、Web 搜索与抓取、任务列表、MCP 工具调用等，见下方[工具列表](#工具tools)。
-- **分层权限模型**：`default` / `acceptEdits` / `plan` / `auto` / `dontAsk` / `bypassPermissions` 六种模式，配合 workspace 路径守卫、危险命令硬拒绝、Shell Sandbox、SSRF 防护，权限判定全部集中在一个模块里，不散落在各个工具中。
+- **分层权限模型**：`default` / `acceptEdits` / `plan` / `auto` 四种模式，配合广泛本地只读、敏感路径硬拒绝、精确外部写入授权、Shell Sandbox 和 SSRF 防护；权限判定全部集中在一个模块里，不散落在各个工具中。
 - **Plan Mode**：先只读探索、写计划文件，经用户确认后再进入可写执行，避免代理边想边改。
 - **Task List**：结构化的任务拆分与验收跟踪，长任务不再靠一条隐形的待办清单。
 - **Subagent（子代理）**：可以派发只读或沙盒可写的子代理去并行调研/试验，主代理审核后再决定是否采纳子代理的改动。
@@ -165,18 +165,18 @@ TUI 内的基本交互：
 
 ## 权限模型
 
-权限判定全部集中在 `agentlab/permissions.py`，不会散落在各个工具实现里。支持六种模式：
+权限判定全部集中在 `agentlab/permissions.py`，不会散落在各个工具实现里。用户可见的模式只有四种：
 
 | 模式 | 行为 |
 |---|---|
-| `default` | 只读工具直接执行；文件写入和未被规则/沙盒自动放行的副作用需要人工审批 |
-| `acceptEdits` | 工作区内的普通文件编辑自动执行；敏感路径/安装/迁移/网络仍需审批 |
-| `plan` | 只读探索 + 仅允许写入当前 Plan 文件，其余写操作被模式本身阻断 |
-| `auto` | 普通编辑自动执行；未命中显式 `ask` 的可审操作先走 Auto reviewer，网络和不可 rewind 场景仍升级人工审批；不可用 sandbox 直接阻断 |
-| `dontAsk` | 本该询问的操作直接拒绝，不弹窗打断 |
-| `bypassPermissions` | 需要显式传入 `--dangerously-skip-permissions` 并二次确认；仍不能越过 workspace 路径守卫、SSRF 防护等硬性安全边界 |
+| `default` | 普通本地读取直接执行；工作区写入、修改型 Shell 和外部副作用由用户审批 |
+| `acceptEdits` | 工作区写入和可分析、受 sandbox 约束的 Shell 直接执行；越界请求由用户审批 |
+| `plan` | 只读探索、只读 Shell 和当前 Plan 文件写入直接执行；其他副作用直接阻止 |
+| `auto` | 与 `acceptEdits` 使用相同 sandbox；只有越界且可审的请求才交给独立 Auto reviewer |
 
-`Shift+Tab` 可以在 `default → acceptEdits → plan → auto`（以及可选的 `bypass`）之间循环切换。
+`Shift+Tab` 固定在 `default → acceptEdits → plan → auto` 之间循环。非交互运行可使用审批策略 `never`：sandbox 内动作照常执行，需要升级的操作直接拒绝，不弹 UI。旧 `dontAsk` 配置会在加载时归一化为 `acceptEdits + never` 并给出迁移诊断。
+
+`--dangerously-skip-permissions` 不属于模式。它是显式危险启动参数，会在二次确认后关闭审批和 Shell sandbox，仅对本次 session 生效；managed settings 可以禁用它。它不应作为日常开发流程的一部分。
 
 权限规则支持从以下位置加载并合并（不读取 `.claude` 目录，这是 AgentLab 自己的配置体系）：
 
@@ -187,11 +187,13 @@ TUI 内的基本交互：
 managed-settings.json                     # 组织托管配置
 ```
 
-用户级和 managed 设置可以完整生效。项目级与本地 settings 默认不可信：未信任时只能添加 `deny`/`ask`、关闭 auto/bypass、使用 `plan`/`dontAsk`、增加 filesystem deny 或增加 `sandbox.network.deniedDomains`；`allow`、额外读取目录、自动审查、filesystem allow 和联网放行等扩大权限的字段会被忽略并显示在 `/permissions`。即使项目已被信任，`sandbox.network.allowedPorts` 和 `shell.trustedBootstrap` 仍只能由用户级或 managed 设置开启。TUI 只会信任“当前工作区 + Git 身份 + 两份 settings 摘要”的组合；settings 或 Git 身份变化后自动失效。CLI/headless 保持受限，不会替项目文件写入信任记录。
+用户级和 managed 设置可以完整生效。项目级与本地 settings 默认不可信：未 trust 时只能添加 `deny`/`ask`、切到 `plan`、关闭 auto 或危险 bypass、增加 filesystem deny 或 `sandbox.network.deniedDomains`；`allow`、Auto reviewer、filesystem allow 和联网放行等扩大权限的字段会被忽略并显示在 `/permissions`。普通本地读取本来就是广泛开放的，`additionalDirectories` 仅作为 legacy 字段读取并提示迁移，不再扩大 Shell cwd 或写入能力。即使项目已被信任，`sandbox.network.allowedPorts` 和 `shell.trustedBootstrap` 仍只能由用户级或 managed 设置开启。TUI 只会信任“当前工作区 + Git 身份 + 两份 settings 摘要”的组合；settings 或 Git 身份变化后自动失效。CLI/headless 保持受限，不会替项目文件写入信任记录。
 
-Bash 权限顺序固定为：硬安全边界 → `deny` → `ask` → `allow` → permission mode → sandbox auto-allow。复合命令逐个子命令匹配，安全 wrapper 和环境变量前缀会按规则类型剥离；解析失败、命令替换或超过 50 个子命令时视为 `unknown`，不能自动放行。`rm -rf /`、删除 home、远程脚本 pipe shell、直接写 `.git/*` 等 circuit breaker 不能被规则或 bypass 绕过。`/doctor` 会检查 `tree-sitter` / `tree-sitter-bash` 是否可用；若显示 parser unavailable，执行 `uv sync` 后重启。不会自动安装依赖，模型发起的 Bash 在解析器不可用时仍会 fail closed。
+Bash 权限顺序固定为：硬安全边界/managed deny → 敏感路径和危险命令 → `deny`/显式 `ask` → `allow`/本次授权/已批准域名 → mode 的 sandbox 内默认策略 → 人工或 Auto reviewer。复合命令逐个子命令匹配，安全 wrapper 和环境变量前缀会按规则类型剥离；解析失败、命令替换或超过 50 个子命令时视为 `unknown`，不能自动放行。`rm -rf /`、删除 home、远程脚本 pipe shell、直接写 `.git/*` 等 circuit breaker 不能被规则或 Auto reviewer 放行。`/doctor` 会检查 `tree-sitter` / `tree-sitter-bash` 是否可用；若显示 parser unavailable，执行 `uv sync` 后重启。不会自动安装依赖，模型发起的 Bash 在解析器不可用时仍会 fail closed。
 
-模型和子代理的 `Bash` 在 macOS 以外、或 `sandbox-exec` 不可用时一律 fail closed。Seatbelt backend 从声明式 `EffectiveSandboxPolicy` 编译 profile：允许根目录的完整祖先链仅做 metadata 查询，因此绝对路径 `mkdir -p` 可以遍历到 workspace，但父目录和同级目录不会获得写入权限。真实 home、SSH/云凭据和未授权外部路径拒绝读取和写入；workspace 内 `.env*` 与 `.agentlab` 只允许目录项和文件属性被 `ls -la` / `stat` 看见，内容读取、递归枚举和任何写入仍会被 sandbox 拒绝。Shell 子进程不能直接连接外网，只能连接 AgentLab 的 loopback HTTP/HTTPS CONNECT 代理；Bash 与 `web_fetch` 共用精确 hostname / `*.example.com` 规则、公开地址验证和 DNS pinning。IP 字面量、localhost、私网/链路本地/非公网 DNS 结果均被拒绝，默认只允许 80/443，额外端口必须在用户级或 managed `sandbox.network.allowedPorts` 中显式列出。`deny` 始终优先。后台 job 遇到未预批准的动态 hostname 会直接拒绝，不在后台弹审批。
+模型和子代理的 `Bash` 在 macOS 以外、或 `sandbox-exec` 不可用时一律 fail closed。Seatbelt backend 从声明式 `EffectiveSandboxPolicy` 编译 profile：普通本地源码可读取，写入仍限 workspace、runtime 与用户精确授权的根；真实 home 中的 SSH/云凭据、浏览器和 Git 凭据、Keychain、AgentLab 控制目录及真实 `.env` 均拒绝读取。`.env.example`、`.sample`、`.template` 不属于真实环境文件，可正常读取。外部写入只能由用户批准精确文件或目录，Auto reviewer 无权授权。Shell 子进程不能直接连接外网，只能连接 AgentLab 的 loopback HTTP/HTTPS CONNECT 代理；Bash 与 `web_fetch` 共用精确 hostname / `*.example.com` 规则、公开地址验证和 DNS pinning。IP 字面量、localhost、私网/链路本地/非公网 DNS 结果均被拒绝，默认只允许 80/443，额外端口必须在用户级或 managed `sandbox.network.allowedPorts` 中显式列出。`deny` 始终优先。后台 job 遇到未预批准的动态 hostname 会直接拒绝，不在后台弹审批。
+
+Auto reviewer 是一次独立 provider 调用，不复用主 Agent 推理；它只接收 `review_required` 的越界请求，并返回 `allow | deny | escalate`、风险等级、原因和仅当前调用有效的 `once` grant。宿主程序会把高风险、凭据、workspace 外写入、关闭 sandbox、破坏性 Git/MCP、发布或删除外部数据强制转人工或拒绝。超时、无效 JSON 和 provider 不可用时不执行：交互模式转人工，非交互模式拒绝。连续三次同类拒绝后停止自动重试并提示替代方案。
 
 `safeSnapshot` 默认只持久化白名单环境变量，绝不保存或回放登录 shell 的 alias、function 与 `setopt`。只有用户级或 managed 明确设置 `shell.trustedBootstrap: true` 才会捕获并回放这类 bootstrap；`minimal` 仍可用。每次运行和后台 job 都会记录 backend 状态、有效网络策略与违规摘要。即使命令用后续 `echo` 把退出码变为 0，Seatbelt 拒绝也会使 Bash 结果报错并标记 `partial_execution`；`/doctor` 会显示 backend/profile 探针、环境模式、有效端口、被忽略的非可信配置和本 session 违规数量。
 
@@ -349,7 +351,6 @@ Shell 相关配置示例：
   "sandbox": {
     "enabled": true,
     "backend": "seatbelt",
-    "autoAllowBashIfSandboxed": true,
     "filesystem": {
       "allowWrite": [],
       "denyWrite": [],
@@ -361,6 +362,10 @@ Shell 相关配置示例：
       "deniedDomains": [],
       "allowedPorts": [80, 443]
     }
+  },
+  "permissions": {
+    "defaultMode": "auto",
+    "autoReview": { "model": "your-review-model" }
   },
   "shell": {
     "defaultTimeoutMs": 120000,

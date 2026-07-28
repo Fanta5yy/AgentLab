@@ -78,7 +78,7 @@ def make_agent(
     tmp_path: Path,
     provider: FakeProvider,
     registry: ToolRegistry | None = None,
-    mode: PermissionMode = PermissionMode.ASK,
+    mode: PermissionMode = PermissionMode.DEFAULT,
     approve=approve_all,
     run_config: AgentRunConfig | None = None,
     request_user_input=None,
@@ -215,7 +215,7 @@ async def test_auxiliary_budget_blocks_verification_and_records_completion_event
 
 
 @pytest.mark.asyncio
-async def test_agent_reports_read_file_escape_as_recoverable_tool_error(tmp_path: Path) -> None:
+async def test_agent_reports_missing_external_read_as_recoverable_tool_error(tmp_path: Path) -> None:
     outside = tmp_path.parent / "claude-code" / "tool-results" / "call_00_fake.txt"
     session = SessionRuntime(tmp_path)
     provider = FakeProvider(
@@ -231,7 +231,7 @@ async def test_agent_reports_read_file_escape_as_recoverable_tool_error(tmp_path
     assert result.final_text == "Recovered from bad path."
     events = [json.loads(line) for line in session.path.read_text(encoding="utf-8").splitlines()]
     tool_messages = [event["payload"] for event in events if event["type"] == "message" and event["payload"].get("role") == "tool"]
-    assert any(message["metadata"].get("error_type") == "path_escape" for message in tool_messages)
+    assert any(message["metadata"].get("error_type") == "path_kind" for message in tool_messages)
 
 
 @pytest.mark.asyncio
@@ -1008,6 +1008,9 @@ async def test_accept_edits_writes_and_records_transaction(tmp_path: Path) -> No
     transaction = agent.session.latest_apply_transaction()
     assert transaction is not None
     assert transaction.files[0].path == "hello.py"
+    assert len(provider.requests) == 2
+    assert not [event for event in agent.session.load_runtime_events() if event.event == "permission_requested"]
+    assert not [event for event in agent.session.load() if event.type == "security_event" and event.payload.get("event") == "auto_review_result"]
 
 
 @pytest.mark.asyncio
@@ -1101,7 +1104,7 @@ async def test_shell_in_git_repo_without_head_uses_os_sandbox(tmp_path: Path) ->
             FakeTurn(content="done"),
         ]
     )
-    agent = make_agent(tmp_path, provider, mode=PermissionMode.ASK, approve=approve_all)
+    agent = make_agent(tmp_path, provider, mode=PermissionMode.DEFAULT, approve=approve_all)
 
     await agent.run("run pwd")
 
@@ -1119,7 +1122,7 @@ async def test_default_mode_tool_approval_commits_without_final_sandbox_review(t
             FakeTurn(content="done"),
         ]
     )
-    agent = make_agent(tmp_path, provider, mode=PermissionMode.ASK, approve=approve_all, review_sandbox=deny_sandbox)
+    agent = make_agent(tmp_path, provider, mode=PermissionMode.DEFAULT, approve=approve_all, review_sandbox=deny_sandbox)
 
     result = await agent.run("create hello.py")
 
@@ -1229,7 +1232,7 @@ async def test_prepared_write_refuses_when_workspace_changes_during_approval(tmp
             FakeTurn(content="done"),
         ]
     )
-    agent = make_agent(tmp_path, provider, mode=PermissionMode.ASK, approve=approve_and_change)
+    agent = make_agent(tmp_path, provider, mode=PermissionMode.DEFAULT, approve=approve_and_change)
 
     await agent.run("change through file tool")
 
@@ -1249,7 +1252,7 @@ async def test_bash_without_write_paths_records_workspace_transaction_and_allows
             FakeTurn(content="done"),
         ]
     )
-    agent = make_agent(tmp_path, provider, mode=PermissionMode.ASK, approve=approve_all)
+    agent = make_agent(tmp_path, provider, mode=PermissionMode.DEFAULT, approve=approve_all)
 
     result = await agent.run("try shell then read")
 
@@ -1287,9 +1290,9 @@ async def test_user_denied_shell_loop_breaker_blocks_third_similar_command(tmp_p
     agent = make_agent(
         tmp_path,
         provider,
-        mode=PermissionMode.ASK,
+        mode=PermissionMode.DEFAULT,
         approve=deny_and_count,
-        run_config=AgentRunConfig(shell_config=ShellConfig(auto_allow_sandboxed=False)),
+        run_config=AgentRunConfig(shell_config=ShellConfig()),
     )
 
     result = await agent.run("keep trying shell")
@@ -1581,7 +1584,7 @@ async def test_agent_emits_structured_tool_event_order_for_approval(tmp_path: Pa
         provider=provider,
         registry=create_default_registry(tmp_path),
         session=SessionRuntime(tmp_path),
-        permission_mode=PermissionMode.ASK,
+        permission_mode=PermissionMode.DEFAULT,
         approve=approve_all,
         emit=capture,
         review_sandbox=approve_sandbox,
@@ -1677,7 +1680,7 @@ async def test_agent_approval_deny_skips_execution(tmp_path: Path) -> None:
         provider=provider,
         registry=create_default_registry(tmp_path),
         session=SessionRuntime(tmp_path),
-        permission_mode=PermissionMode.ASK,
+        permission_mode=PermissionMode.DEFAULT,
         approve=deny_all,
         emit=capture,
     ).run("create hello.py")
@@ -1707,7 +1710,7 @@ async def test_session_remember_skips_repeat_approval(tmp_path: Path) -> None:
             FakeTurn(content="done"),
         ]
     )
-    agent = make_agent(tmp_path, provider, mode=PermissionMode.ASK, approve=approve_remember, review_sandbox=approve_sandbox)
+    agent = make_agent(tmp_path, provider, mode=PermissionMode.DEFAULT, approve=approve_remember, review_sandbox=approve_sandbox)
     result = await agent.run("update hello twice")
     assert result.final_text == "done"
     assert approvals == 1

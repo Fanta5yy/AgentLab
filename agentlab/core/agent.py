@@ -32,7 +32,7 @@ from agentlab.core.subagent import AgentWorkerSupervisor
 from agentlab.core.compaction.restore import PostCompactStateRestorer
 from agentlab.core.tool_failures import RepeatedToolFailureGuard
 from agentlab.core.tool_executor import PlannedToolCall, ToolExecutor
-from agentlab.permissions import PermissionDecision, PermissionMode, PermissionOutcome
+from agentlab.permissions import PermissionDecision, PermissionMode, PermissionOutcome, effective_permission_policy, permission_context_from_run_config
 from agentlab.providers.base import LLMProvider, ProviderEvent, ToolCall
 from agentlab.session_runtime import SessionEvent, SessionRuntime, now_iso
 from agentlab.shell_config import shell_config_from_run_config, validate_shell_config
@@ -339,6 +339,7 @@ class CodingAgent:
         usage = UsageInfo()
         shell_workspace_unavailable = False
         shell_denied_counts: dict[str, int] = {}
+        auto_review_denied_counts: dict[str, int] = {}
         research_error_counts: dict[str, int] = {}
         repeated_tool_failures = RepeatedToolFailureGuard()
         protocol_error_count = 0
@@ -732,7 +733,10 @@ class CodingAgent:
                         continue
                     if decision == PermissionDecision.ASK:
                         explicit_ask_rule = outcome.metadata.get("matched_rule_action") == "ask"
-                        if self.permission_mode == PermissionMode.AUTO and not explicit_ask_rule:
+                        permission_policy = effective_permission_policy(
+                            permission_context_from_run_config(self.run_config, mode=self.permission_mode)
+                        )
+                        if permission_policy.auto_review_enabled and not explicit_ask_rule:
                             review, classifier_audit = await self.executor.auto_review(tool_call, outcome)
                             if classifier_audit is not None:
                                 step.metadata.update(
@@ -742,9 +746,13 @@ class CodingAgent:
                                         "auto_classifier_model": classifier_audit.model,
                                         "auto_classifier_duration_ms": classifier_audit.duration_ms,
                                         "auto_classifier_fallback": classifier_audit.fallback,
+                                        "auto_classifier_risk": classifier_audit.risk.value,
+                                        "auto_classifier_grant": classifier_audit.grant,
                                     }
                                 )
                             if review.action == AutoReviewAction.APPROVE:
+                                self.executor.remember_approval(tool_call, ApprovalDecision.approve(), source="auto_reviewer")
+                                self.executor.record_auto_review(tool_call, review, classifier_audit)
                                 decision = PermissionDecision.ALLOW
                                 step.permission_decision = decision.value
                                 step.metadata.update({"auto_review_action": review.action.value, "auto_review_reason": review.reason})
@@ -753,16 +761,30 @@ class CodingAgent:
                                 planned_steps.append((tool_call, payload, step, decision))
                                 planned_calls.append(PlannedToolCall(step=step, tool_call=tool_call, decision=decision, outcome=outcome, prepared_mutation=prepared_mutation))
                                 continue
+                            self.executor.record_auto_review(tool_call, review, classifier_audit)
                             if review.action == AutoReviewAction.REJECT_WITH_GUIDANCE:
-                                step.status = ToolStatus.DENIED.value
-                                step.error_type = "auto_review_guidance"
+                                denial_key = f"{tool_call.name}:{outcome.reason}"
+                                auto_review_denied_counts[denial_key] = auto_review_denied_counts.get(denial_key, 0) + 1
+                                if auto_review_denied_counts[denial_key] >= self.run_config.auto_review_denial_limit:
+                                    step.metadata.update(
+                                        {
+                                            "auto_review_action": AutoReviewAction.ESCALATE_TO_USER.value,
+                                            "auto_review_reason": "repeated auto-review denial requires user intervention",
+                                            "auto_review_denial_count": auto_review_denied_counts[denial_key],
+                                        }
+                                    )
+                                    payload["metadata"] = step.metadata
+                                else:
+                                    step.status = ToolStatus.DENIED.value
+                                    step.error_type = "auto_review_guidance"
+                                    step.metadata.update({"auto_review_action": review.action.value, "auto_review_reason": review.reason, "auto_review_denial_count": auto_review_denied_counts[denial_key]})
+                                    payload["metadata"] = step.metadata
+                                    guidance = self._permission_guidance_result(tool_call, outcome, review.reason, review.safer_alternative)
+                                    planned_calls.append(PlannedToolCall(step=step, tool_call=tool_call, decision=PermissionDecision.DENY, outcome=outcome, result=guidance, prepared_mutation=prepared_mutation))
+                                    planned_steps.append((tool_call, payload, step, PermissionDecision.DENY))
+                                    continue
+                            else:
                                 step.metadata.update({"auto_review_action": review.action.value, "auto_review_reason": review.reason})
-                                payload["metadata"] = step.metadata
-                                guidance = self._permission_guidance_result(tool_call, outcome, review.reason, review.safer_alternative)
-                                planned_calls.append(PlannedToolCall(step=step, tool_call=tool_call, decision=PermissionDecision.DENY, outcome=outcome, result=guidance, prepared_mutation=prepared_mutation))
-                                planned_steps.append((tool_call, payload, step, PermissionDecision.DENY))
-                                continue
-                            step.metadata.update({"auto_review_action": review.action.value, "auto_review_reason": review.reason})
                             payload["metadata"] = step.metadata
                         await self._emit_event("permission_requested", run_state, payload)
                         approval_call = ToolCall(

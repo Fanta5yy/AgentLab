@@ -206,7 +206,7 @@ async def test_mcp_direct_schema_exposes_unsafe_tools_outside_plan(tmp_path: Pat
     registry = create_default_registry(tmp_path, mcp_manager=manager)
 
     plan_names = {schema["function"]["name"] for schema in registry.schemas(PermissionMode.PLAN)}
-    default_names = {schema["function"]["name"] for schema in registry.schemas(PermissionMode.ASK)}
+    default_names = {schema["function"]["name"] for schema in registry.schemas(PermissionMode.DEFAULT)}
 
     assert {"mcp_list_servers", "mcp_list_tools", "mcp_call_tool", "mcp__playwright__browser_snapshot"} <= plan_names
     assert "mcp__github__create_issue" not in plan_names
@@ -324,7 +324,7 @@ def test_mcp_unsafe_direct_tool_planning_includes_permission_metadata(tmp_path: 
         cwd=tmp_path,
         registry=registry,
         session=SessionRuntime(tmp_path),
-        permission_mode=PermissionMode.ASK,
+        permission_mode=PermissionMode.DEFAULT,
         approve=noop,
         run_config=AgentRunConfig(),
         emit_progress=noop,
@@ -387,8 +387,8 @@ def test_mcp_call_tool_permission_uses_target_tool_safety(tmp_path: Path) -> Non
             review_plan=noop,
         )
 
-    _, safe_default, _ = executor(PermissionMode.ASK).plan("run", ToolCall("safe", "mcp_call_tool", {"server": "playwright", "tool": "browser_snapshot"}))
-    _, unsafe_default, _ = executor(PermissionMode.ASK).plan("run", ToolCall("unsafe", "mcp_call_tool", {"server": "github", "tool": "create_issue"}))
+    _, safe_default, _ = executor(PermissionMode.DEFAULT).plan("run", ToolCall("safe", "mcp_call_tool", {"server": "playwright", "tool": "browser_snapshot"}))
+    _, unsafe_default, _ = executor(PermissionMode.DEFAULT).plan("run", ToolCall("unsafe", "mcp_call_tool", {"server": "github", "tool": "create_issue"}))
     _, unsafe_plan, _ = executor(PermissionMode.PLAN).plan("run", ToolCall("unsafe-plan", "mcp_call_tool", {"server": "github", "tool": "create_issue"}))
     _, unsafe_auto, unsafe_auto_outcome = executor(PermissionMode.AUTO).plan("run", ToolCall("unsafe-auto", "mcp_call_tool", {"server": "github", "tool": "create_issue"}))
 
@@ -426,7 +426,7 @@ async def test_agent_plan_mode_uses_mcp_then_exits_plan_mode(tmp_path: Path) -> 
     registry = create_default_registry(tmp_path, mcp_manager=manager)
 
     async def approve_plan(_: dict) -> PlanReviewResult:
-        return PlanReviewResult(decision=PlanDecision.APPROVE_ASK, next_permission_mode=PermissionMode.ASK.value)
+        return PlanReviewResult(decision=PlanDecision.APPROVE_ASK, next_permission_mode=PermissionMode.DEFAULT.value)
 
     async def approve_noop(*_: object):
         return None
@@ -483,7 +483,7 @@ async def test_agent_injects_mcp_snapshot_in_default_mode(tmp_path: Path) -> Non
         provider=provider,
         registry=create_default_registry(tmp_path, mcp_manager=manager),
         session=SessionRuntime(tmp_path),
-        permission_mode=PermissionMode.ASK,
+        permission_mode=PermissionMode.DEFAULT,
         approve=noop,
         emit=noop,
     )

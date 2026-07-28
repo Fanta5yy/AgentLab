@@ -211,7 +211,7 @@ class EvalRunner:
             max_model_calls=manifest.max_model_calls,
             max_tool_steps=manifest.max_tool_steps,
             verification_mode=manifest.verification_mode,
-            shell_config=ShellConfig(auto_allow_sandboxed=False, network=SandboxNetworkConfig(denied_domains=("*",))),
+            shell_config=ShellConfig(network=SandboxNetworkConfig(denied_domains=("*",))),
             context_window_chars=manifest.context_window_chars,
             compact_trigger_ratio=manifest.compact_trigger_ratio,
             recent_turns_to_keep=manifest.recent_turns_to_keep,

@@ -18,22 +18,22 @@ class PermissionMode(StrEnum):
     ACCEPT_EDITS = "acceptEdits"
     PLAN = "plan"
     AUTO = "auto"
-    DONT_ASK = "dontAsk"
-    BYPASS_PERMISSIONS = "bypassPermissions"
-    ASK = "ask"
 
     @classmethod
     def normalize(cls, value: "PermissionMode | str | None") -> "PermissionMode":
         if isinstance(value, PermissionMode):
-            return PermissionMode.DEFAULT if value == PermissionMode.ASK else value
+            return value
         raw = str(value or PermissionMode.DEFAULT.value).strip()
-        if raw == PermissionMode.ASK.value:
+        if raw == "ask":
+            return PermissionMode.DEFAULT
+        if raw == "dontAsk":
+            return PermissionMode.ACCEPT_EDITS
+        if raw == "bypassPermissions":
             return PermissionMode.DEFAULT
         try:
-            mode = PermissionMode(raw)
+            return PermissionMode(raw)
         except ValueError:
             return PermissionMode.DEFAULT
-        return PermissionMode.DEFAULT if mode == PermissionMode.ASK else mode
 
     @classmethod
     def parse(cls, value: "PermissionMode | str | None") -> "PermissionMode":
@@ -45,14 +45,14 @@ class PermissionMode(StrEnum):
         bypass_available: bool = False,
         auto_available: bool = True,
     ) -> "PermissionMode":
-        """Return the next Shift+Tab mode using the Claude Code carousel."""
+        """Return the next user-visible Shift+Tab mode."""
+
+        del bypass_available
         order = [
             PermissionMode.DEFAULT,
             PermissionMode.ACCEPT_EDITS,
             PermissionMode.PLAN,
         ]
-        if bypass_available:
-            order.append(PermissionMode.BYPASS_PERMISSIONS)
         if auto_available:
             order.append(PermissionMode.AUTO)
         current = PermissionMode.normalize(self)
@@ -61,6 +61,17 @@ class PermissionMode(StrEnum):
         except ValueError:
             return PermissionMode.DEFAULT
         return order[(index + 1) % len(order)]
+
+
+class ApprovalPolicy(StrEnum):
+    ON_REQUEST = "on_request"
+    NEVER = "never"
+
+
+class ApprovalReviewer(StrEnum):
+    USER = "user"
+    AUTO_REVIEW = "auto_review"
+    NONE = "none"
 
 
 class PermissionDecision(StrEnum):
@@ -97,6 +108,62 @@ class ToolCapability(StrEnum):
     SESSION_MUTATION = "session_mutation"
     SUBAGENT = "subagent"
     DANGEROUS = "dangerous"
+
+
+@dataclass(frozen=True, slots=True)
+class PermissionWriteGrant:
+    """A canonical external write capability issued by the host."""
+
+    path: Path
+    tool_call_id: str = ""
+    scope: str = "once"
+
+    def permits(self, path: Path, *, tool_call_id: str = "") -> bool:
+        if self.tool_call_id and self.tool_call_id != tool_call_id:
+            return False
+        target = path.expanduser().resolve(strict=False)
+        root = self.path.expanduser().resolve(strict=False)
+        if self.scope == "directory":
+            try:
+                target.relative_to(root)
+                return True
+            except ValueError:
+                return False
+        return target == root
+
+
+@dataclass(frozen=True, slots=True)
+class EffectivePermissionPolicy:
+    """One resolved policy consumed by tools, Shell, MCP, and agent loops."""
+
+    mode: PermissionMode
+    approval_policy: ApprovalPolicy
+    reviewer: ApprovalReviewer
+    broad_read: bool
+    workspace_write: bool
+    plan_read_only: bool
+    dangerous_bypass: bool
+    external_write_grants: tuple[PermissionWriteGrant, ...] = ()
+
+    @property
+    def approvals_allowed(self) -> bool:
+        return self.approval_policy == ApprovalPolicy.ON_REQUEST and not self.dangerous_bypass
+
+    @property
+    def auto_review_enabled(self) -> bool:
+        return self.reviewer == ApprovalReviewer.AUTO_REVIEW and self.approvals_allowed
+
+    def metadata(self) -> dict[str, Any]:
+        return {
+            "effective_permission_mode": self.mode.value,
+            "approval_policy": self.approval_policy.value,
+            "approval_reviewer": self.reviewer.value,
+            "broad_read": self.broad_read,
+            "workspace_write": self.workspace_write,
+            "plan_read_only": self.plan_read_only,
+            "dangerous_bypass": self.dangerous_bypass,
+            "external_write_grant_count": len(self.external_write_grants),
+        }
 
 
 @dataclass(frozen=True, slots=True)
@@ -140,11 +207,13 @@ class PermissionContext:
     mode: PermissionMode = PermissionMode.DEFAULT
     rules: "PermissionRules" = field(default_factory=lambda: PermissionRules())
     additional_read_directories: tuple[Path, ...] = ()
+    external_write_grants: tuple[PermissionWriteGrant, ...] = ()
     settings_sources: tuple[str, ...] = ()
     diagnostics: tuple[str, ...] = ()
-    disable_bypass_permissions_mode: bool = False
+    disable_dangerous_bypass: bool = False
     disable_auto_mode: bool = False
-    bypass_authorized: bool = False
+    dangerous_bypass: bool = False
+    approval_policy: ApprovalPolicy = ApprovalPolicy.ON_REQUEST
     should_avoid_permission_prompts: bool = False
     caller_kind: str = "main"
     caller_id: str = ""
@@ -164,11 +233,13 @@ class PermissionContext:
             mode=PermissionMode.normalize(mode or self.mode),
             rules=self.rules,
             additional_read_directories=self.additional_read_directories,
+            external_write_grants=self.external_write_grants,
             settings_sources=self.settings_sources,
             diagnostics=self.diagnostics,
-            disable_bypass_permissions_mode=self.disable_bypass_permissions_mode,
+            disable_dangerous_bypass=self.disable_dangerous_bypass,
             disable_auto_mode=self.disable_auto_mode,
-            bypass_authorized=self.bypass_authorized,
+            dangerous_bypass=self.dangerous_bypass,
+            approval_policy=self.approval_policy,
             should_avoid_permission_prompts=background,
             caller_kind="subagent",
             caller_id=caller_id,
@@ -181,10 +252,29 @@ class PermissionContext:
         )
 
 
-# The existing PermissionContext is the API used throughout the agent loop.
-# Exporting this name makes the security boundary explicit without introducing
-# a second, drift-prone configuration object.
-EffectiveSecurityPolicy = PermissionContext
+def effective_permission_policy(context: PermissionContext, *, mode: PermissionMode | None = None) -> EffectivePermissionPolicy:
+    resolved_mode = PermissionMode.normalize(mode or context.mode)
+    bypass = bool(context.dangerous_bypass and not context.disable_dangerous_bypass)
+    approval_policy = ApprovalPolicy.NEVER if bypass else context.approval_policy
+    if bypass or approval_policy == ApprovalPolicy.NEVER or resolved_mode == PermissionMode.PLAN:
+        reviewer = ApprovalReviewer.NONE
+    elif resolved_mode == PermissionMode.AUTO and not context.disable_auto_mode:
+        reviewer = ApprovalReviewer.AUTO_REVIEW
+    else:
+        reviewer = ApprovalReviewer.USER
+    return EffectivePermissionPolicy(
+        mode=resolved_mode,
+        approval_policy=approval_policy,
+        reviewer=reviewer,
+        broad_read=True,
+        workspace_write=bypass or resolved_mode in {PermissionMode.ACCEPT_EDITS, PermissionMode.AUTO},
+        plan_read_only=resolved_mode == PermissionMode.PLAN,
+        dangerous_bypass=bypass,
+        external_write_grants=context.external_write_grants,
+    )
+
+
+EffectiveSecurityPolicy = EffectivePermissionPolicy
 
 
 @dataclass(frozen=True, slots=True)
@@ -342,14 +432,17 @@ WRITE_TOOL_DEFAULTS = {"edit_file", "write_file", "apply_patch"}
 WRITE_TOOL_DEFAULTS |= {"Edit", "Write", "NotebookEdit"}
 SHELL_TOOLS = {"Bash"}
 
-SENSITIVE_NAMES = {
-    ".git",
-    ".agentlab",
+_SENSITIVE_COMPONENTS = {".agentlab", ".ssh", ".aws", ".gnupg", ".azure", ".kube"}
+_SENSITIVE_FILENAMES = {
     ".mcp.json",
-    ".ssh",
+    ".netrc",
+    ".npmrc",
+    ".pypirc",
+    ".git-credentials",
     "id_rsa",
     "id_ed25519",
 }
+_ENV_TEMPLATE_SUFFIXES = (".example", ".sample", ".template")
 
 
 def _outcome(
@@ -390,21 +483,79 @@ def resolve_workspace_path(cwd: Path, value: str | Path) -> Path:
     return resolved
 
 
-def is_sensitive_path(path: Path, cwd: Path) -> bool:
-    """Return true for files that should not be edited automatically."""
+def sensitive_path_reason(path: Path, cwd: Path | None = None) -> str:
+    """Return the hard read-deny reason shared by file tools and Shell."""
 
-    try:
-        relative_parts = path.resolve().relative_to(cwd.resolve()).parts
-    except ValueError:
+    resolved = path.expanduser().resolve(strict=False)
+    workspace = cwd.expanduser().resolve(strict=False) if cwd is not None else None
+    relative_to_workspace: Path | None = None
+    if workspace is not None:
+        try:
+            relative_to_workspace = resolved.relative_to(workspace)
+        except ValueError:
+            pass
+    inspected_parts = relative_to_workspace.parts if relative_to_workspace is not None else resolved.parts
+    lowered = tuple(part.lower() for part in inspected_parts)
+    name = resolved.name.lower()
+    if any(part in _SENSITIVE_COMPONENTS for part in lowered):
+        return "credential or AgentLab control directory"
+    if name in _SENSITIVE_FILENAMES:
+        return "credential or tool control file"
+    if name.startswith(".env") and not name.endswith(_ENV_TEMPLATE_SUFFIXES):
+        return "environment secret file"
+    if name.endswith((".pem", ".key", ".p12", ".pfx")):
+        return "private key material"
+
+    roots = sensitive_path_roots(cwd)
+    if relative_to_workspace is not None and workspace is not None:
+        roots = (workspace / ".agentlab", workspace / ".mcp.json")
+    for root in roots:
+        root = root.resolve(strict=False)
+        try:
+            resolved.relative_to(root)
+            return "credential store or browser profile"
+        except ValueError:
+            continue
+    return ""
+
+
+def sensitive_path_roots(cwd: Path | None = None) -> tuple[Path, ...]:
+    home = Path.home().expanduser().resolve(strict=False)
+    roots = [
+        home / ".agentlab",
+        home / ".ssh",
+        home / ".aws",
+        home / ".gnupg",
+        home / ".azure",
+        home / ".kube",
+        home / ".config" / "gcloud",
+        home / ".config" / "gh",
+        home / ".docker" / "config.json",
+        home / "Library" / "Keychains",
+        home / "Library" / "Application Support" / "Google" / "Chrome",
+        home / "Library" / "Application Support" / "Chromium",
+        home / "Library" / "Application Support" / "Firefox",
+        home / ".mozilla",
+    ]
+    if cwd is not None:
+        workspace = cwd.expanduser().resolve(strict=False)
+        roots.extend((workspace / ".agentlab", workspace / ".mcp.json"))
+    return tuple(roots)
+
+
+def is_sensitive_path(path: Path, cwd: Path | None = None) -> bool:
+    return bool(sensitive_path_reason(path, cwd))
+
+
+def is_protected_write_path(path: Path, cwd: Path) -> bool:
+    resolved = path.expanduser().resolve(strict=False)
+    if is_sensitive_path(resolved, cwd):
         return True
-    for part in relative_parts:
-        if part in SENSITIVE_NAMES:
-            return True
-        if part.startswith(".env") or part.startswith(".claude"):
-            return True
-        if part.endswith(".pem") or part.endswith(".key"):
-            return True
-    return False
+    try:
+        relative_parts = tuple(part.lower() for part in resolved.relative_to(cwd.resolve()).parts)
+    except ValueError:
+        return False
+    return any(part in {".git", ".claude"} for part in relative_parts)
 
 
 def classify_shell_command(command: str) -> PermissionDecision:
@@ -498,12 +649,61 @@ def decide_tool_permission_outcome(
     run_config: object | None = None,
     session_id: str = "",
     user_direct_shell: bool = False,
+    tool_call_id: str = "",
+) -> PermissionOutcome:
+    context = _permission_context_from_run_config(run_config, mode=PermissionMode.normalize(mode))
+    policy = effective_permission_policy(context)
+    outcome = _decide_tool_permission_outcome(
+        mode=policy.mode,
+        tool_name=tool_name,
+        tool_annotations=tool_annotations,
+        arguments=arguments,
+        cwd=cwd,
+        run_config=run_config,
+        session_id=session_id,
+        user_direct_shell=user_direct_shell,
+        tool_call_id=tool_call_id,
+    )
+    metadata = {**policy.metadata(), **outcome.metadata}
+    if outcome.action == PermissionAction.REVIEW_REQUIRED and not policy.approvals_allowed:
+        return PermissionOutcome(
+            PermissionAction.BLOCKED_BY_MODE,
+            f"{outcome.reason}; approval policy is never",
+            risk=outcome.risk,
+            agent_instruction=outcome.agent_instruction or "Use an operation allowed inside the current sandbox policy.",
+            user_explanation=outcome.user_explanation,
+            safer_alternative=outcome.safer_alternative,
+            metadata={**metadata, "approval_suppressed": True},
+        )
+    return PermissionOutcome(
+        outcome.action,
+        outcome.reason,
+        risk=outcome.risk,
+        agent_instruction=outcome.agent_instruction,
+        user_explanation=outcome.user_explanation,
+        safer_alternative=outcome.safer_alternative,
+        metadata=metadata,
+    )
+
+
+def _decide_tool_permission_outcome(
+    *,
+    mode: PermissionMode,
+    tool_name: str,
+    tool_annotations: object | None = None,
+    arguments: dict,
+    cwd: Path,
+    run_config: object | None = None,
+    session_id: str = "",
+    user_direct_shell: bool = False,
+    tool_call_id: str = "",
 ) -> PermissionOutcome:
     """Return a structured permission outcome for tool execution."""
 
     mode = PermissionMode.normalize(mode)
     context = _permission_context_from_run_config(run_config, mode=mode)
-    mode = context.mode
+    policy = effective_permission_policy(context)
+    mode = policy.mode
     descriptor = describe_tool(tool_name=tool_name, tool_annotations=tool_annotations, arguments=arguments)
     metadata = {
         "matched_mode": mode.value,
@@ -518,19 +718,10 @@ def decide_tool_permission_outcome(
         "ignored_untrusted_settings": list(context.ignored_untrusted_fields),
         "sandbox_backend_status": context.sandbox_backend_status,
         "user_direct_shell": user_direct_shell,
+        "permission_tool_call_id": tool_call_id,
+        **policy.metadata(),
     }
     rule_match = None
-
-    if mode == PermissionMode.BYPASS_PERMISSIONS and (
-        context.disable_bypass_permissions_mode or not context.bypass_authorized
-    ):
-        return _outcome(
-            PermissionAction.BLOCKED_BY_MODE,
-            "bypassPermissions requires --dangerously-skip-permissions and is disabled by settings or session policy",
-            risk=PermissionRisk.DANGEROUS,
-            agent_instruction="Use default, acceptEdits, or auto mode instead.",
-            metadata={**metadata, "bypass_authorized": context.bypass_authorized},
-        )
 
     if descriptor.plan_only and mode != PermissionMode.PLAN:
         return _outcome(
@@ -634,20 +825,28 @@ def decide_tool_permission_outcome(
             metadata={**metadata, "plan_artifact_write": True},
         )
 
-    path_error = _workspace_path_error(descriptor, arguments, cwd, metadata=metadata)
+    path_error = _workspace_path_error(
+        descriptor,
+        arguments,
+        cwd,
+        context=context,
+        metadata=metadata,
+        tool_call_id=tool_call_id,
+    )
     if path_error is not None:
         return path_error
 
     if descriptor.is_read_only:
-        if getattr(run_config, "permission_context", None) is not None and not _read_path_in_permission_scope(descriptor, arguments, cwd, context):
+        sensitive = _sensitive_read_target(descriptor, arguments, cwd)
+        if sensitive is not None and not policy.dangerous_bypass:
             return _outcome(
                 PermissionAction.HARD_DENY,
-                f"{tool_name} path is outside the workspace and configured additional read directories",
+                f"{tool_name} cannot read protected path {sensitive}",
                 risk=PermissionRisk.DANGEROUS,
-                agent_instruction="Read only workspace files or a configured additional directory.",
-                metadata={**metadata, "outside_permission_scope": True},
+                agent_instruction="Use a non-sensitive source file or an explicit redacted example.",
+                metadata={**metadata, "sensitive_path": True, "path": str(sensitive)},
             )
-        return _outcome(PermissionAction.ALLOW, f"{tool_name} is read-only", risk=PermissionRisk.READ_ONLY, metadata=metadata)
+        return _outcome(PermissionAction.ALLOW, f"{tool_name} is a non-sensitive read-only action", risk=PermissionRisk.READ_ONLY, metadata={**metadata, "broad_read": True})
 
     if mode == PermissionMode.PLAN:
         if tool_name == "Agent" and _is_builtin_readonly_agent(arguments):
@@ -674,32 +873,19 @@ def decide_tool_permission_outcome(
             metadata={**metadata, "subagent_candidate_apply": True},
         )
 
-    # Bypass mode is intentionally below protected-path handling. It suppresses
-    # ordinary prompts, not the hard boundary around credentials and AgentLab
-    # control files. Plan artifact writes are handled above as a narrow
-    # exception that never changes user workspace files.
     if _requires_protected_path_review(descriptor, arguments, cwd):
         return _protected_path_outcome(tool_name, descriptor, arguments, metadata=metadata)
 
-    if mode == PermissionMode.BYPASS_PERMISSIONS:
+    if policy.dangerous_bypass:
         return _outcome(
             PermissionAction.ALLOW,
-            f"{tool_name} is allowed by authorized bypassPermissions mode",
+            f"{tool_name} is allowed by the explicit dangerous bypass flag",
             risk=_risk_for_descriptor(descriptor),
-            metadata={**metadata, "bypass_permissions": True},
-        )
-
-    if mode == PermissionMode.DONT_ASK:
-        return _outcome(
-            PermissionAction.BLOCKED_BY_MODE,
-            f"{tool_name} requires review but dontAsk mode cannot prompt",
-            risk=_risk_for_descriptor(descriptor),
-            agent_instruction="Use read-only tools or add an explicit allow rule before retrying.",
-            metadata=metadata,
+            metadata={**metadata, "dangerous_bypass": True},
         )
 
     if ToolCapability.WRITE_WORKSPACE in descriptor.capabilities:
-        if mode in {PermissionMode.ACCEPT_EDITS, PermissionMode.AUTO}:
+        if policy.workspace_write:
             return _outcome(
                 PermissionAction.ALLOW,
                 f"{tool_name} writes a normal workspace file in {mode.value} mode",
@@ -753,6 +939,7 @@ def decide_tool_permission_outcome(
 
 
 def _web_fetch_permission_outcome(*, mode: PermissionMode, arguments: dict, run_config: object | None, metadata: dict[str, Any]) -> PermissionOutcome:
+    del mode
     raw_url = str(arguments.get("url") or "")
     try:
         parsed = urlsplit(raw_url)
@@ -807,19 +994,11 @@ def _web_fetch_permission_outcome(*, mode: PermissionMode, arguments: dict, run_
             risk=PermissionRisk.NETWORK,
             metadata=web_metadata,
         )
-    if mode == PermissionMode.DONT_ASK:
-        return _outcome(
-            PermissionAction.BLOCKED_BY_MODE,
-            f"web_fetch needs hostname approval for {host}, but dontAsk mode cannot prompt",
-            risk=PermissionRisk.NETWORK,
-            agent_instruction="Use an already approved hostname or ask the user to allow this hostname.",
-            metadata=web_metadata,
-        )
     return _outcome(
         PermissionAction.REVIEW_REQUIRED,
         f"web_fetch needs approval for public hostname {host}",
         risk=PermissionRisk.NETWORK,
-        user_explanation=f"AgentLab will fetch {host}. Normal approval permanently allows this exact hostname in your user configuration.",
+        user_explanation=f"AgentLab will fetch public hostname {host}.",
         agent_instruction="Wait for hostname approval before fetching this page.",
         metadata=web_metadata,
     )
@@ -834,16 +1013,23 @@ def shell_policy_report(
     run_in_background: bool = False,
     dangerously_disable_sandbox: bool = False,
     user_direct_shell: bool = False,
+    tool_call_id: str = "",
 ):
     from agentlab.shell_config import shell_config_from_run_config
     from agentlab.shell_policy import shell_policy_for_command
 
+    context = _permission_context_from_run_config(run_config, mode=PermissionMode.normalize(mode))
+    allowed_domains = set(getattr(run_config, "shell_session_allowed_domains", set()))
+    call_domains = getattr(run_config, "shell_call_allowed_domains", {})
+    if tool_call_id and isinstance(call_domains, dict):
+        allowed_domains.update(call_domains.get(tool_call_id, set()))
     return shell_policy_for_command(
         command,
-        mode=PermissionMode.normalize(mode),
+        mode=context.mode,
         cwd=cwd,
         config=shell_config_from_run_config(run_config),
-        session_allowed_domains=set(getattr(run_config, "shell_session_allowed_domains", set())),
+        effective_policy=effective_permission_policy(context),
+        session_allowed_domains=allowed_domains,
         run_in_background=run_in_background,
         dangerously_disable_sandbox=dangerously_disable_sandbox,
         user_direct_shell=user_direct_shell,
@@ -957,15 +1143,23 @@ def _permission_context_from_run_config(run_config: object | None, *, mode: Perm
     if context is None and isinstance(run_config, dict):
         context = run_config.get("permission_context")
     if isinstance(context, PermissionContext):
+        configured_rules = _permission_rules_from_run_config(run_config)
+        rules = context.rules
+        if not (rules.allow or rules.ask or rules.deny) and (
+            configured_rules.allow or configured_rules.ask or configured_rules.deny
+        ):
+            rules = configured_rules
         return PermissionContext(
             mode=PermissionMode.normalize(mode),
-            rules=context.rules,
+            rules=rules,
             additional_read_directories=context.additional_read_directories,
+            external_write_grants=context.external_write_grants,
             settings_sources=context.settings_sources,
             diagnostics=context.diagnostics,
-            disable_bypass_permissions_mode=context.disable_bypass_permissions_mode,
+            disable_dangerous_bypass=context.disable_dangerous_bypass,
             disable_auto_mode=context.disable_auto_mode,
-            bypass_authorized=context.bypass_authorized,
+            dangerous_bypass=context.dangerous_bypass,
+            approval_policy=context.approval_policy,
             should_avoid_permission_prompts=context.should_avoid_permission_prompts,
             caller_kind=context.caller_kind,
             caller_id=context.caller_id,
@@ -989,25 +1183,18 @@ def permission_context_from_run_config(run_config: object | None, *, mode: Permi
     return _permission_context_from_run_config(run_config, mode=PermissionMode.normalize(configured_mode))
 
 
-def _read_path_in_permission_scope(descriptor: ToolDescriptor, arguments: dict, cwd: Path, context: PermissionContext) -> bool:
+def _sensitive_read_target(descriptor: ToolDescriptor, arguments: dict, cwd: Path) -> Path | None:
     if not descriptor.path_arg:
-        return True
+        return None
     raw = arguments.get(descriptor.path_arg)
     if not raw:
-        return True
+        return None
     try:
         path = Path(raw).expanduser()
-        resolved = (cwd / path).resolve() if not path.is_absolute() else path.resolve()
+        resolved = (cwd / path).resolve(strict=False) if not path.is_absolute() else path.resolve(strict=False)
     except OSError:
-        return False
-    roots = (cwd.resolve(), *context.additional_read_directories)
-    for root in roots:
-        try:
-            resolved.relative_to(root.resolve())
-            return True
-        except ValueError:
-            continue
-    return False
+        return Path(raw).expanduser()
+    return resolved if is_sensitive_path(resolved, cwd) else None
 
 
 def _rule_values(config: object, name: str) -> tuple[str, ...]:
@@ -1138,14 +1325,6 @@ def _outcome_for_rule(
             metadata=rule_metadata,
         )
     if rule_match.action == PermissionRuleAction.ASK:
-        if mode == PermissionMode.DONT_ASK:
-            return _outcome(
-                PermissionAction.BLOCKED_BY_MODE,
-                f"{tool_name} requires review but dontAsk mode cannot prompt",
-                risk=_risk_for_descriptor(descriptor),
-                agent_instruction="Do not open approval UI in dontAsk mode. Use read-only tools or an explicit allow rule.",
-                metadata=rule_metadata,
-            )
         return _outcome(
             PermissionAction.REVIEW_REQUIRED,
             f"{tool_name} requires review by permission rule {rule_match.rule.raw}",
@@ -1153,8 +1332,24 @@ def _outcome_for_rule(
             agent_instruction="Wait for user approval before continuing.",
             metadata=rule_metadata,
         )
-    if _workspace_path_error(descriptor, arguments, cwd, metadata=rule_metadata) is not None:
-        return _workspace_path_error(descriptor, arguments, cwd, metadata=rule_metadata)  # type: ignore[return-value]
+    external_target = _external_write_target(descriptor, arguments, cwd)
+    if external_target is not None:
+        if is_sensitive_path(external_target, cwd):
+            return _outcome(
+                PermissionAction.HARD_DENY,
+                f"permission rules cannot authorize sensitive external path {external_target}",
+                risk=PermissionRisk.DANGEROUS,
+                metadata={**rule_metadata, "sensitive_path": True, "path": str(external_target)},
+            )
+        return _outcome(
+            PermissionAction.ALLOW,
+            f"{tool_name} external write is allowed by permission rule {rule_match.rule.raw}",
+            risk=PermissionRisk.WORKSPACE_WRITE,
+            metadata={**rule_metadata, "external_write": True, "external_write_path": str(external_target), "human_approval_required": True},
+        )
+    path_error = _workspace_path_error(descriptor, arguments, cwd, context=PermissionContext(mode=mode), metadata=rule_metadata)
+    if path_error is not None:
+        return path_error
     if _requires_protected_path_review(descriptor, arguments, cwd):
         return _protected_path_outcome(tool_name, descriptor, arguments, metadata=rule_metadata)
     return _outcome(
@@ -1178,7 +1373,7 @@ def _requires_protected_path_review(descriptor: ToolDescriptor, arguments: dict,
         for operation in operations:
             for relative in filter(None, (operation.path, operation.move_path)):
                 try:
-                    if is_sensitive_path(resolve_workspace_path(cwd, relative), cwd):
+                    if is_protected_write_path(resolve_workspace_path(cwd, relative), cwd):
                         return True
                 except ValueError:
                     continue
@@ -1190,7 +1385,7 @@ def _requires_protected_path_review(descriptor: ToolDescriptor, arguments: dict,
         resolved = resolve_workspace_path(cwd, path_value)
     except ValueError:
         return False
-    return is_sensitive_path(resolved, cwd)
+    return is_protected_write_path(resolved, cwd)
 
 
 def _is_plan_artifact_write(descriptor: ToolDescriptor, arguments: dict, *, run_config: object | None = None) -> bool:
@@ -1228,7 +1423,31 @@ def _protected_path_outcome(tool_name: str, descriptor: ToolDescriptor, argument
     )
 
 
-def _workspace_path_error(descriptor: ToolDescriptor, arguments: dict, cwd: Path, *, metadata: dict[str, Any]) -> PermissionOutcome | None:
+def _external_write_target(descriptor: ToolDescriptor, arguments: dict, cwd: Path) -> Path | None:
+    if ToolCapability.WRITE_WORKSPACE not in descriptor.capabilities or descriptor.name == "apply_patch":
+        return None
+    path_value = arguments.get(descriptor.path_arg or "path")
+    if not path_value:
+        return None
+    raw = Path(path_value).expanduser()
+    candidate = raw if raw.is_absolute() else cwd / raw
+    resolved = candidate.resolve(strict=False)
+    try:
+        resolved.relative_to(cwd.resolve())
+        return None
+    except ValueError:
+        return resolved
+
+
+def _workspace_path_error(
+    descriptor: ToolDescriptor,
+    arguments: dict,
+    cwd: Path,
+    *,
+    context: PermissionContext,
+    metadata: dict[str, Any],
+    tool_call_id: str = "",
+) -> PermissionOutcome | None:
     if ToolCapability.WRITE_WORKSPACE not in descriptor.capabilities:
         return None
     if descriptor.name == "apply_patch":
@@ -1260,13 +1479,41 @@ def _workspace_path_error(descriptor: ToolDescriptor, arguments: dict, cwd: Path
     try:
         resolve_workspace_path(cwd, path_value)
     except ValueError:
+        target = _external_write_target(descriptor, arguments, cwd)
+        if target is None:
+            return _outcome(
+                PermissionAction.HARD_DENY,
+                f"invalid write path: {path_value}",
+                risk=PermissionRisk.DANGEROUS,
+                metadata=metadata,
+            )
+        policy = effective_permission_policy(context)
+        if policy.dangerous_bypass or any(
+            grant.permits(target, tool_call_id=tool_call_id)
+            for grant in policy.external_write_grants
+        ):
+            return None
+        if is_sensitive_path(target, cwd):
+            return _outcome(
+                PermissionAction.HARD_DENY,
+                f"sensitive external path cannot be written: {target}",
+                risk=PermissionRisk.DANGEROUS,
+                agent_instruction="Do not write credentials, key material, or protected control files.",
+                metadata={**metadata, "sensitive_path": True, "path": str(target)},
+            )
         return _outcome(
-            PermissionAction.HARD_DENY,
-            f"path escapes workspace: {path_value}",
-            risk=PermissionRisk.DANGEROUS,
-            agent_instruction="Do not write outside the workspace. Choose a path under the project root.",
-            safer_alternative="Write to a workspace-relative path.",
-            metadata=metadata,
+            PermissionAction.REVIEW_REQUIRED,
+            f"workspace-external write requires human approval: {target}",
+            risk=PermissionRisk.WORKSPACE_WRITE,
+            agent_instruction="Wait for the user to approve this exact external path.",
+            safer_alternative="Write inside the workspace when possible.",
+            metadata={
+                **metadata,
+                "external_write": True,
+                "external_write_path": str(target),
+                "human_approval_required": True,
+                "auto_review_forbidden": True,
+            },
         )
     return None
 

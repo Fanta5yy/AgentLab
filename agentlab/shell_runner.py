@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
-from agentlab.permissions import PermissionMode, permission_context_from_run_config
+from agentlab.permissions import ApprovalPolicy, PermissionMode, effective_permission_policy, permission_context_from_run_config
 from agentlab.shell_config import ShellConfig
 from agentlab.shell_environment import ShellEnvironmentSnapshot
 from agentlab.shell_jobs import ActiveShellJob, ShellJobManager
@@ -20,6 +20,7 @@ from agentlab.shell_policy import ShellPolicyReport
 from agentlab.shell_proxy import DomainPolicy, DomainProxy
 from agentlab.shell_sandbox import (
     EffectiveSandboxPolicy,
+    SandboxExecution,
     SandboxStatus,
     SeatbeltBackend,
     ShellSandboxBackend,
@@ -65,7 +66,9 @@ class ShellRunner:
 
         if ctx.session is None:
             return ToolResult(ToolStatus.ERROR, "Bash requires an active v8 session.", {"error_type": "session_required"})
-        if not request.policy.sandboxed:
+        permission = permission_context_from_run_config(ctx.run_config, mode=request.permission_mode)
+        effective_permission = effective_permission_policy(permission)
+        if not request.policy.sandboxed and not effective_permission.dangerous_bypass:
             return ToolResult(
                 ToolStatus.ERROR,
                 "Bash execution was blocked because this AgentLab version requires an available macOS Seatbelt sandbox.",
@@ -88,7 +91,8 @@ class ShellRunner:
         command_path, wrapper_path, final_cwd_path = _write_runtime_files(runtime_dir, request.command, environment.bootstrap)
         del command_path
 
-        session_domains = getattr(ctx.run_config, "shell_session_allowed_domains", set())
+        session_domains = set(getattr(ctx.run_config, "shell_session_allowed_domains", set()))
+        session_domains.update(getattr(ctx.run_config, "shell_call_allowed_domains", {}).get(ctx.tool_call_id, set()))
         domain_policy = DomainPolicy(
             allowed_patterns=request.config.network.allowed_domains,
             denied_patterns=request.config.network.denied_domains,
@@ -98,7 +102,8 @@ class ShellRunner:
         interactive = (
             not request.run_in_background
             and request.origin in {ShellExecutionOrigin.AGENT, ShellExecutionOrigin.USER_DIRECT}
-            and PermissionMode.normalize(request.permission_mode) != PermissionMode.DONT_ASK
+            and effective_permission.approval_policy == ApprovalPolicy.ON_REQUEST
+            and request.policy.sandboxed
         )
         proxy = DomainProxy(
             domain_policy,
@@ -109,7 +114,7 @@ class ShellRunner:
 
         sandboxed = request.policy.sandboxed
         backend = shell_sandbox_backend(request.config)
-        status = backend.status()
+        status = backend.status() if sandboxed else SandboxStatus("none", True, "explicit dangerous bypass", ("full_access",), "not_applicable")
         if sandboxed and not status.available:
             shutil.rmtree(runtime_dir, ignore_errors=True)
             return ToolResult(
@@ -123,18 +128,22 @@ class ShellRunner:
                     **request.policy.metadata(),
                 },
             )
-        await proxy.start()
-        env = environment.runtime_env(runtime_dir, proxy_url=proxy.url)
-        effective_policy = EffectiveSandboxPolicy(
-            request.workspace.resolve(),
-            cwd,
-            runtime_dir,
-            request.config,
-            request.policy,
-            request.additional_read_directories,
-            proxy.port,
-        )
-        execution = backend.prepare(effective_policy, wrapper_path)
+        if sandboxed:
+            await proxy.start()
+            env = environment.runtime_env(runtime_dir, proxy_url=proxy.url)
+            sandbox_policy = EffectiveSandboxPolicy(
+                request.workspace.resolve(),
+                cwd,
+                runtime_dir,
+                request.config,
+                request.policy,
+                request.additional_read_directories,
+                proxy.port,
+            )
+            execution = backend.prepare(sandbox_policy, wrapper_path)
+        else:
+            env = environment.runtime_env(runtime_dir, proxy_url="")
+            execution = SandboxExecution(("/bin/zsh", "-df", str(wrapper_path)), False, "none")
 
         manager = ShellJobManager.for_session(ctx.session)
 
@@ -264,9 +273,12 @@ def _validated_cwd(request: ShellRunRequest, ctx: ToolExecutionContext) -> tuple
     candidate = request.cwd.resolve(strict=False)
     permission = permission_context_from_run_config(ctx.run_config, mode=request.permission_mode)
     configured = tuple(_resolve_setting_path(workspace, value) for value in request.config.filesystem.allow_write)
-    roots = (workspace, *permission.additional_read_directories, *configured)
+    roots = (workspace, *configured)
     if candidate.exists() and candidate.is_dir() and any(_is_within(candidate, root) for root in roots):
         return candidate, False
+    # A legacy or manually corrupted session cwd must not survive merely
+    # because the command fails before the normal cwd propagation step.
+    ctx.session.set_shell_cwd(workspace)
     return workspace, True
 
 
@@ -306,7 +318,7 @@ def _propagate_cwd(ctx: ToolExecutionContext, request: ShellRunRequest, final_cw
     workspace = request.workspace.resolve()
     permission = permission_context_from_run_config(ctx.run_config, mode=request.permission_mode)
     configured = tuple(_resolve_setting_path(workspace, value) for value in request.config.filesystem.allow_write)
-    roots = (workspace, *permission.additional_read_directories, *configured)
+    roots = (workspace, *configured)
     reset = not candidate.exists() or not candidate.is_dir() or not any(_is_within(candidate, root) for root in roots)
     if reset:
         candidate = workspace

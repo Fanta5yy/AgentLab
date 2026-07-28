@@ -3,15 +3,16 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from pathlib import Path
 from time import monotonic
 from typing import Any
 
 from agentlab.core.models import AgentRunConfig, ApprovalDecision, ToolStepState
-from agentlab.core.auto_reviewer import AutoClassifierAudit, AutoReviewAction, AutoReviewResult, ProviderAutoReviewer, RuleBasedAutoReviewer
+from agentlab.core.auto_reviewer import AutoClassifierAudit, AutoReviewAction, AutoReviewResult, AutoReviewRisk, ProviderAutoReviewer, RuleBasedAutoReviewer
 from agentlab.core.file_mutations import FileMutationError, ReadStateCache, prepare_edit, prepare_patch, prepare_write
 from agentlab.core.sandbox import GitWorktreeSandbox
-from agentlab.permissions import PermissionAction, PermissionDecision, PermissionMode, PermissionOutcome, PermissionRisk, describe_tool, decide_tool_permission_outcome, permission_context_from_run_config, shell_policy_report, tool_allowlist_allows
+from agentlab.permissions import PermissionAction, PermissionDecision, PermissionMode, PermissionOutcome, PermissionRisk, PermissionWriteGrant, describe_tool, decide_tool_permission_outcome, permission_context_from_run_config, shell_policy_report, tool_allowlist_allows
 from agentlab.shell_errors import is_shell_unavailable_error, is_worktree_head_missing_error, shell_unavailable_message, shell_unavailable_metadata
 from agentlab.session_runtime import SessionRuntime
 from agentlab.tools import ToolRegistry, ToolResult, ToolStatus
@@ -163,6 +164,7 @@ class ToolExecutor:
                 run_config=self.run_config,
                 session_id=self.session.session_id,
                 user_direct_shell=user_direct_shell,
+                tool_call_id=tool_call.id,
             )
         if tool_call.name == "Bash":
             denied_resource = self._previously_denied_file_resource(str(tool_call.arguments.get("command") or ""))
@@ -188,6 +190,7 @@ class ToolExecutor:
                 run_in_background=bool(tool_call.arguments.get("run_in_background", False)),
                 dangerously_disable_sandbox=bool(tool_call.arguments.get("dangerouslyDisableSandbox", False)),
                 user_direct_shell=user_direct_shell,
+                tool_call_id=tool_call.id,
             )
             if report.workspace_write:
                 from agentlab.core.file_mutations import snapshot_write_roots
@@ -202,7 +205,8 @@ class ToolExecutor:
                         allow_workspace_root=True,
                     )
                 except FileMutationError as exc:
-                    action = PermissionAction.BLOCKED_BY_MODE if self.permission_mode == PermissionMode.DONT_ASK else PermissionAction.REVIEW_REQUIRED
+                    context = permission_context_from_run_config(self.run_config, mode=self.permission_mode)
+                    action = PermissionAction.BLOCKED_BY_MODE if context.approval_policy.value == "never" else PermissionAction.REVIEW_REQUIRED
                     outcome = PermissionOutcome(
                         action,
                         "Bash workspace snapshot exceeds rewind budget",
@@ -238,6 +242,8 @@ class ToolExecutor:
                     safer_alternative=outcome.safer_alternative,
                     metadata=outcome.metadata,
                 )
+        if decision == PermissionDecision.ALLOW and outcome.metadata.get("external_write"):
+            self._grant_external_write(tool_call, scope="session" if outcome.reason == "session approval memory" else "once")
         step.permission_decision = decision.value
         step.metadata.update(outcome.metadata_dict())
         if tool_call.name == "Bash":
@@ -249,10 +255,12 @@ class ToolExecutor:
                 run_in_background=bool(tool_call.arguments.get("run_in_background", tool_call.arguments.get("runInBackground", False))),
                 dangerously_disable_sandbox=bool(tool_call.arguments.get("dangerously_disable_sandbox", tool_call.arguments.get("dangerouslyDisableSandbox", False))),
                 user_direct_shell=user_direct_shell,
+                tool_call_id=tool_call.id,
             )
             step.metadata.update(report.metadata())
         if str(tool_call.name).startswith("mcp__") or tool_call.name == "mcp_call_tool":
             step.metadata.update(self._mcp_permission_metadata(tool_call.name, tool_call.arguments))
+        self._record_permission_decision(tool_call, outcome, decision, step.metadata)
         return step, decision, outcome
 
     def _previously_denied_file_resource(self, command: str) -> str:
@@ -287,17 +295,29 @@ class ToolExecutor:
                 from agentlab.tools.workspace_files import WorkspaceFileService
 
                 raw_path = getattr(args, "file_path", None) or getattr(args, "notebook_path", None)
-                target = WorkspaceFileService(workspace).resolve(raw_path, ctx=ToolExecutionContext(run_config=self.run_config, permission_mode=self.permission_mode), write=True)
-                if target.relative_path is None:
-                    raise FileMutationError("writes outside the workspace are not allowed", error_type="path_escape", path=str(target.absolute_path))
+                raw = Path(raw_path).expanduser()
+                resolved = raw.resolve(strict=False) if raw.is_absolute() else (workspace / raw).resolve(strict=False)
+                try:
+                    resolved.relative_to(workspace.resolve())
+                except ValueError:
+                    context = permission_context_from_run_config(self.run_config, mode=self.permission_mode)
+                    if not any(grant.permits(resolved, tool_call_id=tool_call.id) for grant in context.external_write_grants):
+                        return None, None
+                target = WorkspaceFileService(workspace).resolve(
+                    raw_path,
+                    ctx=ToolExecutionContext(run_config=self.run_config, permission_mode=self.permission_mode, tool_call_id=tool_call.id),
+                    write=True,
+                )
+                mutation_root = target.root
                 if tool_call.name == "NotebookEdit":
                     return None, None
                 file_path = target.relative_path
             else:
+                mutation_root = workspace
                 file_path = None
             if tool_call.name in {"Write", "write_file"}:
                 plan = prepare_write(
-                    workspace,
+                    mutation_root,
                     file_path=file_path or args.file_path,
                     content=args.content,
                     read_cache=self.read_state,
@@ -306,7 +326,7 @@ class ToolExecutor:
                 )
             elif tool_call.name in {"Edit", "edit_file"}:
                 plan = prepare_edit(
-                    workspace,
+                    mutation_root,
                     file_path=file_path or args.file_path,
                     old_string=args.old_string,
                     new_string=args.new_string,
@@ -343,23 +363,15 @@ class ToolExecutor:
             if server and tool:
                 tool_info = lookup(server, tool)
         if tool_info is not None and getattr(tool_info, "plan_safe", False) and not getattr(tool_info, "destructive", False):
-            return PermissionOutcome(PermissionAction.ALLOW, "MCP tool is plan-safe/read-only", risk=PermissionRisk.READ_ONLY, metadata=fallback.metadata)
-        if self.permission_mode in {PermissionMode.PLAN, PermissionMode.DONT_ASK}:
+            return PermissionOutcome(PermissionAction.ALLOW, "MCP tool is plan-safe/read-only", risk=PermissionRisk.READ_ONLY, metadata={**fallback.metadata, "mcp_destructive": False})
+        if self.permission_mode == PermissionMode.PLAN:
             return PermissionOutcome(
                 PermissionAction.BLOCKED_BY_MODE,
                 f"MCP tool may affect external state and is blocked in {self.permission_mode.value} mode",
                 risk=PermissionRisk.EXTERNAL_SIDE_EFFECT,
                 agent_instruction="Use read-only MCP tools in plan mode or propose a plan before external side effects.",
                 safer_alternative="Use a safe/read-only MCP tool.",
-                metadata=fallback.metadata,
-            )
-        if tool_info is None and self.permission_mode == PermissionMode.DONT_ASK:
-            return PermissionOutcome(
-                PermissionAction.BLOCKED_BY_MODE,
-                "MCP tool is not cached/classified and dontAsk mode cannot prompt",
-                risk=PermissionRisk.UNKNOWN,
-                agent_instruction="Use cached safe/read-only MCP tools or explicit allow rules in dontAsk mode.",
-                metadata=fallback.metadata,
+                metadata={**fallback.metadata, "mcp_unclassified": True},
             )
         if tool_info is None:
             return PermissionOutcome(
@@ -375,7 +387,13 @@ class ToolExecutor:
             risk=PermissionRisk.EXTERNAL_SIDE_EFFECT,
             user_explanation=f"MCP tool {getattr(tool_info, 'server', '')}/{getattr(tool_info, 'name', '')} may have side effects.",
             agent_instruction="Explain why this external tool is needed and wait for review.",
-            metadata=fallback.metadata,
+            metadata={
+                **fallback.metadata,
+                "mcp_destructive": bool(getattr(tool_info, "destructive", False)),
+                "mcp_server": str(getattr(tool_info, "server", "")),
+                "mcp_tool": str(getattr(tool_info, "name", "")),
+                "auto_review_forbidden": bool(getattr(tool_info, "destructive", False)),
+            },
         )
 
     def _mcp_direct_permission_outcome(self, tool_name: str, *, fallback: PermissionOutcome) -> PermissionOutcome:
@@ -387,8 +405,8 @@ class ToolExecutor:
         if tool_info is None:
             return fallback
         if getattr(tool_info, "plan_safe", False) and not getattr(tool_info, "destructive", False):
-            return PermissionOutcome(PermissionAction.ALLOW, "MCP tool is plan-safe/read-only", risk=PermissionRisk.READ_ONLY, metadata=fallback.metadata)
-        if self.permission_mode in {PermissionMode.PLAN, PermissionMode.DONT_ASK}:
+            return PermissionOutcome(PermissionAction.ALLOW, "MCP tool is plan-safe/read-only", risk=PermissionRisk.READ_ONLY, metadata={**fallback.metadata, "mcp_destructive": False})
+        if self.permission_mode == PermissionMode.PLAN:
             return PermissionOutcome(
                 PermissionAction.BLOCKED_BY_MODE,
                 f"MCP tool may affect external state and is blocked in {self.permission_mode.value} mode",
@@ -403,7 +421,13 @@ class ToolExecutor:
             risk=PermissionRisk.EXTERNAL_SIDE_EFFECT,
             user_explanation=f"MCP tool {getattr(tool_info, 'server', '')}/{getattr(tool_info, 'name', '')} may have side effects.",
             agent_instruction="Explain why this external tool is needed and wait for review.",
-            metadata=fallback.metadata,
+            metadata={
+                **fallback.metadata,
+                "mcp_destructive": bool(getattr(tool_info, "destructive", False)),
+                "mcp_server": str(getattr(tool_info, "server", "")),
+                "mcp_tool": str(getattr(tool_info, "name", "")),
+                "auto_review_forbidden": bool(getattr(tool_info, "destructive", False)),
+            },
         )
 
     async def auto_review(self, tool_call, outcome: PermissionOutcome) -> tuple[AutoReviewResult, AutoClassifierAudit | None]:
@@ -416,17 +440,14 @@ class ToolExecutor:
                 AutoReviewAction.ESCALATE_TO_USER,
                 "Bash AST parsing or semantic classification is unknown; provider auto-review cannot approve it",
                 "Simplify the command into inspectable subcommands or ask the user for approval.",
+                AutoReviewRisk.HIGH,
             ), None
-        if (
-            outcome.risk == PermissionRisk.NETWORK
-            or outcome.metadata.get("web_domain_approval")
-            or outcome.metadata.get("shell_sandboxed") is False
-            or outcome.metadata.get("requires_non_rewindable_approval")
-        ):
+        if self._auto_review_requires_human(tool_call, outcome):
             return AutoReviewResult(
                 AutoReviewAction.ESCALATE_TO_USER,
-                "network and non-rewindable Bash approvals require human review",
+                "host policy requires human review for this high-risk boundary",
                 outcome.safer_alternative or "Ask the user to approve this exact operation.",
+                AutoReviewRisk.HIGH,
             ), None
         context = permission_context_from_run_config(self.run_config, mode=self.permission_mode)
         if context.disable_auto_mode:
@@ -434,25 +455,50 @@ class ToolExecutor:
                 AutoReviewAction.ESCALATE_TO_USER,
                 "auto mode is disabled by AgentLab settings",
                 outcome.safer_alternative,
+                AutoReviewRisk.HIGH,
             ), None
-        # Settings-backed sessions use Claude-style semantic review.  Legacy
-        # callers retain the deterministic reviewer during the migration.
-        if getattr(self.run_config, "permission_context", None) is not None:
-            reviewer = ProviderAutoReviewer(
-                provider=self.provider,
-                model=context.auto_review_model or getattr(self.run_config, "auto_review_model", "") or self.model,
-                timeout_seconds=getattr(self.run_config, "auto_review_timeout_seconds", 20),
-                max_context_chars=getattr(self.run_config, "auto_review_max_context_chars", 12_000),
+        reviewer = ProviderAutoReviewer(
+            provider=self.provider,
+            model=context.auto_review_model or getattr(self.run_config, "auto_review_model", "") or self.model,
+            timeout_seconds=getattr(self.run_config, "auto_review_timeout_seconds", 20),
+            max_context_chars=getattr(self.run_config, "auto_review_max_context_chars", 12_000),
+        )
+        recent = self._recent_permission_context()
+        result, audit = await reviewer.review(
+            tool_name=tool_call.name,
+            arguments=tool_call.arguments,
+            outcome=outcome,
+            recent_context=recent,
+        )
+        if result.action == AutoReviewAction.APPROVE and result.risk in {AutoReviewRisk.HIGH, AutoReviewRisk.CRITICAL}:
+            result = AutoReviewResult(
+                AutoReviewAction.ESCALATE_TO_USER,
+                "reviewer marked the request high risk; host policy forbids automatic approval",
+                outcome.safer_alternative,
+                result.risk,
             )
-            recent = self._recent_permission_context()
-            result, audit = await reviewer.review(
-                tool_name=tool_call.name,
-                arguments=tool_call.arguments,
-                outcome=outcome,
-                recent_context=recent,
+            audit = replace(audit, action=result.action, reason=result.reason)
+        return result, audit
+
+    def _auto_review_requires_human(self, tool_call, outcome: PermissionOutcome) -> bool:
+        if outcome.risk in {PermissionRisk.DANGEROUS, PermissionRisk.MIGRATION, PermissionRisk.UNKNOWN}:
+            return True
+        if any(
+            outcome.metadata.get(key)
+            for key in (
+                "sensitive_path",
+                "protected_path",
+                "external_write",
+                "auto_review_forbidden",
+                "requires_non_rewindable_approval",
+                "mcp_destructive",
             )
-            return result, audit
-        return self.auto_reviewer.review(tool_name=tool_call.name, arguments=tool_call.arguments, outcome=outcome), None
+        ):
+            return True
+        if outcome.metadata.get("shell_sandboxed") is False:
+            return True
+        name = str(tool_call.name).lower()
+        return any(marker in name for marker in ("delete", "remove", "publish", "release", "send_message", "payment"))
 
     def _recent_permission_context(self) -> str:
         try:
@@ -494,7 +540,25 @@ class ToolExecutor:
             "mcp_destructive": getattr(tool_info, "destructive", False),
         }
 
-    def remember_approval(self, tool_call, decision: ApprovalDecision) -> None:
+    def remember_approval(self, tool_call, decision: ApprovalDecision, *, source: str = "user") -> None:
+        try:
+            self.session.append(
+                "security_event",
+                {
+                    "event": "approval_resolution",
+                    "tool_call_id": str(tool_call.id),
+                    "tool": str(tool_call.name),
+                    "approved": decision.approved,
+                    "action": decision.action.value,
+                    "scope": decision.remember,
+                    "source": source,
+                },
+                force_fsync=True,
+            )
+        except Exception:
+            pass
+        if decision.approved:
+            self._grant_external_write(tool_call, scope="session" if decision.remember == "session" else "once")
         if tool_call.name == "Bash" and decision.approved:
             report = shell_policy_report(
                 command=str(tool_call.arguments.get("command") or ""),
@@ -502,13 +566,21 @@ class ToolExecutor:
                 cwd=self.cwd,
                 run_config=self.run_config,
                 run_in_background=bool(tool_call.arguments.get("run_in_background", False)),
+                tool_call_id=tool_call.id,
             )
             if not report.sandboxed:
                 return
-            self.run_config.shell_session_allowed_domains.update(report.plan.hosts)
+            if decision.remember == "session":
+                self.run_config.shell_session_allowed_domains.update(report.plan.hosts)
+            else:
+                self.run_config.shell_call_allowed_domains.setdefault(tool_call.id, set()).update(report.plan.hosts)
             for host in report.plan.hosts:
                 try:
-                    self.session.append("shell_domain_decision", {"host": host, "decision": "session_allow", "source": "Bash"}, force_fsync=True)
+                    self.session.append(
+                        "shell_domain_decision",
+                        {"host": host, "decision": "session_allow" if decision.remember == "session" else "once_allow", "source": source, "tool_call_id": tool_call.id},
+                        force_fsync=True,
+                    )
                 except Exception:
                     pass
         if tool_call.name == "web_fetch" and decision.approved:
@@ -517,9 +589,16 @@ class ToolExecutor:
 
             host = normalize_domain(urlsplit(str(tool_call.arguments.get("url") or "")).hostname or "")
             if host:
-                self.run_config.shell_session_allowed_domains.add(host)
+                if decision.remember == "session":
+                    self.run_config.shell_session_allowed_domains.add(host)
+                else:
+                    self.run_config.shell_call_allowed_domains.setdefault(tool_call.id, set()).add(host)
                 try:
-                    self.session.append("shell_domain_decision", {"host": host, "decision": "session_allow", "source": "web_fetch"}, force_fsync=True)
+                    self.session.append(
+                        "shell_domain_decision",
+                        {"host": host, "decision": "session_allow" if decision.remember == "session" else "once_allow", "source": source, "tool_call_id": tool_call.id},
+                        force_fsync=True,
+                    )
                 except Exception:
                     pass
                 if decision.remember == "user_web_host":
@@ -563,6 +642,76 @@ class ToolExecutor:
         )
         if key:
             self.session_permissions[key] = decision
+
+    def _grant_external_write(self, tool_call, *, scope: str) -> None:
+        if tool_call.name not in {"Write", "Edit", "NotebookEdit", "write_file", "edit_file"}:
+            return
+        raw_path = tool_call.arguments.get("file_path") or tool_call.arguments.get("notebook_path")
+        if not raw_path:
+            return
+        raw = Path(str(raw_path)).expanduser()
+        target = raw.resolve(strict=False) if raw.is_absolute() else (self.cwd / raw).resolve(strict=False)
+        try:
+            target.relative_to(self.cwd.resolve())
+            return
+        except ValueError:
+            pass
+        context = permission_context_from_run_config(self.run_config, mode=self.permission_mode)
+        grant = PermissionWriteGrant(target, "" if scope == "session" else str(tool_call.id), scope)
+        if grant in context.external_write_grants:
+            return
+        self.run_config.permission_context = replace(
+            context,
+            external_write_grants=(*context.external_write_grants, grant),
+        )
+
+    def _record_permission_decision(self, tool_call, outcome: PermissionOutcome, decision: PermissionDecision, metadata: dict[str, Any]) -> None:
+        audit = {
+            "event": "permission_decision",
+            "tool_call_id": str(tool_call.id),
+            "tool": str(tool_call.name),
+            "decision": decision.value,
+            "action": outcome.action.value,
+            "risk": outcome.risk.value,
+            "reason": outcome.reason,
+            "approval_policy": str(metadata.get("approval_policy") or ""),
+            "approval_reviewer": str(metadata.get("approval_reviewer") or ""),
+            "matched_rule": str(metadata.get("matched_rule") or ""),
+            "matched_rule_source": str(metadata.get("matched_rule_source") or ""),
+            "sandbox_backend": str(metadata.get("shell_sandbox_backend") or metadata.get("sandbox_backend_status") or ""),
+            "sandboxed": metadata.get("shell_sandboxed"),
+            "external_write": bool(metadata.get("external_write")),
+            "network": bool(metadata.get("shell_network") or outcome.risk == PermissionRisk.NETWORK),
+        }
+        try:
+            self.session.append("security_event", audit)
+        except Exception:
+            pass
+
+    def record_auto_review(self, tool_call, result: AutoReviewResult, audit: AutoClassifierAudit | None) -> None:
+        payload = {
+            "event": "auto_review_result",
+            "tool_call_id": str(tool_call.id),
+            "tool": str(tool_call.name),
+            "decision": result.action.value,
+            "risk": result.risk.value,
+            "reason": result.reason,
+            "grant": result.grant,
+            "model": audit.model if audit is not None else "",
+            "duration_ms": audit.duration_ms if audit is not None else 0,
+            "fallback": audit.fallback if audit is not None else "host_policy",
+        }
+        try:
+            self.session.append("security_event", payload, force_fsync=True)
+        except Exception:
+            pass
+
+    def _clear_call_scoped_grants(self, tool_call_id: str) -> None:
+        self.run_config.shell_call_allowed_domains.pop(tool_call_id, None)
+        context = permission_context_from_run_config(self.run_config, mode=self.permission_mode)
+        retained = tuple(grant for grant in context.external_write_grants if grant.tool_call_id != tool_call_id)
+        if retained != context.external_write_grants:
+            self.run_config.permission_context = replace(context, external_write_grants=retained)
 
     async def execute(
         self,
@@ -613,14 +762,17 @@ class ToolExecutor:
             subagent_supervisor=self.subagent_supervisor,
         )
         try:
-            result = await self.registry.run_validated(tool_call.name, tool_call.arguments, ctx)
-        except asyncio.CancelledError:
-            ended_at = monotonic()
-            step.status = ToolStatus.CANCELLED.value
-            step.result = f"Tool cancelled: {tool_call.name}"
-            step.duration_ms = int((ended_at - started_at) * 1000)
-            step.error_type = "cancelled"
-            return ToolResult(ToolStatus.CANCELLED, step.result, {"duration_ms": step.duration_ms, "error_type": "cancelled"})
+            try:
+                result = await self.registry.run_validated(tool_call.name, tool_call.arguments, ctx)
+            except asyncio.CancelledError:
+                ended_at = monotonic()
+                step.status = ToolStatus.CANCELLED.value
+                step.result = f"Tool cancelled: {tool_call.name}"
+                step.duration_ms = int((ended_at - started_at) * 1000)
+                step.error_type = "cancelled"
+                return ToolResult(ToolStatus.CANCELLED, step.result, {"duration_ms": step.duration_ms, "error_type": "cancelled"})
+        finally:
+            self._clear_call_scoped_grants(str(tool_call.id))
         ended_at = monotonic()
         step.status = result.status.value
         step.result = result.content

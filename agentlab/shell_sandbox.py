@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
+from agentlab.permissions import sensitive_path_roots
 from agentlab.shell_config import ShellConfig
 from agentlab.shell_policy import ShellPolicyReport
 
@@ -95,20 +96,7 @@ class EffectiveSandboxPolicy:
     @property
     def read_roots(self) -> tuple[Path, ...]:
         workspace = self.workspace.resolve()
-        roots = [
-            Path("/usr"),
-            Path("/System"),
-            Path("/Library"),
-            Path("/opt"),
-            Path("/etc"),
-            Path("/var/db/timezone"),
-            # Git invokes xcode-select before its own implementation.  This
-            # system selector is read-only and does not expand workspace I/O.
-            Path("/var/select"),
-            workspace,
-            self.runtime_dir.resolve(),
-            *self.additional_read_directories,
-        ]
+        roots = [Path("/")]
         roots.extend(_resolve_setting_path(workspace, value) for value in self.config.filesystem.allow_read)
         roots.extend(self.write_roots)
         return _unique_paths(roots)
@@ -244,29 +232,22 @@ def compile_seatbelt_profile(policy: EffectiveSandboxPolicy) -> str:
 
 def _sensitive_denies(workspace: Path, policy: EffectiveSandboxPolicy) -> list[str]:
     home = Path.home().resolve()
-    workspace_sensitive_paths = [workspace / ".env", workspace / ".agentlab"]
-    home_sensitive_paths = [
-        home / ".ssh",
-        home / ".aws",
-        home / ".config" / "gcloud",
-        home / ".azure",
-        home / ".kube",
-        home / ".docker" / "config.json",
-        home / ".netrc",
-        home / ".npmrc",
-        home / ".pypirc",
-        home / ".git-credentials",
-    ]
+    credential_files = [home / ".netrc", home / ".npmrc", home / ".pypirc", home / ".git-credentials"]
+    workspace_sensitive = {
+        (workspace / ".agentlab").resolve(strict=False),
+        (workspace / ".mcp.json").resolve(strict=False),
+    }
     lines = [
-        _deny_workspace_env_paths("file-read-data", workspace),
-        _deny_workspace_env_paths("file-write*", workspace),
+        _deny_secret_env_paths("file-read-data"),
+        _deny_secret_env_paths("file-write*"),
+        _deny_key_files("file-read-data"),
+        _deny_key_files("file-write*"),
     ]
-    for path in workspace_sensitive_paths:
-        lines.append(_deny_path("file-read-data", path))
-        lines.append(_deny_path("file-write*", path))
-    for path in home_sensitive_paths:
-        lines.append(_deny_path("file-read*", path))
-        lines.append(_deny_path("file-write*", path))
+    for path in (*sensitive_path_roots(workspace), *credential_files):
+        resolved = path.resolve(strict=False)
+        read_operation = "file-read-data" if resolved in workspace_sensitive else "file-read*"
+        lines.append(_deny_path(read_operation, resolved))
+        lines.append(_deny_path("file-write*", resolved))
     git = workspace / ".git"
     if policy.report.plan.git_metadata_write:
         lines.extend(
@@ -297,8 +278,17 @@ def _deny_path(operation: str, path: Path, *, literal: bool = False) -> str:
     return f'(deny {operation} ({form} "{_escape_sb(path.resolve(strict=False))}"))'
 
 
-def _deny_workspace_env_paths(operation: str, workspace: Path) -> str:
-    pattern = re.escape(str(workspace.resolve() / ".env")) + r"[^/]*"
+def _deny_secret_env_paths(operation: str) -> str:
+    non_example = r"e($|[^x/][^/]*|x($|[^a/][^/]*|a($|[^m/][^/]*|m($|[^p/][^/]*|p($|[^l/][^/]*|l($|[^e/][^/]*|e[^/]+)))))))"
+    non_sample = r"s($|[^a/][^/]*|a($|[^m/][^/]*|m($|[^p/][^/]*|p($|[^l/][^/]*|l($|[^e/][^/]*|e[^/]+)))))"
+    non_template = r"t($|[^e/][^/]*|e($|[^m/][^/]*|m($|[^p/][^/]*|p($|[^l/][^/]*|l($|[^a/][^/]*|a($|[^t/][^/]*|t($|[^e/][^/]*|e[^/]+))))))))"
+    protected_suffix = rf"[^est/][^/]*|{non_example}|{non_sample}|{non_template}"
+    pattern = rf"(^|/)\.env($|\.({protected_suffix}))"
+    return f'(deny {operation} (regex #"{_escape_sb_regex(pattern)}"))'
+
+
+def _deny_key_files(operation: str) -> str:
+    pattern = r"\.(pem|key|p12|pfx)$"
     return f'(deny {operation} (regex #"{_escape_sb_regex(pattern)}"))'
 
 

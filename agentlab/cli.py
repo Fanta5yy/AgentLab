@@ -79,8 +79,7 @@ def main(
     continue_session: bool = typer.Option(False, "--continue", help="Continue the most recently updated v8 session for this workspace."),
     debug: bool = typer.Option(False, "--debug", help="Show provider/tool debug details in the transcript."),
     shell_sandbox_backend: ShellSandboxBackend | None = typer.Option(None, "--shell-sandbox-backend", help="Shell sandbox backend override: seatbelt."),
-    shell_auto_allow_sandboxed: bool | None = typer.Option(None, "--shell-auto-allow-sandboxed/--no-shell-auto-allow-sandboxed", help="Auto-allow sandbox-contained Bash commands."),
-    dangerously_skip_permissions: bool = typer.Option(False, "--dangerously-skip-permissions", help="Enable session-only bypassPermissions mode. This bypasses review prompts but not hard safety boundaries."),
+    dangerously_skip_permissions: bool = typer.Option(False, "--dangerously-skip-permissions", help="Disable approvals and the Shell sandbox for this session."),
 ) -> None:
     """Launch the terminal UI."""
 
@@ -89,7 +88,7 @@ def main(
 
     if dangerously_skip_permissions:
         confirmed = typer.confirm(
-            "bypassPermissions suppresses normal approval prompts for this session. Hard safety boundaries remain. Continue?",
+            "This disables approval prompts and the Shell sandbox for this session. Continue?",
             default=False,
         )
         if not confirmed:
@@ -128,7 +127,6 @@ def main(
             resume_session=resume,
             debug=debug,
             shell_sandbox_backend=shell_sandbox_backend,
-            shell_auto_allow_sandboxed=shell_auto_allow_sandboxed,
             dangerously_skip_permissions=dangerously_skip_permissions,
         ).run()
     except FileNotFoundError as exc:

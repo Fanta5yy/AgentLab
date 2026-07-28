@@ -24,7 +24,7 @@ from agentlab.core.subagent import SubagentRunner, effective_subagent_permission
 from agentlab.env import load_agentlab_env
 from agentlab.mcp import McpManager
 from agentlab.permission_settings import load_permission_settings, trust_project_settings
-from agentlab.permissions import PermissionContext, PermissionMode
+from agentlab.permissions import PermissionContext, PermissionMode, effective_permission_policy
 from agentlab.providers import DeepSeekProvider, LLMProvider
 from agentlab.session_runtime import RewindCandidate, SESSION_SCHEMA_VERSION, SessionEvent, SessionRuntime, SessionSummary
 from agentlab.shell_config import (
@@ -66,7 +66,6 @@ class AgentLabRuntime:
         provider: LLMProvider | None = None,
         mcp_manager: McpManager | None = None,
         shell_sandbox_backend: ShellSandboxBackend | None = None,
-        shell_auto_allow_sandboxed: bool | None = None,
         dangerously_skip_permissions: bool = False,
         run_config: AgentRunConfig | None = None,
         approve_callback: ApprovalCallback | None = None,
@@ -90,20 +89,19 @@ class AgentLabRuntime:
         self.sandbox_review_callback = sandbox_review_callback
         self.run_config = run_config or self._load_run_config(
             shell_sandbox_backend,
-            shell_auto_allow_sandboxed,
         )
         context = self.run_config.permission_context
         if isinstance(context, PermissionContext):
             configured_mode = context.mode if self.permission_mode == PermissionMode.DEFAULT else self.permission_mode
-            if configured_mode == PermissionMode.BYPASS_PERMISSIONS and not dangerously_skip_permissions:
-                configured_mode = PermissionMode.DEFAULT
             if configured_mode == PermissionMode.AUTO and context.disable_auto_mode:
                 configured_mode = PermissionMode.DEFAULT
+            if dangerously_skip_permissions and context.disable_dangerous_bypass:
+                raise ValueError("dangerous permission bypass is disabled by AgentLab settings")
             self.permission_mode = configured_mode
             self.run_config.permission_context = replace(
                 context,
                 mode=configured_mode,
-                bypass_authorized=dangerously_skip_permissions,
+                dangerous_bypass=dangerously_skip_permissions,
             )
         provider_name = type(provider).__name__ if provider is not None else "DeepSeekProvider"
         self.store = SessionRuntime(self.cwd, resume_session, provider=provider_name, model=self.model)
@@ -112,6 +110,7 @@ class AgentLabRuntime:
                 host = str(event.payload.get("host") or "").strip().lower().rstrip(".")
                 if host:
                     self.run_config.shell_session_allowed_domains.add(host)
+        self._record_effective_permission_policy()
         self.store.shell_jobs.notify = lambda event, payload: self.event_sink(event, payload)
         self.registry = create_default_registry(self.cwd, mcp_manager=self.mcp_manager, web_config=self.run_config.web_config)
         self.agent: CodingAgent | None = None
@@ -121,6 +120,28 @@ class AgentLabRuntime:
     @property
     def busy(self) -> bool:
         return self._run_lock.locked()
+
+    def _record_effective_permission_policy(self) -> None:
+        context = self.run_config.permission_context
+        if not isinstance(context, PermissionContext):
+            return
+        policy = effective_permission_policy(context)
+        try:
+            self.store.append(
+                "security_event",
+                {
+                    "event": "effective_permission_policy",
+                    **policy.metadata(),
+                    "settings_sources": list(context.settings_sources),
+                    "project_trusted": context.project_trusted,
+                    "project_settings_digest": context.project_settings_digest,
+                    "sandbox_backend_status": context.sandbox_backend_status,
+                    "auto_review_model": context.auto_review_model,
+                },
+                force_fsync=True,
+            )
+        except Exception:
+            pass
 
     @property
     def session_id(self) -> str:
@@ -238,27 +259,20 @@ class AgentLabRuntime:
                 self.run_config.plan_write_path = ""
         context = self.run_config.permission_context
         if isinstance(context, PermissionContext):
-            if self.permission_mode == PermissionMode.BYPASS_PERMISSIONS and (
-                not self.dangerously_skip_permissions or context.disable_bypass_permissions_mode
-            ):
-                raise ValueError("bypassPermissions requires --dangerously-skip-permissions and must not be disabled by settings")
             if self.permission_mode == PermissionMode.AUTO and context.disable_auto_mode:
                 raise ValueError("auto mode is disabled by AgentLab settings")
             self.run_config.permission_context = replace(context, mode=self.permission_mode)
         if self.agent is not None:
             self.agent.set_permission_mode(self.permission_mode)
+        self._record_effective_permission_policy()
         return self.permission_mode
 
     def cycle_permission_mode(self) -> PermissionMode:
         context = self.run_config.permission_context
-        bypass_available = self.dangerously_skip_permissions and not (
-            isinstance(context, PermissionContext) and context.disable_bypass_permissions_mode
-        )
         auto_available = not (
             isinstance(context, PermissionContext) and context.disable_auto_mode
         )
         next_mode = self.permission_mode.next_interactive(
-            bypass_available=bypass_available,
             auto_available=auto_available,
         )
         return self.set_permission_mode(next_mode)
@@ -275,7 +289,7 @@ class AgentLabRuntime:
             self.run_config.permission_context = replace(
                 context,
                 mode=current_mode,
-                bypass_authorized=self.dangerously_skip_permissions,
+                dangerous_bypass=self.dangerously_skip_permissions,
             )
         self.registry = create_default_registry(self.cwd, mcp_manager=self.mcp_manager, web_config=self.run_config.web_config)
         if self.agent is not None:
@@ -286,6 +300,7 @@ class AgentLabRuntime:
             self.agent.executor.registry = self.registry
             self.agent.executor.run_config = self.run_config
             self.agent.set_permission_mode(current_mode)
+        self._record_effective_permission_policy()
 
     @property
     def project_trust_pending(self) -> bool:
@@ -648,13 +663,11 @@ class AgentLabRuntime:
     def _load_run_config(
         self,
         sandbox_backend: ShellSandboxBackend | None,
-        auto_allow_sandboxed: bool | None,
     ) -> AgentRunConfig:
         loaded = load_permission_settings(self.cwd)
         shell = apply_shell_config_overrides(
             _shell_config_from_permission_settings(loaded),
             sandbox_backend=sandbox_backend,
-            auto_allow_sandboxed=auto_allow_sandboxed,
         )
         validate_shell_config(shell, self.permission_mode)
         return AgentRunConfig(
@@ -666,8 +679,9 @@ class AgentLabRuntime:
                 additional_read_directories=loaded.additional_directories,
                 settings_sources=tuple(item.scope for item in loaded.sources),
                 diagnostics=loaded.diagnostics,
-                disable_bypass_permissions_mode=loaded.disable_bypass_permissions_mode,
+                disable_dangerous_bypass=loaded.disable_dangerous_bypass,
                 disable_auto_mode=loaded.disable_auto_mode,
+                approval_policy=loaded.approval_policy,
                 auto_review_model=loaded.auto_review_model,
                 project_trusted=loaded.project_trusted,
                 project_settings_digest=loaded.project_settings_digest,

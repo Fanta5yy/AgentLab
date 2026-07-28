@@ -112,7 +112,7 @@ async def test_explicit_zero_offset_does_not_authorize_an_edit(tmp_path: Path, r
 
 
 @pytest.mark.asyncio
-async def test_parent_symlink_is_rejected_for_file_tools(tmp_path: Path, runtime_context) -> None:
+async def test_parent_symlink_resolving_inside_workspace_is_readable(tmp_path: Path, runtime_context) -> None:
     _session, context = runtime_context
     registry = create_default_registry(tmp_path)
     real = tmp_path / "real"
@@ -122,8 +122,8 @@ async def test_parent_symlink_is_rejected_for_file_tools(tmp_path: Path, runtime
 
     result = await registry.run_validated("read_file", {"file_path": "linked/target.txt"}, context)
 
-    assert result.status == ToolStatus.ERROR
-    assert result.metadata["error_type"] == "path_kind"
+    assert result.status == ToolStatus.OK
+    assert result.content.endswith("before")
 
 
 @pytest.mark.asyncio

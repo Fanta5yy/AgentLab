@@ -693,10 +693,10 @@ class DecisionPanel(Vertical):
         # their intent without pushing the composer off-screen.
         if request.kind == DecisionKind.APPROVAL and self.app.size.height < 22:
             self._actions = [
-                ("Yes", "approve"),
-                ("Trust for this session", "approve_session"),
-                ("No", "deny"),
-                ("Guide", "guidance"),
+                ("Allow once", "approve"),
+                ("Allow for session", "approve_session"),
+                ("Deny", "deny"),
+                ("Give guidance", "guidance"),
             ]
         colors = palette_for(self.state)
         self.query_one("#decision-title", Static).update(Text(f"▶ {title}", style=f"bold {colors.warning}"))
@@ -896,26 +896,26 @@ def _decision_content(request: DecisionRequest) -> tuple[str, str, list[tuple[st
             return (
                 f"Allow Bash to connect to {host}?",
                 "The foreground command is paused at the local domain proxy. Approval lasts for this session.",
-                [("Trust for this session", "approve_session"), ("No", "deny")],
+                [("Allow for session", "approve_session"), ("Deny", "deny")],
             )
         if payload.get("web_domain_approval"):
             host = str(payload.get("web_host") or "this hostname")
             return (
                 f"Allow {host}?",
-                f"AgentLab will fetch this public hostname. Yes permanently allows exactly {host} in your user configuration; Trust for this session does not persist it.",
-                [("Yes, permanently allow", "approve"), ("Trust for this session", "approve_session"), ("No", "deny"), ("Guide", "guidance")],
+                f"AgentLab will fetch this public hostname. Permanent approval stores exactly {host} in your user configuration.",
+                [("Always allow this host", "approve_user_web_host"), ("Allow for session", "approve_session"), ("Deny", "deny"), ("Give guidance", "guidance")],
             )
         return (
             f"Approve {tool}?",
             _approval_body(payload),
             [
-                ("Yes", "approve"),
-                ("Trust for this session", "approve_session"),
+                ("Allow once", "approve"),
+                ("Allow for session", "approve_session"),
                 ("Always allow for AgentLab user", "approve_user"),
                 ("Always allow for this project", "approve_project"),
                 ("Always allow locally", "approve_local"),
-                ("No", "deny"),
-                ("Guide", "guidance"),
+                ("Deny", "deny"),
+                ("Give guidance", "guidance"),
             ],
         )
     if request.kind == DecisionKind.QUESTION:
@@ -1055,8 +1055,6 @@ def _mode_indicator(mode: str, colors) -> tuple[str, str]:
         "acceptEdits": ("⏵⏵ accept edits on", f"bold {colors.mode_accept_edits}"),
         "plan": ("⏸ plan mode on", f"bold {colors.mode_plan}"),
         "auto": ("⏵⏵ auto mode on", f"bold {colors.warning}"),
-        "bypassPermissions": ("⏵⏵ bypass permissions on", f"bold {colors.error}"),
-        "dontAsk": ("⏵⏵ don't ask on", f"bold {colors.error}"),
     }
     return indicators.get(mode, ("", ""))
 

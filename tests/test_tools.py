@@ -342,14 +342,14 @@ async def test_read_artifact_rejects_workspace_and_escape_paths(tmp_path: Path) 
 
 
 @pytest.mark.asyncio
-async def test_read_file_escape_returns_tool_error(tmp_path: Path) -> None:
+async def test_read_file_external_missing_path_returns_kind_error(tmp_path: Path) -> None:
     registry = create_default_registry(tmp_path)
 
     result = await registry.run_validated("read_file", {"file_path": str(tmp_path.parent / "outside.txt")})
 
     assert result.status == ToolStatus.ERROR
-    assert result.metadata["error_type"] == "path_escape"
-    assert "path escapes workspace" in result.content
+    assert result.metadata["error_type"] == "path_kind"
+    assert "File not found" in result.content
 
 
 @pytest.mark.asyncio

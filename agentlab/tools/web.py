@@ -163,6 +163,7 @@ class WebFetchTool(Tool[WebFetchArgs]):
                 allowed_hosts=(
                     *network.allowed_domains,
                     *getattr(ctx.run_config, "shell_session_allowed_domains", set()),
+                    *getattr(ctx.run_config, "shell_call_allowed_domains", {}).get(ctx.tool_call_id, set()),
                 ),
                 allowed_ports=getattr(network, "allowed_ports", (80, 443)),
                 timeout_seconds=args.timeout_seconds,

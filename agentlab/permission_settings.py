@@ -15,7 +15,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Literal
 
-from agentlab.permissions import PermissionMode, PermissionRule, PermissionRuleAction, PermissionRules
+from agentlab.permissions import ApprovalPolicy, PermissionMode, PermissionRule, PermissionRuleAction, PermissionRules
 from agentlab.shell_config import SandboxFilesystemConfig, SandboxNetworkConfig, ShellConfig
 from agentlab.storage._atomic import atomic_write_json
 
@@ -34,13 +34,13 @@ class PermissionSettings:
     deny: list[str] = field(default_factory=list)
     ask: list[str] = field(default_factory=list)
     default_mode: PermissionMode | None = None
-    disable_bypass_permissions_mode: bool = False
+    disable_dangerous_bypass: bool = False
     disable_auto_mode: bool = False
+    approval_policy: ApprovalPolicy | None = None
     additional_directories: list[Path] = field(default_factory=list)
     allow_managed_permission_rules_only: bool = False
     sandbox_enabled: bool | None = None
     sandbox_backend: str | None = None
-    sandbox_auto_allow_bash_if_sandboxed: bool | None = None
     filesystem_allow_write: tuple[str, ...] | None = None
     filesystem_deny_write: tuple[str, ...] | None = None
     filesystem_deny_read: tuple[str, ...] | None = None
@@ -63,8 +63,9 @@ class LoadedPermissionSettings:
 
     rules: PermissionRules = field(default_factory=PermissionRules)
     default_mode: PermissionMode | None = None
-    disable_bypass_permissions_mode: bool = False
+    disable_dangerous_bypass: bool = False
     disable_auto_mode: bool = False
+    approval_policy: ApprovalPolicy = ApprovalPolicy.ON_REQUEST
     additional_directories: tuple[Path, ...] = ()
     shell_config: ShellConfig = field(default_factory=ShellConfig)
     auto_review_model: str = ""
@@ -304,17 +305,13 @@ def load_permission_settings(
             deny=tuple(rule_lists[PermissionRuleAction.DENY]),
         ),
         default_mode=_last("default_mode"),
-        disable_bypass_permissions_mode=any(item.disable_bypass_permissions_mode for item in active),
+        disable_dangerous_bypass=any(item.disable_dangerous_bypass for item in active),
         disable_auto_mode=any(item.disable_auto_mode for item in active),
+        approval_policy=_last("approval_policy") or ApprovalPolicy.ON_REQUEST,
         additional_directories=tuple(directories),
         shell_config=ShellConfig(
             enabled=_last("sandbox_enabled") if _last("sandbox_enabled") is not None else True,
             sandbox_backend=str(_last("sandbox_backend") or "seatbelt"),  # type: ignore[arg-type]
-            auto_allow_sandboxed=(
-                _last("sandbox_auto_allow_bash_if_sandboxed")
-                if _last("sandbox_auto_allow_bash_if_sandboxed") is not None
-                else True
-            ),
             filesystem=SandboxFilesystemConfig(
                 allow_write=tuple(_last("filesystem_allow_write") or ()),
                 deny_write=tuple(_last("filesystem_deny_write") or ()),
@@ -449,10 +446,21 @@ def _load_one(path: Path, scope: PermissionSettingsScope, *, cwd: Path) -> tuple
         return [value.strip() for value in raw if value.strip()]
 
     default_mode = None
+    approval_policy = None
     if raw_permissions.get("defaultMode") is not None:
-        try:
-            default_mode = PermissionMode.normalize(str(raw_permissions["defaultMode"]))
-        except ValueError:
+        raw_mode = str(raw_permissions["defaultMode"])
+        if raw_mode in {item.value for item in PermissionMode}:
+            default_mode = PermissionMode(raw_mode)
+        elif raw_mode == "dontAsk":
+            default_mode = PermissionMode.ACCEPT_EDITS
+            approval_policy = ApprovalPolicy.NEVER
+            diagnostics.append(f"{path}: legacy permissions.defaultMode=dontAsk normalized to acceptEdits with approval policy never")
+        elif raw_mode == "bypassPermissions":
+            diagnostics.append(f"{path}: legacy permissions.defaultMode=bypassPermissions is ignored; use --dangerously-skip-permissions explicitly")
+        elif raw_mode == "ask":
+            default_mode = PermissionMode.DEFAULT
+            diagnostics.append(f"{path}: legacy permissions.defaultMode=ask normalized to default")
+        else:
             diagnostics.append(f"{path}: invalid permissions.defaultMode")
     raw_directories = raw_permissions.get("additionalDirectories", [])
     directories: list[Path] = []
@@ -464,6 +472,8 @@ def _load_one(path: Path, scope: PermissionSettingsScope, *, cwd: Path) -> tuple
             for raw_path in raw_directories:
                 candidate = Path(raw_path).expanduser()
                 directories.append((base / candidate).resolve() if not candidate.is_absolute() else candidate.resolve())
+            if directories:
+                diagnostics.append(f"{path}: legacy permissions.additionalDirectories is no longer required because ordinary local reads are broad")
     sandbox = data.get("sandbox") or {}
     if not isinstance(sandbox, dict):
         diagnostics.append(f"{path}: sandbox must be an object")
@@ -535,6 +545,8 @@ def _load_one(path: Path, scope: PermissionSettingsScope, *, cwd: Path) -> tuple
     auto = raw_permissions.get("autoReview") or {}
     if not isinstance(auto, dict):
         auto = {}
+    if "autoAllowBashIfSandboxed" in sandbox:
+        diagnostics.append(f"{path}: legacy sandbox.autoAllowBashIfSandboxed is ignored; Shell behavior follows permissions.defaultMode")
     return (
         PermissionSettings(
             scope=scope,
@@ -543,13 +555,13 @@ def _load_one(path: Path, scope: PermissionSettingsScope, *, cwd: Path) -> tuple
             deny=_strings("deny"),
             ask=_strings("ask"),
             default_mode=default_mode,
-            disable_bypass_permissions_mode=raw_permissions.get("disableBypassPermissionsMode") == "disable",
+            disable_dangerous_bypass=raw_permissions.get("disableBypassPermissionsMode") == "disable",
             disable_auto_mode=raw_permissions.get("disableAutoMode") == "disable",
+            approval_policy=approval_policy,
             additional_directories=directories,
             allow_managed_permission_rules_only=bool(data.get("allowManagedPermissionRulesOnly", False)),
             sandbox_enabled=_optional_bool(sandbox, "enabled", "sandbox.enabled"),
             sandbox_backend=backend,
-            sandbox_auto_allow_bash_if_sandboxed=_optional_bool(sandbox, "autoAllowBashIfSandboxed", "sandbox.autoAllowBashIfSandboxed"),
             filesystem_allow_write=_string_tuple(filesystem, "allowWrite", "sandbox.filesystem.allowWrite"),
             filesystem_deny_write=_string_tuple(filesystem, "denyWrite", "sandbox.filesystem.denyWrite"),
             filesystem_deny_read=_string_tuple(filesystem, "denyRead", "sandbox.filesystem.denyRead"),
@@ -583,8 +595,6 @@ def _restrict_untrusted_workspace_settings(item: PermissionSettings) -> tuple[Pe
         ignored.append("sandbox.backend")
     if item.sandbox_enabled is not None:
         ignored.append("sandbox.enabled")
-    if item.sandbox_auto_allow_bash_if_sandboxed is not None:
-        ignored.append("sandbox.autoAllowBashIfSandboxed")
     if item.filesystem_allow_write is not None:
         ignored.append("sandbox.filesystem.allowWrite")
     if item.filesystem_allow_read is not None:
@@ -593,7 +603,7 @@ def _restrict_untrusted_workspace_settings(item: PermissionSettings) -> tuple[Pe
         ignored.append("sandbox.network.allowedDomains")
     if item.allow_managed_permission_rules_only:
         ignored.append("allowManagedPermissionRulesOnly")
-    if item.default_mode not in {None, PermissionMode.PLAN, PermissionMode.DONT_ASK}:
+    if item.default_mode not in {None, PermissionMode.PLAN}:
         ignored.append("permissions.defaultMode")
     return (
         PermissionSettings(
@@ -601,9 +611,10 @@ def _restrict_untrusted_workspace_settings(item: PermissionSettings) -> tuple[Pe
             path=item.path,
             deny=item.deny,
             ask=item.ask,
-            default_mode=item.default_mode if item.default_mode in {PermissionMode.PLAN, PermissionMode.DONT_ASK} else None,
-            disable_bypass_permissions_mode=item.disable_bypass_permissions_mode,
+            default_mode=item.default_mode if item.default_mode == PermissionMode.PLAN else None,
+            disable_dangerous_bypass=item.disable_dangerous_bypass,
             disable_auto_mode=item.disable_auto_mode,
+            approval_policy=item.approval_policy,
             allow_managed_permission_rules_only=False,
             filesystem_deny_write=item.filesystem_deny_write,
             filesystem_deny_read=item.filesystem_deny_read,

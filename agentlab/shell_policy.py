@@ -5,7 +5,17 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from agentlab.permissions import PermissionAction, PermissionDecision, PermissionMode, PermissionOutcome, PermissionRisk
+from agentlab.permissions import (
+    ApprovalPolicy,
+    EffectivePermissionPolicy,
+    PermissionAction,
+    PermissionContext,
+    PermissionDecision,
+    PermissionMode,
+    PermissionOutcome,
+    PermissionRisk,
+    effective_permission_policy,
+)
 from agentlab.shell_analysis import ShellCommandPlan, ShellRisk, analyze_shell_command, normalize_shell_command
 from agentlab.shell_config import ShellConfig, ShellSandboxBackend
 
@@ -57,6 +67,7 @@ def shell_policy_for_command(
     mode: PermissionMode,
     cwd: Path,
     config: ShellConfig | None = None,
+    effective_policy: EffectivePermissionPolicy | None = None,
     session_allowed_domains: set[str] | None = None,
     run_in_background: bool = False,
     dangerously_disable_sandbox: bool = False,
@@ -65,14 +76,16 @@ def shell_policy_for_command(
     del cwd
     config = config or ShellConfig()
     mode = PermissionMode.normalize(mode)
+    effective_policy = effective_policy or effective_permission_policy(PermissionContext(mode=mode))
     plan = analyze_shell_command(command)
     backend, available = resolve_shell_backend(config.sandbox_backend)
     # v1 has only the macOS Seatbelt backend.  A request must never fall back
     # to an ordinary shell when that backend is disabled or unavailable.
-    sandboxed = bool(config.enabled and available and not dangerously_disable_sandbox)
+    sandboxed = bool(config.enabled and available and not dangerously_disable_sandbox and not effective_policy.dangerous_bypass)
     outcome = _outcome_for(
         plan=plan,
         mode=mode,
+        effective_policy=effective_policy,
         config=config,
         sandboxed=sandboxed,
         sandbox_available=available,
@@ -87,12 +100,14 @@ def shell_policy_for_command(
             **outcome.metadata,
             "shell_sandboxed": sandboxed,
             "shell_dangerously_disable_sandbox": dangerously_disable_sandbox,
+            "shell_dangerous_bypass": effective_policy.dangerous_bypass,
             "shell_run_in_background": run_in_background,
             "shell_user_direct": user_direct_shell,
             "shell_filesystem_allow_write": ["<workspace>", *config.filesystem.allow_write],
             "shell_filesystem_deny_write": list(config.filesystem.deny_write),
-            "shell_filesystem_deny_read": ["<real-home>", *config.filesystem.deny_read],
-            "shell_filesystem_deny_read_data": ["<workspace>/.env*", "<workspace>/.agentlab"],
+            "shell_filesystem_read_scope": "broad_except_sensitive",
+            "shell_filesystem_deny_read": ["<sensitive-path-registry>", *config.filesystem.deny_read],
+            "shell_filesystem_deny_read_data": ["<workspace>/.env secrets", "<workspace>/.agentlab"],
             "shell_filesystem_sensitive_metadata_visible": True,
             "shell_allowed_domains": list(config.network.allowed_domains),
             "shell_denied_domains": list(config.network.denied_domains),
@@ -133,6 +148,7 @@ def _outcome_for(
     *,
     plan: ShellCommandPlan,
     mode: PermissionMode,
+    effective_policy: EffectivePermissionPolicy,
     config: ShellConfig,
     sandboxed: bool,
     sandbox_available: bool,
@@ -143,6 +159,12 @@ def _outcome_for(
 ) -> PermissionOutcome:
     if not plan.normalized_command:
         return _outcome(PermissionAction.HARD_DENY, "empty Bash command", plan)
+    if effective_policy.dangerous_bypass:
+        return _outcome(
+            PermissionAction.ALLOW,
+            "explicit dangerous bypass permits unsandboxed Bash execution",
+            plan,
+        )
     if plan.dangerous:
         return _outcome(
             PermissionAction.HARD_DENY,
@@ -185,9 +207,7 @@ def _outcome_for(
             instruction="Use a hostname allowed by sandbox.network policy.",
         )
     if plan.network and not _network_preallowed(plan, config, session_allowed_domains):
-        if mode == PermissionMode.DONT_ASK:
-            return _outcome(PermissionAction.BLOCKED_BY_MODE, "network hosts are not pre-approved in dontAsk mode", plan)
-        return _outcome(PermissionAction.REVIEW_REQUIRED, "Bash network access requires hostname approval", plan)
+        return _review_or_block(effective_policy, "Bash network access requires hostname approval", plan)
     if user_direct_shell and sandboxed and not run_in_background:
         return _outcome(
             PermissionAction.ALLOW,
@@ -197,18 +217,31 @@ def _outcome_for(
     if mode == PermissionMode.PLAN:
         if plan.read_only:
             return _outcome(PermissionAction.ALLOW, "AST-proven read-only Bash command in plan mode", plan)
-        return _outcome(PermissionAction.REVIEW_REQUIRED, "non-read-only Bash command requires review in plan mode", plan)
+        return _outcome(PermissionAction.BLOCKED_BY_MODE, "non-read-only Bash command is blocked in plan mode", plan)
     if plan.git_metadata_write:
-        if mode == PermissionMode.DONT_ASK:
-            return _outcome(PermissionAction.BLOCKED_BY_MODE, "Git metadata writes require review but dontAsk cannot prompt", plan)
-        return _outcome(PermissionAction.REVIEW_REQUIRED, "Git metadata writes require explicit review", plan)
-    if sandboxed and config.auto_allow_sandboxed and not plan.unknown:
-        return _outcome(PermissionAction.ALLOW, "sandbox auto-allow permits this Seatbelt-contained Bash command", plan)
-    if mode == PermissionMode.BYPASS_PERMISSIONS:
-        return _outcome(PermissionAction.ALLOW, "authorized bypassPermissions mode", plan)
-    if mode == PermissionMode.DONT_ASK:
-        return _outcome(PermissionAction.BLOCKED_BY_MODE, "Bash command requires review but dontAsk cannot prompt", plan)
-    return _outcome(PermissionAction.REVIEW_REQUIRED, f"{plan.risk} Bash command requires review", plan)
+        return _review_or_block(effective_policy, "Git metadata writes require explicit review", plan)
+    if plan.risk in {"dependency_install", "migration"}:
+        return _review_or_block(effective_policy, f"{plan.risk} requires review outside the normal workspace-edit allowance", plan)
+    if (
+        sandboxed
+        and plan.network
+        and _network_preallowed(plan, config, session_allowed_domains)
+        and not plan.workspace_write
+        and not plan.external_path_write
+        and not plan.unknown
+    ):
+        return _outcome(PermissionAction.ALLOW, "sandboxed network command uses approved hostname capability", plan)
+    if sandboxed and plan.read_only and not plan.unknown:
+        return _outcome(PermissionAction.ALLOW, "sandbox-contained read-only Bash command", plan)
+    if sandboxed and effective_policy.workspace_write and not plan.unknown:
+        return _outcome(PermissionAction.ALLOW, f"sandbox-contained Bash command is allowed in {mode.value}", plan)
+    return _review_or_block(effective_policy, f"{plan.risk} Bash command requires review", plan)
+
+
+def _review_or_block(policy: EffectivePermissionPolicy, reason: str, plan: ShellCommandPlan) -> PermissionOutcome:
+    if policy.approval_policy == ApprovalPolicy.NEVER:
+        return _outcome(PermissionAction.BLOCKED_BY_MODE, f"{reason}; approval policy is never", plan)
+    return _outcome(PermissionAction.REVIEW_REQUIRED, reason, plan)
 
 
 def _network_preallowed(plan: ShellCommandPlan, config: ShellConfig, session_allowed_domains: set[str]) -> bool:

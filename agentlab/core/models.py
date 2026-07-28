@@ -190,6 +190,7 @@ class AgentRunConfig:
     verification_commands: tuple[str, ...] = ()
     shell_config: Any | None = None
     shell_session_allowed_domains: set[str] = field(default_factory=set)
+    shell_call_allowed_domains: dict[str, set[str]] = field(default_factory=dict)
     permission_rules: Any | None = None
     permission_context: Any | None = None
     auto_review_model: str = ""

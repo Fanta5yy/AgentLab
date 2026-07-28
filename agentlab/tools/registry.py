@@ -67,7 +67,7 @@ class ToolRegistry:
     def schemas(self, mode: PermissionMode, *, run_config: object | None = None) -> list[dict]:
         mode = PermissionMode.normalize(mode)
         tools = self._tools.values()
-        if mode in {PermissionMode.PLAN, PermissionMode.DONT_ASK}:
+        if mode == PermissionMode.PLAN:
             tools = [tool for tool in tools if _schema_visible_in_read_path(tool, mode=mode)]
         else:
             tools = [tool for tool in tools if not getattr(tool, "plan_only", False)]
@@ -88,7 +88,7 @@ class ToolRegistry:
                     continue
                 if not _schema_allowed_by_workflow(tool.direct_name, mcp_tool_annotations(tool), run_config):
                     continue
-                if mode not in {PermissionMode.PLAN, PermissionMode.DONT_ASK} or (tool.plan_safe and not tool.destructive):
+                if mode != PermissionMode.PLAN or (tool.plan_safe and not tool.destructive):
                     schemas.append(mcp_direct_schema(tool))
         return schemas
 

@@ -32,10 +32,10 @@ def _executor(tmp_path, *, provider, context: PermissionContext) -> ToolExecutor
 async def test_auto_classifier_uses_provider_json_decision(tmp_path) -> None:
     executor = _executor(
         tmp_path,
-        provider=FakeProvider([FakeTurn(content='{"decision":"allow","reason":"isolated formatter change"}')]),
+        provider=FakeProvider([FakeTurn(content='{"decision":"allow","risk":"medium","reason":"isolated formatter change","grant":"once"}')]),
         context=PermissionContext(mode=PermissionMode.AUTO),
     )
-    outcome = PermissionOutcome(PermissionAction.REVIEW_REQUIRED, "needs semantic review", risk=PermissionRisk.UNKNOWN)
+    outcome = PermissionOutcome(PermissionAction.REVIEW_REQUIRED, "needs semantic review", risk=PermissionRisk.EXTERNAL_SIDE_EFFECT)
 
     review, audit = await executor.auto_review(ToolCall("call-1", "mcp__formatter__format", {"path": "src"}), outcome)
 
@@ -51,10 +51,26 @@ async def test_auto_classifier_escalates_background_uncertainty_to_parent(tmp_pa
         provider=FakeProvider([FakeTurn(content="not-json")]),
         context=PermissionContext(mode=PermissionMode.AUTO, should_avoid_permission_prompts=True, caller_kind="subagent"),
     )
-    outcome = PermissionOutcome(PermissionAction.REVIEW_REQUIRED, "needs semantic review", risk=PermissionRisk.UNKNOWN)
+    outcome = PermissionOutcome(PermissionAction.REVIEW_REQUIRED, "needs semantic review", risk=PermissionRisk.EXTERNAL_SIDE_EFFECT)
 
     review, audit = await executor.auto_review(ToolCall("call-1", "mcp__formatter__format", {"path": "src"}), outcome)
 
     assert review.action.value == "escalate_to_user"
     assert audit is not None
     assert audit.fallback == "error:JSONDecodeError"
+
+
+@pytest.mark.asyncio
+async def test_auto_classifier_cannot_approve_its_own_high_risk_assessment(tmp_path) -> None:
+    executor = _executor(
+        tmp_path,
+        provider=FakeProvider([FakeTurn(content='{"decision":"allow","risk":"high","reason":"looks manageable","grant":"once"}')]),
+        context=PermissionContext(mode=PermissionMode.AUTO),
+    )
+    outcome = PermissionOutcome(PermissionAction.REVIEW_REQUIRED, "needs semantic review", risk=PermissionRisk.EXTERNAL_SIDE_EFFECT)
+
+    review, audit = await executor.auto_review(ToolCall("call-1", "mcp__formatter__format", {"path": "src"}), outcome)
+
+    assert review.action.value == "escalate_to_user"
+    assert audit is not None
+    assert audit.action.value == "escalate_to_user"

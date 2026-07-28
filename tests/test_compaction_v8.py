@@ -42,7 +42,7 @@ def make_agent(
         provider=provider,
         registry=create_default_registry(tmp_path),
         session=session or SessionRuntime(tmp_path),
-        permission_mode=PermissionMode.ASK,
+        permission_mode=PermissionMode.DEFAULT,
         approve=_approve,
         emit=_emit,
         run_config=run_config,

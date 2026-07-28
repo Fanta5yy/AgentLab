@@ -191,7 +191,7 @@ async def test_git_add_and_commit_use_reviewed_git_metadata_profile(tmp_path: Pa
 
 
 @pytest.mark.asyncio
-async def test_seatbelt_denies_reads_outside_workspace_and_authorized_roots(tmp_path: Path) -> None:
+async def test_seatbelt_allows_ordinary_reads_outside_workspace(tmp_path: Path) -> None:
     outside = tmp_path.parent / f"{tmp_path.name}-outside.txt"
     outside.write_text("outside-secret", encoding="utf-8")
     session = _session(tmp_path)
@@ -203,8 +203,8 @@ async def test_seatbelt_denies_reads_outside_workspace_and_authorized_roots(tmp_
         _context(session, config),
     )
 
-    assert result.status == ToolStatus.ERROR
-    assert "outside-secret" not in result.content
+    assert result.status == ToolStatus.OK
+    assert "outside-secret" in result.content
     session.close()
 
 
@@ -333,7 +333,7 @@ async def test_background_transaction_degrades_when_another_transaction_overlaps
 
 
 @pytest.mark.asyncio
-async def test_authorized_additional_directory_can_be_shell_cwd_and_resume(tmp_path: Path) -> None:
+async def test_legacy_additional_directory_does_not_expand_shell_cwd_or_resume(tmp_path: Path) -> None:
     additional = tmp_path.parent / f"{tmp_path.name}-additional"
     additional.mkdir()
     (additional / "marker.txt").write_text("additional-ok", encoding="utf-8")
@@ -352,13 +352,14 @@ async def test_authorized_additional_directory_can_be_shell_cwd_and_resume(tmp_p
     )
     session_id = session.session_id
 
-    assert result.status == ToolStatus.OK
-    assert str(additional.resolve()) in result.metadata["stdout"]
-    assert "additional-ok" in result.metadata["stdout"]
+    assert result.status == ToolStatus.ERROR
+    assert result.metadata["cwd_reset"] is True
+    assert str(tmp_path.resolve()) in result.metadata["stdout"]
+    assert "additional-ok" not in result.metadata["stdout"]
     session.close()
 
     restored = SessionRuntime(tmp_path, session_id, storage_home=storage_home)
-    assert restored.shell_cwd == additional.resolve()
+    assert restored.shell_cwd == tmp_path.resolve()
     restored.close()
 
 

@@ -225,25 +225,25 @@ def test_project_trust_expires_when_git_identity_changes(tmp_path: Path) -> None
     assert project_settings_are_trusted(tmp_path, home=home) is False
 
 
-def test_bypass_requires_authorization_and_keeps_protected_paths_reviewable(tmp_path: Path) -> None:
+def test_dangerous_bypass_is_a_modifier_and_keeps_protected_paths_blocked(tmp_path: Path) -> None:
     unauthorized = AgentRunConfig(
-        permission_context=PermissionContext(mode=PermissionMode.BYPASS_PERMISSIONS),
+        permission_context=PermissionContext(mode=PermissionMode.DEFAULT),
     )
     denied = decide_tool_permission_outcome(
-        mode=PermissionMode.BYPASS_PERMISSIONS,
+        mode=PermissionMode.DEFAULT,
         tool_name="write_file",
         arguments={"file_path": "normal.py", "content": "x"},
         cwd=tmp_path,
         run_config=unauthorized,
     )
-    assert denied.action == PermissionAction.BLOCKED_BY_MODE
+    assert denied.action == PermissionAction.REVIEW_REQUIRED
 
     authorized = AgentRunConfig(
-        permission_context=PermissionContext(mode=PermissionMode.BYPASS_PERMISSIONS, bypass_authorized=True),
+        permission_context=PermissionContext(mode=PermissionMode.DEFAULT, dangerous_bypass=True),
     )
     assert (
         decide_tool_permission(
-            mode=PermissionMode.BYPASS_PERMISSIONS,
+            mode=PermissionMode.DEFAULT,
             tool_name="write_file",
             arguments={"file_path": "normal.py", "content": "x"},
             cwd=tmp_path,
@@ -252,17 +252,17 @@ def test_bypass_requires_authorization_and_keeps_protected_paths_reviewable(tmp_
         == PermissionDecision.ALLOW
     )
     protected = decide_tool_permission_outcome(
-        mode=PermissionMode.BYPASS_PERMISSIONS,
+        mode=PermissionMode.DEFAULT,
         tool_name="write_file",
         arguments={"file_path": ".env", "content": "SECRET=x"},
         cwd=tmp_path,
         run_config=authorized,
     )
-    assert protected.action == PermissionAction.REVIEW_REQUIRED
+    assert protected.action == PermissionAction.BLOCKED_BY_MODE
 
 
 @pytest.mark.asyncio
-async def test_read_file_keeps_workspace_relative_contract_with_additional_directories(tmp_path: Path) -> None:
+async def test_read_file_allows_ordinary_workspace_external_sources(tmp_path: Path) -> None:
     extra = tmp_path.parent / "shared-docs"
     extra.mkdir(exist_ok=True)
     source = extra / "notes.txt"
@@ -280,8 +280,9 @@ async def test_read_file_keeps_workspace_relative_contract_with_additional_direc
         ToolExecutionContext(run_config=config, permission_mode=PermissionMode.DEFAULT),
     )
 
-    assert result.status == ToolStatus.ERROR
-    assert result.metadata["error_type"] == "path_escape"
+    assert result.status == ToolStatus.OK
+    assert result.content.endswith("shared")
+    assert result.metadata["path"] == str(source)
 
 
 def test_disable_auto_mode_falls_back_and_skips_mode_cycle(tmp_path: Path) -> None:
@@ -295,11 +296,10 @@ def test_disable_auto_mode_falls_back_and_skips_mode_cycle(tmp_path: Path) -> No
     assert runtime.cycle_permission_mode() == PermissionMode.DEFAULT
 
 
-def test_dangerous_session_includes_bypass_in_the_shift_tab_cycle(tmp_path: Path) -> None:
+def test_dangerous_session_keeps_bypass_out_of_the_shift_tab_cycle(tmp_path: Path) -> None:
     runtime = AgentLabRuntime(cwd=tmp_path, dangerously_skip_permissions=True)
 
     assert runtime.cycle_permission_mode() == PermissionMode.ACCEPT_EDITS
     assert runtime.cycle_permission_mode() == PermissionMode.PLAN
-    assert runtime.cycle_permission_mode() == PermissionMode.BYPASS_PERMISSIONS
     assert runtime.cycle_permission_mode() == PermissionMode.AUTO
     assert runtime.cycle_permission_mode() == PermissionMode.DEFAULT

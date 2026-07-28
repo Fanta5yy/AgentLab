@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from agentlab.core.models import AgentRunConfig, AgentRunRecord, ApprovalDecision, UsageInfo
-from agentlab.permissions import PermissionMode
+from agentlab.permissions import PermissionContext, PermissionMode
 from agentlab.session_runtime import SessionRuntime
 from agentlab.shell_config import ShellConfig
 from agentlab.tui.runtime import AgentLabRuntime
@@ -49,6 +49,22 @@ async def test_runtime_runs_prompt_and_direct_shell_through_one_event_boundary(t
     assert not [message for message in runtime.store.messages() if message.get("role") == "tool" and str(message.get("tool_call_id") or "").startswith("shell-call-")]
     assert not [message for message in runtime.provider.requests[-1]["messages"] if message.get("role") == "tool"]
     await runtime.close()
+
+
+def test_runtime_records_effective_permission_policy_snapshot(tmp_path: Path) -> None:
+    runtime = AgentLabRuntime(
+        cwd=tmp_path,
+        provider=FakeProvider([]),
+        permission_mode=PermissionMode.AUTO,
+        run_config=AgentRunConfig(permission_context=PermissionContext(mode=PermissionMode.AUTO, auto_review_model="review-model")),
+    )
+
+    snapshots = [event.payload for event in runtime.store.load() if event.type == "security_event" and event.payload.get("event") == "effective_permission_policy"]
+
+    assert snapshots
+    assert snapshots[-1]["effective_permission_mode"] == "auto"
+    assert snapshots[-1]["approval_reviewer"] == "auto_review"
+    assert snapshots[-1]["auto_review_model"] == "review-model"
 
 
 @pytest.mark.asyncio

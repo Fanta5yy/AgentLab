@@ -30,7 +30,6 @@ class SandboxNetworkConfig:
 class ShellConfig:
     enabled: bool = True
     sandbox_backend: ShellSandboxBackend = "seatbelt"
-    auto_allow_sandboxed: bool = True
     filesystem: SandboxFilesystemConfig = field(default_factory=SandboxFilesystemConfig)
     network: SandboxNetworkConfig = field(default_factory=SandboxNetworkConfig)
     default_timeout_ms: int = 120_000
@@ -73,13 +72,10 @@ def apply_shell_config_overrides(
     config: ShellConfig,
     *,
     sandbox_backend: ShellSandboxBackend | None = None,
-    auto_allow_sandboxed: bool | None = None,
 ) -> ShellConfig:
     updated = config
     if sandbox_backend is not None:
         updated = replace(updated, sandbox_backend=sandbox_backend)
-    if auto_allow_sandboxed is not None:
-        updated = replace(updated, auto_allow_sandboxed=auto_allow_sandboxed)
     return updated
 
 

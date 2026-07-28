@@ -68,7 +68,7 @@ class EvalCaseManifest(BaseModel):
     id: str = Field(pattern=r"^[a-z0-9][a-z0-9_-]*$")
     title: str
     language: Literal["zh", "en"]
-    permission_mode: Literal["default", "acceptEdits", "plan", "auto", "dontAsk"] = "default"
+    permission_mode: Literal["default", "acceptEdits", "plan", "auto"] = "default"
     max_model_calls: int = Field(default=20, ge=1, le=100)
     max_tool_steps: int = Field(default=80, ge=1, le=500)
     verification_mode: Literal["auto", "always", "off"] = "auto"

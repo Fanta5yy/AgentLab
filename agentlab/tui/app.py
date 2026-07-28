@@ -354,7 +354,6 @@ class AgentLabApp(App[None]):
         provider: LLMProvider | None = None,
         mcp_manager: McpManager | None = None,
         shell_sandbox_backend: ShellSandboxBackend | None = None,
-        shell_auto_allow_sandboxed: bool | None = None,
         dangerously_skip_permissions: bool = False,
         run_config: AgentRunConfig | None = None,
         startup_prompt: str = "",
@@ -388,7 +387,6 @@ class AgentLabApp(App[None]):
             provider=provider,
             mcp_manager=mcp_manager,
             shell_sandbox_backend=shell_sandbox_backend,
-            shell_auto_allow_sandboxed=shell_auto_allow_sandboxed,
             dangerously_skip_permissions=dangerously_skip_permissions,
             run_config=run_config,
             approve_callback=approve_callback or self.broker.approve_tool,
@@ -656,7 +654,9 @@ class AgentLabApp(App[None]):
 
     async def _restore_session(self) -> None:
         events = self.runtime.replay_events()
-        if not events:
+        # Fresh sessions now write a policy audit snapshot before the UI
+        # mounts. A security-only transcript is not a resumable conversation.
+        if not any(event.type != "security_event" for event in events):
             self._add_welcome()
             return
         has_runtime = any(event.type == "runtime_event" for event in events)
@@ -1144,6 +1144,8 @@ class AgentLabApp(App[None]):
                 result = ApprovalDecision.guidance(message.text or "Do not run this tool; continue with a safer approach.")
             elif message.action == "approve_session":
                 result = ApprovalDecision.approve(remember="session")
+            elif message.action == "approve_user_web_host":
+                result = ApprovalDecision.approve(remember="user_web_host")
             elif message.action in {"approve_user", "approve_project", "approve_local"}:
                 remember = {
                     "approve_user": "user_permission",
@@ -1955,7 +1957,7 @@ class AgentLabApp(App[None]):
             "Permissions",
             [
                 CommandPanelItem(mode.value, value=mode.value, detail="current" if mode == self.permission_mode else "")
-                for mode in (PermissionMode.DEFAULT, PermissionMode.ACCEPT_EDITS, PermissionMode.PLAN, PermissionMode.AUTO, PermissionMode.DONT_ASK)
+                for mode in (PermissionMode.DEFAULT, PermissionMode.ACCEPT_EDITS, PermissionMode.PLAN, PermissionMode.AUTO)
             ]
             + [
                 CommandPanelItem("Rules", detail=detail, disabled=True),
@@ -2034,7 +2036,7 @@ class AgentLabApp(App[None]):
         self._open_command_panel(
             "Sandbox",
             [
-                CommandPanelItem("Mode", detail=f"backend={shell.sandbox_backend}; enabled={shell.enabled}; autoAllow={shell.auto_allow_sandboxed}", disabled=True),
+                CommandPanelItem("Mode", detail=f"backend={shell.sandbox_backend}; enabled={shell.enabled}; behavior follows {self.permission_mode.value}", disabled=True),
                 CommandPanelItem("Filesystem", detail=f"allowWrite={list(shell.filesystem.allow_write) or ['workspace']}; denyWrite={list(shell.filesystem.deny_write)}; denyRead={list(shell.filesystem.deny_read)}", disabled=True),
                 CommandPanelItem("Network", detail=f"ports={list(shell.network.allowed_ports)}; allow={list(shell.network.allowed_domains)}; deny={list(shell.network.denied_domains)}; session={sorted(self.runtime.run_config.shell_session_allowed_domains)}", disabled=True),
                 CommandPanelItem("Runtime", detail=f"fail-closed; trustedBootstrap={shell.trusted_bootstrap}; projectTrusted={getattr(context, 'project_trusted', False)}", disabled=True),

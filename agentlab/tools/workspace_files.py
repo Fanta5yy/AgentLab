@@ -10,7 +10,13 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-from agentlab.permissions import PermissionMode, is_sensitive_path, permission_context_from_run_config
+from agentlab.permissions import (
+    PermissionMode,
+    effective_permission_policy,
+    is_sensitive_path,
+    permission_context_from_run_config,
+    sensitive_path_reason,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -23,7 +29,7 @@ class FileTarget:
 
     @property
     def is_workspace(self) -> bool:
-        return self.relative_path is not None
+        return not self.additional_directory
 
 
 class WorkspaceFileService:
@@ -50,34 +56,26 @@ class WorkspaceFileService:
         except ValueError:
             relative = None
         if relative is not None:
-            if is_sensitive_path(resolved, self.workspace):
-                raise PermissionError(f"sensitive path is not available to file tools: {resolved}")
+            context = permission_context_from_run_config(
+                getattr(ctx, "run_config", None),
+                mode=getattr(ctx, "permission_mode", PermissionMode.DEFAULT),
+            )
+            if not write and is_sensitive_path(resolved, self.workspace) and not effective_permission_policy(context).dangerous_bypass:
+                raise PermissionError(f"sensitive path is not available to file tools: {resolved} ({sensitive_path_reason(resolved, self.workspace)})")
             return FileTarget(resolved, self.workspace, relative.as_posix(), f"workspace:{relative.as_posix()}")
 
         context = permission_context_from_run_config(
             getattr(ctx, "run_config", None),
             mode=getattr(ctx, "permission_mode", PermissionMode.DEFAULT),
         )
-        for root in context.additional_read_directories:
-            authorized_root = root.expanduser().resolve(strict=False)
-            try:
-                child = resolved.relative_to(authorized_root)
-            except ValueError:
-                continue
-            if write:
-                raise ValueError(f"writes outside the workspace are not allowed: {resolved}")
-            # Additional roots are user-authorized, but credentials and .env
-            # files inside them remain protected.
-            if _sensitive_component(resolved):
-                raise PermissionError(f"sensitive path is not available to file tools: {resolved}")
-            return FileTarget(resolved, authorized_root, None, f"additional:{resolved}", additional_directory=True)
-        raise ValueError(f"path is outside the workspace or authorized additional directories: {resolved}")
-
-
-def _sensitive_component(path: Path) -> bool:
-    for part in path.parts:
-        if part in {".agentlab", ".ssh", ".aws", ".config", "id_rsa", "id_ed25519"}:
-            return True
-        if part.startswith(".env") or part.endswith((".pem", ".key")):
-            return True
-    return False
+        policy = effective_permission_policy(context)
+        if write:
+            tool_call_id = str(getattr(ctx, "tool_call_id", "") or "")
+            if not policy.dangerous_bypass and not any(grant.permits(resolved, tool_call_id=tool_call_id) for grant in policy.external_write_grants):
+                raise ValueError(f"writes outside the workspace require an exact approved grant: {resolved}")
+            if is_sensitive_path(resolved, self.workspace) and not policy.dangerous_bypass:
+                raise PermissionError(f"sensitive external path cannot be written: {resolved}")
+            return FileTarget(resolved, resolved.parent, resolved.name, f"external:{resolved}", additional_directory=True)
+        if is_sensitive_path(resolved, self.workspace) and not policy.dangerous_bypass:
+            raise PermissionError(f"sensitive path is not available to file tools: {resolved} ({sensitive_path_reason(resolved, self.workspace)})")
+        return FileTarget(resolved, resolved.parent, None, f"external:{resolved}", additional_directory=True)

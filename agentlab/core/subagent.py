@@ -31,7 +31,7 @@ from agentlab.core.sandbox import GitWorktreeSandbox, SandboxError
 from agentlab.core.tool_failures import RepeatedToolFailureGuard
 from agentlab.core.file_mutations import ReadStateCache
 from agentlab.core.tool_executor import PlannedToolCall, ToolExecutor
-from agentlab.permissions import PermissionDecision, PermissionMode, permission_context_from_run_config
+from agentlab.permissions import PermissionDecision, PermissionMode, effective_permission_policy, permission_context_from_run_config
 from agentlab.providers.base import LLMProvider, ToolCall
 from agentlab.session_runtime import SessionRuntime, now_iso
 from agentlab.tools import ToolResult, ToolStatus, create_default_registry
@@ -58,12 +58,9 @@ PLAN_TOOLS = READ_ONLY_TOOLS | {"ask_user_question", "EnterPlanMode", "ExitPlanM
 GENERAL_PURPOSE_TOOLS = {"*"}
 PERMISSION_RANK = {
     PermissionMode.PLAN: 0,
-    PermissionMode.DONT_ASK: 1,
     PermissionMode.DEFAULT: 2,
     PermissionMode.ACCEPT_EDITS: 3,
     PermissionMode.AUTO: 4,
-    PermissionMode.BYPASS_PERMISSIONS: 5,
-    PermissionMode.ASK: 2,
 }
 
 HANDOFF_INSTRUCTIONS = """Return your final answer as JSON only. Use this schema:
@@ -1135,7 +1132,8 @@ class SubagentRunner:
         await self._emit_progress("agent_tool_requested", base_payload)
         if decision == PermissionDecision.ASK:
             context = permission_context_from_run_config(self.run_config, mode=self.permission_mode)
-            if self.permission_mode == PermissionMode.AUTO:
+            explicit_ask_rule = outcome.metadata.get("matched_rule_action") == "ask"
+            if effective_permission_policy(context).auto_review_enabled and not explicit_ask_rule:
                 review, audit = await executor.auto_review(tool_call, outcome)
                 if audit is not None:
                     base_payload["metadata"].update(
@@ -1145,9 +1143,13 @@ class SubagentRunner:
                             "auto_classifier_model": audit.model,
                             "auto_classifier_duration_ms": audit.duration_ms,
                             "auto_classifier_fallback": audit.fallback,
+                            "auto_classifier_risk": audit.risk.value,
+                            "auto_classifier_grant": audit.grant,
                         }
                     )
+                executor.record_auto_review(tool_call, review, audit)
                 if review.action == AutoReviewAction.APPROVE:
+                    executor.remember_approval(tool_call, ApprovalDecision.approve(), source="auto_reviewer")
                     decision = PermissionDecision.ALLOW
                 elif review.action == AutoReviewAction.REJECT_WITH_GUIDANCE:
                     result = ToolResult(
