@@ -519,6 +519,7 @@ def decide_tool_permission_outcome(
         "sandbox_backend_status": context.sandbox_backend_status,
         "user_direct_shell": user_direct_shell,
     }
+    rule_match = None
 
     if mode == PermissionMode.BYPASS_PERMISSIONS and (
         context.disable_bypass_permissions_mode or not context.bypass_authorized
@@ -566,7 +567,8 @@ def decide_tool_permission_outcome(
             user_direct_shell=user_direct_shell,
         )
         shell_outcome = shell_report.outcome
-        if shell_outcome.action in {PermissionAction.HARD_DENY, PermissionAction.BLOCKED_BY_SANDBOX}:
+        rule_match = context.rules.match(descriptor=descriptor, arguments=arguments, cwd=cwd)
+        if shell_outcome.action == PermissionAction.HARD_DENY:
             return PermissionOutcome(
                 shell_outcome.action,
                 shell_outcome.reason,
@@ -576,16 +578,23 @@ def decide_tool_permission_outcome(
                 safer_alternative=shell_outcome.safer_alternative,
                 metadata={**metadata, **shell_outcome.metadata},
             )
-        if not shell_report.sandboxed and (context.caller_kind != "main" or context.should_avoid_permission_prompts):
-            return _outcome(
-                PermissionAction.BLOCKED_BY_MODE,
-                "subagents and non-interactive contexts cannot run unsandboxed Bash",
+        # A user-maintained deny remains the most specific explanation for a
+        # rejected legacy sandbox-disable request. It cannot make execution
+        # more permissive, but it must retain deny-before-sandbox precedence.
+        if shell_outcome.action == PermissionAction.BLOCKED_BY_SANDBOX:
+            if rule_match is not None and rule_match.action == PermissionRuleAction.DENY:
+                return _outcome_for_rule(tool_name, descriptor, arguments, cwd, mode=mode, rule_match=rule_match, metadata=metadata)
+            return PermissionOutcome(
+                shell_outcome.action,
+                shell_outcome.reason,
                 risk=shell_outcome.risk,
-                agent_instruction="Use sandboxed Bash or a dedicated tool.",
-                metadata={**metadata, **shell_outcome.metadata, "unsandboxed_noninteractive_denied": True},
+                agent_instruction=shell_outcome.agent_instruction,
+                user_explanation=shell_outcome.user_explanation,
+                safer_alternative=shell_outcome.safer_alternative,
+                metadata={**metadata, **shell_outcome.metadata},
             )
-
-    rule_match = context.rules.match(descriptor=descriptor, arguments=arguments, cwd=cwd)
+    if rule_match is None:
+        rule_match = context.rules.match(descriptor=descriptor, arguments=arguments, cwd=cwd)
     if rule_match is not None:
         mandatory_shell_review = bool(
             (ToolCapability.RUN_SHELL in descriptor.capabilities or tool_name in SHELL_TOOLS)

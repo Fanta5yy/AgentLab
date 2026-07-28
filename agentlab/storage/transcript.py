@@ -42,6 +42,7 @@ ENTRY_TYPES = {
     "shell_job_interrupted",
     "shell_cwd_changed",
     "shell_domain_decision",
+    "sandbox_violation",
     "tool_selection",
     "security_event",
 }

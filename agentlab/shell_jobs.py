@@ -43,6 +43,10 @@ class ShellJobRecord:
     stopped: bool = False
     final_cwd: str = ""
     blocked_hosts: tuple[str, ...] = ()
+    sandbox_status: dict[str, object] | None = None
+    sandbox_violations: tuple[dict[str, str], ...] = ()
+    partial_execution: bool = False
+    effective_network_policy: dict[str, object] | None = None
     transaction_id: str = ""
     rewindable: bool = False
     transaction_state: str = ""
@@ -191,6 +195,7 @@ class ShellJobManager:
         try:
             raw = json.loads(path.read_text(encoding="utf-8"))
             raw["blocked_hosts"] = tuple(raw.get("blocked_hosts") or ())
+            raw["sandbox_violations"] = tuple(raw.get("sandbox_violations") or ())
             return ShellJobRecord(**raw)
         except (OSError, ValueError, TypeError, json.JSONDecodeError):
             return None

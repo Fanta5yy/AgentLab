@@ -156,13 +156,15 @@ class WebFetchTool(Tool[WebFetchArgs]):
 
     async def run(self, args: WebFetchArgs, ctx: ToolExecutionContext) -> ToolResult:
         url = str(args.url)
+        network = shell_config_from_run_config(ctx.run_config).network
         try:
             response = await fetch_public_url(
                 url,
                 allowed_hosts=(
-                    *shell_config_from_run_config(ctx.run_config).network.allowed_domains,
+                    *network.allowed_domains,
                     *getattr(ctx.run_config, "shell_session_allowed_domains", set()),
                 ),
+                allowed_ports=getattr(network, "allowed_ports", (80, 443)),
                 timeout_seconds=args.timeout_seconds,
             )
             if response.status < 200 or response.status >= 300:

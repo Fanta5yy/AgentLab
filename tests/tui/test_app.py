@@ -81,6 +81,13 @@ async def test_shell_parser_diagnostic_is_shown_at_startup_and_in_doctor(
         await app._cmd_doctor("")
         doctor_messages = [entry.content for entry in app.state.transcript.entries.values()]
         assert any("shell AST parser: unavailable (tree_sitter_unavailable); run uv sync" in message for message in doctor_messages)
+        assert any(
+            "sandbox:" in message
+            and "shell environment:" in message
+            and "sandbox network:" in message
+            and "ignored untrusted sandbox settings:" in message
+            for message in doctor_messages
+        )
 
 
 @pytest.mark.asyncio

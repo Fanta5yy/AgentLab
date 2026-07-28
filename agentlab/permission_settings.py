@@ -11,7 +11,7 @@ import os
 import hashlib
 import subprocess
 from datetime import datetime, timezone
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Literal
 
@@ -41,19 +41,19 @@ class PermissionSettings:
     sandbox_enabled: bool | None = None
     sandbox_backend: str | None = None
     sandbox_auto_allow_bash_if_sandboxed: bool | None = None
-    sandbox_fail_if_unavailable: bool | None = None
-    sandbox_allow_unsandboxed_commands: bool | None = None
     filesystem_allow_write: tuple[str, ...] | None = None
     filesystem_deny_write: tuple[str, ...] | None = None
     filesystem_deny_read: tuple[str, ...] | None = None
     filesystem_allow_read: tuple[str, ...] | None = None
     network_allowed_domains: tuple[str, ...] | None = None
     network_denied_domains: tuple[str, ...] | None = None
+    network_allowed_ports: tuple[int, ...] | None = None
     shell_default_timeout_ms: int | None = None
     shell_max_timeout_ms: int | None = None
     shell_max_output_chars: int | None = None
     shell_background_on_timeout: bool | None = None
     shell_environment: str | None = None
+    shell_trusted_bootstrap: bool | None = None
     auto_review_model: str = ""
 
 
@@ -231,6 +231,16 @@ def load_permission_settings(
         item, errors = _load_one(path, scope, cwd=cwd)
         diagnostics.extend(errors)
         if item is not None:
+            if item.scope in {"project", "local"} and item.network_allowed_ports is not None:
+                diagnostics.append(
+                    f"{path}: ignored workspace setting sandbox.network.allowedPorts; only user or managed settings may extend network ports."
+                )
+                item = replace(item, network_allowed_ports=None)
+            if item.scope in {"project", "local"} and item.shell_trusted_bootstrap is not None:
+                diagnostics.append(
+                    f"{path}: ignored workspace setting shell.trustedBootstrap; only user or managed settings may enable shell bootstrap replay."
+                )
+                item = replace(item, shell_trusted_bootstrap=None)
             if item.scope in {"project", "local"} and not project_trusted:
                 item, ignored = _restrict_untrusted_workspace_settings(item)
                 ignored_untrusted_fields.extend(f"{scope}.{field}" for field in ignored)
@@ -271,6 +281,17 @@ def load_permission_settings(
         values = [getattr(item, attribute) for item in active if getattr(item, attribute) not in {None, ""}]
         return values[-1] if values else None
 
+    # Project-owned settings can never open additional network ports.  The
+    # baseline HTTP(S) ports remain available; user and managed settings may
+    # explicitly extend that baseline.
+    allowed_ports: list[int] = [80, 443]
+    for item in active:
+        if item.scope not in {"user", "managed"} or item.network_allowed_ports is None:
+            continue
+        for port in item.network_allowed_ports:
+            if port not in allowed_ports:
+                allowed_ports.append(port)
+
     directories: list[Path] = []
     for item in active:
         for path in item.additional_directories:
@@ -294,16 +315,6 @@ def load_permission_settings(
                 if _last("sandbox_auto_allow_bash_if_sandboxed") is not None
                 else True
             ),
-            fail_if_unavailable=(
-                _last("sandbox_fail_if_unavailable")
-                if _last("sandbox_fail_if_unavailable") is not None
-                else True
-            ),
-            allow_unsandboxed_commands=(
-                _last("sandbox_allow_unsandboxed_commands")
-                if _last("sandbox_allow_unsandboxed_commands") is not None
-                else True
-            ),
             filesystem=SandboxFilesystemConfig(
                 allow_write=tuple(_last("filesystem_allow_write") or ()),
                 deny_write=tuple(_last("filesystem_deny_write") or ()),
@@ -313,6 +324,7 @@ def load_permission_settings(
             network=SandboxNetworkConfig(
                 allowed_domains=tuple(_last("network_allowed_domains") or ()),
                 denied_domains=tuple(_last("network_denied_domains") or ()),
+                allowed_ports=tuple(allowed_ports),
             ),
             default_timeout_ms=int(_last("shell_default_timeout_ms") or 120_000),
             max_timeout_ms=int(_last("shell_max_timeout_ms") or 600_000),
@@ -323,6 +335,7 @@ def load_permission_settings(
                 else True
             ),
             environment=str(_last("shell_environment") or "safeSnapshot"),  # type: ignore[arg-type]
+            trusted_bootstrap=bool(_last("shell_trusted_bootstrap") or False),
         ),
         auto_review_model=str(_last("auto_review_model") or ""),
         sources=tuple(parsed),
@@ -495,6 +508,22 @@ def _load_one(path: Path, scope: PermissionSettingsScope, *, cwd: Path) -> tuple
             return None
         return value
 
+    def _port_tuple(container: dict[str, Any], name: str, label: str) -> tuple[int, ...] | None:
+        if name not in container:
+            return None
+        raw = container.get(name)
+        if not isinstance(raw, list) or any(isinstance(value, bool) or not isinstance(value, int) for value in raw):
+            diagnostics.append(f"{path}: {label} must be an integer array")
+            return None
+        invalid = [value for value in raw if not 1 <= value <= 65_535]
+        if invalid:
+            diagnostics.append(f"{path}: {label} must contain ports between 1 and 65535")
+            return None
+        if len(set(raw)) != len(raw):
+            diagnostics.append(f"{path}: {label} must not contain duplicate ports")
+            return None
+        return tuple(raw)
+
     backend = str(sandbox.get("backend") or "") or None
     if backend not in {None, "seatbelt"}:
         diagnostics.append(f"{path}: sandbox.backend must be seatbelt")
@@ -521,19 +550,19 @@ def _load_one(path: Path, scope: PermissionSettingsScope, *, cwd: Path) -> tuple
             sandbox_enabled=_optional_bool(sandbox, "enabled", "sandbox.enabled"),
             sandbox_backend=backend,
             sandbox_auto_allow_bash_if_sandboxed=_optional_bool(sandbox, "autoAllowBashIfSandboxed", "sandbox.autoAllowBashIfSandboxed"),
-            sandbox_fail_if_unavailable=_optional_bool(sandbox, "failIfUnavailable", "sandbox.failIfUnavailable"),
-            sandbox_allow_unsandboxed_commands=_optional_bool(sandbox, "allowUnsandboxedCommands", "sandbox.allowUnsandboxedCommands"),
             filesystem_allow_write=_string_tuple(filesystem, "allowWrite", "sandbox.filesystem.allowWrite"),
             filesystem_deny_write=_string_tuple(filesystem, "denyWrite", "sandbox.filesystem.denyWrite"),
             filesystem_deny_read=_string_tuple(filesystem, "denyRead", "sandbox.filesystem.denyRead"),
             filesystem_allow_read=_string_tuple(filesystem, "allowRead", "sandbox.filesystem.allowRead"),
             network_allowed_domains=_string_tuple(network, "allowedDomains", "sandbox.network.allowedDomains"),
             network_denied_domains=_string_tuple(network, "deniedDomains", "sandbox.network.deniedDomains"),
+            network_allowed_ports=_port_tuple(network, "allowedPorts", "sandbox.network.allowedPorts"),
             shell_default_timeout_ms=_optional_int(shell, "defaultTimeoutMs", "shell.defaultTimeoutMs"),
             shell_max_timeout_ms=_optional_int(shell, "maxTimeoutMs", "shell.maxTimeoutMs"),
             shell_max_output_chars=_optional_int(shell, "maxOutputChars", "shell.maxOutputChars"),
             shell_background_on_timeout=_optional_bool(shell, "backgroundOnTimeout", "shell.backgroundOnTimeout"),
             shell_environment=environment,
+            shell_trusted_bootstrap=_optional_bool(shell, "trustedBootstrap", "shell.trustedBootstrap"),
             auto_review_model=str(auto.get("model") or ""),
         ),
         diagnostics,
@@ -556,10 +585,6 @@ def _restrict_untrusted_workspace_settings(item: PermissionSettings) -> tuple[Pe
         ignored.append("sandbox.enabled")
     if item.sandbox_auto_allow_bash_if_sandboxed is not None:
         ignored.append("sandbox.autoAllowBashIfSandboxed")
-    if item.sandbox_fail_if_unavailable is False:
-        ignored.append("sandbox.failIfUnavailable")
-    if item.sandbox_allow_unsandboxed_commands is not None:
-        ignored.append("sandbox.allowUnsandboxedCommands")
     if item.filesystem_allow_write is not None:
         ignored.append("sandbox.filesystem.allowWrite")
     if item.filesystem_allow_read is not None:
@@ -580,7 +605,6 @@ def _restrict_untrusted_workspace_settings(item: PermissionSettings) -> tuple[Pe
             disable_bypass_permissions_mode=item.disable_bypass_permissions_mode,
             disable_auto_mode=item.disable_auto_mode,
             allow_managed_permission_rules_only=False,
-            sandbox_fail_if_unavailable=True if item.sandbox_fail_if_unavailable else None,
             filesystem_deny_write=item.filesystem_deny_write,
             filesystem_deny_read=item.filesystem_deny_read,
             network_denied_domains=item.network_denied_domains,

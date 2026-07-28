@@ -22,6 +22,7 @@ from agentlab.permissions import (
     decide_tool_permission,
     decide_tool_permission_outcome,
 )
+from agentlab.shell_config import SandboxNetworkConfig, ShellConfig, validate_shell_config
 from agentlab.tools import create_default_registry
 from agentlab.tools.base import ToolExecutionContext, ToolStatus
 from agentlab.tui.runtime import AgentLabRuntime
@@ -149,6 +150,64 @@ def test_untrusted_workspace_settings_only_tighten_and_digest_trust_expires(tmp_
     settings.write_text(settings.read_text(encoding="utf-8") + "\n", encoding="utf-8")
     assert project_settings_are_trusted(tmp_path, home=home) is False
     assert load_permission_settings(tmp_path, home=home).project_trusted is False
+
+
+def test_network_port_extensions_and_trusted_bootstrap_require_user_or_managed_settings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "home"
+    managed = tmp_path / "managed.json"
+    monkeypatch.setenv("AGENTLAB_MANAGED_SETTINGS", str(managed))
+    _write_json(
+        home / ".agentlab" / "settings.json",
+        {
+            "sandbox": {"network": {"allowedPorts": [8443]}},
+            "shell": {"trustedBootstrap": True},
+        },
+    )
+    _write_json(
+        tmp_path / ".agentlab" / "settings.json",
+        {
+            "sandbox": {"network": {"allowedPorts": [8080]}},
+            "shell": {"trustedBootstrap": False},
+        },
+    )
+    _write_json(managed, {"sandbox": {"network": {"allowedPorts": [9443]}}})
+    trust_project_settings(tmp_path, home=home)
+
+    loaded = load_permission_settings(tmp_path, home=home)
+
+    assert loaded.project_trusted is True
+    assert loaded.shell_config.network.allowed_ports == (80, 443, 8443, 9443)
+    assert loaded.shell_config.trusted_bootstrap is True
+    assert any("sandbox.network.allowedPorts" in diagnostic for diagnostic in loaded.diagnostics)
+    assert any("shell.trustedBootstrap" in diagnostic for diagnostic in loaded.diagnostics)
+
+
+def test_trusted_workspace_settings_cannot_enable_trusted_bootstrap(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    _write_json(tmp_path / ".agentlab" / "settings.json", {"shell": {"trustedBootstrap": True}})
+    trust_project_settings(tmp_path, home=home)
+
+    loaded = load_permission_settings(tmp_path, home=home)
+
+    assert loaded.project_trusted is True
+    assert loaded.shell_config.trusted_bootstrap is False
+    assert any("shell.trustedBootstrap" in diagnostic for diagnostic in loaded.diagnostics)
+
+
+def test_invalid_network_allowed_ports_are_ignored_and_config_validation_rejects_invalid_values(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    _write_json(home / ".agentlab" / "settings.json", {"sandbox": {"network": {"allowedPorts": [80, 0, 80]}}})
+
+    loaded = load_permission_settings(tmp_path, home=home)
+
+    assert loaded.shell_config.network.allowed_ports == (80, 443)
+    assert any("allowedPorts must contain ports between 1 and 65535" in diagnostic for diagnostic in loaded.diagnostics)
+    with pytest.raises(ValueError, match="duplicate ports"):
+        validate_shell_config(ShellConfig(network=SandboxNetworkConfig(allowed_ports=(80, 80))))
+    with pytest.raises(ValueError, match="trustedBootstrap"):
+        validate_shell_config(ShellConfig(trusted_bootstrap="true"))  # type: ignore[arg-type]
 
 
 def test_project_trust_expires_when_git_identity_changes(tmp_path: Path) -> None:

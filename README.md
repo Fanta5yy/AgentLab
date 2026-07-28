@@ -38,7 +38,7 @@ Agent Loop、工具系统、权限模型、Session 持久化、上下文压缩�
 - **Subagent（子代理）**：可以派发只读或沙盒可写的子代理去并行调研/试验，主代理审核后再决定是否采纳子代理的改动。
 - **MCP 客户端**：可接入任意 MCP Server，工具会作为 `mcp__<server>__<tool>` 动态出现在工具列表里。
 - **Session v8 持久化**：对话、Task、Plan、Artifact、Transaction、Checkpoint、Subagent 和 Shell Job 分层落盘；transcript 物理追加但允许逻辑分支，支持 `--resume` / `--continue`、`/undo` 和消息级 `/rewind`。v4-v7 会话标记为 legacy，只允许查看、审计和导出，不再继续写入。
-- **Claude Code 风格 Bash 运行时**：Tree-sitter 解析复合命令，macOS Seatbelt 限制文件和 socket，loopback 代理做 hostname 审批，支持安全 Shell 环境、session cwd、后台 job、超时转后台和完整输出 artifact。
+- **Claude Code 风格 Bash 运行时**：独立的 sandbox runtime 统一编译有效策略；Tree-sitter 解析复合命令，macOS Seatbelt 限制文件和 socket，带 DNS pinning 的 loopback 代理做 hostname 审批，支持安全 Shell 环境、session cwd、后台 job、违规审计、超时转后台和完整输出 artifact。
 - **Claude Code 风格编辑闭环**：主代理直接编辑真实工作区；已有文件必须先完整读取，审批与提交共享一份 mutation plan，并通过内容哈希 CAS、原子替换和可恢复 transaction 防止覆盖外部改动。
 - **Claude Code 风格上下文管理**：每次请求前先做 microcompact，清理旧工具结果为带 hash/artifact 引用的索引卡；仍超预算时调用无工具模型生成接管式 handoff summary，再写入 v8 boundary 并恢复 Plan、Task、MCP、工具和 agent 状态。摘要失败不使用本地兜底，连续三次自动失败会打开 circuit breaker。
 - **Skills**：用一份 Markdown（`SKILL.md`）就能定义项目级或用户级的自定义斜杠工作流。
@@ -172,7 +172,7 @@ TUI 内的基本交互：
 | `default` | 只读工具直接执行；文件写入和未被规则/沙盒自动放行的副作用需要人工审批 |
 | `acceptEdits` | 工作区内的普通文件编辑自动执行；敏感路径/安装/迁移/网络仍需审批 |
 | `plan` | 只读探索 + 仅允许写入当前 Plan 文件，其余写操作被模式本身阻断 |
-| `auto` | 普通编辑自动执行；未命中显式 `ask` 的可审操作先走 Auto reviewer，网络、无 sandbox 和不可 rewind 场景仍升级人工审批 |
+| `auto` | 普通编辑自动执行；未命中显式 `ask` 的可审操作先走 Auto reviewer，网络和不可 rewind 场景仍升级人工审批；不可用 sandbox 直接阻断 |
 | `dontAsk` | 本该询问的操作直接拒绝，不弹窗打断 |
 | `bypassPermissions` | 需要显式传入 `--dangerously-skip-permissions` 并二次确认；仍不能越过 workspace 路径守卫、SSRF 防护等硬性安全边界 |
 
@@ -187,13 +187,15 @@ TUI 内的基本交互：
 managed-settings.json                     # 组织托管配置
 ```
 
-用户级和 managed 设置可以完整生效。项目级与本地 settings 默认不可信：未信任时只能添加 `deny`/`ask`、关闭 auto/bypass、使用 `plan`/`dontAsk`、增加 filesystem deny 或增加 `sandbox.network.deniedDomains`；`allow`、额外读取目录、自动审查、filesystem allow 和联网放行等扩大权限的字段会被忽略并显示在 `/permissions`。TUI 只会信任“当前工作区 + Git 身份 + 两份 settings 摘要”的组合；settings 或 Git 身份变化后自动失效。CLI/headless 保持受限，不会替项目文件写入信任记录。
+用户级和 managed 设置可以完整生效。项目级与本地 settings 默认不可信：未信任时只能添加 `deny`/`ask`、关闭 auto/bypass、使用 `plan`/`dontAsk`、增加 filesystem deny 或增加 `sandbox.network.deniedDomains`；`allow`、额外读取目录、自动审查、filesystem allow 和联网放行等扩大权限的字段会被忽略并显示在 `/permissions`。即使项目已被信任，`sandbox.network.allowedPorts` 和 `shell.trustedBootstrap` 仍只能由用户级或 managed 设置开启。TUI 只会信任“当前工作区 + Git 身份 + 两份 settings 摘要”的组合；settings 或 Git 身份变化后自动失效。CLI/headless 保持受限，不会替项目文件写入信任记录。
 
 Bash 权限顺序固定为：硬安全边界 → `deny` → `ask` → `allow` → permission mode → sandbox auto-allow。复合命令逐个子命令匹配，安全 wrapper 和环境变量前缀会按规则类型剥离；解析失败、命令替换或超过 50 个子命令时视为 `unknown`，不能自动放行。`rm -rf /`、删除 home、远程脚本 pipe shell、直接写 `.git/*` 等 circuit breaker 不能被规则或 bypass 绕过。`/doctor` 会检查 `tree-sitter` / `tree-sitter-bash` 是否可用；若显示 parser unavailable，执行 `uv sync` 后重启。不会自动安装依赖，模型发起的 Bash 在解析器不可用时仍会 fail closed。
 
-模型和子代理的 `Bash` 在 macOS 以外、或 `sandbox-exec` 不可用时一律 fail closed。Seatbelt 默认允许写整个 workspace 和本次 runtime temp。真实 home、SSH/云凭据和未授权外部路径拒绝读取和写入；workspace 内 `.env*` 与 `.agentlab` 只允许目录项和文件属性被 `ls -la` / `stat` 看见，内容读取、递归枚举和任何写入仍会被 sandbox 拒绝。Shell 子进程不能直接连接外网，只能连接 AgentLab 的 loopback HTTP/HTTPS CONNECT 代理；Bash 与 `web_fetch` 共用精确 hostname / `*.example.com` 规则和 session 授权缓存，`deny` 始终优先。后台 job 遇到未预批准的动态 hostname 会直接拒绝，不在后台弹审批。
+模型和子代理的 `Bash` 在 macOS 以外、或 `sandbox-exec` 不可用时一律 fail closed。Seatbelt backend 从声明式 `EffectiveSandboxPolicy` 编译 profile：允许根目录的完整祖先链仅做 metadata 查询，因此绝对路径 `mkdir -p` 可以遍历到 workspace，但父目录和同级目录不会获得写入权限。真实 home、SSH/云凭据和未授权外部路径拒绝读取和写入；workspace 内 `.env*` 与 `.agentlab` 只允许目录项和文件属性被 `ls -la` / `stat` 看见，内容读取、递归枚举和任何写入仍会被 sandbox 拒绝。Shell 子进程不能直接连接外网，只能连接 AgentLab 的 loopback HTTP/HTTPS CONNECT 代理；Bash 与 `web_fetch` 共用精确 hostname / `*.example.com` 规则、公开地址验证和 DNS pinning。IP 字面量、localhost、私网/链路本地/非公网 DNS 结果均被拒绝，默认只允许 80/443，额外端口必须在用户级或 managed `sandbox.network.allowedPorts` 中显式列出。`deny` 始终优先。后台 job 遇到未预批准的动态 hostname 会直接拒绝，不在后台弹审批。
 
-`dangerouslyDisableSandbox=true` 只能逐次人工批准，不能记忆；`dontAsk`、后台命令和子代理会直接拒绝。`!command` 复用同一 Bash runtime 并标记为 `user_direct`：Seatbelt 可用时，用户输入命令本身就是一次性授权，即使 AST 暂时无法分类，也不会再弹重复确认。硬拒绝、用户显式 `deny` / `ask` 规则、未授权网络 hostname、无 sandbox 和无法完整 rewind 的命令仍保留原有阻断或人工确认；这条直接命令规则也不会放宽模型或子代理 Bash 的权限。
+`safeSnapshot` 默认只持久化白名单环境变量，绝不保存或回放登录 shell 的 alias、function 与 `setopt`。只有用户级或 managed 明确设置 `shell.trustedBootstrap: true` 才会捕获并回放这类 bootstrap；`minimal` 仍可用。每次运行和后台 job 都会记录 backend 状态、有效网络策略与违规摘要。即使命令用后续 `echo` 把退出码变为 0，Seatbelt 拒绝也会使 Bash 结果报错并标记 `partial_execution`；`/doctor` 会显示 backend/profile 探针、环境模式、有效端口、被忽略的非可信配置和本 session 违规数量。
+
+`dangerouslyDisableSandbox=true` 仍会被解析并明确拒绝：v1 没有可以替代 Seatbelt 的普通 shell 后端，因此不会用人工确认换取无 sandbox 执行。`!command` 复用同一 Bash runtime 并标记为 `user_direct`：Seatbelt 可用时，用户输入命令本身就是一次性授权，即使 AST 暂时无法分类，也不会再弹重复确认。硬拒绝、用户显式 `deny` / `ask` 规则、未授权网络 hostname、无 sandbox 和无法完整 rewind 的命令仍保留原有阻断或人工确认；这条直接命令规则也不会放宽模型或子代理 Bash 的权限。
 
 ---
 
@@ -348,8 +350,6 @@ Shell 相关配置示例：
     "enabled": true,
     "backend": "seatbelt",
     "autoAllowBashIfSandboxed": true,
-    "failIfUnavailable": true,
-    "allowUnsandboxedCommands": true,
     "filesystem": {
       "allowWrite": [],
       "denyWrite": [],
@@ -358,7 +358,8 @@ Shell 相关配置示例：
     },
     "network": {
       "allowedDomains": [],
-      "deniedDomains": []
+      "deniedDomains": [],
+      "allowedPorts": [80, 443]
     }
   },
   "shell": {
@@ -366,7 +367,8 @@ Shell 相关配置示例：
     "maxTimeoutMs": 600000,
     "maxOutputChars": 30000,
     "backgroundOnTimeout": true,
-    "environment": "safeSnapshot"
+    "environment": "safeSnapshot",
+    "trustedBootstrap": false
   }
 }
 ```

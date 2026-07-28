@@ -7,9 +7,11 @@ from pathlib import Path
 
 import pytest
 
+from agentlab.core.models import AgentRunConfig
 from agentlab.mcp import McpToolInfo
 from agentlab.permissions import PermissionMode
 from agentlab.session_runtime import SessionRuntime
+from agentlab.shell_config import SandboxNetworkConfig, ShellConfig
 from agentlab.tools import create_default_registry
 from agentlab.tools.base import ToolExecutionContext, ToolStatus
 from agentlab.web.config import DEFAULT_SEARCH_PROVIDERS, WebConfig, WebDomainPolicy, load_web_config
@@ -209,6 +211,30 @@ async def test_fetch_writes_full_artifact_and_preview(tmp_path: Path, monkeypatc
     assert result.metadata["truncated_for_model"] is True
     digest = result.metadata["artifact_ref"].split("/", 1)[1]
     assert "Page" in session.artifacts.read(digest).decode()
+
+
+@pytest.mark.asyncio
+async def test_fetch_uses_effective_network_port_policy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from agentlab.tools import web as web_module
+
+    captured: dict[str, object] = {}
+
+    async def fake_fetch(*args, **kwargs):
+        captured.update(kwargs)
+        return FetchResponse(url="https://example.com:8443/page", status=200, reason="OK", headers={"content-type": "text/plain"}, body=b"evidence")
+
+    monkeypatch.setattr(web_module, "fetch_public_url", fake_fetch)
+    config = AgentRunConfig(
+        shell_config=ShellConfig(network=SandboxNetworkConfig(allowed_domains=("example.com",), allowed_ports=(80, 443, 8443)))
+    )
+    result = await create_default_registry(tmp_path).run_validated(
+        "web_fetch",
+        {"url": "https://example.com:8443/page"},
+        ToolExecutionContext(run_config=config),
+    )
+
+    assert result.status == ToolStatus.OK
+    assert captured["allowed_ports"] == (80, 443, 8443)
 
 
 @pytest.mark.asyncio

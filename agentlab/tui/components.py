@@ -891,13 +891,6 @@ def _decision_content(request: DecisionRequest) -> tuple[str, str, list[tuple[st
     payload = request.payload
     if request.kind == DecisionKind.APPROVAL:
         tool = str(payload.get("tool_name") or "tool").replace("_", " ")
-        if payload.get("unsandboxed_bash"):
-            command = str((payload.get("arguments") or {}).get("command") or "")
-            return (
-                "Run Bash without sandbox?",
-                f"This command will execute once without macOS Seatbelt and cannot be remembered:\n{command}",
-                [("Run once", "approve"), ("Cancel", "deny")],
-            )
         if payload.get("shell_domain_approval"):
             host = str(payload.get("shell_host") or "this hostname")
             return (

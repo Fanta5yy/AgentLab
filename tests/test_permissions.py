@@ -452,7 +452,7 @@ def test_user_direct_shell_preserves_explicit_and_os_safety_boundaries(
     assert explicit_ask.action == PermissionAction.REVIEW_REQUIRED
     assert explicit_deny.action == PermissionAction.HARD_DENY
     assert network.action == PermissionAction.REVIEW_REQUIRED
-    assert unsandboxed.action == PermissionAction.REVIEW_REQUIRED
+    assert unsandboxed.action == PermissionAction.BLOCKED_BY_SANDBOX
 
 
 def test_shell_display_category_mirrors_claude_code_exploration_labels() -> None:

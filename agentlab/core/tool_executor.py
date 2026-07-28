@@ -425,7 +425,7 @@ class ToolExecutor:
         ):
             return AutoReviewResult(
                 AutoReviewAction.ESCALATE_TO_USER,
-                "network, unsandboxed, and non-rewindable Bash approvals require human review",
+                "network and non-rewindable Bash approvals require human review",
                 outcome.safer_alternative or "Ask the user to approve this exact operation.",
             ), None
         context = permission_context_from_run_config(self.run_config, mode=self.permission_mode)

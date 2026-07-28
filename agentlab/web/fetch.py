@@ -3,15 +3,13 @@
 from __future__ import annotations
 
 import asyncio
-import ipaddress
-import socket
 import ssl
 from dataclasses import dataclass
 from typing import Iterable
 from urllib.parse import urljoin, urlsplit
 
+from agentlab.network_policy import NetworkTargetError, domain_matches, resolve_public_network_target
 from agentlab.web.config import normalize_host
-from agentlab.shell_proxy import domain_matches
 
 
 MAX_RESPONSE_BYTES = 5 * 1024 * 1024
@@ -55,6 +53,7 @@ async def fetch_public_url(
     url: str,
     *,
     allowed_hosts: Iterable[str],
+    allowed_ports: Iterable[int] | None = None,
     timeout_seconds: int,
     max_bytes: int = MAX_RESPONSE_BYTES,
 ) -> FetchResponse:
@@ -63,7 +62,7 @@ async def fetch_public_url(
     allowed = {normalize_host(host) for host in allowed_hosts}
     current = url
     for redirect_count in range(MAX_REDIRECTS + 1):
-        target = await resolve_public_target(current)
+        target = await resolve_public_target(current, allowed_ports=allowed_ports)
         response = await _request(target, timeout_seconds=timeout_seconds, max_bytes=max_bytes)
         if response.status not in {301, 302, 303, 307, 308}:
             return response
@@ -73,7 +72,7 @@ async def fetch_public_url(
         if redirect_count >= MAX_REDIRECTS:
             raise WebFetchError("web_redirect_limit", f"Too many redirects (maximum {MAX_REDIRECTS}).")
         next_url = urljoin(current, location)
-        next_target = await resolve_public_target(next_url)
+        next_target = await resolve_public_target(next_url, allowed_ports=allowed_ports)
         if next_target.host != target.host and not any(domain_matches(next_target.host, pattern) for pattern in allowed):
             raise WebFetchError(
                 "web_redirect_requires_approval",
@@ -84,7 +83,7 @@ async def fetch_public_url(
     raise WebFetchError("web_redirect_limit", f"Too many redirects (maximum {MAX_REDIRECTS}).")
 
 
-async def resolve_public_target(url: str) -> FetchTarget:
+async def resolve_public_target(url: str, *, allowed_ports: Iterable[int] | None = None) -> FetchTarget:
     """Validate a URL and resolve every address before opening a socket."""
 
     parts = urlsplit(url)
@@ -94,45 +93,39 @@ async def resolve_public_target(url: str) -> FetchTarget:
     if parts.username is not None or parts.password is not None:
         raise WebFetchError("invalid_url", "URLs with embedded credentials are not allowed.")
     host = normalize_host(parts.hostname or "")
-    if not host or host == "localhost" or host.endswith(".localhost"):
-        raise WebFetchError("web_private_address", "Localhost and private network hosts are not allowed.")
+    if not host:
+        raise WebFetchError("invalid_url", "A public hostname is required.")
     try:
         port = parts.port or (443 if scheme == "https" else 80)
     except ValueError as exc:
         raise WebFetchError("invalid_url", "URL contains an invalid port.") from exc
-    if not 1 <= port <= 65535:
-        raise WebFetchError("invalid_url", "URL contains an invalid port.")
-    addresses = await _public_addresses(host, port)
+    try:
+        resolved = await resolve_public_network_target(host, port, allowed_ports=allowed_ports)
+    except NetworkTargetError as exc:
+        raise _web_target_error(exc) from exc
     path = parts.path or "/"
     if parts.query:
         path += "?" + parts.query
-    return FetchTarget(url=url, scheme=scheme, host=host, port=port, path_and_query=path, addresses=addresses)
+    return FetchTarget(url=url, scheme=scheme, host=resolved.host, port=resolved.port, path_and_query=path, addresses=resolved.addresses)
 
 
-async def _public_addresses(host: str, port: int) -> tuple[str, ...]:
+async def _public_addresses(host: str, port: int, *, allowed_ports: Iterable[int] | None = None) -> tuple[str, ...]:
+    """Compatibility helper for callers that need only pinned addresses."""
+
     try:
-        literal = ipaddress.ip_address(host)
-    except ValueError:
-        literal = None
-    if literal is not None:
-        if not literal.is_global:
-            raise WebFetchError("web_private_address", f"Refusing non-public IP address: {host}")
-        return (str(literal),)
-    try:
-        rows = await asyncio.get_running_loop().getaddrinfo(host, port, type=socket.SOCK_STREAM)
-    except OSError as exc:
-        raise WebFetchError("web_dns_error", f"Unable to resolve {host}: {str(exc)}") from exc
-    addresses = tuple(dict.fromkeys(str(row[4][0]) for row in rows if row[4]))
-    if not addresses:
-        raise WebFetchError("web_dns_error", f"Unable to resolve {host}.")
-    for address in addresses:
-        try:
-            parsed = ipaddress.ip_address(address)
-        except ValueError as exc:
-            raise WebFetchError("web_dns_error", f"Resolver returned invalid address for {host}.") from exc
-        if not parsed.is_global:
-            raise WebFetchError("web_private_address", f"Refusing {host}: it resolves to non-public address {address}.")
-    return addresses
+        return (await resolve_public_network_target(host, port, allowed_ports=allowed_ports)).addresses
+    except NetworkTargetError as exc:
+        raise _web_target_error(exc) from exc
+
+
+def _web_target_error(error: NetworkTargetError) -> WebFetchError:
+    error_type = {
+        "network_private_address": "web_private_address",
+        "network_ip_literal": "web_private_address",
+        "network_dns_error": "web_dns_error",
+        "network_port_not_allowed": "web_port_not_allowed",
+    }.get(error.error_type, "invalid_url")
+    return WebFetchError(error_type, error.message)
 
 
 async def _request(target: FetchTarget, *, timeout_seconds: int, max_bytes: int) -> FetchResponse:

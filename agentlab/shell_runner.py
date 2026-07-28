@@ -3,15 +3,13 @@
 from __future__ import annotations
 
 import asyncio
-import re
+import inspect
 import shutil
-import subprocess
-import sys
 import tempfile
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING
 from uuid import uuid4
 
 from agentlab.permissions import PermissionMode, permission_context_from_run_config
@@ -20,6 +18,14 @@ from agentlab.shell_environment import ShellEnvironmentSnapshot
 from agentlab.shell_jobs import ActiveShellJob, ShellJobManager
 from agentlab.shell_policy import ShellPolicyReport
 from agentlab.shell_proxy import DomainPolicy, DomainProxy
+from agentlab.shell_sandbox import (
+    EffectiveSandboxPolicy,
+    SandboxStatus,
+    SeatbeltBackend,
+    ShellSandboxBackend,
+    detect_sandbox_violations,
+    shell_sandbox_backend,
+)
 from agentlab.tool_artifacts import preview_with_artifact
 
 if TYPE_CHECKING:
@@ -32,67 +38,10 @@ class ShellExecutionOrigin(StrEnum):
     USER_DIRECT = "user_direct"
 
 
-@dataclass(frozen=True, slots=True)
-class SandboxStatus:
-    backend: str
-    available: bool
-    reason: str
-
-
-@dataclass(frozen=True, slots=True)
-class SandboxPolicy:
-    workspace: Path
-    cwd: Path
-    runtime_dir: Path
-    config: ShellConfig
-    report: ShellPolicyReport
-    additional_read_directories: tuple[Path, ...] = ()
-    proxy_port: int = 0
-
-
-@dataclass(frozen=True, slots=True)
-class SandboxExecution:
-    argv: tuple[str, ...]
-    sandboxed: bool
-    backend: str
-    profile_path: Path | None = None
-
-
-class SandboxBackend(Protocol):
-    def status(self) -> SandboxStatus: ...
-    def prepare(self, policy: SandboxPolicy, wrapper_path: Path) -> SandboxExecution: ...
-
-
-class SeatbeltBackend:
-    def status(self) -> SandboxStatus:
-        executable = shutil.which("sandbox-exec")
-        if sys.platform != "darwin":
-            return SandboxStatus("seatbelt", False, "Seatbelt is only available on macOS")
-        if not executable:
-            return SandboxStatus("seatbelt", False, "sandbox-exec was not found on PATH")
-        try:
-            probe = subprocess.run(
-                [executable, "-p", "(version 1) (allow default)", "/usr/bin/true"],
-                check=False,
-                capture_output=True,
-                timeout=2,
-            )
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            return SandboxStatus("seatbelt", False, f"sandbox-exec profile probe failed: {exc}")
-        if probe.returncode != 0:
-            detail = probe.stderr.decode("utf-8", errors="replace").strip()
-            return SandboxStatus("seatbelt", False, f"sandbox-exec profile probe failed: {detail or probe.returncode}")
-        return SandboxStatus("seatbelt", True, "sandbox-exec and generated profiles are usable")
-
-    def prepare(self, policy: SandboxPolicy, wrapper_path: Path) -> SandboxExecution:
-        profile_path = policy.runtime_dir / "seatbelt.sb"
-        profile_path.write_text(_seatbelt_profile(policy), encoding="utf-8")
-        return SandboxExecution(
-            ("/usr/bin/sandbox-exec", "-f", str(profile_path), "/bin/zsh", "-df", str(wrapper_path)),
-            True,
-            "seatbelt",
-            profile_path,
-        )
+# Backward-compatible import aliases for callers that previously imported the
+# runner-local protocol and policy types.
+SandboxPolicy = EffectiveSandboxPolicy
+SandboxBackend = ShellSandboxBackend
 
 
 @dataclass(slots=True)
@@ -116,10 +65,23 @@ class ShellRunner:
 
         if ctx.session is None:
             return ToolResult(ToolStatus.ERROR, "Bash requires an active v8 session.", {"error_type": "session_required"})
+        if not request.policy.sandboxed:
+            return ToolResult(
+                ToolStatus.ERROR,
+                "Bash execution was blocked because this AgentLab version requires an available macOS Seatbelt sandbox.",
+                {
+                    "error_type": "blocked_by_sandbox",
+                    "sandboxed": False,
+                    **request.policy.metadata(),
+                },
+            )
         cwd, cwd_reset = _validated_cwd(request, ctx)
         runtime_dir = _runtime_dir(ctx.session)
         environment = (
-            getattr(ctx.session, "shell_environment", None) or ShellEnvironmentSnapshot.for_session(ctx.session)
+            ShellEnvironmentSnapshot.for_session(
+                ctx.session,
+                trusted_bootstrap=bool(getattr(request.config, "trusted_bootstrap", False)),
+            )
             if request.config.environment == "safeSnapshot"
             else ShellEnvironmentSnapshot.minimal()
         )
@@ -131,6 +93,7 @@ class ShellRunner:
             allowed_patterns=request.config.network.allowed_domains,
             denied_patterns=request.config.network.denied_domains,
             session_allowed=session_domains,
+            allowed_ports=tuple(getattr(request.config.network, "allowed_ports", (80, 443))),
         )
         interactive = (
             not request.run_in_background
@@ -145,7 +108,8 @@ class ShellRunner:
         )
 
         sandboxed = request.policy.sandboxed
-        status = SeatbeltBackend().status()
+        backend = shell_sandbox_backend(request.config)
+        status = backend.status()
         if sandboxed and not status.available:
             shutil.rmtree(runtime_dir, ignore_errors=True)
             return ToolResult(
@@ -159,30 +123,52 @@ class ShellRunner:
                     **request.policy.metadata(),
                 },
             )
-        if sandboxed:
-            await proxy.start()
-        env = environment.runtime_env(runtime_dir, proxy_url=proxy.url if sandboxed else "")
-        if sandboxed:
-            execution = SeatbeltBackend().prepare(
-                SandboxPolicy(
-                    request.workspace.resolve(),
-                    cwd,
-                    runtime_dir,
-                    request.config,
-                    request.policy,
-                    request.additional_read_directories,
-                    proxy.port,
-                ),
-                wrapper_path,
-            )
-        else:
-            execution = SandboxExecution(("/bin/zsh", "-df", str(wrapper_path)), False, "none")
+        await proxy.start()
+        env = environment.runtime_env(runtime_dir, proxy_url=proxy.url)
+        effective_policy = EffectiveSandboxPolicy(
+            request.workspace.resolve(),
+            cwd,
+            runtime_dir,
+            request.config,
+            request.policy,
+            request.additional_read_directories,
+            proxy.port,
+        )
+        execution = backend.prepare(effective_policy, wrapper_path)
 
         manager = ShellJobManager.for_session(ctx.session)
 
         async def cleanup() -> None:
             await proxy.close()
             shutil.rmtree(runtime_dir, ignore_errors=True)
+
+        async def on_complete(record) -> None:
+            violations = detect_sandbox_violations(
+                sandboxed=record.sandboxed,
+                stderr="".join(job.stderr),
+                blocked_hosts=record.blocked_hosts,
+            )
+            record.sandbox_violations = tuple(item.metadata() for item in violations)
+            record.partial_execution = bool(violations)
+            if violations:
+                try:
+                    ctx.session.append(
+                        "sandbox_violation",
+                        {
+                            "job_id": record.job_id,
+                            "command": request.policy.normalized_command,
+                            "violations": list(record.sandbox_violations),
+                            "run_id": ctx.run_id,
+                            "tool_call_id": ctx.tool_call_id,
+                        },
+                        force_fsync=True,
+                    )
+                except Exception:
+                    pass
+            if request.on_complete is not None:
+                completed = request.on_complete(record)  # type: ignore[operator]
+                if inspect.isawaitable(completed):
+                    await completed
 
         job = await manager.start(
             argv=list(execution.argv),
@@ -194,9 +180,16 @@ class ShellRunner:
             emit_progress=ctx.emit_progress,
             output_limit=request.config.max_output_chars,
             blocked_hosts=lambda: set(proxy.blocked_hosts),
-            on_complete=request.on_complete,  # type: ignore[arg-type]
+            on_complete=on_complete,
             cleanup=cleanup,
         )
+        job.record.sandbox_status = status.metadata()
+        job.record.effective_network_policy = {
+            "allowed_domains": list(domain_policy.allowed_patterns),
+            "denied_domains": list(domain_policy.denied_patterns),
+            "allowed_ports": list(domain_policy.allowed_ports),
+        }
+        manager._save(job.record)
         if request.run_in_background:
             job.record.backgrounded = True
             manager._save(job.record)
@@ -248,13 +241,14 @@ def _write_runtime_files(runtime_dir: Path, command: str, bootstrap: str) -> tup
     final_cwd_path = runtime_dir / "final-cwd"
     command_path.write_text(command, encoding="utf-8")
     bootstrap_path.write_text(bootstrap, encoding="utf-8")
+    bootstrap_source = f"source -- {_zsh_quote(str(bootstrap_path))}\n" if bootstrap else ""
     wrapper_path.write_text(
         "emulate -L zsh\n"
         "setopt aliases\n"
-        f"source -- {_zsh_quote(str(bootstrap_path))}\n"
-        f"function _agentlab_final_cwd() {{ print -r -- \"$PWD\" > {_zsh_quote(str(final_cwd_path))}; }}\n"
-        "trap _agentlab_final_cwd EXIT HUP INT TERM\n"
-        f"source -- {_zsh_quote(str(command_path))}\n",
+        + bootstrap_source
+        + f"function _agentlab_final_cwd() {{ print -r -- \"$PWD\" > {_zsh_quote(str(final_cwd_path))}; }}\n"
+        + "trap _agentlab_final_cwd EXIT HUP INT TERM\n"
+        + f"source -- {_zsh_quote(str(command_path))}\n",
         encoding="utf-8",
     )
     for path in (command_path, bootstrap_path, wrapper_path):
@@ -351,6 +345,10 @@ def _background_result(
             "transaction_id": "",
             "rewindable": False,
             "cwd_reset": cwd_reset,
+            "sandbox_status": job.record.sandbox_status,
+            "sandbox_violations": list(job.record.sandbox_violations),
+            "partial_execution": job.record.partial_execution,
+            "effective_network_policy": job.record.effective_network_policy,
         },
     )
 
@@ -364,7 +362,8 @@ def _completed_result(job: ActiveShellJob, request: ShellRunRequest, ctx: ToolEx
         f"$ {request.policy.normalized_command}\n"
         f"exit={job.record.return_code}\n\nSTDOUT:\n{stdout}\nSTDERR:\n{stderr}"
     )
-    sandbox_denied = bool(job.record.sandboxed and job.record.return_code not in {0, None} and "Operation not permitted" in stderr)
+    violations = list(job.record.sandbox_violations)
+    sandbox_denied = bool(violations)
     metadata = {
         **request.policy.metadata(),
         "stdout": stdout,
@@ -379,14 +378,18 @@ def _completed_result(job: ActiveShellJob, request: ShellRunRequest, ctx: ToolEx
         "transaction_id": job.record.transaction_id,
         "rewindable": job.record.rewindable,
         "blocked_hosts": list(job.record.blocked_hosts),
+        "sandbox_status": job.record.sandbox_status,
+        "sandbox_violations": violations,
+        "partial_execution": job.record.partial_execution,
+        "effective_network_policy": job.record.effective_network_policy,
         "cwd_reset": cwd_reset,
         "error_type": (
             "timeout"
             if job.record.timed_out and not job.record.backgrounded
-            else None
-            if job.record.return_code == 0
             else "sandbox_violation"
             if sandbox_denied
+            else None
+            if job.record.return_code == 0
             else "tool_error"
         ),
         "retryable": False if sandbox_denied else None,
@@ -403,119 +406,7 @@ def _completed_result(job: ActiveShellJob, request: ShellRunRequest, ctx: ToolEx
         metadata=metadata,
         limit=min(ctx.output_limit, request.config.max_output_chars),
     )
-    return ToolResult(ToolStatus.OK if job.record.return_code == 0 else ToolStatus.ERROR, preview, metadata)
-
-
-def _seatbelt_profile(policy: SandboxPolicy) -> str:
-    workspace = policy.workspace.resolve()
-    runtime = policy.runtime_dir.resolve()
-    read_roots = [
-        Path("/usr"),
-        Path("/System"),
-        Path("/Library"),
-        Path("/opt"),
-        Path("/private/etc"),
-        Path("/private/var/db/timezone"),
-        workspace,
-        runtime,
-        *policy.additional_read_directories,
-    ]
-    read_roots.extend(_resolve_setting_path(workspace, value) for value in policy.config.filesystem.allow_read)
-    write_roots = [workspace, runtime]
-    write_roots.extend(_resolve_setting_path(workspace, value) for value in policy.config.filesystem.allow_write)
-    read_roots.extend(write_roots)
-    lines = [
-        "(version 1)",
-        "(deny default)",
-        "(allow process*)",
-        "(allow sysctl-read)",
-        "(allow mach-lookup)",
-        '(allow file-read-data (literal "/"))',
-        '(allow file-read-metadata (literal "/bin"))',
-        '(allow file-read-metadata (literal "/sbin"))',
-        '(allow file-read-metadata (literal "/etc"))',
-        '(allow file-read-metadata (literal "/var"))',
-        '(allow file-read-metadata (literal "/tmp"))',
-        # `ls -la` stats `..`; granting metadata for only the workspace parent
-        # preserves the workspace boundary without exposing parent contents.
-        f'(allow file-read-metadata (literal "{_escape_sb(workspace.parent)}"))',
-        '(allow file-read* (literal "/dev/null"))',
-        '(allow file-read* (literal "/dev/urandom"))',
-        '(allow file-write* (literal "/dev/null"))',
-    ]
-    for path in sorted({path.resolve(strict=False) for path in read_roots}, key=str):
-        lines.append(f'(allow file-read* (subpath "{_escape_sb(path)}"))')
-    for path in (Path.home() / ".gitconfig", Path.home() / ".config" / "git" / "config"):
-        if path.exists():
-            lines.append(f'(allow file-read* (literal "{_escape_sb(path.resolve())}"))')
-    lines.append("(allow file-write*")
-    for path in sorted({path.resolve(strict=False) for path in write_roots}, key=str):
-        lines.append(f'  (subpath "{_escape_sb(path)}")')
-    lines.append(")")
-    lines.extend(_sensitive_denies(workspace, policy))
-    for value in policy.config.filesystem.deny_read:
-        lines.append(_deny_path("file-read*", _resolve_setting_path(workspace, value)))
-    for value in policy.config.filesystem.deny_write:
-        lines.append(_deny_path("file-write*", _resolve_setting_path(workspace, value)))
-    lines.append("(deny network*)")
-    if policy.proxy_port:
-        lines.append(f'(allow network-outbound (remote ip "localhost:{policy.proxy_port}"))')
-    return "\n".join(lines) + "\n"
-
-
-def _sensitive_denies(workspace: Path, policy: SandboxPolicy) -> list[str]:
-    home = Path.home().resolve()
-    workspace_sensitive_paths = [
-        workspace / ".env",
-        workspace / ".agentlab",
-    ]
-    home_sensitive_paths = [
-        home / ".ssh",
-        home / ".aws",
-        home / ".config" / "gcloud",
-        home / ".azure",
-        home / ".kube",
-        home / ".docker" / "config.json",
-        home / ".netrc",
-        home / ".npmrc",
-        home / ".pypirc",
-        home / ".git-credentials",
-    ]
-    lines: list[str] = []
-    # Directory listings require metadata reads on each visible entry. Keep
-    # `.env*` and `.agentlab` discoverable, but deny their contents and writes.
-    lines.append(_deny_workspace_env_paths("file-read-data", workspace))
-    lines.append(_deny_workspace_env_paths("file-write*", workspace))
-    for path in workspace_sensitive_paths:
-        lines.append(_deny_path("file-read-data", path))
-        lines.append(_deny_path("file-write*", path))
-    for path in home_sensitive_paths:
-        lines.append(_deny_path("file-read*", path))
-        lines.append(_deny_path("file-write*", path))
-    git = workspace / ".git"
-    if policy.report.plan.git_metadata_write:
-        lines.extend(
-            [
-                _deny_path("file-write*", git / "hooks"),
-                _deny_path("file-write*", git / "config", literal=True),
-                _deny_path("file-write*", git / "config.worktree", literal=True),
-            ]
-        )
-    else:
-        lines.append(_deny_path("file-write*", git))
-    return lines
-
-
-def _deny_path(operation: str, path: Path, *, literal: bool = False) -> str:
-    form = "literal" if literal or path.suffix else "subpath"
-    return f'(deny {operation} ({form} "{_escape_sb(path.resolve(strict=False))}"))'
-
-
-def _deny_workspace_env_paths(operation: str, workspace: Path) -> str:
-    """Deny all direct workspace `.env*` names, including files created later."""
-
-    pattern = re.escape(str(workspace.resolve() / ".env")) + r"[^/]*"
-    return f'(deny {operation} (regex #"{_escape_sb_regex(pattern)}"))'
+    return ToolResult(ToolStatus.OK if job.record.return_code == 0 and not sandbox_denied else ToolStatus.ERROR, preview, metadata)
 
 
 def _resolve_setting_path(workspace: Path, value: str) -> Path:
@@ -529,16 +420,6 @@ def _is_within(path: Path, root: Path) -> bool:
         return True
     except ValueError:
         return False
-
-
-def _escape_sb(path: Path) -> str:
-    return str(path).replace("\\", "\\\\").replace('"', '\\"')
-
-
-def _escape_sb_regex(pattern: str) -> str:
-    """Escape a raw Seatbelt regex without changing its regex backslashes."""
-
-    return pattern.replace('"', '\\"')
 
 
 def _zsh_quote(value: str) -> str:

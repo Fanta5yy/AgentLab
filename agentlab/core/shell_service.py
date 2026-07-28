@@ -8,7 +8,7 @@ from uuid import uuid4
 
 from agentlab.core.agent import CodingAgent
 from agentlab.core.models import ApprovalAction, ApprovalDecision, RunState, RunStatus
-from agentlab.permissions import PermissionDecision, shell_policy_report
+from agentlab.permissions import PermissionDecision
 from agentlab.providers import ToolCall
 from agentlab.tools import ToolResult, ToolStatus
 
@@ -32,20 +32,13 @@ class DirectShellService:
             raise ValueError("Shell command cannot be empty.")
         run_id = f"shell-{uuid4().hex}"
         run_state = RunState(run_id=run_id, user_text=f"!{command}", status=RunStatus.STARTED)
-        initial = shell_policy_report(
-            command=command,
-            mode=self.agent.permission_mode,
-            cwd=self.cwd,
-            run_config=self.agent.run_config,
-        )
-        unsandboxed = not initial.sandbox_available
         tool_call = ToolCall(
             f"shell-call-{uuid4().hex[:12]}",
             "Bash",
             {
                 "command": command,
                 "description": "User-authored !command",
-                "dangerouslyDisableSandbox": unsandboxed,
+                "dangerouslyDisableSandbox": False,
             },
         )
         await self.agent._emit_event("run_started", run_state, {"user_text": f"!{command}", "model": "direct-shell", "source": "shell"})

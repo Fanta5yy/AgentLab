@@ -7,24 +7,18 @@ from dataclasses import dataclass, field
 from typing import Awaitable, Callable
 from urllib.parse import urlsplit
 
+from agentlab.network_policy import (
+    NetworkTargetError,
+    PublicNetworkTarget,
+    domain_matches,
+    normalize_domain,
+    resolve_public_network_target,
+    validate_public_network_target_input,
+)
+
 
 DomainApproval = Callable[[str], Awaitable[bool]]
 DomainDecisionSink = Callable[[str, str], None]
-
-
-def normalize_domain(host: str) -> str:
-    return host.strip().lower().rstrip(".")
-
-
-def domain_matches(host: str, pattern: str) -> bool:
-    host = normalize_domain(host)
-    pattern = normalize_domain(pattern)
-    if pattern == "*":
-        return True
-    if pattern.startswith("*."):
-        suffix = pattern[1:]
-        return host.endswith(suffix) and host != suffix[1:]
-    return host == pattern
 
 
 @dataclass(slots=True)
@@ -32,6 +26,7 @@ class DomainPolicy:
     allowed_patterns: tuple[str, ...] = ()
     denied_patterns: tuple[str, ...] = ()
     session_allowed: set[str] = field(default_factory=set)
+    allowed_ports: tuple[int, ...] = (80, 443)
 
     def decision(self, host: str) -> str:
         host = normalize_domain(host)
@@ -96,20 +91,23 @@ class DomainProxy:
                     host_header = raw.split(b":", 1)[1].decode("latin-1", errors="replace").strip()
             if method.upper() == "CONNECT":
                 host, port = _split_host_port(target, 443)
-                if not await self._allowed(host):
-                    await _reject(writer, 403, f"Host not approved: {host}")
+                resolved, rejection = await self._public_target(host, port)
+                if resolved is None:
+                    await _reject(writer, 403, rejection)
                     return
-                upstream_reader, upstream_writer = await asyncio.open_connection(host, port)
+                upstream_reader, upstream_writer = await _open_pinned_connection(resolved)
                 writer.write(b"HTTP/1.1 200 Connection Established\r\n\r\n")
                 await writer.drain()
                 await _tunnel(reader, writer, upstream_reader, upstream_writer)
                 return
             parsed = urlsplit(target)
-            host, port = _split_host_port(parsed.netloc or host_header, 80)
-            if not host or not await self._allowed(host):
-                await _reject(writer, 403, f"Host not approved: {host or '<missing>'}")
+            default_port = 443 if parsed.scheme.lower() == "https" else 80
+            host, port = _split_host_port(parsed.netloc or host_header, default_port)
+            resolved, rejection = await self._public_target(host, port)
+            if resolved is None:
+                await _reject(writer, 403, rejection)
                 return
-            upstream_reader, upstream_writer = await asyncio.open_connection(host, port)
+            upstream_reader, upstream_writer = await _open_pinned_connection(resolved)
             path = parsed.path or "/"
             if parsed.query:
                 path += "?" + parsed.query
@@ -153,6 +151,24 @@ class DomainProxy:
         self._emit(host, "deny")
         return False
 
+    async def _public_target(self, host: str, port: int) -> tuple[PublicNetworkTarget | None, str]:
+        try:
+            normalized = validate_public_network_target_input(host, port, allowed_ports=self.policy.allowed_ports)
+        except NetworkTargetError as exc:
+            blocked = normalize_domain(host)
+            self.blocked_hosts.add(blocked)
+            self._emit(blocked, "deny")
+            return None, exc.message
+        if not await self._allowed(normalized):
+            return None, f"Host not approved: {normalized}"
+        try:
+            target = await resolve_public_network_target(normalized, port, allowed_ports=self.policy.allowed_ports)
+        except NetworkTargetError as exc:
+            self.blocked_hosts.add(normalized)
+            self._emit(normalized, "deny")
+            return None, exc.message
+        return target, ""
+
     def _emit(self, host: str, decision: str) -> None:
         if self.on_decision is not None:
             self.on_decision(host, decision)
@@ -167,6 +183,18 @@ def _split_host_port(value: str, default_port: int) -> tuple[str, int]:
     if separator and port.isdigit():
         return host, int(port)
     return raw, default_port
+
+
+async def _open_pinned_connection(target: PublicNetworkTarget) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
+    """Connect only to the DNS answers validated for this request."""
+
+    last_error: OSError | None = None
+    for address in target.addresses:
+        try:
+            return await asyncio.wait_for(asyncio.open_connection(address, target.port), timeout=4)
+        except (OSError, asyncio.TimeoutError) as exc:
+            last_error = OSError(str(exc) or f"Timed out connecting to {address}:{target.port}")
+    raise last_error or OSError("No validated address could be reached")
 
 
 async def _reject(writer: asyncio.StreamWriter, status: int, message: str) -> None:

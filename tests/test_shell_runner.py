@@ -55,6 +55,70 @@ async def test_seatbelt_allows_workspace_write_and_records_transaction(tmp_path:
 
 
 @pytest.mark.asyncio
+async def test_seatbelt_allows_mkdir_p_for_an_absolute_workspace_path(tmp_path: Path) -> None:
+    session = _session(tmp_path)
+    target = tmp_path / "generated" / "assets"
+    result = await create_default_registry(tmp_path).run_validated(
+        "Bash",
+        {"command": f"mkdir -p {target}"},
+        _context(session, AgentRunConfig(shell_config=ShellConfig())),
+    )
+
+    assert result.status == ToolStatus.OK, result.content
+    assert target.is_dir()
+    assert result.metadata["sandbox_violations"] == []
+    session.close()
+
+
+@pytest.mark.asyncio
+async def test_seatbelt_violation_is_not_masked_by_a_later_successful_command(tmp_path: Path) -> None:
+    session = _session(tmp_path)
+    outside = tmp_path.parent / f"{tmp_path.name}-blocked-root"
+    outside.mkdir()
+    result = await create_default_registry(tmp_path).run_validated(
+        "Bash",
+        {"command": f"mkdir -p {outside}/nested; printf complete"},
+        _context(session, AgentRunConfig(shell_config=ShellConfig())),
+    )
+
+    assert result.status == ToolStatus.ERROR
+    assert result.metadata["return_code"] == 0
+    assert result.metadata["error_type"] == "sandbox_violation"
+    assert result.metadata["partial_execution"] is True
+    assert any(item["kind"] == "filesystem" for item in result.metadata["sandbox_violations"])
+    assert not (outside / "nested").exists()
+    assert any(entry.type == "sandbox_violation" for entry in session.reader.iter_entries())
+    session.close()
+
+
+@pytest.mark.asyncio
+async def test_background_job_persists_sandbox_violation_metadata(tmp_path: Path) -> None:
+    session = _session(tmp_path)
+    outside = tmp_path.parent / f"{tmp_path.name}-background-blocked-root"
+    outside.mkdir()
+    started = await create_default_registry(tmp_path).run_validated(
+        "Bash",
+        {"command": f"mkdir -p {outside}/nested; printf complete", "run_in_background": True},
+        _context(session, AgentRunConfig(shell_config=ShellConfig())),
+    )
+
+    job_id = started.metadata["background_job_id"]
+    record = session.shell_jobs.read(job_id)
+    for _ in range(40):
+        if record is not None and record.status not in {"queued", "running"}:
+            break
+        await asyncio.sleep(0.05)
+        record = session.shell_jobs.read(job_id)
+
+    assert record is not None
+    assert record.partial_execution is True
+    assert any(item["kind"] == "filesystem" for item in record.sandbox_violations)
+    assert not (outside / "nested").exists()
+    assert any(entry.type == "sandbox_violation" and entry.payload.get("job_id") == job_id for entry in session.reader.iter_entries())
+    session.close()
+
+
+@pytest.mark.asyncio
 async def test_seatbelt_blocks_sensitive_file_reads_and_git_controls(tmp_path: Path) -> None:
     (tmp_path / ".env").write_text("SECRET=1\n", encoding="utf-8")
     (tmp_path / ".git" / "hooks").mkdir(parents=True)
@@ -145,25 +209,18 @@ async def test_seatbelt_denies_reads_outside_workspace_and_authorized_roots(tmp_
 
 
 @pytest.mark.asyncio
-async def test_proxy_allows_approved_https_but_seatbelt_denies_direct_socket(tmp_path: Path) -> None:
+async def test_seatbelt_denies_direct_socket_even_for_an_approved_domain(tmp_path: Path) -> None:
     session = _session(tmp_path)
     config = AgentRunConfig(
         shell_config=ShellConfig(network=SandboxNetworkConfig(allowed_domains=("example.com",)))
     )
     registry = create_default_registry(tmp_path)
-    proxied = await registry.run_validated(
-        "Bash",
-        {"command": "curl -I --max-time 8 https://example.com"},
-        _context(session, config),
-    )
     direct = await registry.run_validated(
         "Bash",
         {"command": "python3 -c \"import socket; socket.create_connection(('example.com', 80), timeout=1)\""},
         _context(session, config),
     )
 
-    assert proxied.status == ToolStatus.OK
-    assert "200" in proxied.metadata["stdout"]
     assert direct.status == ToolStatus.ERROR
     await session.shell_jobs.stop_all()
     session.close()
@@ -328,11 +385,10 @@ async def test_foreground_cwd_persists_but_boundary_and_background_do_not(tmp_pa
 
 
 @pytest.mark.asyncio
-async def test_missing_seatbelt_blocks_agents_but_user_direct_can_request_one_shot_unsandboxed(
+async def test_missing_seatbelt_blocks_all_shell_execution_including_legacy_unsandboxed_requests(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr("agentlab.shell_policy._seatbelt_available", lambda: False)
     monkeypatch.setattr(SeatbeltBackend, "status", lambda _self: SandboxStatus("seatbelt", False, "test backend unavailable"))
     config = AgentRunConfig(shell_config=ShellConfig())
     for command in ("pwd", "pytest -q", "touch blocked.txt", "find . -exec touch bypass.txt +"):
@@ -352,7 +408,7 @@ async def test_missing_seatbelt_blocks_agents_but_user_direct_can_request_one_sh
         run_config=config,
         dangerously_disable_sandbox=True,
     )
-    assert unsandboxed_policy.outcome.action == PermissionAction.REVIEW_REQUIRED
+    assert unsandboxed_policy.outcome.action == PermissionAction.BLOCKED_BY_SANDBOX
     session = _session(tmp_path)
     direct = await ShellRunner().run(
         ShellRunRequest(
@@ -367,7 +423,6 @@ async def test_missing_seatbelt_blocks_agents_but_user_direct_can_request_one_sh
         ),
         ToolExecutionContext(session=session, run_config=config, permission_mode=PermissionMode.DEFAULT),
     )
-    assert direct.status == ToolStatus.OK
+    assert direct.status == ToolStatus.ERROR
     assert direct.metadata["sandboxed"] is False
-    assert "direct" in direct.content
     session.close()

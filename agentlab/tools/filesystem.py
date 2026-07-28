@@ -847,7 +847,7 @@ class BashTool(WorkspaceTool):
         "Use dedicated file tools: Read for file contents (not cat/head/tail), Glob for filename search (not find), Grep for content "
         "search (not grep/rg), Edit for targeted changes, Write for complete file creation, and NotebookEdit "
         "for notebook cells. Bash supports foreground execution, persistent "
-        "background jobs, timeout-to-background, a session cwd, and one-shot unsandboxed review."
+        "background jobs, timeout-to-background, and a session cwd. It requires the macOS Seatbelt backend."
     )
     args_model = BashArgs
     annotations = ToolAnnotations(read_only=False, side_effects=True, capabilities=(ToolCapability.RUN_SHELL,))
@@ -1123,8 +1123,6 @@ def _shell_external_effects(policy) -> list[str]:
         effects.append("database migration effects are outside workspace rewind coverage")
     if policy.network:
         effects.append("network side effects are outside workspace rewind coverage")
-    if not policy.sandboxed:
-        effects.append("unsandboxed command effects outside the workspace are not observable")
     if policy.plan.external_path_write:
         effects.append("explicit external path writes are outside workspace rewind coverage")
     if policy.plan.git_metadata_write:

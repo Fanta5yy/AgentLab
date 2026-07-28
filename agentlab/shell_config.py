@@ -23,6 +23,7 @@ class SandboxFilesystemConfig:
 class SandboxNetworkConfig:
     allowed_domains: tuple[str, ...] = ()
     denied_domains: tuple[str, ...] = ()
+    allowed_ports: tuple[int, ...] = (80, 443)
 
 
 @dataclass(frozen=True, slots=True)
@@ -30,8 +31,6 @@ class ShellConfig:
     enabled: bool = True
     sandbox_backend: ShellSandboxBackend = "seatbelt"
     auto_allow_sandboxed: bool = True
-    fail_if_unavailable: bool = True
-    allow_unsandboxed_commands: bool = True
     filesystem: SandboxFilesystemConfig = field(default_factory=SandboxFilesystemConfig)
     network: SandboxNetworkConfig = field(default_factory=SandboxNetworkConfig)
     default_timeout_ms: int = 120_000
@@ -39,6 +38,7 @@ class ShellConfig:
     max_output_chars: int = 30_000
     background_on_timeout: bool = True
     environment: ShellEnvironmentMode = "safeSnapshot"
+    trusted_bootstrap: bool = False
 
 
 def load_shell_config(cwd: Path, *, home: Path | None = None) -> ShellConfig:
@@ -58,6 +58,15 @@ def validate_shell_config(config: ShellConfig, _mode=None) -> None:
         raise ValueError("sandbox.backend must be seatbelt")
     if config.environment not in {"safeSnapshot", "minimal"}:
         raise ValueError("shell.environment must be safeSnapshot or minimal")
+    if not isinstance(config.trusted_bootstrap, bool):
+        raise ValueError("shell.trustedBootstrap must be a boolean")
+    if any(
+        isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65_535
+        for port in config.network.allowed_ports
+    ):
+        raise ValueError("sandbox.network.allowedPorts must contain ports between 1 and 65535")
+    if len(set(config.network.allowed_ports)) != len(config.network.allowed_ports):
+        raise ValueError("sandbox.network.allowedPorts must not contain duplicate ports")
 
 
 def apply_shell_config_overrides(

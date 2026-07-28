@@ -77,9 +77,6 @@ class DecisionBroker:
             "subagent": source,
             **permission,
         }
-        if arguments.get("dangerouslyDisableSandbox") or payload.get("shell_sandboxed") is False:
-            payload["unsandboxed_bash"] = True
-            payload["remember_allowed"] = False
         if arguments.get("domain_approval") and arguments.get("host"):
             payload["shell_domain_approval"] = True
             payload["shell_host"] = str(arguments["host"])

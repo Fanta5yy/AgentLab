@@ -38,6 +38,7 @@ from agentlab.session_runtime import SessionRuntime
 from agentlab.storage import PromptHistoryEntry, PromptHistoryStore
 from agentlab.shell_analysis import shell_parser_diagnostic
 from agentlab.shell_config import ShellSandboxBackend, shell_config_from_run_config
+from agentlab.shell_sandbox import shell_sandbox_backend
 from agentlab.tui.clipboard import copy_to_system_clipboard
 from agentlab.skills import LoadedSkill, SkillCatalog, SkillDiagnostic
 from agentlab.tui.commands import CommandAvailability, CommandKind, CommandSource, SlashCommandRegistry
@@ -2035,8 +2036,8 @@ class AgentLabApp(App[None]):
             [
                 CommandPanelItem("Mode", detail=f"backend={shell.sandbox_backend}; enabled={shell.enabled}; autoAllow={shell.auto_allow_sandboxed}", disabled=True),
                 CommandPanelItem("Filesystem", detail=f"allowWrite={list(shell.filesystem.allow_write) or ['workspace']}; denyWrite={list(shell.filesystem.deny_write)}; denyRead={list(shell.filesystem.deny_read)}", disabled=True),
-                CommandPanelItem("Network", detail=f"allow={list(shell.network.allowed_domains)}; deny={list(shell.network.denied_domains)}; session={sorted(self.runtime.run_config.shell_session_allowed_domains)}", disabled=True),
-                CommandPanelItem("Overrides", detail=f"unsandboxed={shell.allow_unsandboxed_commands}; failIfUnavailable={shell.fail_if_unavailable}; trusted={getattr(context, 'project_trusted', False)}", disabled=True),
+                CommandPanelItem("Network", detail=f"ports={list(shell.network.allowed_ports)}; allow={list(shell.network.allowed_domains)}; deny={list(shell.network.denied_domains)}; session={sorted(self.runtime.run_config.shell_session_allowed_domains)}", disabled=True),
+                CommandPanelItem("Runtime", detail=f"fail-closed; trustedBootstrap={shell.trusted_bootstrap}; projectTrusted={getattr(context, 'project_trusted', False)}", disabled=True),
             ],
         )
 
@@ -2339,6 +2340,15 @@ class AgentLabApp(App[None]):
     async def _cmd_doctor(self, _: str) -> None:
         key = "set" if os.getenv("DEEPSEEK_API_KEY") else "missing"
         parser = shell_parser_diagnostic()
+        shell = shell_config_from_run_config(self.runtime.run_config)
+        sandbox = shell_sandbox_backend(shell).status()
+        permission_context = self.runtime.run_config.permission_context
+        ignored_settings = list(getattr(permission_context, "ignored_untrusted_fields", ()) or ())
+        violations = [
+            violation
+            for job in self.store.shell_jobs.list()
+            for violation in job.sandbox_violations
+        ]
         parser_status = (
             f"ready ({parser.backend})"
             if parser.available
@@ -2347,6 +2357,13 @@ class AgentLabApp(App[None]):
         await self._add_system(
             f"Doctor:\n- workspace: {self.cwd}\n- DEEPSEEK_API_KEY: {key}\n"
             f"- shell AST parser: {parser_status}\n- session schema: {self.store.schema_version}\n"
+            f"- sandbox: {sandbox.backend} {'available' if sandbox.available else 'unavailable'} ({sandbox.reason})\n"
+            f"- sandbox profile: {sandbox.profile_compilation}; capabilities: {', '.join(sandbox.capabilities) or 'none'}\n"
+            f"- shell environment: {shell.environment}; trusted bootstrap: {'on' if getattr(shell, 'trusted_bootstrap', False) else 'off'}\n"
+            f"- sandbox network: ports {', '.join(str(port) for port in getattr(shell.network, 'allowed_ports', (80, 443)))}; "
+            f"domains {len(shell.network.allowed_domains)} allow / {len(shell.network.denied_domains)} deny\n"
+            f"- ignored untrusted sandbox settings: {', '.join(ignored_settings) or 'none'}\n"
+            f"- sandbox violations in session: {len(violations)}\n"
             f"- MCP: {len(self.runtime.mcp_manager.server_statuses())} servers"
         )
 

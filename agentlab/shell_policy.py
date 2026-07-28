@@ -2,11 +2,7 @@
 
 from __future__ import annotations
 
-import shutil
-import subprocess
-import sys
 from dataclasses import dataclass, replace
-from functools import lru_cache
 from pathlib import Path
 
 from agentlab.permissions import PermissionAction, PermissionDecision, PermissionMode, PermissionOutcome, PermissionRisk
@@ -71,6 +67,8 @@ def shell_policy_for_command(
     mode = PermissionMode.normalize(mode)
     plan = analyze_shell_command(command)
     backend, available = resolve_shell_backend(config.sandbox_backend)
+    # v1 has only the macOS Seatbelt backend.  A request must never fall back
+    # to an ordinary shell when that backend is disabled or unavailable.
     sandboxed = bool(config.enabled and available and not dangerously_disable_sandbox)
     outcome = _outcome_for(
         plan=plan,
@@ -98,6 +96,9 @@ def shell_policy_for_command(
             "shell_filesystem_sensitive_metadata_visible": True,
             "shell_allowed_domains": list(config.network.allowed_domains),
             "shell_denied_domains": list(config.network.denied_domains),
+            "shell_allowed_ports": list(getattr(config.network, "allowed_ports", (80, 443))),
+            "shell_environment": config.environment,
+            "shell_trusted_bootstrap": bool(getattr(config, "trusted_bootstrap", False)),
             "rewindable": bool(plan.workspace_write and not plan.network and plan.risk not in {"dependency_install", "migration"} and sandboxed),
         },
     )
@@ -119,25 +120,13 @@ def shell_policy_for_command(
 
 
 def resolve_shell_backend(configured: ShellSandboxBackend) -> tuple[ShellSandboxBackend, bool]:
+    # Keep policy preflight, command execution, and /doctor on the same
+    # backend status contract instead of maintaining a second probe here.
+    from agentlab.shell_sandbox import SeatbeltBackend
+
     del configured
-    return "seatbelt", _seatbelt_available()
-
-
-@lru_cache(maxsize=1)
-def _seatbelt_available() -> bool:
-    executable = shutil.which("sandbox-exec")
-    if sys.platform != "darwin" or not executable:
-        return False
-    try:
-        probe = subprocess.run(
-            [executable, "-p", "(version 1) (allow default)", "/usr/bin/true"],
-            check=False,
-            capture_output=True,
-            timeout=2,
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return False
-    return probe.returncode == 0
+    status = SeatbeltBackend().status()
+    return "seatbelt", status.available
 
 
 def _outcome_for(
@@ -163,44 +152,25 @@ def _outcome_for(
             safer_alternative="Inspect the exact target first, then use a workspace-scoped command or a dedicated file tool.",
         )
     if dangerously_disable_sandbox:
-        if not config.allow_unsandboxed_commands:
-            return _outcome(PermissionAction.BLOCKED_BY_SANDBOX, "unsandboxed Bash commands are disabled", plan)
-        if mode == PermissionMode.DONT_ASK or run_in_background:
-            return _outcome(PermissionAction.BLOCKED_BY_MODE, "background and dontAsk contexts cannot approve an unsandboxed Bash command", plan)
-        return _outcome(
-            PermissionAction.REVIEW_REQUIRED,
-            "this Bash command requests execution without Seatbelt",
-            plan,
-            instruction="Wait for one-shot user approval. Never remember this approval.",
-        )
-    if not config.enabled:
-        if not config.allow_unsandboxed_commands:
-            return _outcome(PermissionAction.BLOCKED_BY_SANDBOX, "unsandboxed Bash commands are disabled", plan)
-        if mode == PermissionMode.DONT_ASK or run_in_background:
-            return _outcome(PermissionAction.BLOCKED_BY_MODE, "background and dontAsk contexts cannot approve an unsandboxed Bash command", plan)
-        return _outcome(
-            PermissionAction.REVIEW_REQUIRED,
-            "sandbox.enabled is false; this Bash command requires one-shot unsandboxed approval",
-            plan,
-            instruction="Wait for one-shot user approval. Never remember this approval.",
-        )
-    if config.enabled and not sandbox_available and config.fail_if_unavailable:
         return _outcome(
             PermissionAction.BLOCKED_BY_SANDBOX,
-            "macOS Seatbelt is unavailable and sandbox.failIfUnavailable is enabled",
+            "AgentLab v1 does not execute Bash without a sandbox backend",
+            plan,
+            instruction="Remove dangerouslyDisableSandbox and run on macOS with sandbox-exec available.",
+        )
+    if not config.enabled:
+        return _outcome(
+            PermissionAction.BLOCKED_BY_SANDBOX,
+            "AgentLab v1 requires the macOS Seatbelt sandbox backend",
+            plan,
+            instruction="Enable sandbox.enabled and run on macOS with sandbox-exec available.",
+        )
+    if not sandbox_available:
+        return _outcome(
+            PermissionAction.BLOCKED_BY_SANDBOX,
+            "macOS Seatbelt is unavailable; AgentLab v1 fails closed",
             plan,
             instruction="Use dedicated tools or ask the user to run the command manually.",
-        )
-    if config.enabled and not sandbox_available:
-        if not config.allow_unsandboxed_commands:
-            return _outcome(PermissionAction.BLOCKED_BY_SANDBOX, "Seatbelt is unavailable and unsandboxed Bash is disabled", plan)
-        if mode == PermissionMode.DONT_ASK or run_in_background:
-            return _outcome(PermissionAction.BLOCKED_BY_MODE, "background and dontAsk contexts cannot approve an unsandboxed Bash command", plan)
-        return _outcome(
-            PermissionAction.REVIEW_REQUIRED,
-            "Seatbelt is unavailable; this Bash command requires one-shot unsandboxed approval",
-            plan,
-            instruction="Wait for one-shot user approval. Never remember this approval.",
         )
     denied_hosts = [
         host
