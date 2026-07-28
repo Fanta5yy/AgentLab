@@ -11,6 +11,7 @@ import pytest
 from rich.console import Console
 from textual.widgets import Static
 
+from agentlab.core.diff import build_diff_set, build_file_diff
 from agentlab.session_runtime import RewindCandidate, SessionRuntime
 from agentlab.storage import PromptHistoryStore, StoragePaths
 from agentlab.tui.app import AgentLabApp
@@ -423,6 +424,52 @@ async def test_streaming_updates_existing_transcript_widget(tmp_path: Path) -> N
 
         assert view.widgets["run:model:1:assistant"] is widget
         assert app.state.transcript.entries["run:model:1:assistant"].content == "ab"
+
+
+@pytest.mark.asyncio
+async def test_workspace_transaction_renders_one_inline_tool_diff(tmp_path: Path) -> None:
+    app = AgentLabApp(cwd=tmp_path, provider=FakeProvider([]))
+    file = build_file_diff(path="example.py", before="value = old\n", after="value = new\n")
+    review = build_diff_set(source="tool_preview", files=[file]).to_payload()
+    tool = {
+        "run_id": "run",
+        "model_call": 1,
+        "tool_call_id": "write-1",
+        "name": "Write",
+        "arguments": {"file_path": "example.py", "content": "value = new\n"},
+        "diff_preview": review,
+    }
+    transaction = {
+        "run_id": "run",
+        "transaction_id": "transaction-1",
+        "tool_call_id": "write-1",
+        "name": "Write",
+        "files_modified": ["example.py"],
+        "diff_review": review,
+    }
+
+    async with app.run_test(size=(100, 30)) as pilot:
+        await app._on_runtime_event("run_started", {"run_id": "run", "user_text": "Update the example"})
+        await app._on_runtime_event("workspace_change_prepared", {k: v for k, v in transaction.items() if k != "transaction_id"})
+        await app._on_runtime_event("tool_requested", tool)
+        await app._on_runtime_event("tool_started", tool)
+        await app._on_runtime_event("tool_finished", {**tool, "status": "ok", "result": "Updated file"})
+        await app._on_runtime_event("workspace_change_committed", transaction)
+        await app._on_runtime_event("workspace_change_committed", transaction)
+        await pilot.pause()
+
+        view = app.query_one(TranscriptView)
+        tool_ids = [entry_id for entry_id in view.widgets if entry_id.endswith("tool:write-1")]
+        assert tool_ids == ["run:model:1:tool:write-1"]
+        assert not any(entry_id.startswith("run:workspace:") for entry_id in view.widgets)
+
+        console = Console(width=100, record=True, file=StringIO())
+        widget = view.widgets[tool_ids[0]]
+        console.print(widget._render_entry(app.state.transcript.entries[tool_ids[0]]))
+        rendered = console.export_text()
+        assert rendered.count("Update (example.py)") == 1
+        assert "example.py  +1 -1" not in rendered
+        assert "@@" not in rendered
 
 
 @pytest.mark.asyncio

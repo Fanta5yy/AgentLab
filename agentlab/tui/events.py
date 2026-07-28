@@ -339,44 +339,28 @@ def reduce_event(state: AppState, event: UiEvent) -> Region:
             regions |= Region.WORKSPACE
         return regions
 
-    if event_type in {"workspace_change_prepared", "workspace_change_committed", "workspace_change_failed", "workspace_recovery_resolved", "run_diff_ready"}:
-        # A durable workspace transaction is a visible structural action. The
-        # Bash or edit that led to it may remain in the preceding compact row,
-        # but later exploration starts a fresh segment.
+    if event_type == "workspace_change_prepared":
+        # The immediately following tool_requested event already carries this
+        # preview. Keep preparation durable, but do not project a second tool
+        # row before the actual Write/Edit lifecycle begins.
+        return Region.FOOTER
+
+    if event_type in {"workspace_change_committed", "workspace_change_failed", "workspace_recovery_resolved"}:
+        entry = _workspace_source_entry(state, event)
+        if entry is None:
+            entry = _workspace_fallback_entry(state, event)
+        _merge_workspace_change(entry, event_type, payload)
+        # The committed mutation still ends the preceding exploration segment;
+        # only its duplicate transcript row is gone.
         _close_activity_group(state, _current_segment_id(state, run_id))
-        transaction_id = str(payload.get("transaction_id") or payload.get("tool_call_id") or "workspace")
-        entry = state.transcript.upsert(
-            TranscriptEntry(
-                id=f"{run_id}:workspace:{transaction_id}",
-                kind=TranscriptKind.TOOL,
-                run_id=run_id,
-                step_key=f"{run_id}:workspace",
-                title="Workspace change",
-                tool_call_id=str(payload.get("tool_call_id") or transaction_id),
-                tool_name=str(payload.get("name") or "workspace_change"),
-                expanded=state.transcript.all_steps_expanded,
-            )
-        )
-        entry.arguments = {"changed_files": list(payload.get("files_modified") or payload.get("changed_files") or [])}
-        entry.metadata.update(dict(payload))
-        review = payload.get("diff_review")
-        if isinstance(review, dict):
-            entry.metadata["diff_review"] = review
-            entry.metadata["diff_preview"] = review
-        entry.status = {
-            "workspace_change_prepared": "review_ready",
-            "workspace_change_committed": "ok",
-            "workspace_change_failed": "error",
-            "workspace_recovery_resolved": "ok",
-            "run_diff_ready": "ok",
-        }[event_type]
-        entry.content = str(payload.get("error") or "")
-        entry.streaming = event_type == "workspace_change_prepared"
-        entry.expanded = entry.status in {"review_ready", "error"}
-        entry.touch()
         _update_tool_activity(state, entry)
         _sync_live_tool_activity(state)
         return Region.TRANSCRIPT | Region.LIVE | Region.FOOTER
+
+    if event_type == "run_diff_ready":
+        # Run-level diffs power the T1... sources in the review screen. They
+        # are aggregates, not another visible execution step in the transcript.
+        return Region.FOOTER
 
     if event_type == "checkpoint_created":
         # Checkpoints are durable rewind state, not execution-flow content.
@@ -797,6 +781,70 @@ def _tool_entry(state: AppState, event: UiEvent) -> TranscriptEntry:
         entry.metadata["progress"] = pending
         entry.streaming = True
     return entry
+
+
+def _workspace_source_entry(state: AppState, event: UiEvent) -> TranscriptEntry | None:
+    """Find the visible tool row that owns a durable workspace transaction."""
+
+    tool_call_id = str(event.payload.get("tool_call_id") or "")
+    if not tool_call_id:
+        return None
+    for entry_id in reversed(state.transcript.order):
+        entry = state.transcript.entries.get(entry_id)
+        if (
+            entry is not None
+            and entry.kind == TranscriptKind.TOOL
+            and entry.run_id == event.run_id
+            and entry.tool_call_id == tool_call_id
+            and not entry.metadata.get("workspace_fallback")
+        ):
+            return entry
+    return None
+
+
+def _workspace_fallback_entry(state: AppState, event: UiEvent) -> TranscriptEntry:
+    """Retain unattributed legacy or recovery transactions as one stable row."""
+
+    payload = event.payload
+    transaction_id = str(payload.get("transaction_id") or payload.get("tool_call_id") or "workspace")
+    entry = state.transcript.upsert(
+        TranscriptEntry(
+            id=f"{event.run_id}:workspace:{transaction_id}",
+            kind=TranscriptKind.TOOL,
+            run_id=event.run_id,
+            step_key=f"{event.run_id}:workspace",
+            title="Workspace change",
+            tool_call_id=str(payload.get("tool_call_id") or transaction_id),
+            tool_name=str(payload.get("name") or "workspace_change"),
+            expanded=state.transcript.all_steps_expanded,
+        )
+    )
+    entry.metadata["workspace_fallback"] = True
+    return entry
+
+
+def _merge_workspace_change(entry: TranscriptEntry, event_type: str, payload: dict[str, Any]) -> None:
+    """Attach transaction facts to the tool row without creating another diff."""
+
+    changed_files = list(payload.get("files_modified") or payload.get("changed_files") or [])
+    if entry.metadata.get("workspace_fallback"):
+        entry.arguments = {"changed_files": changed_files}
+    elif changed_files:
+        entry.metadata["changed_files"] = changed_files
+    entry.metadata.update(dict(payload))
+    review = payload.get("diff_review")
+    if isinstance(review, dict):
+        entry.metadata["diff_review"] = review
+        entry.metadata["diff_preview"] = review
+
+    if event_type == "workspace_change_failed":
+        entry.status = "error"
+        entry.content = str(payload.get("error") or entry.content)
+        entry.expanded = True
+    else:
+        entry.status = "ok"
+    entry.streaming = False
+    entry.touch()
 
 
 def _reduce_exploration_activity(

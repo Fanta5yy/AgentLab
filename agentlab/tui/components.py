@@ -240,6 +240,7 @@ class TranscriptEntryWidget(Static):
                     width=width,
                     syntax_highlighting=self.state.theme.syntax_highlighting,
                     max_rows=EXPANDED_ROWS if entry.expanded else INLINE_ROWS,
+                    show_file_headers=len(review.files) > 1,
                 ),
             )
             return Group(text, Padding(diff, (1, 0, 0, 2)))

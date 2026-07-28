@@ -275,8 +275,19 @@ async def _populate(app: AgentLabApp, scenario: str) -> None:
             "arguments": {"file_path": "agentlab/tui/diff_render.py"},
             "diff_preview": review,
         }
+        transaction = {
+            "run_id": "run-diff",
+            "transaction_id": "transaction-diff",
+            "tool_call_id": "write-diff",
+            "name": "write_file",
+            "files_modified": ["agentlab/tui/diff_render.py"],
+            "diff_review": review,
+        }
+        await app._on_runtime_event("workspace_change_prepared", {k: v for k, v in transaction.items() if k != "transaction_id"})
         await app._on_runtime_event("tool_requested", payload)
         await app._on_runtime_event("tool_finished", {**payload, "status": "ok", "result": ""})
+        await app._on_runtime_event("workspace_change_committed", transaction)
+        await app._on_runtime_event("workspace_change_committed", transaction)
         return
     if scenario == "exploration_flow":
         await app._on_runtime_event("run_started", {"run_id": "run-flow", "user_text": "Inspect the repository"})

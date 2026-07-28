@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from rich.cells import cell_len
 
-from agentlab.core.diff import build_diff_set, build_file_diff
+from agentlab.core.diff import build_diff_set, build_file_diff, unified_file
 from agentlab.tui.diff_render import DiffRenderOptions, render_diff_set, render_file
 from agentlab.tui.palette import CLAUDE_PALETTE
 
@@ -10,7 +10,7 @@ from agentlab.tui.palette import CLAUDE_PALETTE
 def _rows(before: str, after: str, *, path: str = "example.py", width: int = 56):
     file = build_file_diff(path=path, before=before, after=after)
     assert file is not None
-    return render_file(file, CLAUDE_PALETTE, DiffRenderOptions(width=width, show_hunk_headers=False), include_header=False)
+    return render_file(file, CLAUDE_PALETTE, DiffRenderOptions(width=width), include_header=False)
 
 
 def _styles(row) -> list[str]:
@@ -48,6 +48,36 @@ def test_renderer_wraps_cjk_long_lines_and_shows_missing_newline() -> None:
     assert len(rows) > 3
     assert all(cell_len(row.plain) <= 16 for row in rows)
     assert "No newline\nat end of file" in "\n".join(row.plain.rstrip() for row in rows)
+
+
+def test_renderer_uses_ellipsis_between_hunks_without_showing_patch_headers() -> None:
+    before = "".join(f"line {index}\n" for index in range(10))
+    after = before.replace("line 0\n", "first changed\n").replace("line 9\n", "last changed\n")
+    file = build_file_diff(path="example.py", before=before, after=after, context_lines=1)
+    assert file is not None
+    assert len(file.hunks) == 2
+
+    rows = render_file(file, CLAUDE_PALETTE, DiffRenderOptions(width=56), include_header=False)
+    rendered = "\n".join(row.plain.rstrip() for row in rows)
+
+    assert "@@" not in rendered
+    assert "\n...\n" in rendered
+    assert "@@" in unified_file(file)
+
+
+def test_inline_single_file_uses_the_tool_title_instead_of_a_second_file_header() -> None:
+    file = build_file_diff(path="example.py", before="old\n", after="new\n")
+    review = build_diff_set(source="tool_preview", files=[file])
+
+    inline = render_diff_set(
+        review,
+        CLAUDE_PALETTE,
+        DiffRenderOptions(width=72, show_file_headers=False),
+    )
+    rendered = "\n".join(row.plain.rstrip() for row in inline.renderables)
+
+    assert "example.py  +1 -1" not in rendered
+    assert "@@" not in rendered
 
 
 def test_renderer_limits_inline_and_expanded_rows() -> None:

@@ -4,9 +4,10 @@ from io import StringIO
 
 from rich.console import Console
 
+from agentlab.session_runtime import SessionEvent
 from agentlab.tui import events as tui_events
 from agentlab.tui.components import TranscriptEntryWidget
-from agentlab.tui.events import adapt_runtime_event, entry_is_hidden_by_group, reduce_event
+from agentlab.tui.events import adapt_runtime_event, adapt_session_event, entry_is_hidden_by_group, reduce_event
 from agentlab.tui.renderers import default_tool_renderers
 from agentlab.tui.state import AppState, TranscriptEntry, TranscriptKind
 
@@ -588,7 +589,9 @@ def test_workspace_transaction_ends_the_current_exploration_group() -> None:
 
     groups = [entry for entry in state.transcript.entries.values() if entry.kind == TranscriptKind.ACTIVITY_GROUP]
     assert [group.id for group in groups] == ["run:model:1:activity:0", "run:model:2:activity:1"]
-    assert state.transcript.entries["run:workspace:change"].kind == TranscriptKind.TOOL
+    shell_entry = state.transcript.entries["run:model:1:tool:shell"]
+    assert shell_entry.metadata["transaction_id"] == "change"
+    assert "run:workspace:change" not in state.transcript.entries
 
 
 def test_transcript_mounts_recent_fifteen_rounds_and_loads_older() -> None:
@@ -819,26 +822,78 @@ def test_sandbox_lifecycle_keeps_diff_for_replay() -> None:
     assert not entry.streaming
 
 
-def test_workspace_transaction_and_rewind_events_project_without_legacy_sandbox() -> None:
+def test_workspace_transaction_projects_into_one_source_tool_and_replay_is_idempotent() -> None:
+    state = AppState()
+    review = {
+        "schema_version": 2,
+        "source": "tool_preview",
+        "files": [],
+    }
+    prepared = {
+        "run_id": "run",
+        "tool_call_id": "tool-1",
+        "name": "Write",
+        "files_modified": ["src/app.py"],
+        "diff_review": review,
+    }
+    tool = {
+        "run_id": "run",
+        "model_call": 1,
+        "tool_call_id": "tool-1",
+        "name": "Write",
+        "arguments": {"file_path": "src/app.py", "content": "print('ok')\n"},
+        "diff_preview": review,
+    }
+    committed = {**prepared, "transaction_id": "transaction-1"}
+
+    reduce_event(state, adapt_runtime_event("workspace_change_prepared", prepared))
+    assert not [entry for entry in state.transcript.entries.values() if entry.kind == TranscriptKind.TOOL]
+    for event_type, payload in (
+        ("tool_requested", tool),
+        ("tool_started", tool),
+        ("tool_finished", {**tool, "status": "ok", "result": "Wrote file"}),
+        ("workspace_change_committed", committed),
+    ):
+        reduce_event(state, adapt_runtime_event(event_type, payload))
+
+    replayed = adapt_session_event(SessionEvent("transaction_event", {"event": "workspace_change_committed", **committed}, ""))
+    assert replayed is not None
+    reduce_event(state, replayed)
+
+    tool_entries = [entry for entry in state.transcript.entries.values() if entry.kind == TranscriptKind.TOOL]
+    assert [entry.id for entry in tool_entries] == ["run:model:1:tool:tool-1"]
+    entry = tool_entries[0]
+    assert entry.status == "ok"
+    assert not entry.streaming
+    assert entry.arguments["file_path"] == "src/app.py"
+    assert entry.metadata["transaction_id"] == "transaction-1"
+    assert entry.metadata["diff_preview"] == review
+    assert not [entry for entry in state.transcript.entries.values() if entry.id.startswith("run:workspace:")]
+
+
+def test_unattributed_workspace_transaction_uses_one_fallback_entry() -> None:
     state = AppState()
     payload = {
         "run_id": "run",
         "transaction_id": "transaction-1",
-        "tool_call_id": "tool-1",
+        "tool_call_id": "missing-tool",
         "files_modified": ["src/app.py"],
-        "diff_review": {"schema_version": 2, "source": "transaction", "files": []},
+        "diff_review": {"schema_version": 2, "source": "tool_preview", "files": []},
     }
 
-    reduce_event(state, adapt_runtime_event("workspace_change_prepared", payload))
-    entry = state.transcript.entries["run:workspace:transaction-1"]
-    assert entry.status == "review_ready"
-    assert entry.streaming
-    assert entry.metadata["diff_preview"]["source"] == "transaction"
-
     reduce_event(state, adapt_runtime_event("workspace_change_committed", payload))
-    assert entry.status == "ok"
-    assert not entry.streaming
-    assert entry.arguments == {"changed_files": ["src/app.py"]}
+    replayed = adapt_session_event(SessionEvent("transaction_event", {"event": "workspace_change_committed", **payload}, ""))
+    assert replayed is not None
+    reduce_event(state, replayed)
+
+    entries = [entry for entry in state.transcript.entries.values() if entry.kind == TranscriptKind.TOOL]
+    assert [entry.id for entry in entries] == ["run:workspace:transaction-1"]
+    assert entries[0].metadata["workspace_fallback"]
+    assert entries[0].metadata["transaction_id"] == "transaction-1"
+
+
+def test_workspace_transaction_and_rewind_events_project_without_legacy_sandbox() -> None:
+    state = AppState()
 
     reduce_event(
         state,

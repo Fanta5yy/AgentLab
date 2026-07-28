@@ -31,7 +31,7 @@ class DiffRenderOptions:
     width: int
     syntax_highlighting: bool = True
     max_rows: int | None = None
-    show_hunk_headers: bool = True
+    show_file_headers: bool = True
 
 
 def render_diff_set(review: DiffSet, palette: SemanticPalette, options: DiffRenderOptions) -> Group:
@@ -39,7 +39,7 @@ def render_diff_set(review: DiffSet, palette: SemanticPalette, options: DiffRend
     for file_index, file in enumerate(review.files):
         if file_index:
             rows.append(Text())
-        rows.extend(render_file(file, palette, options))
+        rows.extend(render_file(file, palette, options, include_header=options.show_file_headers))
     if not rows:
         rows.append(Text(review.error or "No textual diff available.", style=palette.text_dim))
     return Group(*_limit_rows(rows, options.max_rows, palette))
@@ -57,14 +57,11 @@ def render_file(file: DiffFile, palette: SemanticPalette, options: DiffRenderOpt
         rows.extend(_wrap_text(header, max(12, options.width)))
     line_width = max(12, options.width)
     gutter_width = _gutter_width(file)
-    for hunk in file.hunks:
-        if options.show_hunk_headers:
-            rows.extend(
-                _wrap_text(
-                    Text(f"@@ -{hunk.old_start},{hunk.old_count} +{hunk.new_start},{hunk.new_count} @@", style=f"bold {palette.accent}"),
-                    line_width,
-                )
-            )
+    for hunk_index, hunk in enumerate(file.hunks):
+        if hunk_index:
+            # Claude Code keeps hunk boundaries out of the conversation flow;
+            # a small ellipsis says that the unchanged middle is omitted.
+            rows.extend(_wrap_text(Text("...", style=palette.text_dim), line_width))
         rows.extend(_render_hunk(hunk.lines, file.path, gutter_width, line_width, palette, options.syntax_highlighting))
     if not file.hunks:
         rows.append(Text("File moved without textual changes.", style=palette.text_dim))
