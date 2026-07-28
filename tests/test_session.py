@@ -7,7 +7,7 @@ from uuid import UUID
 
 import pytest
 
-from agentlab.core.models import AgentRunRecord, AgentWorkerStatus
+from agentlab.core.models import AgentEvent, AgentRunRecord, AgentWorkerStatus
 from agentlab.session_runtime import ApplyTransactionFile, SESSION_SCHEMA_VERSION, SessionRuntime
 from agentlab.storage import StoragePaths
 from agentlab.storage.transcript import TranscriptIntegrityError, TranscriptReader
@@ -195,6 +195,41 @@ def test_apply_transaction_undo_uses_content_addressed_backup(tmp_path: Path) ->
     assert any(entry.type == "transaction_event" for entry in session.reader.read_all())
     transaction = session.transactions.get(transaction_id)
     assert transaction.originating_entry_id
+
+
+def test_run_diff_summaries_are_lazy_grouped_and_exclude_undone_transactions(tmp_path: Path) -> None:
+    session = runtime(tmp_path)
+    session.append_runtime_event(AgentEvent("run_started", "run-new", {"user_text": "Update the renderer and tests"}))
+    session.append_runtime_event(AgentEvent("run_started", "run-old", {"user_text": "Old change"}))
+    first = session.transactions.record(
+        "write",
+        [{"path": "app.py", "before_exists": False, "after_exists": True, "after_content": "first = 1\n"}],
+        run_id="run-new",
+    )
+    session.transactions.record(
+        "edit",
+        [{"path": "app.py", "before_exists": True, "before_content": "first = 1\n", "after_exists": True, "after_content": "second = 2\n"}],
+        run_id="run-new",
+    )
+    undone = session.transactions.record(
+        "write",
+        [{"path": "old.py", "before_exists": False, "after_exists": True, "after_content": "old = 1\n"}],
+        run_id="run-old",
+    )
+    session.transactions.set_status(undone.transaction_id, "undone")
+
+    summaries = session.list_run_diff_summaries()
+
+    assert len(summaries) == 1
+    assert summaries[0].run_id == "run-new"
+    assert summaries[0].prompt == "Update the renderer and tests"
+    assert summaries[0].changed_files == 1
+    # Metadata-only listing does not need to read the first transaction's
+    # artifact until the selected T1 source is opened.
+    assert first.transaction_id in summaries[0].transaction_ids
+    review = session.run_diff("run-new")
+    assert review is not None
+    assert review["files"][0]["hunks"][0]["lines"][-1]["text"] == "second = 2"
 
 
 def test_subagent_metadata_persists_lifecycle_state(tmp_path: Path) -> None:

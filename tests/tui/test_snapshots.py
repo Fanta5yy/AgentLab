@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 from textual.containers import VerticalScroll
 
+from agentlab.core.diff import build_diff_set, build_file_diff
 from agentlab.tui.app import AgentLabApp
 from agentlab.tui.components import ActivityPane, ComposerSlot, PromptEditor, TranscriptView, WorkspacePane
 from agentlab.tui.decisions import DecisionKind, DecisionRequest
@@ -42,6 +43,9 @@ SNAPSHOT_CASES = [
     ("agent-panel-dark-80x24", (80, 24), "agentlab-absolutely", "agent_panel"),
     ("agent-panel-light-40x16", (40, 16), "agentlab-absolutely-light", "agent_panel"),
     ("subagent-detail-light-120x40", (120, 40), "agentlab-absolutely-light", "subagent_detail"),
+    ("inline-diff-dark-120x40", (120, 40), "agentlab-absolutely", "inline_diff"),
+    ("inline-diff-light-120x40", (120, 40), "agentlab-absolutely-light", "inline_diff"),
+    ("inline-diff-narrow-dark-40x16", (40, 16), "agentlab-absolutely", "inline_diff"),
 ]
 
 
@@ -254,6 +258,25 @@ async def _populate(app: AgentLabApp, scenario: str) -> None:
             "status": "running",
         }
         await app._on_runtime_event("tool_started", shell)
+        return
+    if scenario == "inline_diff":
+        await app._on_runtime_event("run_started", {"run_id": "run-diff", "user_text": "Update the diff renderer"})
+        file = build_file_diff(
+            path="agentlab/tui/diff_render.py",
+            before="def format_line(value):\n    return value\n\nlabel = 'old'\n",
+            after="def format_line(value):\n    return value.strip()\n\nlabel = 'new'\n",
+        )
+        review = build_diff_set(source="tool_preview", files=[file]).to_payload()
+        payload = {
+            "run_id": "run-diff",
+            "model_call": 1,
+            "tool_call_id": "write-diff",
+            "name": "write_file",
+            "arguments": {"file_path": "agentlab/tui/diff_render.py"},
+            "diff_preview": review,
+        }
+        await app._on_runtime_event("tool_requested", payload)
+        await app._on_runtime_event("tool_finished", {**payload, "status": "ok", "result": ""})
         return
     if scenario == "exploration_flow":
         await app._on_runtime_event("run_started", {"run_id": "run-flow", "user_text": "Inspect the repository"})

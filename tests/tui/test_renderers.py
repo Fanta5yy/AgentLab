@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 
-from agentlab.tui.renderers import PREVIEW_LINE_CHARS, render_fallback, render_shell, render_task, tool_activity_summary
+from agentlab.tui.renderers import PREVIEW_LINE_CHARS, render_fallback, render_shell, render_task, render_write, tool_activity_summary
 from agentlab.tui.state import TranscriptEntry, TranscriptKind
 
 
@@ -119,6 +119,19 @@ def test_streaming_shell_chunk_is_rendered_without_hashing_progress_dict() -> No
     presentation = render_shell(entry)
 
     assert presentation.preview_lines == ("total 16",)
+
+
+def test_legacy_raw_write_patch_keeps_generic_detail_fallback() -> None:
+    entry = _entry(
+        "apply_patch",
+        metadata={"diff_preview": {"diff": "--- a/file.py\n+++ b/file.py\n-old\n+new"}},
+        expanded=True,
+    )
+
+    presentation = render_write(entry)
+
+    assert "Changes:" in presentation.body
+    assert "+new" in presentation.body
 
 
 def test_live_tool_activity_uses_renderer_targets_and_semantic_verbs() -> None:

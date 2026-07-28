@@ -8,6 +8,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+from agentlab.core.diff import DiffSet
 from agentlab.tui.state import AppState, TranscriptEntry
 
 
@@ -135,6 +136,26 @@ def render_shell(entry: TranscriptEntry, _: AppState | None = None) -> ToolPrese
 def render_write(entry: TranscriptEntry, _: AppState | None = None) -> ToolPresentation:
     path = _first_argument(entry, "path", "file_path")
     diff = dict(entry.metadata.get("diff_preview") or {})
+    review = DiffSet.from_payload(diff)
+    if review is not None:
+        files = review.files
+        if len(files) == 1:
+            file = files[0]
+            path = file.path
+            action = "Write" if file.status == "added" else "Update"
+            if entry.streaming:
+                action = "Writing" if action == "Write" else "Updating"
+            if file.status == "added":
+                chip = f"Wrote {file.additions} {'line' if file.additions == 1 else 'lines'}"
+            elif file.status == "deleted":
+                chip = f"Removed {file.deletions} {'line' if file.deletions == 1 else 'lines'}"
+            else:
+                chip = f"Added {file.additions} lines, removed {file.deletions} lines"
+        else:
+            action = "Applying patch" if entry.streaming else "Update"
+            chip = f"{len(files)} files  +{review.additions} -{review.deletions}"
+        return _presentation(entry, action, argument=path, chip=chip, result="", include_progress=True)
+
     files = diff.get("changed_files") or entry.arguments.get("changed_files") or []
     chip = f"{len(files)} files" if isinstance(files, list) and files else ""
     actions = {
@@ -435,6 +456,9 @@ def _read_range_lines(arguments: dict[str, Any]) -> list[str]:
 
 def _changed_files(entry: TranscriptEntry) -> list[str]:
     diff = entry.metadata.get("diff_preview") or {}
+    review = DiffSet.from_payload(diff) if isinstance(diff, dict) else None
+    if review is not None:
+        return [item.path for item in review.files]
     files = diff.get("changed_files") if isinstance(diff, dict) else None
     if not isinstance(files, list):
         files = entry.arguments.get("changed_files") or []

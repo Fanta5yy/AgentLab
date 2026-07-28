@@ -34,7 +34,7 @@ from agentlab.storage import (
 )
 from agentlab.storage.subagents import SubagentStore
 from agentlab.storage.transcript import LEGACY_SCHEMA_VERSIONS, SCHEMA_VERSION
-from agentlab.core.diff import build_diff_set, build_file_diff
+from agentlab.core.diff import DiffSet, build_diff_set, build_file_diff
 from agentlab.core.file_mutations import FileMutationError, FileSnapshot, FileVersion, MutationFile, PreparedMutation, ReadStateCache, commit_prepared, decode_text, normalize_newlines, snapshot_file
 
 
@@ -71,6 +71,22 @@ class RewindCandidate:
     deletions: int
     binary_files: int
     has_code_changes: bool
+
+
+@dataclass(frozen=True, slots=True)
+class RunDiffSummary:
+    """Cheap index data for one reviewable AgentLab run.
+
+    The summary reads transaction metadata only. Artifact payloads remain lazy
+    until the TUI enters the corresponding ``Tn`` source.
+    """
+
+    run_id: str
+    prompt: str
+    changed_files: int
+    additions: int
+    deletions: int
+    transaction_ids: tuple[str, ...]
 
 
 @dataclass(slots=True)
@@ -1100,12 +1116,55 @@ class SessionRuntime:
         transaction = self.transactions.latest_applied()
         return self._transaction_record(transaction) if transaction else None
 
-    def latest_run_diff(self) -> dict[str, Any] | None:
+    def list_run_diff_summaries(self) -> list[RunDiffSummary]:
+        """Return applied transaction groups without loading snapshot artifacts."""
+
+        grouped: dict[str, list[Any]] = {}
+        for item in self.transactions.list():
+            if item.status != "applied" or item.label.startswith("undo:"):
+                continue
+            key = item.run_id or f"legacy:{item.transaction_id}"
+            grouped.setdefault(key, []).append(item)
+        prompts = {
+            event.run_id: str(event.payload.get("user_text") or "")
+            for event in self.load_runtime_events()
+            if event.event == "run_started" and not event.payload.get("internal_notification")
+        }
+        summaries: list[RunDiffSummary] = []
+        for run_id, transactions in grouped.items():
+            files: set[str] = set()
+            additions = deletions = 0
+            for transaction in transactions:
+                files.update(item.path for item in transaction.files)
+                review = DiffSet.from_payload(transaction.diff_review)
+                if review is not None:
+                    additions += review.additions
+                    deletions += review.deletions
+            prompt = prompts.get(run_id, "") if not run_id.startswith("legacy:") else "Legacy workspace change"
+            summaries.append(
+                RunDiffSummary(
+                    run_id=run_id,
+                    prompt=prompt,
+                    changed_files=len(files),
+                    additions=additions,
+                    deletions=deletions,
+                    transaction_ids=tuple(item.transaction_id for item in transactions),
+                )
+            )
+        # T1 is the most recent reviewable run, matching the conversation flow.
+        return list(reversed(summaries))
+
+    def run_diff(self, run_id: str) -> dict[str, Any] | None:
+        """Build the net diff for one selected run by loading its artifacts."""
+
         applied = [item for item in self.transactions.list() if item.status == "applied" and not item.label.startswith("undo:")]
-        if not applied:
+        if run_id.startswith("legacy:"):
+            transaction_id = run_id.removeprefix("legacy:")
+            grouped = [item for item in applied if item.transaction_id == transaction_id]
+        else:
+            grouped = [item for item in applied if item.run_id == run_id]
+        if not grouped:
             return None
-        run_id = applied[-1].run_id
-        grouped = [item for item in applied if item.run_id == run_id] if run_id else [applied[-1]]
         first: dict[str, Any] = {}
         last: dict[str, Any] = {}
         for transaction in grouped:
@@ -1137,6 +1196,10 @@ class SessionRuntime:
             )
         review = build_diff_set(source="tool_preview", files=diffs)
         return {**review.to_payload(), "run_id": run_id, "transaction_ids": [item.transaction_id for item in grouped]}
+
+    def latest_run_diff(self) -> dict[str, Any] | None:
+        summaries = self.list_run_diff_summaries()
+        return self.run_diff(summaries[0].run_id) if summaries else None
 
     def get_apply_transaction(self, transaction_id: str) -> ApplyTransactionRecord | None:
         transaction = self.transactions.get(transaction_id)

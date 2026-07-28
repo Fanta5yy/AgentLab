@@ -36,6 +36,7 @@ class TuiConfig:
     theme: ThemeName = ThemeName.CLAUDE
     appearance: ThemeMode = ThemeMode.AUTO
     editor: str = ""
+    syntax_highlighting: bool = True
     recent_commands: list[str] = field(default_factory=list)
 
     @classmethod
@@ -61,10 +62,13 @@ class TuiConfig:
         recent = data.get("recent_commands") or []
         if not isinstance(recent, list):
             recent = []
+        raw_syntax = data.get("syntax_highlighting", True)
+        syntax_highlighting = raw_syntax if isinstance(raw_syntax, bool) else str(raw_syntax).casefold() not in {"0", "false", "off", "no"}
         return cls(
             theme=theme,
             appearance=appearance,
             editor=str(data.get("editor") or ""),
+            syntax_highlighting=syntax_highlighting,
             recent_commands=[str(item) for item in recent if str(item).strip()][:8],
         )
 
@@ -77,6 +81,7 @@ class TuiConfig:
                     f"theme = {json.dumps(self.theme.value)}",
                     f"appearance = {json.dumps(self.appearance.value)}",
                     f"editor = {json.dumps(self.editor)}",
+                    f"syntax_highlighting = {str(self.syntax_highlighting).lower()}",
                     f"recent_commands = {json.dumps(self.recent_commands)}",
                     "",
                 )

@@ -444,6 +444,7 @@ class ThemeState:
     name: ThemeName = ThemeName.CLAUDE
     configured: ThemeMode = ThemeMode.AUTO
     resolved: ThemeMode = ThemeMode.DARK
+    syntax_highlighting: bool = True
 
 
 @dataclass(slots=True)

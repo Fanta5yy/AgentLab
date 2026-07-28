@@ -124,6 +124,20 @@ async def test_theme_picker_lists_named_themes_and_applies_selection(tmp_path: P
 
 
 @pytest.mark.asyncio
+async def test_config_syntax_toggle_persists_and_refreshes_theme_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("agentlab.tui.app.TuiConfig.save", lambda self: tmp_path / "tui.toml")
+    app = AgentLabApp(cwd=tmp_path, provider=FakeProvider([]))
+
+    async with app.run_test():
+        await app._cmd_config("syntax off")
+        assert not app.tui_config.syntax_highlighting
+        assert not app.state.theme.syntax_highlighting
+        await app._cmd_config("syntax on")
+        assert app.tui_config.syntax_highlighting
+        assert app.state.theme.syntax_highlighting
+
+
+@pytest.mark.asyncio
 async def test_live_and_agent_panes_render_semantic_activity_without_workspace_duplication(tmp_path: Path) -> None:
     app = AgentLabApp(cwd=tmp_path, provider=FakeProvider([]))
     async with app.run_test(size=(40, 24)) as pilot:

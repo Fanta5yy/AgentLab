@@ -35,8 +35,8 @@ def test_mentions_guard_escape_and_truncate_80kb(tmp_path: Path) -> None:
 
 def test_tui_config_roundtrip_and_theme_detection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     path = tmp_path / "tui.toml"
-    TuiConfig(theme=ThemeName.DRACULA, appearance=ThemeMode.LIGHT, editor="code --wait").save(path)
-    assert TuiConfig.load(path) == TuiConfig(theme=ThemeName.DRACULA, appearance=ThemeMode.LIGHT, editor="code --wait")
+    TuiConfig(theme=ThemeName.DRACULA, appearance=ThemeMode.LIGHT, editor="code --wait", syntax_highlighting=False).save(path)
+    assert TuiConfig.load(path) == TuiConfig(theme=ThemeName.DRACULA, appearance=ThemeMode.LIGHT, editor="code --wait", syntax_highlighting=False)
 
     path.write_text('theme = "dark"\n', encoding="utf-8")
     assert TuiConfig.load(path) == TuiConfig(theme=ThemeName.CLAUDE, appearance=ThemeMode.DARK)

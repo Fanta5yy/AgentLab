@@ -18,7 +18,9 @@ from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.message import Message
 from textual.widgets import Static, TextArea
 
+from agentlab.core.diff import DiffSet
 from agentlab.tui.decisions import DecisionKind, DecisionRequest
+from agentlab.tui.diff_render import EXPANDED_ROWS, INLINE_ROWS, DiffRenderOptions, render_diff_set
 from agentlab.tui.markdown import ThemedMarkdown
 from agentlab.tui.palette import palette_for
 from agentlab.tui.renderers import ToolPresentation, ToolRendererRegistry, default_tool_renderers
@@ -35,6 +37,8 @@ FOOTER_TIPS = (
     "ctrl+e diff",
     "ctrl+x agents",
 )
+
+STRUCTURED_DIFF_TOOLS = frozenset({"Write", "Edit", "NotebookEdit", "write_file", "edit_file", "apply_patch", "sandbox_apply"})
 
 
 class TranscriptEntryWidget(Static):
@@ -65,7 +69,7 @@ class TranscriptEntryWidget(Static):
 
     def on_resize(self, _: events.Resize) -> None:
         entry = self.transcript.entries.get(self.entry_id)
-        if entry is not None and entry.id == "welcome":
+        if entry is not None and (entry.id == "welcome" or _structured_diff(entry) is not None):
             self.refresh_entry(force=True)
 
     def _animate(self) -> None:
@@ -213,7 +217,7 @@ class TranscriptEntryWidget(Static):
             text.append(" · ctrl+o to expand", style=colors.text_muted)
         return text
 
-    def _render_tool(self, entry: TranscriptEntry) -> Text:
+    def _render_tool(self, entry: TranscriptEntry):
         presentation = self.renderers.render(entry, self.state)
         colors = palette_for(self.state)
         tone = _tone_color(self.state, presentation.tone)
@@ -226,6 +230,19 @@ class TranscriptEntryWidget(Static):
             text.append(f" ({_one_line(presentation.argument, 180)})", style=colors.text_dim)
         if presentation.chip:
             text.append(f" · {presentation.chip}", style=colors.text_dim)
+        review = _structured_diff(entry)
+        if review is not None:
+            width = max(12, (self.size.width or 180) - 2)
+            diff = render_diff_set(
+                review,
+                colors,
+                DiffRenderOptions(
+                    width=width,
+                    syntax_highlighting=self.state.theme.syntax_highlighting,
+                    max_rows=EXPANDED_ROWS if entry.expanded else INLINE_ROWS,
+                ),
+            )
+            return Group(text, Padding(diff, (1, 0, 0, 2)))
         preview = list(presentation.preview_lines)
         if entry.tool_name == "Agent" and str(entry.metadata.get("agent_id") or ""):
             preview = preview[:2]
@@ -1103,6 +1120,13 @@ def _activity_summary_text(summary: ActivitySummary, *, active: bool) -> str:
 def _one_line(value: str, limit: int) -> str:
     text = " ".join(value.split())
     return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def _structured_diff(entry: TranscriptEntry) -> DiffSet | None:
+    if entry.tool_name not in STRUCTURED_DIFF_TOOLS:
+        return None
+    payload = entry.metadata.get("diff_preview")
+    return DiffSet.from_payload(payload) if isinstance(payload, dict) else None
 
 
 def _completion_window_start(selected: int, total: int, visible: int) -> int:

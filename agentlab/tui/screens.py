@@ -9,14 +9,16 @@ from rich.text import Text
 from textual import events
 from textual.app import ComposeResult
 from textual.binding import Binding
-from textual.containers import Horizontal, VerticalScroll
+from textual.containers import VerticalScroll
 from textual.screen import Screen
 from textual.widgets import Input, Static
 
 from agentlab.core.diff import DiffFile, DiffSet, unified_file
-from agentlab.session_runtime import RewindCandidate
+from agentlab.core.git_diff import GitDiffFile, GitDiffService, GitDiffSnapshot
+from agentlab.session_runtime import RewindCandidate, RunDiffSummary, SessionRuntime
 from agentlab.tui.clipboard import copy_to_system_clipboard
 from agentlab.tui.components import TranscriptEntryWidget
+from agentlab.tui.diff_render import DiffRenderOptions, render_file
 from agentlab.tui.events import entry_is_hidden_by_group
 from agentlab.tui.palette import palette_for
 from agentlab.tui.renderers import default_tool_renderers
@@ -227,46 +229,109 @@ class ResumeSessionScreen(Screen[str | None]):
         self.query_one("#resume-session-items", Static).update(body or Text("No conversations match this filter.", style=colors.text_dim))
 
 
+@dataclass(frozen=True, slots=True)
+class _DiffSource:
+    key: str
+    label: str
+    kind: str
+    prompt: str = ""
+    summary: RunDiffSummary | None = None
+
+
 class DiffScreen(Screen[None]):
+    """Claude Code-style source/file/detail diff reviewer.
+
+    A fixed structured review is used for sandbox and rewind screens. The
+    normal Ctrl+E entry point supplies a workspace and session, producing the
+    read-only ``Current`` Git source plus lazy transaction-run sources.
+    """
+
     BINDINGS = [
-        Binding("escape", "dismiss", "Close"),
-        Binding("ctrl+e", "dismiss", "Close"),
-        Binding("left", "previous_file", "Previous file"),
-        Binding("right", "next_file", "Next file"),
-        Binding("left_square_bracket", "previous_hunk", "Previous hunk"),
-        Binding("right_square_bracket", "next_hunk", "Next hunk"),
-        Binding("c", "copy_patch", "Copy patch"),
+        Binding("escape", "escape", "Back", priority=True),
+        Binding("ctrl+e", "close", "Close", priority=True),
+        Binding("left", "left", "Back", priority=True),
+        Binding("right", "next_source", "Next source", priority=True),
+        Binding("up", "previous_file", "Previous", show=False, priority=True),
+        Binding("down", "next_file", "Next", show=False, priority=True),
+        Binding("enter", "open_file", "Open", priority=True),
+        Binding("c", "copy_patch", "Copy", priority=True),
     ]
 
-    def __init__(self, review: dict[str, Any], *, title: str = "Latest diff") -> None:
+    def __init__(
+        self,
+        review: dict[str, Any] | None = None,
+        *,
+        title: str = "Diff review",
+        cwd: Path | None = None,
+        session: SessionRuntime | None = None,
+    ) -> None:
         super().__init__()
-        self.review = review
+        self.review = dict(review or {})
         self.title_text = title
-        self.parsed = DiffSet.from_payload(review)
+        self.fixed_review = DiffSet.from_payload(self.review) if review is not None else None
+        self.git = GitDiffService(cwd) if cwd is not None and review is None else None
+        self.session = session if review is None else None
+        self.sources: list[_DiffSource] = []
+        self.source_index = 0
         self.selected_file = 0
-        self.selected_hunk = 0
+        self.detail = False
+        self._git_snapshot: GitDiffSnapshot | None = None
+        self._run_reviews: dict[str, DiffSet | None] = {}
+        self._run_errors: dict[str, str] = {}
+        self._git_details: dict[str, tuple[GitDiffFile, DiffFile | None, str]] = {}
 
     def compose(self) -> ComposeResult:
         yield Static("", id="diff-title", classes="screen-title")
-        with Horizontal(id="diff-layout", classes="screen-body"):
-            with VerticalScroll(id="diff-files-scroll"):
-                yield Static("", id="diff-files")
-            with VerticalScroll(id="diff-patch-scroll"):
-                yield Static("", id="diff-patch", classes="diff-body")
+        with VerticalScroll(id="diff-scroll", classes="screen-body"):
+            yield Static("", id="diff-content", classes="diff-body")
         yield Static("", id="diff-footer", classes="screen-footer")
 
     def on_mount(self) -> None:
+        self._build_sources()
+        self._ensure_source_loaded()
         self._sync()
-        self._sync_responsive()
 
     def on_resize(self, _: events.Resize) -> None:
-        self._sync_responsive()
+        self._sync()
+
+    @property
+    def current_source(self) -> _DiffSource:
+        return self.sources[self.source_index]
 
     @property
     def current_file(self) -> DiffFile | None:
-        if self.parsed is None or not self.parsed.files:
+        if self.current_source.kind == "current":
+            files = self._source_files()
+            if not files or self.selected_file >= len(files):
+                return None
+            item = files[self.selected_file]
+            detail = self._git_details.get(item.path) if isinstance(item, GitDiffFile) else None
+            return detail[1] if detail is not None else None
+        files = self._structured_files()
+        if not files or self.selected_file >= len(files):
             return None
-        return self.parsed.files[self.selected_file]
+        return files[self.selected_file]
+
+    def action_escape(self) -> None:
+        if self.detail:
+            self.detail = False
+            self._sync()
+            return
+        self.dismiss()
+
+    def action_close(self) -> None:
+        self.dismiss()
+
+    def action_left(self) -> None:
+        if self.detail:
+            self.detail = False
+            self._sync()
+            return
+        self._switch_source(self.source_index - 1)
+
+    def action_next_source(self) -> None:
+        if not self.detail:
+            self._switch_source(self.source_index + 1)
 
     def action_previous_file(self) -> None:
         self._select_file(self.selected_file - 1)
@@ -274,97 +339,245 @@ class DiffScreen(Screen[None]):
     def action_next_file(self) -> None:
         self._select_file(self.selected_file + 1)
 
-    def action_previous_hunk(self) -> None:
-        self._select_hunk(-1)
-
-    def action_next_hunk(self) -> None:
-        self._select_hunk(1)
+    def action_open_file(self) -> None:
+        if not self._source_files():
+            return
+        self._ensure_detail_loaded()
+        self.detail = True
+        self._sync()
 
     def action_copy_patch(self) -> None:
-        patch = unified_file(self.current_file) if self.current_file is not None else str(self.review.get("diff") or "")
+        file = self.current_file
+        if file is not None:
+            patch = unified_file(file)
+        else:
+            patch = str(self.review.get("diff") or self.review.get("patch") or "")
         copied = copy_to_system_clipboard(patch)
-        self.query_one("#diff-footer", Static).update("Copied current patch" if copied else "Clipboard unavailable")
+        self.query_one("#diff-footer", Static).update(Text("Copied current patch" if copied else "Clipboard unavailable", style=palette_for(self.app.state).text_dim))  # type: ignore[attr-defined]
+
+    def _build_sources(self) -> None:
+        if self.fixed_review is not None or self.review:
+            self.sources = [_DiffSource("fixed", self.title_text, "fixed")]
+            return
+        self.sources = [_DiffSource("current", "Current", "current")]
+        if self.session is not None:
+            for index, summary in enumerate(self.session.list_run_diff_summaries(), start=1):
+                self.sources.append(_DiffSource(summary.run_id, f"T{index}", "run", _prompt_preview(summary.prompt), summary))
+
+    def _switch_source(self, index: int) -> None:
+        if not self.sources:
+            return
+        self.source_index = index % len(self.sources)
+        self.selected_file = 0
+        self.detail = False
+        self._ensure_source_loaded()
+        self._sync()
 
     def _select_file(self, index: int) -> None:
-        if self.parsed is None or not self.parsed.files:
+        files = self._source_files()
+        if not files:
             return
-        self.selected_file = max(0, min(index, len(self.parsed.files) - 1))
-        self.selected_hunk = 0
+        self.selected_file = index % len(files)
         self._sync()
 
-    def _select_hunk(self, delta: int) -> None:
-        file = self.current_file
-        if file is None or not file.hunks:
+    def _ensure_source_loaded(self) -> None:
+        source = self.current_source
+        if source.kind == "current" and self._git_snapshot is None and self.git is not None:
+            self._git_snapshot = self.git.snapshot()
+        elif source.kind == "run" and source.key not in self._run_reviews and self.session is not None:
+            review = self.session.run_diff(source.key)
+            self._run_reviews[source.key] = DiffSet.from_payload(review) if review is not None else None
+            if review is None:
+                self._run_errors[source.key] = "The run no longer has an applied transaction diff."
+
+    def _ensure_detail_loaded(self) -> None:
+        source = self.current_source
+        if source.kind != "current" or self.git is None:
             return
-        self.selected_hunk = (self.selected_hunk + delta) % len(file.hunks)
-        self._sync()
-        offset = sum(len(hunk.lines) + 1 for hunk in file.hunks[: self.selected_hunk])
-        self.query_one("#diff-patch-scroll", VerticalScroll).scroll_to(y=offset, animate=False)
+        files = self._source_files()
+        if not files:
+            return
+        item = files[self.selected_file]
+        if not isinstance(item, GitDiffFile) or item.path in self._git_details:
+            return
+        self._git_details[item.path] = self.git.file_diff(item)
+
+    def _source_files(self) -> tuple[DiffFile | GitDiffFile, ...]:
+        source = self.current_source
+        if source.kind == "fixed":
+            return self.fixed_review.files if self.fixed_review is not None else ()
+        if source.kind == "current":
+            return self._git_snapshot.files if self._git_snapshot is not None else ()
+        review = self._run_reviews.get(source.key)
+        return review.files if review is not None else ()
+
+    def _structured_files(self) -> tuple[DiffFile, ...]:
+        source = self.current_source
+        if source.kind == "current":
+            files = self._source_files()
+            if not files:
+                return ()
+            item = files[self.selected_file]
+            if not isinstance(item, GitDiffFile):
+                return ()
+            detail = self._git_details.get(item.path)
+            return (detail[1],) if detail is not None and detail[1] is not None else ()
+        review = self.fixed_review if source.kind == "fixed" else self._run_reviews.get(source.key)
+        return review.files if review is not None else ()
 
     def _sync(self) -> None:
-        parsed = self.parsed
         colors = palette_for(self.app.state)  # type: ignore[attr-defined]
         title = Text(self.title_text, style=f"bold {colors.primary}")
-        if parsed is not None:
-            title.append(f"  {len(parsed.files)} files", style=colors.text_dim)
-            title.append(f"  +{parsed.additions}", style=colors.success)
-            title.append(f" -{parsed.deletions}", style=colors.error)
+        source = self.current_source
+        if self.git is not None:
+            title.append(f"  {source.label}", style=colors.accent)
+        count, additions, deletions = self._stats()
+        if count is not None:
+            title.append(f"  {count} files", style=colors.text_dim)
+            title.append(f"  +{additions}", style=colors.success)
+            title.append(f" -{deletions}", style=colors.error)
         self.query_one("#diff-title", Static).update(title)
-        if parsed is None or not parsed.files:
-            raw = str(self.review.get("diff") or self.review.get("patch") or "")
-            files = self.review.get("changed_files") or []
-            body = raw or ("No textual diff available.\n" + "\n".join(str(item) for item in files))
-            self.query_one("#diff-files", Static).update("")
-            self.query_one("#diff-patch", Static).update(Text(body, style=colors.text_dim))
-            self.query_one("#diff-footer", Static).update(Text("Esc close  c copy", style=colors.text_dim))
-            return
-        files_text = Text()
-        for index, file in enumerate(parsed.files):
-            if index:
-                files_text.append("\n")
-            marker = {"added": "A", "deleted": "D", "modified": "M", "moved": "R"}[file.status]
-            style = "reverse" if index == self.selected_file else ""
-            files_text.append(f"{marker} {file.path}", style=style)
-            files_text.append(f"  +{file.additions} -{file.deletions}", style=colors.text_dim)
-        file = parsed.files[self.selected_file]
-        self.query_one("#diff-files", Static).update(files_text)
-        self.query_one("#diff-patch", Static).update(self._render_file(file))
-        hunk_count = len(file.hunks)
-        self.query_one("#diff-footer", Static).update(
-            Text(
-                f"{file.path}  hunk {self.selected_hunk + 1 if hunk_count else 0}/{hunk_count}  ←/→ files  [/] hunks  c copy  Esc close",
-                style=colors.text_dim,
-            )
-        )
+        self.query_one("#diff-content", Static).update(self._render_detail() if self.detail else self._render_list())
+        footer = self._footer_text()
+        self.query_one("#diff-footer", Static).update(Text(footer, style=colors.text_dim))
 
-    def _render_file(self, file: DiffFile) -> Text:
+    def _stats(self) -> tuple[int | None, int, int]:
+        source = self.current_source
+        if source.kind == "current":
+            if self._git_snapshot is None or self._git_snapshot.error:
+                return None, 0, 0
+            return self._git_snapshot.total_files, self._git_snapshot.additions, self._git_snapshot.deletions
+        if source.kind == "run" and source.summary is not None:
+            return source.summary.changed_files, source.summary.additions, source.summary.deletions
+        review = self.fixed_review
+        if review is not None:
+            return len(review.files), review.additions, review.deletions
+        return None, 0, 0
+
+    def _render_list(self):
         colors = palette_for(self.app.state)  # type: ignore[attr-defined]
-        old_width = max(1, len(str(max((line.old_line or 0 for hunk in file.hunks for line in hunk.lines), default=0))))
-        new_width = max(1, len(str(max((line.new_line or 0 for hunk in file.hunks for line in hunk.lines), default=0))))
-        text = Text()
-        if file.old_path and file.old_path != file.path:
-            text.append(f"{file.old_path} -> {file.path}\n", style=f"bold {colors.accent}")
-        for index, hunk in enumerate(file.hunks):
-            style = f"bold {colors.accent} reverse" if index == self.selected_hunk else f"bold {colors.accent}"
-            text.append(f"@@ -{hunk.old_start},{hunk.old_count} +{hunk.new_start},{hunk.new_count} @@\n", style=style)
-            for line in hunk.lines:
-                old = "" if line.old_line is None else str(line.old_line)
-                new = "" if line.new_line is None else str(line.new_line)
-                prefix = {"context": " ", "added": "+", "deleted": "-"}[line.kind]
-                row_style = {"context": colors.text, "added": colors.success, "deleted": colors.error}[line.kind]
-                text.append(f"{old:>{old_width}} {new:>{new_width}} {prefix} {line.text}\n", style=row_style)
-                if line.no_newline:
-                    text.append("     \\ No newline at end of file\n", style=colors.text_dim)
-        if not file.hunks:
-            text.append("File moved without content changes.\n", style=colors.text_dim)
-        return text
+        body = Text()
+        if len(self.sources) > 1:
+            for index, source in enumerate(self.sources):
+                if index:
+                    body.append("  ")
+                active = index == self.source_index
+                body.append(source.label, style="reverse" if active else colors.text_dim)
+                if source.prompt:
+                    body.append(f" {source.prompt}", style=colors.text_muted)
+            body.append("\n\n")
+        message = self._source_message()
+        if message:
+            body.append(message, style=colors.text_dim)
+            return body
+        files = self._source_files()
+        if not files:
+            raw = str(self.review.get("diff") or self.review.get("patch") or "")
+            return Text(raw or "No changed files.", style=colors.text_dim)
+        start = max(0, min(self.selected_file - 2, len(files) - 5))
+        end = min(len(files), start + 5)
+        if start:
+            body.append(f"... {start} files above ...\n", style=colors.text_muted)
+        for index in range(start, end):
+            if index > start:
+                body.append("\n")
+            file = files[index]
+            selected = index == self.selected_file
+            marker = _file_marker(file)
+            body.append("❯ " if selected else "  ", style=colors.accent if selected else colors.text_dim)
+            body.append(f"{marker} {_file_path(file)}", style="reverse" if selected else colors.text)
+            body.append(f"  +{file.additions} -{file.deletions}", style=colors.text_dim)
+            reason = _file_reason(file)
+            if reason:
+                body.append(f"  {reason}", style=colors.warning)
+        if end < len(files):
+            body.append(f"\n... {len(files) - end} files below ...", style=colors.text_muted)
+        return body
 
-    def _sync_responsive(self) -> None:
-        try:
-            files = self.query_one("#diff-files-scroll", VerticalScroll)
-        except Exception:
-            return
-        files.display = self.size.width >= 60
+    def _render_detail(self):
+        colors = palette_for(self.app.state)  # type: ignore[attr-defined]
+        files = self._source_files()
+        if not files:
+            return Text(self._source_message() or "No textual diff available.", style=colors.text_dim)
+        item = files[self.selected_file]
+        if isinstance(item, GitDiffFile):
+            detail = self._git_details.get(item.path)
+            if detail is None:
+                return Text("Loading file diff...", style=colors.text_dim)
+            resolved, file, message = detail
+            if file is None:
+                return Text(message or _file_reason(resolved) or "No textual diff available.", style=colors.text_dim)
+            item = file
+            suffix = "\n\nDiff truncated to 400 rows." if resolved.is_truncated else ""
+        else:
+            suffix = ""
+        rows = render_file(
+            item,
+            colors,
+            DiffRenderOptions(
+                width=max(12, (self.size.width or self.app.size.width) - 2),
+                syntax_highlighting=self.app.state.theme.syntax_highlighting,  # type: ignore[attr-defined]
+                max_rows=400,
+            ),
+        )
+        if suffix:
+            rows.append(Text(suffix, style=colors.text_dim))
+        from rich.console import Group
+
+        return Group(*rows)
+
+    def _source_message(self) -> str:
+        source = self.current_source
+        if source.kind == "current":
+            if self._git_snapshot is None:
+                return "Git snapshot is unavailable."
+            if self._git_snapshot.error:
+                return self._git_snapshot.error
+            if self._git_snapshot.too_many_files:
+                return f"{self._git_snapshot.total_files} changed files exceed the 500-file review limit. Only totals are shown."
+        elif source.kind == "run":
+            return self._run_errors.get(source.key, "")
+        elif self.fixed_review is not None and self.fixed_review.error:
+            return self.fixed_review.error
+        return ""
+
+    def _footer_text(self) -> str:
+        if self.detail:
+            return "←/Esc list  c copy  Ctrl+E close"
+        source_hint = "←/→ source  " if len(self.sources) > 1 else ""
+        return source_hint + "↑/↓ file  Enter detail  Esc close"
+
+
+def _file_marker(file: DiffFile | GitDiffFile) -> str:
+    if isinstance(file, GitDiffFile) and file.is_untracked:
+        return "?"
+    status = file.status
+    return {"added": "A", "deleted": "D", "moved": "R", "untracked": "?"}.get(status, "M")
+
+
+def _file_path(file: DiffFile | GitDiffFile) -> str:
+    if file.old_path and file.old_path != file.path:
+        return f"{file.old_path} -> {file.path}"
+    return file.path
+
+
+def _file_reason(file: DiffFile | GitDiffFile) -> str:
+    if not isinstance(file, GitDiffFile):
+        return ""
+    if file.is_untracked:
+        return "untracked"
+    if file.is_binary:
+        return "binary"
+    if file.is_large:
+        return "over 1 MiB"
+    if file.is_truncated:
+        return "truncated"
+    return ""
+
+
+def _prompt_preview(value: str) -> str:
+    normalized = " ".join(value.split()) or "(no prompt recorded)"
+    return normalized if len(normalized) <= 56 else normalized[:53].rstrip() + "..."
 
 
 class SubagentScreen(Screen[None]):

@@ -318,26 +318,11 @@ class AgentLabApp(App[None]):
         height: auto;
     }
 
-    #diff-layout {
-        padding: 0;
-    }
-
-    #diff-files-scroll {
-        width: 28;
-        min-width: 20;
-        height: 1fr;
-        border-right: solid $panel;
-        scrollbar-size-vertical: 1;
-    }
-
-    #diff-patch-scroll {
-        width: 1fr;
-        height: 1fr;
+    #diff-scroll {
         padding: 0 1;
-        scrollbar-size-vertical: 1;
     }
 
-    #diff-files, #diff-patch {
+    #diff-content {
         height: auto;
     }
     """
@@ -384,6 +369,7 @@ class AgentLabApp(App[None]):
         self.state.theme.name = self.tui_config.theme
         self.state.theme.configured = self.tui_config.appearance
         self.state.theme.resolved = resolved_theme
+        self.state.theme.syntax_highlighting = self.tui_config.syntax_highlighting
         self.state.footer = FooterState(
             mode=PermissionMode.normalize(permission_mode).value,
             model=model,
@@ -1446,11 +1432,7 @@ class AgentLabApp(App[None]):
         if request is not None and request.kind == DecisionKind.SANDBOX_REVIEW:
             await self._open_decision_diff(request)
             return
-        review = self._latest_diff()
-        if review is None:
-            await self._add_system("Diff: none")
-            return
-        self.push_screen(DiffScreen(review, title="Latest AgentLab diff"))
+        self.push_screen(DiffScreen(title="Diff review", cwd=self.cwd, session=self.store))
 
     async def action_open_subagent(self) -> None:
         agents = self.state.workspace.agent_order
@@ -1547,6 +1529,7 @@ class AgentLabApp(App[None]):
         self.state.theme.name = theme.name
         self.state.theme.configured = theme.configured
         self.state.theme.resolved = theme.resolved
+        self.state.theme.syntax_highlighting = theme.syntax_highlighting
         self.state.footer = FooterState(
             mode=self.runtime.permission_mode.value,
             model=self.runtime.model,
@@ -1611,8 +1594,11 @@ class AgentLabApp(App[None]):
         if value == "theme":
             await self._cmd_theme("")
             return
+        if value == "syntax":
+            await self._cmd_config_syntax("off" if self.tui_config.syntax_highlighting else "on")
+            return
         editor = self.query_one(PromptEditor)
-        editor.load_text(f"/{value} ")
+        editor.load_text(f"/config {value} ")
         editor.focus()
 
     async def _select_theme(self, value: str) -> None:
@@ -1674,7 +1660,7 @@ class AgentLabApp(App[None]):
         register("context", "Inspect context usage and compaction", self._cmd_context, category="Context", kind=CommandKind.PANEL)
         register("compact", "Compact or inspect context", self._cmd_compact, argument_hint="[list|show|FOCUS]", category="Context")
         register("memory", "Manage project instruction files", self._cmd_memory, argument_hint="[AGENTS.md]", category="Context", kind=CommandKind.PANEL)
-        register("diff", "Open the latest diff", self._cmd_diff, argument_hint="[latest]", category="Context", kind=CommandKind.PANEL)
+        register("diff", "Review current Git and session diffs", self._cmd_diff, category="Context", kind=CommandKind.PANEL)
         register("init", "Create or update project instructions", self._cmd_init, category="Work")
         register("tasks", "List backend tasks and shell jobs", self._cmd_tasks, category="Work", kind=CommandKind.PANEL)
         register("bashes", "Open shell jobs", self._cmd_bashes, category="Work", kind=CommandKind.PANEL)
@@ -1851,8 +1837,8 @@ class AgentLabApp(App[None]):
         )
 
     async def _cmd_diff(self, rest: str) -> None:
-        if rest not in {"", "latest"}:
-            await self._add_system("usage: /diff [latest]")
+        if rest:
+            await self._add_system("usage: /diff")
             return
         await self.action_open_diff()
 
@@ -2384,6 +2370,19 @@ class AgentLabApp(App[None]):
         self.tui_config.save()
         await self._add_system(f"editor {configured_editor(self.tui_config) or 'environment default'}")
 
+    async def _cmd_config_syntax(self, value: str) -> None:
+        enabled = value.casefold().strip()
+        if enabled not in {"on", "off"}:
+            await self._add_system("usage: /config syntax on|off")
+            return
+        self.tui_config.syntax_highlighting = enabled == "on"
+        self.tui_config.save()
+        self.state.theme.syntax_highlighting = self.tui_config.syntax_highlighting
+        for entry in self.state.transcript.entries.values():
+            entry.touch()
+        self.state.footer.notice = f"Syntax highlighting {enabled}"
+        await self._refresh_regions(Region.TRANSCRIPT | Region.FOOTER)
+
     async def _cmd_config(self, rest: str) -> None:
         if not rest:
             self._open_command_panel(
@@ -2391,6 +2390,7 @@ class AgentLabApp(App[None]):
                 [
                     CommandPanelItem("Theme", value="theme", detail=THEME_DETAILS[self.tui_config.theme][0]),
                     CommandPanelItem("External editor", value="editor", detail=configured_editor(self.tui_config) or "environment default"),
+                    CommandPanelItem("Syntax highlighting", value="syntax", detail="on" if self.tui_config.syntax_highlighting else "off"),
                 ],
                 self._select_config,
             )
@@ -2400,8 +2400,10 @@ class AgentLabApp(App[None]):
             await self._cmd_theme(value)
         elif key == "editor":
             await self._cmd_editor(value)
+        elif key == "syntax":
+            await self._cmd_config_syntax(value)
         else:
-            await self._add_system("usage: /config theme VALUE | /config editor COMMAND")
+            await self._add_system("usage: /config theme VALUE | /config editor COMMAND | /config syntax on|off")
 
     async def _cmd_exit(self, _: str) -> None:
         self.exit()

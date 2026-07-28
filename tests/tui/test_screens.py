@@ -5,16 +5,17 @@ from pathlib import Path
 import pytest
 
 from agentlab.core.diff import build_diff_set, build_file_diff
+from agentlab.core.models import AgentEvent
 from agentlab.session_runtime import RewindCandidate
 from agentlab.tui.app import AgentLabApp
 from agentlab.tui.components import TranscriptEntryWidget
 from agentlab.tui.screens import DiffScreen, RewindCheckpointScreen, SubagentScreen
 from agentlab.tui.state import AgentViewState, SubagentDetail, TranscriptEntry, TranscriptKind, TranscriptState
-from tests.conftest import FakeProvider
+from tests.conftest import FakeProvider, init_git_repo
 
 
 @pytest.mark.asyncio
-async def test_diff_screen_navigates_files_hunks_and_copies_patch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_fixed_diff_screen_navigates_files_details_and_copies_patch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     first = build_file_diff(path="a.py", before="one\ntwo\nthree\nfour\n", after="ONE\ntwo\nthree\nFOUR\n", context_lines=0)
     second = build_file_diff(path="b.py", before="x\n", after="y\n")
     review = build_diff_set(source="tool_preview", files=[first, second]).to_payload()
@@ -27,20 +28,21 @@ async def test_diff_screen_navigates_files_hunks_and_copies_patch(tmp_path: Path
         app.push_screen(screen)
         await pilot.pause()
         assert screen.selected_file == 0
-        assert screen.query_one("#diff-files-scroll").display
+        assert screen.query_one("#diff-scroll").display
 
-        await pilot.press("right")
+        await pilot.press("down")
         assert screen.selected_file == 1
-        await pilot.press("left")
-        await pilot.press("right_square_bracket")
-        assert screen.selected_hunk == 1
+        await pilot.press("enter")
+        assert screen.detail
         await pilot.press("c")
 
-        assert copied and "a.py" in copied[0]
+        assert copied and "b.py" in copied[0]
+        await pilot.press("escape")
+        assert not screen.detail
 
 
 @pytest.mark.asyncio
-async def test_diff_screen_hides_file_sidebar_on_narrow_terminal(tmp_path: Path) -> None:
+async def test_fixed_diff_screen_uses_single_column_on_narrow_terminal(tmp_path: Path) -> None:
     review = build_diff_set(source="tool_preview", files=[build_file_diff(path="a.py", before="x", after="y")]).to_payload()
     app = AgentLabApp(cwd=tmp_path, provider=FakeProvider([]))
 
@@ -48,7 +50,39 @@ async def test_diff_screen_hides_file_sidebar_on_narrow_terminal(tmp_path: Path)
         screen = DiffScreen(review)
         app.push_screen(screen)
         await pilot.pause()
-        assert not screen.query_one("#diff-files-scroll").display
+        assert screen.query_one("#diff-scroll").display
+        assert "a.py" in screen.query_one("#diff-content").render().plain
+
+
+@pytest.mark.asyncio
+async def test_diff_screen_switches_current_and_transaction_run_sources(tmp_path: Path) -> None:
+    (tmp_path / "tracked.txt").write_text("before\n", encoding="utf-8")
+    init_git_repo(tmp_path)
+    (tmp_path / "tracked.txt").write_text("after\n", encoding="utf-8")
+    app = AgentLabApp(cwd=tmp_path, provider=FakeProvider([]))
+    app.store.append_runtime_event(AgentEvent("run_started", "run-1", {"user_text": "Update the transaction diff presentation"}))
+    app.store.transactions.record(
+        "write",
+        [{"path": "generated.py", "before_exists": False, "after_exists": True, "after_content": "value = 1\n"}],
+        run_id="run-1",
+    )
+
+    async with app.run_test(size=(80, 24)) as pilot:
+        screen = DiffScreen(cwd=tmp_path, session=app.store)
+        app.push_screen(screen)
+        await pilot.pause()
+        assert screen.current_source.label == "Current"
+        assert any(item.path == "tracked.txt" for item in screen._source_files())
+
+        await pilot.press("right")
+        assert screen.current_source.label == "T1"
+        assert "Update the transaction diff presentation" in screen.query_one("#diff-content").render().plain
+        assert "generated.py" in screen.query_one("#diff-content").render().plain
+
+        await pilot.press("enter")
+        assert screen.detail
+        assert screen.current_file is not None
+        assert screen.current_file.hunks[0].lines[0].text == "value = 1"
 
 
 @pytest.mark.asyncio

@@ -90,10 +90,10 @@ TUI 内的基本交互：
 - `Shift+Tab` → 在权限模式之间循环切换
 - `Ctrl+T` → 打开/收起任务面板
 - `Ctrl+X` → 打开子代理面板
-- `Ctrl+E` → 打开最近一次改动的 diff
+- `Ctrl+E` → 打开只读 Diff 审阅器：`Current` 查看 `git diff HEAD`，`T1…` 查看本会话各 run 的 transaction 净变更
 - `Ctrl+G` → 唤起外部编辑器编辑当前输入
 - `Ctrl+-` → 撤销最近一次 transaction 的代码改动
-- `Ctrl+O` → 展开/收起思考、工具和执行流摘要的完整详情
+- `Ctrl+O` → 展开/收起思考、工具和执行流摘要的完整详情；结构化写入 diff 从 60 行扩展到最多 400 行
 - 默认执行流会把两段可见 agent 正文之间的 Read/Search/List/Web 和所有 agent 前台 Bash 聚合为一个摘要；审批只是同一 Bash 的生命周期，不会拆出新行。活动摘要下方会短暂显示正在读取的文件、搜索词或命令，完成后自动移除。普通执行错误保留在摘要中并标红、在详情显示原因；拒绝、策略阻塞、取消、写入/transaction、后台任务和子代理保持独立可见。`Ctrl+O` 或点击摘要后，详情会先以灰色 Markdown 显示该段最近一次 thinking，再显示带状态点的语义化工具详情；长输出只保留有限预览。用户直接输入的 `!command` 始终独立。Checkpoint 仅用于 `/rewind`，不作为普通执行日志展示
 - `Ctrl+C` → 取消当前运行
 - `Esc Esc` → 忙碌时强制中断；空闲空草稿时打开 rewind；有草稿时保存并清空草稿
@@ -113,7 +113,7 @@ TUI 内的基本交互：
 | `/resume`（`/continue`） | 恢复指定或最近的会话 |
 | `/rename TITLE` | 重命名当前会话 |
 | `/status` | 查看运行时状态 |
-| `/config`（`/settings`） | 打开配置面板 |
+| `/config`（`/settings`） | 打开配置面板；支持 `/config syntax on\|off` 控制 diff 语法高亮 |
 | `/model [NAME]` | 查看或切换模型 |
 | `/theme [absolutely\|gippity\|sesame\|dracula\|moonlit]` | 打开主题选择器或直接切换主题（选择会保存到 `~/.agentlab/tui.toml`） |
 | `/permissions`（`/allowed-tools`） | 查看/设置权限模式与规则 |
@@ -123,7 +123,7 @@ TUI 内的基本交互：
 | `/context` | 查看当前上下文占用情况 |
 | `/compact [list\|show\|FOCUS]` | 触发或查看上下文压缩 |
 | `/memory [AGENTS.md]` | 查看/编辑工作区根目录项目指令文件 |
-| `/diff [latest]` | 打开改动 diff |
+| `/diff` | 打开只读 Diff 审阅器；`Current` 是 `git diff HEAD`，`T1…` 是本会话 transaction run |
 | `/init` | 创建或更新项目指令文件 |
 | `/tasks` | 查看任务列表和 Shell Jobs |
 | `/bashes` | 直接打开 Shell Jobs，可查看输出或停止进程组 |
@@ -248,7 +248,7 @@ user-invocable: true                       # 可选，false 则不注册为斜�
 - 后台 Bash 保存启动快照，完成后生成 observed diff；如果期间出现其他 AgentLab transaction，则降级为 `non_rewindable_concurrent`，只做审计，不声称全部变化都属于该 job。
 - 每条 Agent 用户消息都会创建 checkpoint；文件首次在该轮被修改前，before-state 会进入内容寻址 ArtifactStore，回合结束时冻结 end manifest。`/rewind` 的菜单只投影当前逻辑分支，显示该回合最终净 diff 的文件数和增删行数；选中代码作用域后才展示 diff 并校验 workspace 外部漂移，再恢复“代码和会话”“仅代码”或“仅会话”。
 - prompt history 独立存放在 `~/.agentlab/prompt-history/<project-key>.jsonl`，保存原始 prompt、shell 模式、session ID 和时间，不把 `@file` 展开的模型文本写入历史。历史记录不自动去重或裁剪；损坏行会被跳过。
-- Transaction 保存 before/after artifact、digest、diff、run/tool/checkpoint 关联。`/undo` 只撤销单次 transaction；`/diff` 聚合同一 run 的实际 transaction。
+- Transaction 保存 before/after artifact、digest、diff、run/tool/checkpoint 关联。`/undo` 只撤销单次 transaction；`/diff` 将当前工作区的 `git diff HEAD` 与本会话各 run 的实际 transaction 分开审阅。Git 侧严格只读：不提供分支比较、历史浏览、stage/unstage、revert 或其他 Git 写操作。
 - journal 无法确认外部混合状态时会阻止后续写入；`/recovery` 只提供“保留当前 workspace”的安全解锁，不会静默覆盖文件。
 - 工具调用会先持久化「即将执行」再真正执行；如果进程在执行途中崩溃，恢复时会把这类调用标记为 interrupted，不会自动重跑一遍。
 - 上下文接近预算上限时先运行 microcompact；仍超阈值时执行无工具模型摘要 full compact。压缩会追加 boundary，不改写或删除原始历史，`/compact` 可异步手动触发、列出 full/micro 记录或查看完整 boundary metadata。
