@@ -402,6 +402,26 @@ async def test_bare_slash_opens_command_completions(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_bare_slash_submission_ignores_selected_command_completion(tmp_path: Path) -> None:
+    app = AgentLabApp(cwd=tmp_path, provider=FakeProvider([]))
+    async with app.run_test(size=(80, 24)) as pilot:
+        await pilot.press("/")
+        await pilot.pause()
+
+        app.state.composer.completion_index = next(
+            index
+            for index, item in enumerate(app.state.composer.completion_items)
+            if item["command_name"] == "btw"
+        )
+        await pilot.press("enter")
+        await pilot.pause()
+
+        assert app.query_one(PromptEditor).text == "/"
+        assert app.state.footer.notice == "Choose a command with Tab or continue typing"
+        assert not app.query_one(SecondaryOverlayHost).active
+
+
+@pytest.mark.asyncio
 async def test_completion_overlay_reanchors_for_multiline_input_and_narrow_layout(tmp_path: Path) -> None:
     app = AgentLabApp(cwd=tmp_path, provider=FakeProvider([]))
     async with app.run_test(size=(80, 24)) as pilot:

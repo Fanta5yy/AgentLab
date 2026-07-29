@@ -1175,7 +1175,8 @@ class AgentLabApp(App[None]):
             if completion is not None and completion.get("kind") == "slash":
                 command_name = str(completion.get("command_name") or "")
                 command, _ = self.commands.resolve(command_name)
-                token = text.removeprefix("/").split(maxsplit=1)[0].casefold()
+                token, _, _ = text.removeprefix("/").partition(" ")
+                token = token.casefold()
                 exact, _ = self.commands.resolve(token)
                 unique = len(self.state.composer.completion_items) == 1
                 if command is not None and (unique or exact is command):
