@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from typing import Iterable
 from urllib.parse import urljoin, urlsplit
 
-from agentlab.network_policy import NetworkTargetError, domain_matches, resolve_public_network_target
+from agentlab.network_policy import NetworkTargetError, resolve_public_network_target
 from agentlab.web.config import normalize_host
 
 
@@ -18,12 +18,21 @@ HEADER_LIMIT = 64 * 1024
 
 
 class WebFetchError(Exception):
-    def __init__(self, error_type: str, message: str, *, content_type: str = "", redirect_url: str = "") -> None:
+    def __init__(
+        self,
+        error_type: str,
+        message: str,
+        *,
+        content_type: str = "",
+        redirect_url: str = "",
+        http_status: int | None = None,
+    ) -> None:
         super().__init__(message)
         self.error_type = error_type
         self.message = message
         self.content_type = content_type
         self.redirect_url = redirect_url
+        self.http_status = http_status
 
 
 @dataclass(frozen=True, slots=True)
@@ -59,7 +68,10 @@ async def fetch_public_url(
 ) -> FetchResponse:
     """Fetch a public URL while pinning each hop to pre-validated DNS answers."""
 
-    allowed = {normalize_host(host) for host in allowed_hosts}
+    # Kept in the signature for callers from the previous policy shape.  Web
+    # Fetch now deliberately stops at every cross-host redirect, so the target
+    # can be independently authorized by public_web_read before another GET.
+    del allowed_hosts
     current = url
     for redirect_count in range(MAX_REDIRECTS + 1):
         target = await resolve_public_target(current, allowed_ports=allowed_ports)
@@ -70,17 +82,17 @@ async def fetch_public_url(
         if not location:
             return response
         if redirect_count >= MAX_REDIRECTS:
-            raise WebFetchError("web_redirect_limit", f"Too many redirects (maximum {MAX_REDIRECTS}).")
+            raise WebFetchError("blocked_by_policy", f"Too many redirects (maximum {MAX_REDIRECTS}).")
         next_url = urljoin(current, location)
         next_target = await resolve_public_target(next_url, allowed_ports=allowed_ports)
-        if next_target.host != target.host and not any(domain_matches(next_target.host, pattern) for pattern in allowed):
+        if next_target.host != target.host:
             raise WebFetchError(
-                "web_redirect_requires_approval",
+                "redirect_requires_approval",
                 f"Redirect from {target.host} requires approval for {next_target.host}.",
                 redirect_url=next_url,
             )
         current = next_url
-    raise WebFetchError("web_redirect_limit", f"Too many redirects (maximum {MAX_REDIRECTS}).")
+    raise WebFetchError("blocked_by_policy", f"Too many redirects (maximum {MAX_REDIRECTS}).")
 
 
 async def resolve_public_target(url: str, *, allowed_ports: Iterable[int] | None = None) -> FetchTarget:
@@ -89,16 +101,16 @@ async def resolve_public_target(url: str, *, allowed_ports: Iterable[int] | None
     parts = urlsplit(url)
     scheme = parts.scheme.lower()
     if scheme not in {"http", "https"}:
-        raise WebFetchError("invalid_url", "URL must use http:// or https://")
+        raise WebFetchError("blocked_by_policy", "URL must use http:// or https://")
     if parts.username is not None or parts.password is not None:
-        raise WebFetchError("invalid_url", "URLs with embedded credentials are not allowed.")
+        raise WebFetchError("blocked_by_policy", "URLs with embedded credentials are not allowed.")
     host = normalize_host(parts.hostname or "")
     if not host:
-        raise WebFetchError("invalid_url", "A public hostname is required.")
+        raise WebFetchError("blocked_by_policy", "A public hostname is required.")
     try:
         port = parts.port or (443 if scheme == "https" else 80)
     except ValueError as exc:
-        raise WebFetchError("invalid_url", "URL contains an invalid port.") from exc
+        raise WebFetchError("blocked_by_policy", "URL contains an invalid port.") from exc
     try:
         resolved = await resolve_public_network_target(host, port, allowed_ports=allowed_ports)
     except NetworkTargetError as exc:
@@ -120,11 +132,11 @@ async def _public_addresses(host: str, port: int, *, allowed_ports: Iterable[int
 
 def _web_target_error(error: NetworkTargetError) -> WebFetchError:
     error_type = {
-        "network_private_address": "web_private_address",
-        "network_ip_literal": "web_private_address",
-        "network_dns_error": "web_dns_error",
-        "network_port_not_allowed": "web_port_not_allowed",
-    }.get(error.error_type, "invalid_url")
+        "network_private_address": "blocked_by_policy",
+        "network_ip_literal": "blocked_by_policy",
+        "network_dns_error": "dns_error",
+        "network_port_not_allowed": "blocked_by_policy",
+    }.get(error.error_type, "blocked_by_policy")
     return WebFetchError(error_type, error.message)
 
 
@@ -161,7 +173,9 @@ async def _request(target: FetchTarget, *, timeout_seconds: int, max_bytes: int)
             return FetchResponse(url=target.url, status=status, reason=reason, headers=headers, body=body)
         except WebFetchError:
             raise
-        except (OSError, ssl.SSLError, asyncio.TimeoutError, asyncio.IncompleteReadError, asyncio.LimitOverrunError) as exc:
+        except ssl.SSLError as exc:
+            last_error = exc
+        except (OSError, asyncio.TimeoutError, asyncio.IncompleteReadError, asyncio.LimitOverrunError) as exc:
             last_error = exc
         finally:
             if writer is not None:
@@ -172,6 +186,8 @@ async def _request(target: FetchTarget, *, timeout_seconds: int, max_bytes: int)
                     pass
     if isinstance(last_error, asyncio.TimeoutError):
         raise WebFetchError("timeout", f"Request timed out after {timeout_seconds}s")
+    if isinstance(last_error, ssl.SSLError):
+        raise WebFetchError("tls_error", "TLS validation failed for the public host.")
     raise WebFetchError("http_error", " ".join(str(last_error or "Unable to connect").split())[:500])
 
 

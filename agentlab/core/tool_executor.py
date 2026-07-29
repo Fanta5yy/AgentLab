@@ -606,22 +606,22 @@ class ToolExecutor:
             host = normalize_domain(urlsplit(str(tool_call.arguments.get("url") or "")).hostname or "")
             if host:
                 if decision.remember == "session":
-                    self.run_config.shell_session_allowed_domains.add(host)
+                    self.run_config.web_fetch_session_allowed_domains.add(host)
                 else:
-                    self.run_config.shell_call_allowed_domains.setdefault(tool_call.id, set()).add(host)
+                    self.run_config.web_fetch_call_allowed_domains.setdefault(tool_call.id, set()).add(host)
                 try:
                     self.session.append(
-                        "shell_domain_decision",
+                        "web_fetch_domain_decision",
                         {"host": host, "decision": "session_allow" if decision.remember == "session" else "once_allow", "source": source, "tool_call_id": tool_call.id},
                         force_fsync=True,
                     )
                 except Exception:
                     pass
                 if decision.remember == "user_web_host":
-                    from agentlab.permission_settings import persist_allowed_domain
+                    from agentlab.permission_settings import persist_web_fetch_allowed_domain
 
                     try:
-                        persist_allowed_domain(self.cwd, host)
+                        persist_web_fetch_allowed_domain(self.cwd, host)
                     except (OSError, ValueError):
                         pass
             return
@@ -724,6 +724,7 @@ class ToolExecutor:
 
     def _clear_call_scoped_grants(self, tool_call_id: str) -> None:
         self.run_config.shell_call_allowed_domains.pop(tool_call_id, None)
+        self.run_config.web_fetch_call_allowed_domains.pop(tool_call_id, None)
         context = permission_context_from_run_config(self.run_config, mode=self.permission_mode)
         retained = tuple(grant for grant in context.external_write_grants if grant.tool_call_id != tool_call_id)
         if retained != context.external_write_grants:
@@ -782,6 +783,15 @@ class ToolExecutor:
                 result = await self.registry.run_validated(tool_call.name, tool_call.arguments, ctx)
                 if tool_call.name == "Bash":
                     result = await self._maybe_retry_shell_after_sandbox_failure(step, tool_call, ctx, result)
+                if tool_call.name == "web_search" and result.status == ToolStatus.OK:
+                    provider = str(result.metadata.get("provider") or "")
+                    for source in result.metadata.get("sources") or []:
+                        if isinstance(source, dict):
+                            self.run_config.web_read_grants.issue(
+                                url=str(source.get("url") or ""),
+                                source_id=str(source.get("id") or ""),
+                                provider=provider,
+                            )
             except asyncio.CancelledError:
                 ended_at = monotonic()
                 step.status = ToolStatus.CANCELLED.value

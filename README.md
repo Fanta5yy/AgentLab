@@ -153,7 +153,7 @@ TUI 内的基本交互：
 | `apply_patch` | 原子化的多文件 patch |
 | `Bash(command, timeout?, description?, run_in_background?)` | 在 macOS Seatbelt 中执行 Bash 兼容命令；默认 timeout 为 120000 ms，前台超时后转后台，workspace 变化生成 transaction |
 | `ShellJobRead(job_id, offset?, limit?)` / `ShellJobStop(job_id)` | 增量读取后台命令状态与完整输出，或终止整个进程组 |
-| `web_search` / `web_fetch` | 公网搜索与抓取已批准的 URL |
+| `web_search` / `web_fetch` | 公网搜索与只读抓取；当前资料、官方文档和竞品调研优先走这条通道 |
 | `Agent` / `SendMessage` / `apply_agent_candidate` | 派发子代理、与后台子代理通信、审核并采纳子代理的沙盒改动 |
 | `mcp_list_servers` / `mcp_list_tools` / `mcp_call_tool` | 发现与调用 MCP 工具 |
 | `ask_user_question` | 在需要人工决策时向用户提问 |
@@ -187,11 +187,15 @@ TUI 内的基本交互：
 managed-settings.json                     # 组织托管配置
 ```
 
-用户级和 managed 设置可以完整生效。项目级与本地 settings 默认不可信：未 trust 时只能添加 `deny`/`ask`、切到 `plan`、关闭 auto 或危险 bypass、增加 filesystem deny 或 `sandbox.network.deniedDomains`；`allow`、Auto reviewer、filesystem allow 和联网放行等扩大权限的字段会被忽略并显示在 `/permissions`。普通本地读取本来就是广泛开放的，`additionalDirectories` 仅作为 legacy 字段读取并提示迁移，不再扩大 Shell cwd 或写入能力。即使项目已被信任，`sandbox.network.allowedPorts` 和 `shell.trustedBootstrap` 仍只能由用户级或 managed 设置开启。TUI 只会信任“当前工作区 + Git 身份 + 两份 settings 摘要”的组合；settings 或 Git 身份变化后自动失效。CLI/headless 保持受限，不会替项目文件写入信任记录。
+用户级和 managed 设置可以完整生效。项目级与本地 settings 默认不可信：未 trust 时只能添加 `deny`/`ask`、切到 `plan`、关闭 auto 或危险 bypass、增加 filesystem deny 或 `sandbox.network.deniedDomains`；`allow`、Auto reviewer、filesystem allow 和联网放行等扩大权限的字段会被忽略并显示在 `/permissions`。普通本地读取本来就是广泛开放的，`additionalDirectories` 仅作为 legacy 字段读取并提示迁移，不再扩大 Shell cwd 或写入能力。即使项目已被信任，`sandbox.network.allowedPorts`、`shell.trustedBootstrap` 和 `web.fetch.allowedDomains` 仍只能由用户级或 managed 设置开启；项目与 local 只可通过 `web.fetch.deniedDomains` 收紧抓取。TUI 只会信任“当前工作区 + Git 身份 + 两份 settings 摘要”的组合；settings 或 Git 身份变化后自动失效。CLI/headless 保持受限，不会替项目文件写入信任记录。
 
 Bash 权限顺序固定为：硬安全边界/managed deny → 敏感路径和危险命令 → `deny`/显式 `ask` → `allow`/本次授权/已批准域名 → mode 的 sandbox 内默认策略 → 人工或 Auto reviewer。复合命令逐个子命令匹配，安全 wrapper 和环境变量前缀会按规则类型剥离；无法可靠分析的动态语法、语法错误或超过 50 个子命令不能自动放行。Tree-sitter 不可用时，受限 legacy tokenizer 仍会处理无替换、无 heredoc 的平面常见命令及 `&&`/`||`/管道，所以搜索、测试和 `cd <workspace> && git status` 不会因为解析器短暂不可用而额外审批；超出该子集仍按 `unknown` 进入 review。`rm -rf /`、删除 home、远程脚本 pipe shell、直接写 `.git/*` 等 circuit breaker 不能被规则或 Auto reviewer 放行。`/doctor` 会报告主 parser 或 legacy 降级状态；不会自动安装依赖。
 
-模型和子代理的 `Bash` 在 macOS 以外、或 `sandbox-exec` 不可用时一律 fail closed。Seatbelt backend 从声明式 `EffectiveSandboxPolicy` 编译 profile：普通本地源码可读取，写入仍限 workspace、runtime 与用户精确授权的根；真实 home 中的 SSH/云凭据、浏览器和 Git 凭据、Keychain、AgentLab 控制目录及真实 `.env` 均拒绝读取。`.env.example`、`.sample`、`.template` 不属于真实环境文件，可正常读取。外部写入只能由用户批准精确文件或目录，Auto reviewer 无权授权。Shell 子进程不能直接连接外网，只能连接 AgentLab 的 loopback HTTP/HTTPS CONNECT 代理；Bash 与 `web_fetch` 共用精确 hostname / `*.example.com` 规则、公开地址验证和 DNS pinning。IP 字面量、localhost、私网/链路本地/非公网 DNS 结果均被拒绝，默认只允许 80/443，额外端口必须在用户级或 managed `sandbox.network.allowedPorts` 中显式列出。`deny` 始终优先。后台 job 遇到未预批准的动态 hostname 会直接拒绝，不在后台弹审批。
+模型和子代理的 `Bash` 在 macOS 以外、或 `sandbox-exec` 不可用时一律 fail closed。Seatbelt backend 从声明式 `EffectiveSandboxPolicy` 编译 profile：普通本地源码可读取，写入仍限 workspace、runtime 与用户精确授权的根；真实 home 中的 SSH/云凭据、浏览器和 Git 凭据、Keychain、AgentLab 控制目录及真实 `.env` 均拒绝读取。`.env.example`、`.sample`、`.template` 不属于真实环境文件，可正常读取。外部写入只能由用户批准精确文件或目录，Auto reviewer 无权授权。Shell 子进程不能直接连接外网，只能连接 AgentLab 的 loopback HTTP/HTTPS CONNECT 代理，并且只读取 `sandbox.network` 的显式规则；IP 字面量、localhost、私网/链路本地/非公网 DNS 结果均被拒绝，默认只允许 80/443，额外端口必须在用户级或 managed `sandbox.network.allowedPorts` 中显式列出。`deny` 始终优先。后台 job 遇到未预批准的动态 hostname 会直接拒绝，不在后台弹审批。
+
+`web_fetch` 是另一条只读公网通道，绝不把它的信任写入 Bash sandbox。每次请求先校验 HTTP(S)、URL 凭据、端口、DNS pinning 和公网地址；随后按 `deny（web.fetch 与 sandbox.network）→ web.fetch.allowedDomains → 兼容的 sandbox.network.allowedDomains → 本次/会话 Web 授权 → 内置官方开发文档清单 → 本轮 web_search 来源 capability → 审批` 决策。内置清单仅允许 AgentLab 的无认证 GET，不授权 Shell、MCP 写操作、上传或认证态访问。`web_search` 成功后只会给本 run 内、完全相同的 canonical URL 发放抓取 capability；它不跨 session、不放大为同域任意路径。抓取同 hostname 重定向会继续做 DNS/SSRF 检查，跨 hostname 则返回 `redirect_requires_approval`，必须把目标 URL 作为新请求重新判定。
+
+`web_fetch` 对成功页面保留 15 分钟、50 MiB 上限的进程内 LRU 缓存；权限和安全检查仍在读缓存之前执行，缓存不持久化。失败会稳定标记为策略阻止、重定向待批准、超时、DNS/TLS、404、限流、反爬、登录、过大、非文本或正文为空等类型，并在 TUI 显示 host、provider、来源数、耗时与可行动的下一步。如果本轮某个 Web 失败没有被同一来源的成功请求恢复，最终回答会确定性披露未验证的来源和失败类别。
 
 Auto reviewer 是一次独立 provider 调用，不复用主 Agent 推理；它只接收 `review_required` 的越界请求，并返回 `allow | deny | escalate`、风险等级、原因和仅当前调用有效的 `once` grant。宿主程序会把高风险、凭据、workspace 外写入、关闭 sandbox、破坏性 Git/MCP、发布或删除外部数据强制转人工或拒绝。超时、无效 JSON 和 provider 不可用时不执行：交互模式转人工，非交互模式拒绝。连续三次同类拒绝后停止自动重试并提示替代方案。
 
@@ -361,6 +365,12 @@ Shell 相关配置示例：
       "allowedDomains": [],
       "deniedDomains": [],
       "allowedPorts": [80, 443]
+    }
+  },
+  "web": {
+    "fetch": {
+      "allowedDomains": ["docs.example.com"],
+      "deniedDomains": ["private.example.com"]
     }
   },
   "permissions": {

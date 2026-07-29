@@ -111,15 +111,23 @@ def render_web(entry: TranscriptEntry, _: AppState | None = None) -> ToolPresent
     else:
         action = "Fetching" if entry.streaming else "Fetched"
         target = host or target
-    if entry.status in FAILED_STATUSES:
-        action = "Web request failed"
+    failed = entry.status in FAILED_STATUSES
+    if failed:
+        action = _web_failure_label(str(entry.metadata.get("error_type") or ""))
     parts = [part for part in (provider, f"{source_count} sources" if source_count else "", "artifact" if entry.metadata.get("artifact_ref") else "") if part]
     if entry.metadata.get("summary_used"):
         parts.append("summary")
     if entry.metadata.get("redirect_url"):
         parts.append("redirect approval")
-    if entry.metadata.get("error_type"):
-        parts.append(str(entry.metadata["error_type"]))
+    if entry.metadata.get("cache_hit"):
+        parts.append("cache hit")
+    duration = _duration(int(entry.metadata.get("duration_ms") or entry.metadata.get("web_duration_ms") or 0))
+    if duration:
+        parts.append(duration)
+    if failed:
+        reason = _web_failure_reason(str(entry.metadata.get("error_type") or ""))
+        if reason:
+            parts.append(reason)
     return _presentation(entry, action, label="Web", argument=target, chip=" · ".join(parts), include_progress=True)
 
 
@@ -380,6 +388,8 @@ def _semantic_argument_lines(entry: TranscriptEntry) -> list[str]:
         if duration:
             lines.append(f"Duration: {duration}")
         return lines
+    if entry.tool_name in WEB_TOOLS:
+        return _web_detail_lines(entry)
     if entry.tool_name in WRITE_TOOLS:
         files = _changed_files(entry)
         return [f"Changed {len(files)} {'file' if len(files) == 1 else 'files'}"] if files else []
@@ -437,6 +447,85 @@ def _semantic_result_lines(entry: TranscriptEntry, result: str) -> list[str]:
     lines = ["Output:"]
     lines.extend(f"  {line}" for line in _bounded_detail_lines(output))
     return lines
+
+
+def _web_failure_label(error_type: str) -> str:
+    return {
+        "blocked_by_policy": "Web request blocked",
+        "redirect_requires_approval": "Redirect needs approval",
+        "timeout": "Web request timed out",
+        "dns_error": "Web hostname failed",
+        "tls_error": "Web TLS check failed",
+        "not_found": "Web page not found",
+        "rate_limited": "Web request rate limited",
+        "bot_challenge": "Web bot challenge blocked",
+        "login_required": "Web login required",
+        "response_too_large": "Web response too large",
+        "unsupported_content_type": "Web content unsupported",
+        "extraction_empty": "Web page had no readable text",
+    }.get(error_type, "Web request failed")
+
+
+def _web_failure_reason(error_type: str) -> str:
+    return {
+        "blocked_by_policy": "policy blocked",
+        "redirect_requires_approval": "open redirect URL",
+        "timeout": "retry later",
+        "dns_error": "check host",
+        "tls_error": "valid HTTPS required",
+        "not_found": "use current URL",
+        "rate_limited": "retry later",
+        "bot_challenge": "browser needed",
+        "login_required": "public source needed",
+        "response_too_large": "use narrower page",
+        "unsupported_content_type": "use text page",
+        "extraction_empty": "use another source",
+    }.get(error_type, error_type.replace("_", " ") if error_type else "")
+
+
+def _web_detail_lines(entry: TranscriptEntry) -> list[str]:
+    metadata = entry.metadata
+    lines: list[str] = []
+    url = str(metadata.get("url") or _first_argument(entry, "url") or "")
+    host = str(metadata.get("host") or "")
+    provider = str(metadata.get("provider") or metadata.get("backend") or "")
+    status = metadata.get("http_status")
+    duration = _duration(int(metadata.get("duration_ms") or metadata.get("web_duration_ms") or 0))
+    if url:
+        lines.append(f"URL: {url}")
+    if host:
+        lines.append(f"Host: {host}")
+    if provider:
+        lines.append(f"Provider: {provider}")
+    if status not in {None, ""}:
+        lines.append(f"HTTP status: {status}")
+    if duration:
+        lines.append(f"Duration: {duration}")
+    if metadata.get("cache_hit"):
+        lines.append("Cache: hit")
+    elif entry.tool_name == "web_fetch" and entry.status not in FAILED_STATUSES:
+        lines.append("Cache: miss")
+    recommendation = str(metadata.get("recommended_next_action") or _web_next_step(str(metadata.get("error_type") or "")))
+    if recommendation:
+        lines.append(f"Next: {recommendation}")
+    return lines
+
+
+def _web_next_step(error_type: str) -> str:
+    return {
+        "redirect_requires_approval": "Fetch the redirect URL separately for a new trust check.",
+        "timeout": "Retry later or use a more direct source.",
+        "dns_error": "Check the host or use another public source.",
+        "tls_error": "Use a valid HTTPS source.",
+        "rate_limited": "Retry later or use another source.",
+        "bot_challenge": "Use an accessible public source.",
+        "login_required": "Use an unauthenticated public source.",
+        "not_found": "Use the current page URL.",
+        "blocked_by_policy": "Use another source or ask for Web Fetch approval.",
+        "response_too_large": "Use a narrower page.",
+        "unsupported_content_type": "Use a text-based public source.",
+        "extraction_empty": "Use another representation of the source.",
+    }.get(error_type, "")
 
 
 def _read_range_lines(arguments: dict[str, Any]) -> list[str]:

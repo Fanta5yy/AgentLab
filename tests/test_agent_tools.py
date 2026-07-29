@@ -352,6 +352,7 @@ async def test_research_returns_partial_handoff_when_all_available_search_provid
     assert result.metadata["status"] == "partial"
     assert handoff["failed_sources"] == ["tavily"]
     assert handoff["provider_attempts"][0]["error_type"] == "web_provider_quota"
+    assert any("source=tavily; category=web_provider_quota" in risk for risk in handoff["risks"])
 
 
 @pytest.mark.asyncio

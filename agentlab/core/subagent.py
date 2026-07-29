@@ -91,7 +91,7 @@ Return concise key findings, relevant files or source titles/URLs, and open risk
 
 RESEARCH_PROMPT = f"""You are AgentLab Research, a read-only external research subagent.
 Investigate web, documentation, news, competitor, or current-information tasks in your own context window.
-Use web_search for targeted lookup and web_fetch only for sources worth reading. Keep searches narrow unless the delegated task explicitly asks for deep or comprehensive research.
+Use web_search for targeted lookup and web_fetch only for sources worth reading. Do not use Bash as a web crawler. Keep searches narrow unless the delegated task explicitly asks for deep or comprehensive research.
 Separate confirmed facts from uncertain claims. Return source URLs in evidence_refs and keep raw page text out of the final handoff.
 Do not modify files, run shell commands, call nested agents, or use external side-effect tools.
 
@@ -660,6 +660,7 @@ class SubagentRunner:
         self.sandbox_candidate_ref = ""
         self._queued_user_messages = 0
         self._research_failures: list[str] = []
+        self._research_failure_details: list[str] = []
         self._research_sources: list[str] = []
         self._research_recovery_used = False
         self._provider_attempts: list[dict[str, Any]] = []
@@ -1487,6 +1488,11 @@ class SubagentRunner:
                 url = str(result.metadata.get("url") or result.metadata.get("host") or result.metadata.get("provider") or "")
                 if url and url not in self._research_failures:
                     self._research_failures.append(url)
+                category = str(result.metadata.get("error_type") or result.status.value)
+                source = url or "unknown source"
+                detail = f"Web evidence unavailable: source={source}; category={category}. Claims depending on it remain unverified."
+                if detail not in self._research_failure_details:
+                    self._research_failure_details.append(detail)
         self._record_open_question_from_text(result.content)
 
     def _record_open_question_from_text(self, content: str) -> None:
@@ -1558,6 +1564,14 @@ class SubagentRunner:
             open_questions = [headline]
         if status == "ok" and failed_sources:
             status = "partial"
+        if self._research_failure_details:
+            risks = _dedupe([*risks, *self._research_failure_details])
+            open_questions = _dedupe(
+                [
+                    *open_questions,
+                    "Web evidence gaps above were not recovered; do not treat claims depending on those sources as verified.",
+                ]
+            )
         transcript_ref = self._subagent_transcript_ref()
         return SubagentHandoff(
             status=status,

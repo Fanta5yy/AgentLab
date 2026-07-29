@@ -691,6 +691,8 @@ class AgentLabRuntime:
             ),
             auto_review_model=loaded.auto_review_model,
             web_config=load_web_config(self.cwd),
+            web_fetch_allowed_domains=loaded.web_fetch_allowed_domains,
+            web_fetch_denied_domains=loaded.web_fetch_denied_domains,
         )
 
 

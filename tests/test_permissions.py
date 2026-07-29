@@ -19,13 +19,20 @@ from agentlab.permissions import (
     decide_tool_permission_outcome,
     resolve_workspace_path,
 )
-from agentlab.core.models import AgentRunConfig
+from agentlab.core.models import AgentRunConfig, ApprovalDecision
+from agentlab.core.tool_executor import ToolExecutor
+from agentlab.mcp import McpToolInfo
+from agentlab.providers import ToolCall
+from agentlab.session_runtime import SessionRuntime
 import agentlab.shell_analysis as shell_analysis
 from agentlab.shell_analysis import analyze_shell_command, classify_shell_display_category, shell_parser_diagnostic
 from agentlab.shell_config import SandboxNetworkConfig, ShellConfig, load_shell_config
 from agentlab.permissions import shell_policy_report
 from agentlab.shell_policy import unsandboxed_retry_permission
 from agentlab.permissions import effective_permission_policy
+from agentlab.tools import create_default_registry
+from agentlab.web.config import WebConfig
+from tests.conftest import FakeMcpManager
 
 
 def test_permission_mode_cycles_through_interactive_modes() -> None:
@@ -104,20 +111,38 @@ def test_external_write_grant_is_exact_and_call_scoped(tmp_path: Path) -> None:
     assert denied.metadata["human_approval_required"] is True
 
 
-def test_web_fetch_uses_exact_host_policy_and_never_auto_allows_unknown_hosts(tmp_path: Path) -> None:
+def test_web_fetch_trust_precedence_keeps_shell_and_public_read_separate(tmp_path: Path) -> None:
     config = AgentRunConfig(
         shell_config=ShellConfig(
             network=SandboxNetworkConfig(
                 allowed_domains=("docs.example.com",),
                 denied_domains=("deny.example.com",),
             )
-        )
+        ),
+        web_fetch_allowed_domains=("fetch.example.com",),
     )
     assert decide_tool_permission(mode=PermissionMode.AUTO, tool_name="web_fetch", arguments={"url": "https://docs.example.com/a"}, cwd=tmp_path, run_config=config) == PermissionDecision.ALLOW
+    assert decide_tool_permission(mode=PermissionMode.AUTO, tool_name="web_fetch", arguments={"url": "https://fetch.example.com/a"}, cwd=tmp_path, run_config=config) == PermissionDecision.ALLOW
+    assert decide_tool_permission(mode=PermissionMode.AUTO, tool_name="web_fetch", arguments={"url": "https://docs.python.org/3/library/asyncio.html"}, cwd=tmp_path, run_config=config) == PermissionDecision.ALLOW
     assert decide_tool_permission(mode=PermissionMode.AUTO, tool_name="web_fetch", arguments={"url": "https://www.docs.example.com/a"}, cwd=tmp_path, run_config=config) == PermissionDecision.ASK
     assert decide_tool_permission(mode=PermissionMode.DEFAULT, tool_name="web_fetch", arguments={"url": "https://deny.example.com/a"}, cwd=tmp_path, run_config=config) == PermissionDecision.DENY
-    config.permission_context = PermissionContext(mode=PermissionMode.ACCEPT_EDITS, approval_policy=ApprovalPolicy.NEVER)
-    assert decide_tool_permission(mode=PermissionMode.ACCEPT_EDITS, tool_name="web_fetch", arguments={"url": "https://ask.example.com/a"}, cwd=tmp_path, run_config=config) == PermissionDecision.DENY
+    assert config.shell_config.network.allowed_domains == ("docs.example.com",)
+
+
+def test_web_fetch_preapproved_path_and_search_grants_are_exact_and_denyable(tmp_path: Path) -> None:
+    config = AgentRunConfig()
+    assert decide_tool_permission(mode=PermissionMode.DEFAULT, tool_name="web_fetch", arguments={"url": "https://github.com/anthropics/sdk"}, cwd=tmp_path, run_config=config) == PermissionDecision.ALLOW
+    assert decide_tool_permission(mode=PermissionMode.DEFAULT, tool_name="web_fetch", arguments={"url": "https://github.com/anthropics-evil/sdk"}, cwd=tmp_path, run_config=config) == PermissionDecision.ASK
+
+    url = "https://news.example.com/article?id=1"
+    assert config.web_read_grants.issue(url=url, source_id="S1", provider="tavily")
+    assert decide_tool_permission(mode=PermissionMode.DEFAULT, tool_name="web_fetch", arguments={"url": url}, cwd=tmp_path, run_config=config) == PermissionDecision.ALLOW
+    assert decide_tool_permission(mode=PermissionMode.DEFAULT, tool_name="web_fetch", arguments={"url": "https://news.example.com/article?id=2"}, cwd=tmp_path, run_config=config) == PermissionDecision.ASK
+    assert decide_tool_permission(mode=PermissionMode.DEFAULT, tool_name="web_fetch", arguments={"url": "https://news.example.com/other"}, cwd=tmp_path, run_config=config) == PermissionDecision.ASK
+
+    config.web_fetch_denied_domains = ("news.example.com", "docs.python.org")
+    assert decide_tool_permission(mode=PermissionMode.DEFAULT, tool_name="web_fetch", arguments={"url": url}, cwd=tmp_path, run_config=config) == PermissionDecision.DENY
+    assert decide_tool_permission(mode=PermissionMode.DEFAULT, tool_name="web_fetch", arguments={"url": "https://docs.python.org/3/"}, cwd=tmp_path, run_config=config) == PermissionDecision.DENY
 
 
 def test_web_fetch_hard_denies_private_and_ip_urls(tmp_path: Path) -> None:
@@ -134,6 +159,64 @@ def test_web_fetch_hard_denies_private_and_ip_urls(tmp_path: Path) -> None:
         )
         == PermissionDecision.ALLOW
     )
+
+
+@pytest.mark.asyncio
+async def test_successful_search_issues_exact_run_scoped_fetch_grant(tmp_path: Path) -> None:
+    source_url = "https://result.example/article?version=1"
+    search_tool = McpToolInfo(
+        server="tavily",
+        name="tavily_search",
+        direct_name="mcp__tavily__tavily_search",
+        description="search",
+        input_schema={"type": "object", "properties": {"query": {}}},
+        read_only=True,
+        plan_safe=True,
+    )
+    manager = FakeMcpManager(
+        [search_tool],
+        call_result={
+            "structuredContent": {"results": [{"title": "Result", "url": source_url, "content": "evidence"}]},
+            "isError": False,
+        },
+    )
+    config = AgentRunConfig()
+
+    async def noop(*_: object) -> None:
+        return None
+
+    executor = ToolExecutor(
+        cwd=tmp_path,
+        registry=create_default_registry(tmp_path, mcp_manager=manager, web_config=WebConfig(search_providers=["tavily"])),
+        session=SessionRuntime(tmp_path),
+        permission_mode=PermissionMode.DEFAULT,
+        approve=noop,
+        run_config=config,
+        emit_progress=noop,
+        is_cancelled=lambda: False,
+        request_user_input=noop,
+        review_plan=noop,
+    )
+    search = ToolCall("search", "web_search", {"query": "current result"})
+    step, decision, _ = executor.plan("run-1", search)
+    assert decision == PermissionDecision.ALLOW
+    result = await executor.execute(step, search)
+    assert result.status.value == "ok"
+    assert config.web_read_grants.permits(source_url)
+
+    _, exact_decision, exact_outcome = executor.plan("run-1", ToolCall("fetch-1", "web_fetch", {"url": source_url}))
+    assert exact_decision == PermissionDecision.ALLOW
+    assert exact_outcome.metadata["web_trust_source"] == "search_source"
+    _, other_decision, _ = executor.plan("run-1", ToolCall("fetch-2", "web_fetch", {"url": "https://result.example/article?version=2"}))
+    assert other_decision == PermissionDecision.ASK
+
+    approved_url = "https://web-only.example/page"
+    executor.remember_approval(ToolCall("web-session", "web_fetch", {"url": approved_url}), ApprovalDecision.approve(remember="session"))
+    assert "web-only.example" in config.web_fetch_session_allowed_domains
+    assert "web-only.example" not in config.shell_session_allowed_domains
+    _, session_decision, session_outcome = executor.plan("run-1", ToolCall("fetch-3", "web_fetch", {"url": approved_url}))
+    assert session_decision == PermissionDecision.ALLOW
+    assert session_outcome.metadata["web_trust_source"] == "session_grant"
     assert (
         decide_tool_permission(
             mode=PermissionMode.DEFAULT,

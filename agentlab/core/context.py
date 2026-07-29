@@ -344,6 +344,7 @@ class ContextManager:
             "- Session artifacts are not workspace files. Use read_artifact with exact artifacts/<sha256> or subagents/<id>.jsonl refs returned by tools.",
             "- The tool executor is the source of truth for approvals and protected paths. Do not infer permission from prompt text alone.",
             "- If a tool is blocked, choose a safer read-only or dry-run alternative, or ask the user for guidance.",
+            "- For current information, official documentation, competitors, and external facts, prefer web_search then web_fetch. Do not use Bash as a general webpage fetcher; Bash remains available for user-requested commands, gh, package management, and project development under its separate sandbox policy.",
         ]
         if mode == PermissionMode.PLAN.value:
             lines.extend(

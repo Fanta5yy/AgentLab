@@ -121,6 +121,63 @@ async def test_agent_reads_file_with_tool_call(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_final_answer_discloses_unrecovered_web_fetch_permission_failure(tmp_path: Path) -> None:
+    provider = FakeProvider(
+        [
+            FakeTurn(tool_calls=[ToolCall("web-1", "web_fetch", {"url": "https://docs.example.com/page"})]),
+            FakeTurn(content="Here is the answer without mentioning the failed source."),
+        ]
+    )
+
+    result = await make_agent(
+        tmp_path,
+        provider,
+        approve=deny_all,
+        run_config=AgentRunConfig(verification_mode="off"),
+    ).run("research the current documentation")
+
+    assert "Here is the answer" in result.final_text
+    assert "## Web research limitations" in result.final_text
+    assert "docs.example.com" in result.final_text
+    assert "user_denied" in result.final_text
+    assert "remain unverified" in result.final_text
+
+
+@pytest.mark.asyncio
+async def test_search_source_grants_are_cleared_at_the_start_of_each_run(tmp_path: Path) -> None:
+    config = AgentRunConfig()
+    assert config.web_read_grants.issue(url="https://source.example/page", source_id="S1")
+
+    await make_agent(tmp_path, FakeProvider([FakeTurn(content="done")]), run_config=config).run("reply")
+
+    assert not config.web_read_grants.permits("https://source.example/page")
+
+
+@pytest.mark.asyncio
+async def test_verifier_receives_web_failure_evidence_and_final_answer_keeps_disclosure(tmp_path: Path) -> None:
+    provider = FakeProvider(
+        [
+            FakeTurn(tool_calls=[ToolCall("web-1", "web_fetch", {"url": "https://docs.example.com/page"})]),
+            FakeTurn(content="candidate answer"),
+        ],
+        verification_turns=[FakeTurn(content='{"status":"complete","reason":"done","final_text":"verifier rewrite","next_action":""}')],
+    )
+
+    result = await make_agent(
+        tmp_path,
+        provider,
+        approve=deny_all,
+        run_config=AgentRunConfig(verification_mode="always"),
+    ).run("research the current documentation")
+
+    assert result.final_text.startswith("verifier rewrite")
+    assert "docs.example.com" in result.final_text
+    verifier_prompt = provider.verification_requests[0]["messages"][-1]["content"]
+    assert "Unrecovered web evidence failures from this run" in verifier_prompt
+    assert "source=docs.example.com" in verifier_prompt
+
+
+@pytest.mark.asyncio
 async def test_agent_persists_model_completion_duration(tmp_path: Path) -> None:
     events: list[tuple[str, dict]] = []
 
@@ -304,7 +361,9 @@ async def test_research_loop_breaker_stops_web_after_quota_error(tmp_path: Path)
 
     result = await make_agent(tmp_path, provider, session=session, registry=registry, run_config=AgentRunConfig(max_model_calls=4)).run("research Anthropic")
 
-    assert result.final_text == "Answered from existing sources and explained Tavily limit."
+    assert result.final_text.startswith("Answered from existing sources and explained Tavily limit.")
+    assert "## Web research limitations" in result.final_text
+    assert "tavily" in result.final_text
     tool_messages = [message for message in session.messages() if message.get("role") == "tool"]
     assert tool_messages[0]["metadata"]["error_type"] == "web_provider_quota"
     assert tool_messages[1]["metadata"]["error_type"] == "research_loop_breaker_denied"

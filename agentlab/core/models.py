@@ -26,6 +26,7 @@ from agentlab.config import (
     TOOL_RESULT_TOKEN_LIMIT,
 )
 from agentlab.web.config import WebConfig
+from agentlab.web.trust import WebReadGrantStore
 
 
 class StopReason(StrEnum):
@@ -191,6 +192,10 @@ class AgentRunConfig:
     shell_config: Any | None = None
     shell_session_allowed_domains: set[str] = field(default_factory=set)
     shell_call_allowed_domains: dict[str, set[str]] = field(default_factory=dict)
+    # Web Fetch grants are deliberately separate from Shell egress grants.
+    # They authorize only an unauthenticated public GET handled by web_fetch.
+    web_fetch_session_allowed_domains: set[str] = field(default_factory=set)
+    web_fetch_call_allowed_domains: dict[str, set[str]] = field(default_factory=dict)
     permission_rules: Any | None = None
     permission_context: Any | None = None
     auto_review_model: str = ""
@@ -199,6 +204,10 @@ class AgentRunConfig:
     auto_review_denial_limit: int = 3
     plan_write_path: str = ""
     web_config: WebConfig = field(default_factory=WebConfig)
+    # Issued from search results and intentionally never restored from a session.
+    web_read_grants: WebReadGrantStore = field(default_factory=WebReadGrantStore)
+    web_fetch_allowed_domains: tuple[str, ...] = ()
+    web_fetch_denied_domains: tuple[str, ...] = ()
     # A slash workflow can narrow the tools available for one run.  It never
     # replaces the normal permission rules or widens them.
     tool_allowlist: tuple[Any, ...] = ()

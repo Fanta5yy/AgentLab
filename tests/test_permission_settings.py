@@ -8,6 +8,7 @@ import pytest
 from agentlab.core.models import AgentRunConfig
 from agentlab.permission_settings import (
     load_permission_settings,
+    persist_web_fetch_allowed_domain,
     persist_permission_rule,
     project_settings_are_trusted,
     remove_permission_rule,
@@ -86,6 +87,35 @@ def test_remove_permission_rule_only_removes_exact_rule(tmp_path: Path) -> None:
     assert remove_permission_rule(tmp_path, scope="local", action=PermissionRuleAction.ALLOW, rule="Read(src/**)", home=home)
     data = json.loads((tmp_path / ".agentlab" / "settings.local.json").read_text(encoding="utf-8"))
     assert data["permissions"]["allow"] == ["Read(tests/**)"]
+
+
+def test_web_fetch_settings_widen_only_from_user_or_managed_and_never_shell(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    home = tmp_path / "home"
+    managed = tmp_path / "managed.json"
+    monkeypatch.setenv("AGENTLAB_MANAGED_SETTINGS", str(managed))
+    _write_json(home / ".agentlab" / "settings.json", {"web": {"fetch": {"allowedDomains": ["user.example"], "deniedDomains": ["user-deny.example"]}}})
+    _write_json(managed, {"web": {"fetch": {"allowedDomains": ["managed.example"]}}})
+    _write_json(
+        tmp_path / ".agentlab" / "settings.json",
+        {"web": {"fetch": {"allowedDomains": ["project-open.example"], "deniedDomains": ["project-deny.example"]}}},
+    )
+    trust_project_settings(tmp_path, home=home)
+
+    loaded = load_permission_settings(tmp_path, home=home)
+
+    assert loaded.web_fetch_allowed_domains == ("managed.example",)
+    assert loaded.web_fetch_denied_domains == ("user-deny.example", "project-deny.example")
+    assert loaded.shell_config.network.allowed_domains == ()
+    assert any("web.fetch.allowedDomains" in diagnostic for diagnostic in loaded.diagnostics)
+
+
+def test_persist_web_fetch_allow_does_not_write_sandbox_network(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    path = persist_web_fetch_allowed_domain(tmp_path, "HTTPS://Docs.Example.com/path", home=home)
+
+    data = json.loads(path.read_text(encoding="utf-8"))
+    assert data["web"]["fetch"]["allowedDomains"] == ["docs.example.com"]
+    assert "sandbox" not in data
 
 
 def test_untrusted_workspace_settings_only_tighten_and_digest_trust_expires(tmp_path: Path) -> None:

@@ -14,9 +14,9 @@ from agentlab.session_runtime import SessionRuntime
 from agentlab.shell_config import SandboxNetworkConfig, ShellConfig
 from agentlab.tools import create_default_registry
 from agentlab.tools.base import ToolExecutionContext, ToolStatus
-from agentlab.web.config import DEFAULT_SEARCH_PROVIDERS, WebConfig, WebDomainPolicy, load_web_config
+from agentlab.web.config import DEFAULT_SEARCH_PROVIDERS, WebConfig, load_web_config
 from agentlab.web.providers import BraveMcpSearchProvider
-from agentlab.web.fetch import FetchResponse, WebFetchError
+from agentlab.web.fetch import FetchResponse, FetchTarget, WebFetchError, fetch_public_url
 from tests.conftest import FakeMcpManager
 
 
@@ -202,8 +202,7 @@ async def test_fetch_writes_full_artifact_and_preview(tmp_path: Path, monkeypatc
 
     monkeypatch.setattr(web_module, "fetch_public_url", fake_fetch)
     session = SessionRuntime(tmp_path)
-    config = WebConfig(domain_policy=WebDomainPolicy(allow_hosts=["example.com"], config_path=tmp_path / "config.toml"))
-    result = await create_default_registry(tmp_path, web_config=config).run_validated(
+    result = await create_default_registry(tmp_path, web_config=WebConfig()).run_validated(
         "web_fetch", {"url": "https://example.com/page"}, ToolExecutionContext(session=session, artifact_session=session, tool_call_id="fetch-1", output_limit=80)
     )
     assert result.status == ToolStatus.OK
@@ -245,11 +244,37 @@ async def test_fetch_returns_redirect_approval_error(tmp_path: Path, monkeypatch
         raise WebFetchError("web_redirect_requires_approval", "approval needed", redirect_url="https://other.example/x")
 
     monkeypatch.setattr(web_module, "fetch_public_url", fake_fetch)
-    config = WebConfig(domain_policy=WebDomainPolicy(allow_hosts=["example.com"], config_path=tmp_path / "config.toml"))
-    result = await create_default_registry(tmp_path, web_config=config).run_validated("web_fetch", {"url": "https://example.com/x"})
+    result = await create_default_registry(tmp_path, web_config=WebConfig()).run_validated("web_fetch", {"url": "https://example.com/x"})
     assert result.status == ToolStatus.ERROR
-    assert result.metadata["error_type"] == "web_redirect_requires_approval"
+    assert result.metadata["error_type"] == "redirect_requires_approval"
     assert result.metadata["redirect_url"] == "https://other.example/x"
+
+
+@pytest.mark.asyncio
+async def test_fetch_never_auto_follows_cross_host_redirect_even_when_legacy_allowlist_matches(monkeypatch: pytest.MonkeyPatch) -> None:
+    from agentlab.web import fetch as fetch_module
+
+    async def fake_resolve(url: str, **_: object) -> FetchTarget:
+        if "origin.example" in url:
+            return FetchTarget(url=url, scheme="https", host="origin.example", port=443, path_and_query="/", addresses=("8.8.8.8",))
+        return FetchTarget(url=url, scheme="https", host="target.example", port=443, path_and_query="/", addresses=("8.8.4.4",))
+
+    async def fake_request(target: FetchTarget, **_: object) -> FetchResponse:
+        return FetchResponse(
+            url=target.url,
+            status=302,
+            reason="Found",
+            headers={"location": "https://target.example/docs"},
+            body=b"",
+        )
+
+    monkeypatch.setattr(fetch_module, "resolve_public_target", fake_resolve)
+    monkeypatch.setattr(fetch_module, "_request", fake_request)
+
+    with pytest.raises(WebFetchError) as exc:
+        await fetch_public_url("https://origin.example", allowed_hosts=("target.example",), timeout_seconds=1)
+    assert exc.value.error_type == "redirect_requires_approval"
+    assert exc.value.redirect_url == "https://target.example/docs"
 
 
 def test_fetch_html_conversion_has_stdlib_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -266,9 +291,78 @@ def test_fetch_html_conversion_has_stdlib_fallback(monkeypatch: pytest.MonkeyPat
     assert "# Title" in output and "bad()" not in output and "https://example.com" in output
 
 
-def test_host_approval_persists_exact_normalized_hostname(tmp_path: Path) -> None:
-    config_path = tmp_path / ".agentlab" / "config.toml"
-    policy = WebDomainPolicy(config_path=config_path)
-    assert policy.allow_host("HTTPS://Docs.Example.com/path") is True
-    assert policy.allow_hosts == ["docs.example.com"]
-    assert 'allow_hosts = ["docs.example.com"]' in config_path.read_text(encoding="utf-8")
+@pytest.mark.asyncio
+async def test_fetch_cache_and_stable_http_failure_categories(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from agentlab.tools import web as web_module
+
+    web_module._FETCH_CACHE.clear()
+    web_module._FETCH_CACHE_BYTES = 0
+    calls = 0
+
+    async def successful_fetch(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return FetchResponse(url="https://cache.example/page", status=200, reason="OK", headers={"content-type": "text/plain"}, body=b"evidence")
+
+    monkeypatch.setattr(web_module, "fetch_public_url", successful_fetch)
+    async def safe_cache_target(*args, **kwargs) -> FetchTarget:
+        return FetchTarget(
+            url="https://cache.example/page",
+            scheme="https",
+            host="cache.example",
+            port=443,
+            path_and_query="/page",
+            addresses=("8.8.8.8",),
+        )
+
+    monkeypatch.setattr(web_module, "resolve_public_target", safe_cache_target)
+    registry = create_default_registry(tmp_path)
+    first = await registry.run_validated("web_fetch", {"url": "https://cache.example/page"})
+    second = await registry.run_validated("web_fetch", {"url": "https://cache.example/page"})
+    assert first.metadata["cache_hit"] is False
+    assert second.metadata["cache_hit"] is True
+    assert calls == 1
+
+    async def forbidden_fetch(*args, **kwargs):
+        return FetchResponse(
+            url="https://challenge.example/page",
+            status=403,
+            reason="Forbidden",
+            headers={"content-type": "text/html", "server": "cloudflare"},
+            body=b"challenge",
+        )
+
+    monkeypatch.setattr(web_module, "fetch_public_url", forbidden_fetch)
+    failed = await registry.run_validated("web_fetch", {"url": "https://challenge.example/page"})
+    assert failed.status == ToolStatus.ERROR
+    assert failed.metadata["error_type"] == "bot_challenge"
+    assert failed.metadata["http_status"] == 403
+
+
+@pytest.mark.parametrize(
+    ("raw_error", "expected"),
+    [
+        ("blocked_by_policy", "blocked_by_policy"),
+        ("redirect_requires_approval", "redirect_requires_approval"),
+        ("timeout", "timeout"),
+        ("dns_error", "dns_error"),
+        ("tls_error", "tls_error"),
+        ("not_found", "not_found"),
+        ("rate_limited", "rate_limited"),
+        ("bot_challenge", "bot_challenge"),
+        ("login_required", "login_required"),
+        ("response_too_large", "response_too_large"),
+        ("unsupported_content_type", "unsupported_content_type"),
+        ("extraction_empty", "extraction_empty"),
+    ],
+)
+def test_fetch_failure_contract_keeps_stable_categories(raw_error: str, expected: str) -> None:
+    from agentlab.tools import web as web_module
+
+    result = web_module._fetch_error_result("https://source.example/page", WebFetchError(raw_error, "failure"))
+
+    assert result.status == ToolStatus.ERROR
+    assert result.metadata["error_type"] == expected
+    assert result.metadata["url"] == "https://source.example/page"
+    assert result.metadata["host"] == "source.example"
+    assert "recommended_next_action" in result.metadata

@@ -739,10 +739,16 @@ def _decide_tool_permission_outcome(
         return _outcome(PermissionAction.ALLOW, "EnterPlanMode creates only session-scoped plan state", risk=PermissionRisk.READ_ONLY, metadata=metadata)
 
     # Fetching a page is an external network operation even though it does not
-    # mutate the workspace. Keep host approval policy ahead of generic rules so
-    # neither a broad allow rule nor AUTO can bypass SSRF protections.
+    # mutate the workspace. Keep its public-read policy ahead of generic rules
+    # so neither a broad allow rule nor AUTO can bypass URL/SSRF protections.
     if tool_name == "web_fetch":
-        return _web_fetch_permission_outcome(mode=mode, arguments=arguments, run_config=run_config, metadata=metadata)
+        return _web_fetch_permission_outcome(
+            mode=mode,
+            arguments=arguments,
+            run_config=run_config,
+            tool_call_id=tool_call_id,
+            metadata=metadata,
+        )
 
     # The shell report is a mandatory OS-boundary precondition.  A Bash allow
     # rule can remove a prompt only after Seatbelt is available; it cannot
@@ -946,7 +952,14 @@ def _decide_tool_permission_outcome(
     )
 
 
-def _web_fetch_permission_outcome(*, mode: PermissionMode, arguments: dict, run_config: object | None, metadata: dict[str, Any]) -> PermissionOutcome:
+def _web_fetch_permission_outcome(
+    *,
+    mode: PermissionMode,
+    arguments: dict,
+    run_config: object | None,
+    tool_call_id: str,
+    metadata: dict[str, Any],
+) -> PermissionOutcome:
     del mode
     raw_url = str(arguments.get("url") or "")
     try:
@@ -978,16 +991,32 @@ def _web_fetch_permission_outcome(*, mode: PermissionMode, arguments: dict, run_
         )
     from agentlab.shell_config import shell_config_from_run_config
     from agentlab.shell_proxy import DomainPolicy
+    from agentlab.web.trust import is_preapproved_web_fetch_url
 
     shell = shell_config_from_run_config(run_config)
-    session_allowed = getattr(run_config, "shell_session_allowed_domains", set())
-    policy_decision = DomainPolicy(
+    web_allowed = tuple(getattr(run_config, "web_fetch_allowed_domains", ()) or ())
+    web_denied = tuple(getattr(run_config, "web_fetch_denied_domains", ()) or ())
+    # A denial from either surface always wins. sandbox.network remains a
+    # backward-compatible Fetch control, while web.fetch only scopes to Fetch.
+    denied_policy = DomainPolicy(
+        denied_patterns=(*shell.network.denied_domains, *web_denied),
+    ).decision(host)
+    shell_policy = DomainPolicy(
         allowed_patterns=shell.network.allowed_domains,
         denied_patterns=shell.network.denied_domains,
-        session_allowed=session_allowed,
     ).decision(host)
-    web_metadata = {**metadata, "web_domain_approval": True, "web_host": host, "web_host_policy": policy_decision}
-    if policy_decision == "deny":
+    web_policy = DomainPolicy(
+        allowed_patterns=web_allowed,
+        denied_patterns=web_denied,
+    ).decision(host)
+    web_metadata = {
+        **metadata,
+        "web_domain_approval": True,
+        "web_host": host,
+        "web_fetch_policy": web_policy,
+        "shell_host_policy": shell_policy,
+    }
+    if denied_policy == "deny":
         return _outcome(
             PermissionAction.HARD_DENY,
             f"web_fetch is denied for hostname {host}",
@@ -995,12 +1024,45 @@ def _web_fetch_permission_outcome(*, mode: PermissionMode, arguments: dict, run_
             agent_instruction="Do not retry this hostname. Choose another public source.",
             metadata=web_metadata,
         )
-    if policy_decision == "allow":
+    if web_policy == "allow":
         return _outcome(
             PermissionAction.ALLOW,
-            f"web_fetch hostname {host} is approved",
+            f"web_fetch hostname {host} is approved by web.fetch settings",
             risk=PermissionRisk.NETWORK,
-            metadata=web_metadata,
+            metadata={**web_metadata, "web_trust_source": "web_settings"},
+        )
+    if shell_policy == "allow":
+        return _outcome(
+            PermissionAction.ALLOW,
+            f"web_fetch hostname {host} is approved by sandbox.network",
+            risk=PermissionRisk.NETWORK,
+            metadata={**web_metadata, "web_trust_source": "sandbox_network"},
+        )
+    session_allowed = set(getattr(run_config, "web_fetch_session_allowed_domains", set()) or ())
+    call_allowed = getattr(run_config, "web_fetch_call_allowed_domains", {})
+    if tool_call_id and isinstance(call_allowed, dict):
+        session_allowed.update(call_allowed.get(tool_call_id, set()))
+    if host in session_allowed:
+        return _outcome(
+            PermissionAction.ALLOW,
+            f"web_fetch hostname {host} is approved for this Web session",
+            risk=PermissionRisk.NETWORK,
+            metadata={**web_metadata, "web_trust_source": "session_grant"},
+        )
+    if is_preapproved_web_fetch_url(raw_url):
+        return _outcome(
+            PermissionAction.ALLOW,
+            f"web_fetch URL is an approved public documentation target",
+            risk=PermissionRisk.NETWORK,
+            metadata={**web_metadata, "web_trust_source": "builtin_preapproved"},
+        )
+    grants = getattr(run_config, "web_read_grants", None)
+    if grants is not None and grants.permits(raw_url):
+        return _outcome(
+            PermissionAction.ALLOW,
+            "web_fetch URL was returned by this run's web_search",
+            risk=PermissionRisk.NETWORK,
+            metadata={**web_metadata, "web_trust_source": "search_source"},
         )
     return _outcome(
         PermissionAction.REVIEW_REQUIRED,

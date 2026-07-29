@@ -8,10 +8,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from time import monotonic
 from typing import Awaitable, Callable
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 from agentlab.config import MAX_MODEL_CALLS, MAX_TOOL_STEPS
-from agentlab.core.verification import RunVerifier, VerificationDecision, VerificationGate
+from agentlab.core.verification import RunEvidence, RunVerifier, VerificationDecision, VerificationGate, append_web_failure_disclosure
 from agentlab.core.context import CompactedContext, ContextManager
 from agentlab.core.models import (
     AgentEvent,
@@ -207,6 +208,7 @@ class CodingAgent:
         self._active_progress_evidence: list[str] = []
         self._active_compaction_failures = 0
         self._active_compact_prompt_instructions = ""
+        self._active_web_failures: dict[tuple[str, str], dict[str, str]] = {}
 
     def request_cancel(self) -> None:
         """Ask the current run to stop at the next safe await point."""
@@ -283,6 +285,9 @@ class CodingAgent:
     ) -> AgentRunResult:
         previous_allowlist = self.run_config.tool_allowlist
         self.run_config.tool_allowlist = tuple(tool_allowlist)
+        # Search-result capabilities are intentionally confined to one run,
+        # including when this invocation resumes an existing session.
+        self.run_config.web_read_grants.clear()
         is_background_notification = background_notification is not None
         visible_user_text = "" if is_background_notification else (display_text if display_text is not None else user_text).strip()
         run_id = uuid4().hex
@@ -300,6 +305,7 @@ class CodingAgent:
         self._active_compaction_failures = 0
         self._active_compact_prompt_instructions = ""
         self._active_stream_content = ""
+        self._active_web_failures.clear()
         checkpoint_id = ""
         await self._emit_event(
             "run_started",
@@ -894,6 +900,7 @@ class CodingAgent:
                     if tool_call.name == "Bash" and result.metadata.get("error_code") == SHELL_UNAVAILABLE_CODE:
                         shell_workspace_unavailable = True
                     self._record_research_tool_error(tool_call, result, research_error_counts)
+                    self._record_web_evidence_result(tool_call, result)
                     self.session.append_message(
                         {
                             "role": "tool",
@@ -1022,6 +1029,7 @@ class CodingAgent:
                     max_model_calls=self.max_model_calls,
                     tool_steps=tool_steps,
                     max_tool_steps=self.max_tool_steps,
+                    evidence=RunEvidence(web_failures=self._unrecovered_web_failures()),
                 )
                 usage.merge(verification_usage)
                 self._refresh_budget_usage(usage, model_calls)
@@ -1069,6 +1077,7 @@ class CodingAgent:
         )
 
     async def _finish_run(self, run_state: RunState, final_text: str, tool_steps: int, usage: UsageInfo) -> AgentRunResult:
+        final_text = append_web_failure_disclosure(final_text, self._unrecovered_web_failures())
         await self._run_configured_verifications(run_state)
         run_diff = self.session.latest_run_diff()
         if run_diff is not None and run_diff.get("run_id") == run_state.run_id:
@@ -1450,6 +1459,38 @@ class CodingAgent:
         category = error_type or "io_error"
         key = f"{tool_name}:{resource}:{category}"
         research_error_counts[key] = research_error_counts.get(key, 0) + 1
+
+    def _record_web_evidence_result(self, tool_call: ToolCall, result: ToolResult) -> None:
+        """Track web failures until a later call recovers the same evidence target."""
+
+        if tool_call.name not in {"web_search", "web_fetch"}:
+            return
+        metadata = result.metadata
+        if tool_call.name == "web_fetch":
+            target = str(metadata.get("url") or tool_call.arguments.get("url") or "")
+            host = str(metadata.get("host") or urlsplit(target).hostname or "")
+            source = host or target or "unknown host"
+        else:
+            target = str(metadata.get("query") or tool_call.arguments.get("query") or "")
+            source = str(metadata.get("provider") or metadata.get("backend") or "search provider")
+        category = str(metadata.get("error_type") or result.status.value or "web_request_failed")
+        # A cross-host redirect is recovered by a later successful fetch of the
+        # structured redirect target, not by repeating the original request.
+        recovery_target = str(metadata.get("redirect_url") or "") if category == "redirect_requires_approval" else ""
+        key = (tool_call.name, recovery_target or target)
+        if result.status == ToolStatus.OK:
+            self._active_web_failures.pop(key, None)
+            return
+        if result.status not in {ToolStatus.ERROR, ToolStatus.DENIED, ToolStatus.CANCELLED}:
+            return
+        self._active_web_failures[key] = {
+            "tool": tool_call.name,
+            "source": source,
+            "category": category,
+        }
+
+    def _unrecovered_web_failures(self) -> list[dict[str, str]]:
+        return list(self._active_web_failures.values())
 
     def _research_loop_breaker_tool_result(self, blocked_reason: str, *, blocked_tool: str) -> ToolResult:
         content = (

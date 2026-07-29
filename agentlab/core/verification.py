@@ -30,6 +30,26 @@ class SessionProjection:
 class RunEvidence:
     tool_results: list[dict[str, Any]] = field(default_factory=list)
     changed_files: list[str] = field(default_factory=list)
+    web_failures: list[dict[str, str]] = field(default_factory=list)
+
+
+def append_web_failure_disclosure(final_text: str, failures: list[dict[str, str]]) -> str:
+    """Make unresolved web evidence gaps visible even when verification is skipped."""
+
+    if not failures:
+        return final_text
+    disclosures: list[str] = []
+    for failure in failures:
+        source = failure.get("source") or "unknown source"
+        category = failure.get("category") or "web_request_failed"
+        tool = failure.get("tool") or "web tool"
+        disclosure = f"- {tool} could not verify {source} ({category}). Claims depending on this source remain unverified."
+        if disclosure not in final_text:
+            disclosures.append(disclosure)
+    if not disclosures:
+        return final_text
+    heading = "" if "## Web research limitations" in final_text else "\n\n## Web research limitations"
+    return (final_text.rstrip() + heading + "\n" + "\n".join(disclosures)).strip()
 
 
 class VerificationDecision(BaseModel):
@@ -157,6 +177,7 @@ class RunVerifier:
                 "decision": decision.model_dump(),
                 "tool_results": list((evidence or RunEvidence()).tool_results),
                 "changed_files": list((evidence or RunEvidence()).changed_files),
+                "web_failures": list((evidence or RunEvidence()).web_failures),
             },
         )
         return decision, response.usage, response.content
@@ -245,6 +266,17 @@ class RunVerifier:
             parts.append("Approved plan:\n" + plan_snapshot)
         if recent_tools:
             parts.append("Recent tool results:\n" + recent_tools)
+        if evidence.web_failures:
+            failures = "\n".join(
+                f"- {item.get('tool') or 'web tool'}: source={item.get('source') or 'unknown source'}; "
+                f"category={item.get('category') or 'web_request_failed'}"
+                for item in evidence.web_failures
+            )
+            parts.append(
+                "Unrecovered web evidence failures from this run:\n"
+                + failures
+                + "\nA complete final_text must explicitly disclose each affected source and category, and say that dependent claims remain unverified."
+            )
         if compaction and compaction.summary:
             parts.append("Latest durable context summary:\n" + compaction.summary[:3000])
         parts.append(

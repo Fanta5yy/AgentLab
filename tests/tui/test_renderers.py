@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 
-from agentlab.tui.renderers import PREVIEW_LINE_CHARS, render_fallback, render_shell, render_task, render_write, tool_activity_summary
+from agentlab.tui.renderers import PREVIEW_LINE_CHARS, render_fallback, render_shell, render_task, render_web, render_write, tool_activity_summary
 from agentlab.tui.state import TranscriptEntry, TranscriptKind
 
 
@@ -105,6 +105,27 @@ def test_error_preview_is_bounded_even_for_one_line_json() -> None:
     assert presentation.preview_lines
     assert all(len(line) <= PREVIEW_LINE_CHARS for line in presentation.preview_lines)
     assert "..." in presentation.preview_lines[0]
+
+
+def test_web_renderer_shows_cache_and_actionable_failure_reason() -> None:
+    entry = _entry(
+        "web_fetch",
+        arguments={"url": "https://docs.example/page"},
+        content="web_fetch failed for https://docs.example/page: Request timed out",
+        metadata={"host": "docs.example", "provider": "direct_http", "error_type": "timeout", "web_duration_ms": 1200},
+        status="error",
+        expanded=True,
+    )
+    failed = render_web(entry)
+    assert "timed out" in failed.title
+    assert "retry later" in failed.chip
+    assert "Host: docs.example" in failed.body
+    assert "Next:" in failed.body
+
+    entry.status = "ok"
+    entry.metadata = {"host": "docs.example", "provider": "direct_http", "cache_hit": True, "web_duration_ms": 1200}
+    cached = render_web(entry)
+    assert "cache hit" in cached.chip
 
 
 def test_streaming_shell_chunk_is_rendered_without_hashing_progress_dict() -> None:
