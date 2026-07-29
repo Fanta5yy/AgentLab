@@ -35,6 +35,12 @@ class ComposerMode(StrEnum):
     PROJECT_TRUST = "project_trust"
 
 
+class VimMode(StrEnum):
+    INSERT = "insert"
+    NORMAL = "normal"
+    VISUAL = "visual"
+
+
 class ThemeMode(StrEnum):
     AUTO = "auto"
     DARK = "dark"
@@ -306,6 +312,14 @@ class ComposerState:
     completion_index: int = 0
     decision_index: int = 0
     decision_feedback: bool = False
+    cursor_offset: int = 0
+    stashed_draft: str = ""
+    stashed_cursor_offset: int = 0
+    stashed_mode: ComposerMode = ComposerMode.PROMPT
+    vim_enabled: bool = False
+    vim_mode: VimMode = VimMode.INSERT
+    kill_ring: str = ""
+    overlay_stack: list[str] = field(default_factory=list)
 
 
 @dataclass(slots=True)

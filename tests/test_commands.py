@@ -33,3 +33,10 @@ def test_empty_completion_prioritizes_recent_and_fuzzy_matches_description() -> 
 
     assert registry.suggest("/", recent=("compact",))[0].name == "compact"
     assert [item.name for item in registry.suggest("health")] == ["status"]
+
+
+def test_command_argument_exposes_required_metadata() -> None:
+    registry = SlashCommandRegistry()
+    spec = registry.register("rename", "Rename session", None, argument_hint="TITLE", argument_required=True)
+
+    assert spec.argument.required is True

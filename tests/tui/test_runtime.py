@@ -92,6 +92,22 @@ async def test_runtime_background_notification_uses_synthetic_system_message(tmp
 
 
 @pytest.mark.asyncio
+async def test_side_question_streams_without_tools_or_session_persistence(tmp_path: Path) -> None:
+    provider = FakeProvider([FakeTurn(content="main context"), FakeTurn(content="side answer")])
+    runtime = AgentLabRuntime(cwd=tmp_path, provider=provider)
+    await runtime.run_prompt("remember this")
+    before_events = runtime.store.load()
+    events = [event async for event in runtime.stream_side_question("what is the context?")]
+
+    assert [event.type for event in events] == ["started", "delta", "delta", "completed"]
+    request = provider.requests[-1]
+    assert request["tools"] == []
+    assert any(message.get("content") == "remember this" for message in request["messages"])
+    assert runtime.store.load() == before_events
+    await runtime.close()
+
+
+@pytest.mark.asyncio
 async def test_runtime_owns_background_subagent_start_and_stop(tmp_path: Path) -> None:
     events: list[str] = []
 

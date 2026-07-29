@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+from copy import deepcopy
 import json
-from dataclasses import replace
-from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, replace
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -42,6 +43,22 @@ RuntimeEventSink = Callable[[str, dict[str, Any]], Awaitable[None]]
 
 class RuntimeBusyError(RuntimeError):
     pass
+
+
+@dataclass(frozen=True, slots=True)
+class SideQuestionEvent:
+    """An intentionally ephemeral update for the Composer's /btw overlay."""
+
+    type: str
+    content: str = ""
+    error: str = ""
+
+
+SIDE_QUESTION_SYSTEM = (
+    "You are answering an ephemeral side question for the current coding session. "
+    "Use the supplied context only to answer the question. Do not propose or call tools, "
+    "do not claim that this answer was added to the main conversation, and be concise."
+)
 
 
 async def _noop_event(_: str, __: dict[str, Any]) -> None:
@@ -233,6 +250,55 @@ class AgentLabRuntime:
             raise RuntimeBusyError("AgentLab is already running.")
         async with self._run_lock:
             return await DirectShellService(cwd=self.cwd, agent=self.ensure_agent()).run(command)
+
+    async def stream_side_question(
+        self,
+        question: str,
+        *,
+        turns: Sequence[tuple[str, str]] = (),
+    ) -> AsyncIterator[SideQuestionEvent]:
+        """Stream a read-only side question without acquiring ``_run_lock``.
+
+        The context snapshot is made synchronously before the first provider
+        await, making it stable relative to the main agent's event-loop work.
+        Nothing in this method calls ``SessionRuntime.append`` or emits a
+        durable runtime event.
+        """
+
+        prompt = question.strip()
+        if not prompt:
+            yield SideQuestionEvent("error", error="A side question cannot be empty.")
+            return
+        agent = self.ensure_agent()
+        snapshot = deepcopy(agent.context.build_messages())
+        messages: list[dict[str, Any]] = [{"role": "system", "content": SIDE_QUESTION_SYSTEM}, *snapshot]
+        for role, content in turns:
+            if role in {"user", "assistant"} and content.strip():
+                messages.append({"role": role, "content": content})
+        messages.append({"role": "user", "content": prompt})
+        emitted_content = False
+        yield SideQuestionEvent("started")
+        try:
+            async for event in agent.provider.stream(messages, [], agent.model, run_config=self.run_config):
+                if event.type == "content_delta" and event.content:
+                    emitted_content = True
+                    yield SideQuestionEvent("delta", content=event.content)
+                elif event.type == "message_done":
+                    if event.tool_calls:
+                        yield SideQuestionEvent("error", error="Side questions cannot use tools.")
+                        return
+                    if event.content and not emitted_content:
+                        yield SideQuestionEvent("delta", content=event.content)
+                    if event.protocol_error:
+                        yield SideQuestionEvent("error", error=event.protocol_error)
+                    else:
+                        yield SideQuestionEvent("completed")
+                    return
+            yield SideQuestionEvent("completed")
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            yield SideQuestionEvent("error", error=str(exc) or exc.__class__.__name__)
 
     def request_steer(self, display_text: str, model_text: str | None = None) -> bool:
         return self.ensure_agent().request_steer(display_text, model_text)

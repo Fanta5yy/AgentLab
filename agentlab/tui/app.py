@@ -40,6 +40,7 @@ from agentlab.shell_analysis import shell_parser_diagnostic
 from agentlab.shell_config import ShellSandboxBackend, shell_config_from_run_config
 from agentlab.shell_sandbox import shell_sandbox_backend
 from agentlab.tui.clipboard import copy_to_system_clipboard
+from agentlab.tui.composer import apply_completion, completion_items, cursor_offset
 from agentlab.skills import LoadedSkill, SkillCatalog, SkillDiagnostic
 from agentlab.tui.commands import CommandAvailability, CommandKind, CommandSource, SlashCommandRegistry
 from agentlab.tui.components import (
@@ -63,7 +64,17 @@ from agentlab.tui.events import Region, adapt_session_event
 from agentlab.tui.mentions import quote_mention, workspace_candidates
 from agentlab.tui.palette import PALETTES, palette_for_name
 from agentlab.tui.runtime import AgentLabRuntime
-from agentlab.tui.screens import CommandPanelItem, CommandPanelScreen, DiffScreen, ResumeSessionScreen, RewindCheckpointScreen, SubagentScreen
+from agentlab.tui.screens import (
+    SubagentScreen,
+)
+from agentlab.tui.overlays import (
+    CommandPanelItem,
+    ComposerSnapshot,
+    HistorySearchResult,
+    InlineDiff,
+    OverlayRoute,
+    SecondaryOverlayHost,
+)
 from agentlab.tui.state import (
     IDLE_AGENTS_ROW,
     AppState,
@@ -77,6 +88,7 @@ from agentlab.tui.state import (
     TranscriptEntry,
     TranscriptKind,
     TranscriptState,
+    VimMode,
 )
 
 
@@ -200,6 +212,71 @@ class AgentLabApp(App[None]):
         max-height: 18;
         padding: 0 1;
         background: $background;
+    }
+
+    #secondary-overlay {
+        height: auto;
+        max-height: 18;
+        min-height: 0;
+        padding: 0 2;
+        background: $background;
+        display: none;
+    }
+
+    #secondary-overlay-divider, #secondary-overlay-title, #secondary-overlay-description,
+    #secondary-overlay-footer {
+        height: 1;
+        text-wrap: nowrap;
+        text-overflow: ellipsis;
+    }
+
+    #secondary-overlay-title {
+        margin-top: 1;
+    }
+
+    #secondary-overlay-description {
+        color: $text-muted;
+    }
+
+    #secondary-overlay-filter-row {
+        height: 1;
+        display: none;
+    }
+
+    #secondary-overlay-filter-label {
+        width: auto;
+        color: $text-muted;
+    }
+
+    #secondary-overlay-filter, #secondary-overlay-question {
+        height: 1;
+        min-height: 1;
+        margin: 0;
+        padding: 0;
+        border: none;
+        background: $background;
+        color: $text;
+    }
+
+    #secondary-overlay-filter {
+        width: 1fr;
+    }
+
+    #secondary-overlay-question {
+        display: none;
+    }
+
+    #secondary-overlay-scroll {
+        height: 1fr;
+        min-height: 0;
+        max-height: 12;
+        margin-top: 1;
+        margin-bottom: 1;
+        scrollbar-size-vertical: 1;
+    }
+
+    #secondary-overlay-body {
+        height: auto;
     }
 
     #agent-panel {
@@ -328,6 +405,13 @@ class AgentLabApp(App[None]):
         background: $background;
     }
 
+    #command-panel-search, #history-search-input, #btw-input {
+        height: 3;
+        margin: 0 1;
+        border: round $panel;
+        background: $background;
+    }
+
     .diff-body, .subagent-body {
         height: auto;
     }
@@ -343,14 +427,10 @@ class AgentLabApp(App[None]):
 
     BINDINGS = [
         Binding("shift+tab", "cycle_mode", "Mode", priority=True),
-        Binding("ctrl+g", "external_editor", "Editor", priority=True),
+        Binding("ctrl+x ctrl+e", "external_editor", "Editor", priority=True),
         Binding("ctrl+o", "toggle_details", "Details", priority=True),
-        Binding("ctrl+s", "steer", "Steer", priority=True),
         Binding("ctrl+t", "toggle_tasks", "Tasks", priority=True),
         Binding("ctrl+minus", "undo_latest", "Undo", priority=True),
-        Binding("ctrl+e", "open_diff", "Diff"),
-        Binding("ctrl+x", "open_subagent", "Agent"),
-        Binding("ctrl+b", "toggle_workspace", "Workspace", priority=True),
         Binding("ctrl+c", "cancel_run", "Cancel", priority=True),
         Binding("ctrl+d", "eof_or_quit", "Quit", priority=True),
     ]
@@ -379,6 +459,8 @@ class AgentLabApp(App[None]):
         resolved_theme = self._resolved_theme_mode(self.tui_config.theme, query_osc=True)
         super().__init__()
         self.state = AppState()
+        self.state.composer.vim_enabled = self.tui_config.vim_mode
+        self.state.composer.vim_mode = VimMode.NORMAL if self.tui_config.vim_mode else VimMode.INSERT
         self.state.theme.name = self.tui_config.theme
         self.state.theme.configured = self.tui_config.appearance
         self.state.theme.resolved = resolved_theme
@@ -425,6 +507,7 @@ class AgentLabApp(App[None]):
         self.commands = SlashCommandRegistry()
         self.skills = SkillCatalog()
         self.current_task: asyncio.Task[Any] | None = None
+        self._btw_task: asyncio.Task[None] | None = None
         self._background_completions: dict[str, dict[str, Any]] = {}
         self._shell_job_completions: list[dict[str, Any]] = []
         self._completion_flush_task: asyncio.Task[None] | None = None
@@ -433,6 +516,8 @@ class AgentLabApp(App[None]):
         self._escape_gesture = ""
         self._history_navigation_update = False
         self._preserve_composer_mode_once = False
+        self._overlay_snapshot: ComposerSnapshot | None = None
+        self._overlay_restore_draft = False
         self._rewind_in_progress = False
         self._last_copied = ""
         self._provider_startup_error = ""
@@ -470,10 +555,132 @@ class AgentLabApp(App[None]):
     def busy(self) -> bool:
         return self.runtime.busy
 
+    @property
+    def secondary_overlay_active(self) -> bool:
+        return self.is_mounted and self.query_one(SecondaryOverlayHost).active
+
     def _resolved_theme_mode(self, name: ThemeName, *, query_osc: bool = False) -> ThemeMode:
         if name != ThemeName.CLAUDE:
             return ThemeMode.DARK
         return resolve_theme(self.tui_config.appearance, query_osc=query_osc)
+
+    def _open_inline_overlay(self, route: OverlayRoute, *, restore_draft: bool = False) -> None:
+        """Open or nest a transient pane without replacing the application Screen."""
+
+        host = self.query_one(SecondaryOverlayHost)
+        if not host.active:
+            editor = self.query_one(PromptEditor)
+            self._overlay_snapshot = ComposerSnapshot(
+                text=editor.text,
+                cursor_offset=cursor_offset(editor.text, editor.cursor_location),
+                mode=self.state.composer.mode.value,
+                completion_items=tuple(dict(item) for item in self.state.composer.completion_items),
+                completion_index=self.state.composer.completion_index,
+            )
+            self._overlay_restore_draft = restore_draft
+            self._clear_completions()
+        route.data.setdefault("restore_draft", restore_draft)
+        host.open(route)
+        self.query_one(ComposerSlot).sync(self.broker.current)
+        self.set_focus(host)
+        self.call_after_refresh(lambda: self.set_focus(host))
+        self._reset_flow_limits()
+        self.call_after_refresh(self._sync_flow_layout)
+
+    async def _restore_after_overlay(self, root: OverlayRoute, *, cancelled: bool) -> None:
+        host = self.query_one(SecondaryOverlayHost)
+        if root.kind == "theme" and cancelled:
+            original = root.data.get("original_theme")
+            if isinstance(original, ThemeName):
+                self.state.theme.syntax_highlighting = bool(
+                    root.data.get("original_syntax_highlighting", self.tui_config.syntax_highlighting)
+                )
+                await self._apply_theme(original, persist=False)
+        snapshot = self._overlay_snapshot
+        # A history selection deliberately replaces the draft, while /btw is
+        # a side conversation and always gives the Composer back unchanged.
+        restore = (self._overlay_restore_draft or bool(root.data.get("restore_draft"))) and (cancelled or root.kind == "btw")
+        self._overlay_snapshot = None
+        self._overlay_restore_draft = False
+        if restore and snapshot is not None:
+            try:
+                self.state.composer.mode = ComposerMode(snapshot.mode)
+            except ValueError:
+                self.state.composer.mode = ComposerMode.PROMPT
+            self.state.composer.placeholder = "Run shell command" if self.state.composer.mode == ComposerMode.SHELL else "Ask AgentLab, type / for commands"
+            self.state.composer.completion_items = [dict(item) for item in snapshot.completion_items]
+            self.state.composer.completion_index = snapshot.completion_index
+        self.query_one(ComposerSlot).sync(self.broker.current)
+        await self._refresh_regions(Region.COMPOSER | Region.FOOTER)
+        editor = self.query_one(PromptEditor)
+        if restore and snapshot is not None:
+            editor.load_text(snapshot.text)
+            self._set_editor_cursor(snapshot.cursor_offset)
+        editor.focus()
+        # ``host`` is intentionally retained as a mounted child.  The local
+        # binding keeps this routine honest if a close races a resize refresh.
+        _ = host
+
+    async def on_secondary_overlay_host_closed(self, message: SecondaryOverlayHost.Closed) -> None:
+        if message.root.kind == "btw":
+            self._cancel_btw()
+        await self._restore_after_overlay(message.root, cancelled=message.cancelled)
+
+    async def on_secondary_overlay_host_selected(self, message: SecondaryOverlayHost.Selected) -> None:
+        host = self.query_one(SecondaryOverlayHost)
+        route = message.route
+        callback = route.callback
+        if callback is None:
+            host.close_all(cancelled=False)
+            return
+        depth = host.depth
+        result = callback(message.value)
+        if asyncio.iscoroutine(result):
+            await result
+        if host.current is route and host.depth == depth:
+            host.close_all(cancelled=False)
+
+    async def on_secondary_overlay_host_history_selected(self, message: SecondaryOverlayHost.HistorySelected) -> None:
+        result = message.result
+        if result is None:
+            return
+        editor = self.query_one(PromptEditor)
+        editor.load_text(result.text)
+        self._set_editor_cursor(len(result.text))
+        if result.execute:
+            await self.on_prompt_editor_submitted(PromptEditor.Submitted(result.text))
+
+    async def on_secondary_overlay_host_btw_question(self, message: SecondaryOverlayHost.BtwQuestion) -> None:
+        host = self.query_one(SecondaryOverlayHost)
+        if self._btw_task is not None and not self._btw_task.done():
+            return
+        previous = host.btw_turns()
+        host.begin_btw(message.question)
+        self._btw_task = asyncio.create_task(self._run_btw_question(message.question, previous))
+
+    async def on_secondary_overlay_host_btw_cancelled(self, _: SecondaryOverlayHost.BtwCancelled) -> None:
+        self._cancel_btw()
+        self.query_one(SecondaryOverlayHost).finish_btw(error="Cancelled")
+
+    async def on_secondary_overlay_host_theme_focused(self, message: SecondaryOverlayHost.ThemeFocused) -> None:
+        await self._apply_theme(message.name, persist=False)
+
+    async def on_secondary_overlay_host_theme_selected(self, message: SecondaryOverlayHost.ThemeSelected) -> None:
+        # The picker previews both palette and syntax treatment in memory.
+        # Commit the two preferences together only after an explicit accept.
+        self.tui_config.theme = message.name
+        self.tui_config.syntax_highlighting = self.state.theme.syntax_highlighting
+        self.tui_config.save()
+        await self._apply_theme(message.name, persist=False)
+        self.state.footer.notice = f"Theme {THEME_DETAILS[message.name][0]}"
+        await self._refresh_regions(Region.FOOTER)
+        self.query_one(SecondaryOverlayHost).close_all(cancelled=False)
+
+    async def on_secondary_overlay_host_theme_syntax_toggle(self, _: SecondaryOverlayHost.ThemeSyntaxToggle) -> None:
+        self.state.theme.syntax_highlighting = not self.state.theme.syntax_highlighting
+        for entry in self.state.transcript.entries.values():
+            entry.touch()
+        await self._refresh_regions(Region.TRANSCRIPT | Region.FOOTER)
 
     def compose(self) -> ComposeResult:
         yield TranscriptView(self.state)
@@ -482,6 +689,7 @@ class AgentLabApp(App[None]):
             yield WorkspacePane(self.state)
             yield QueuePane(self.state)
             yield ComposerSlot(self.state)
+            yield SecondaryOverlayHost()
             yield AgentPanel(self.state)
             yield TwoLineFooter(self.state)
         yield CompletionMenu(self.state)
@@ -542,6 +750,8 @@ class AgentLabApp(App[None]):
         if self.current_task is not None and not self.current_task.done():
             self.runtime.request_cancel()
             self.current_task.cancel()
+        if self._btw_task is not None and not self._btw_task.done():
+            self._btw_task.cancel()
         await self.runtime.close()
 
     def _clear_background_completions(self) -> None:
@@ -775,6 +985,7 @@ class AgentLabApp(App[None]):
             self.query_one(ComposerSlot).sync(self.broker.current)
         if regions & Region.FOOTER:
             self.query_one(TwoLineFooter).sync()
+        self.query_one(SecondaryOverlayHost).refresh_view()
         self._reset_flow_limits()
         self.call_after_refresh(self._sync_flow_layout)
 
@@ -784,6 +995,7 @@ class AgentLabApp(App[None]):
         self.query_one(WorkspacePane).styles.max_height = 12
         self.query_one(QueuePane).styles.max_height = 7
         self.query_one(ComposerSlot).styles.max_height = 18
+        self.query_one(SecondaryOverlayHost).styles.max_height = 18
         self.query_one(AgentPanel).styles.max_height = 8
         self.query_one(DecisionPanel).styles.max_height = 18
 
@@ -796,6 +1008,7 @@ class AgentLabApp(App[None]):
         workspace = self.query_one(WorkspacePane)
         queue = self.query_one(QueuePane)
         composer = self.query_one(ComposerSlot)
+        overlay = self.query_one(SecondaryOverlayHost)
         agent_panel = self.query_one(AgentPanel)
         decision = self.query_one(DecisionPanel)
         footer = self.query_one(TwoLineFooter)
@@ -811,6 +1024,13 @@ class AgentLabApp(App[None]):
             if declared_height_value is not None
             else max(3, composer.get_content_height(self.size, self.size, self.size.width))
         )
+        if not composer.display:
+            composer_height = 0
+        # The pane owns a flexing scroll region. Its intrinsic content height
+        # is therefore only the fixed header/footer rows, not the useful
+        # review height. Reserve its visual budget explicitly and let small
+        # terminals reduce it through the normal band allocator below.
+        overlay_height = 18 if overlay.display else 0
         activity_height = (
             min(2, activity.get_content_height(self.size, self.size, self.size.width))
             if activity.display
@@ -836,22 +1056,31 @@ class AgentLabApp(App[None]):
             ("workspace", workspace, workspace_height, 1),
             ("queue", queue, queue_height, 2),
             ("composer", composer, composer_height, 3),
+            ("overlay", overlay, overlay_height, 5 if overlay.display else 0),
             ("agent_panel", agent_panel, agent_panel_height, 1),
         ]
         footer_height = footer.outer_size.height or 2
-        desired_total = footer_height + sum(desired for _, _, desired, _ in bands)
+        # A pane is part of the normal flow rather than a replacement screen.
+        # Preserve one transcript row whenever the terminal has enough room
+        # for the footer, so opening a large selector never turns the app into
+        # a bottom-only dialog on a 40x16 terminal.
+        minimum_transcript = 1 if self.size.height > footer_height else 0
+        band_budget = max(0, self.size.height - footer_height - minimum_transcript)
+        desired_total = sum(desired for _, _, desired, _ in bands)
         allocated = {name: desired for name, _, desired, _ in bands}
-        if desired_total > self.size.height:
-            allocated = {
-                name: min(desired, minimum) if desired else 0
-                for name, _, desired, minimum in bands
-            }
-            remaining = max(0, self.size.height - footer_height - sum(allocated.values()))
-            composer_desired = next(item[2] for item in bands if item[0] == "composer")
-            composer_target = min(allocated["composer"] + remaining, min(8, composer_desired))
-            remaining -= composer_target - allocated["composer"]
-            allocated["composer"] = composer_target
-            for name in ("agent_panel", "queue", "workspace", "composer"):
+        if desired_total > band_budget:
+            allocated = {}
+            for name, _, desired, minimum in bands:
+                # While an inline pane is active, its contents take precedence
+                # over optional lower bands. The transcript keeps whatever is
+                # left instead of being replaced by a Screen.
+                effective_minimum = 0 if overlay.display and name in {"activity", "workspace", "queue", "agent_panel"} else minimum
+                allocated[name] = min(desired, effective_minimum) if desired else 0
+            remaining = max(0, band_budget - sum(allocated.values()))
+            growth_order = ("overlay", "composer", "agent_panel", "queue", "workspace", "activity") if overlay.display else (
+                "composer", "agent_panel", "queue", "workspace", "activity", "overlay"
+            )
+            for name in growth_order:
                 desired = next(item[2] for item in bands if item[0] == name)
                 growth = min(max(0, desired - allocated[name]), remaining)
                 allocated[name] += growth
@@ -863,8 +1092,10 @@ class AgentLabApp(App[None]):
         workspace.styles.max_height = max(0, allocated["workspace"])
         queue.styles.height = max(0, allocated["queue"])
         queue.styles.max_height = max(0, allocated["queue"])
-        composer.styles.height = max(3, allocated["composer"])
-        composer.styles.max_height = max(3, allocated["composer"])
+        composer.styles.height = max(3, allocated["composer"]) if composer.display else 0
+        composer.styles.max_height = max(3, allocated["composer"]) if composer.display else 0
+        overlay.styles.height = max(0, allocated["overlay"])
+        overlay.styles.max_height = max(0, allocated["overlay"])
         agent_panel.styles.height = max(0, allocated["agent_panel"])
         agent_panel.styles.max_height = max(0, allocated["agent_panel"])
         decision.styles.height = max(3, allocated["composer"])
@@ -880,6 +1111,9 @@ class AgentLabApp(App[None]):
     def _sync_completion_overlay(self) -> None:
         menu = self.query_one(CompletionMenu)
         frame = self.query_one(PromptFrame)
+        if self.query_one(SecondaryOverlayHost).active:
+            menu.sync(visible_items=0)
+            return
         max_rows = min(CompletionMenu.VISIBLE_ITEMS, frame.region.y)
         if not self.state.composer.completion_items or not frame.display or max_rows <= 0:
             menu.sync(visible_items=0)
@@ -935,10 +1169,25 @@ class AgentLabApp(App[None]):
             self.state.footer.notice = "Rewind is in progress"
             await self._refresh_regions(Region.FOOTER)
             return
-        if self.state.composer.completion_items and not self._executes_immediately_from_completion(text):
-            self._accept_completion()
-            return
         editor = self.query_one(PromptEditor)
+        if self.state.composer.completion_items:
+            completion = self._selected_completion()
+            if completion is not None and completion.get("kind") == "slash":
+                command_name = str(completion.get("command_name") or "")
+                command, _ = self.commands.resolve(command_name)
+                token = text.removeprefix("/").split(maxsplit=1)[0].casefold()
+                exact, _ = self.commands.resolve(token)
+                unique = len(self.state.composer.completion_items) == 1
+                if command is not None and (unique or exact is command):
+                    self._accept_completion(add_space=command.argument.required)
+                    if command.argument.required:
+                        return
+                    raw_text = editor.text
+                    text = raw_text.strip()
+                elif text.startswith("/"):
+                    self.state.footer.notice = "Choose a command with Tab or continue typing"
+                    await self._refresh_regions(Region.FOOTER)
+                    return
         if self.state.navigation.agent_panel_active and not text:
             await self._open_selected_agent_view()
             return
@@ -972,13 +1221,6 @@ class AgentLabApp(App[None]):
             self.state.footer.notice = f"Queued message {len(self.state.queue.items)}"
         await self._refresh_regions(Region.QUEUE | Region.COMPOSER | Region.FOOTER)
 
-    def _executes_immediately_from_completion(self, text: str) -> bool:
-        """Match Claude Code's Enter behavior for session navigation commands."""
-        if self.state.composer.completion_kind != "slash":
-            return False
-        invocation = self.commands.parse(text)
-        return invocation is not None and not invocation.arguments and invocation.name in {"resume", "clear"}
-
     async def on_text_area_changed(self, event: TextArea.Changed) -> None:
         if not isinstance(event.text_area, PromptEditor):
             return
@@ -992,13 +1234,14 @@ class AgentLabApp(App[None]):
             event.text_area.remove_class("history-navigation")
         self._reset_escape_gesture()
         self.state.composer.draft = text
+        self.state.composer.cursor_offset = cursor_offset(text, event.text_area.cursor_location)
         if text.startswith("!"):
             self.state.composer.mode = ComposerMode.SHELL
             self.state.composer.placeholder = "Run shell command"
         elif self.state.composer.mode == ComposerMode.SHELL and not preserve_composer_mode:
             self.state.composer.mode = ComposerMode.PROMPT
             self.state.composer.placeholder = "Ask AgentLab, type / for commands"
-        self._update_completions(text)
+        self._update_completions(text, self.state.composer.cursor_offset)
         await self._refresh_regions(Region.COMPOSER)
 
     def on_prompt_editor_layout_changed(self, _: PromptEditor.LayoutChanged) -> None:
@@ -1009,6 +1252,32 @@ class AgentLabApp(App[None]):
         self.state.composer.mode = ComposerMode.PROMPT
         self.state.composer.placeholder = "Ask AgentLab, type / for commands"
         await self._refresh_regions(Region.COMPOSER)
+
+    async def on_prompt_editor_completion_accepted(self, _: PromptEditor.CompletionAccepted) -> None:
+        if not self.state.composer.completion_items:
+            return
+        self._reset_escape_gesture()
+        self._accept_completion(add_space=True)
+        await self._refresh_regions(Region.COMPOSER)
+
+    async def on_completion_menu_selected(self, message: CompletionMenu.Selected) -> None:
+        if not self.state.composer.completion_items:
+            return
+        self.state.composer.completion_index = message.index
+        self._accept_completion(add_space=True)
+        await self._refresh_regions(Region.COMPOSER)
+
+    async def on_prompt_editor_history_search_requested(self, _: PromptEditor.HistorySearchRequested) -> None:
+        await self.action_history_search()
+
+    async def on_prompt_editor_help_requested(self, _: PromptEditor.HelpRequested) -> None:
+        await self._open_shortcut_help()
+
+    async def on_prompt_editor_stash_requested(self, _: PromptEditor.StashRequested) -> None:
+        await self.action_stash()
+
+    async def on_prompt_editor_external_editor_requested(self, _: PromptEditor.ExternalEditorRequested) -> None:
+        await self.action_external_editor()
 
     async def on_prompt_editor_history_navigation_requested(self, message: PromptEditor.HistoryNavigationRequested) -> None:
         self._reset_escape_gesture()
@@ -1227,15 +1496,23 @@ class AgentLabApp(App[None]):
         await self._refresh_regions(Region.COMPOSER | Region.FOOTER)
 
     async def on_key(self, event: events.Key) -> None:
+        host = self.query_one(SecondaryOverlayHost)
+        if host.active and await host.handle_key(event):
+            event.stop()
+            event.prevent_default()
+            return
         if event.key == "escape":
             event.stop()
             await self._handle_escape()
             return
         self._reset_escape_gesture()
-        if self.state.composer.completion_items and event.key in {"up", "down"}:
+        bindings = self.tui_config.effective_keybindings()
+        previous = set(bindings.get("history_previous", ("up",)))
+        following = set(bindings.get("history_next", ("down",)))
+        if self.state.composer.completion_items and event.key in previous | following:
             event.stop()
             size = len(self.state.composer.completion_items)
-            delta = -1 if event.key == "up" else 1
+            delta = -1 if event.key in previous else 1
             self.state.composer.completion_index = (self.state.composer.completion_index + delta) % size
             self._sync_completion_overlay()
 
@@ -1316,9 +1593,10 @@ class AgentLabApp(App[None]):
         self._interrupt_armed_at = 0.0
         self._escape_gesture = ""
 
-    def _update_completions(self, text: str) -> None:
-        items: list[dict[str, str]] = []
+    def _update_completions(self, text: str, cursor: int | None = None) -> None:
+        items: list[dict[str, Any]] = []
         kind = ""
+        cursor = len(text) if cursor is None else cursor
         if text.startswith("/agents show "):
             kind = "command_value"
             query = text.removeprefix("/agents show ").lower()
@@ -1327,44 +1605,56 @@ class AgentLabApp(App[None]):
                     "label": record.agent_id,
                     "detail": f"{record.status.value} · {record.task[:80]}",
                     "value": f"/agents show {record.agent_id}",
+                    "kind": "command_value",
+                    "replace_start": 0,
+                    "replace_end": cursor,
                 }
                 for record in reversed(self.store.latest_agents())
                 if query in f"{record.agent_id} {record.agent_name} {record.task}".lower()
             ][:8]
-        elif text.startswith("/") and " " not in text:
-            kind = "slash"
-            items = [
-                {"label": command.label, "detail": command.description, "value": f"/{command.name} "}
-                for command in self.commands.suggest(text, recent=self.tui_config.recent_commands)
-            ]
         else:
-            at = text.rfind("@")
-            if at >= 0 and not text[at + 1 :].endswith(" "):
-                kind = "mention"
-                query = text[at + 1 :]
-                items = [
-                    {"label": quote_mention(path), "detail": "workspace file", "value": quote_mention(path)}
-                    for path in workspace_candidates(self.cwd, query, limit=8)
-                ]
+            history = self.submissions.prompt_history.read() if self.submissions.prompt_history is not None else []
+            completions = completion_items(
+                text=text,
+                cursor=cursor,
+                cwd=self.cwd,
+                commands=self.commands,
+                recent_commands=self.tui_config.recent_commands,
+                shell_history=[entry.text for entry in history if entry.mode == "shell"],
+            )
+            items = [item.to_dict() for item in completions]
+            kind = str(items[0]["kind"]) if items else ""
         self.state.composer.completion_kind = kind
         self.state.composer.completion_items = items
         self.state.composer.completion_index = min(self.state.composer.completion_index, max(0, len(items) - 1))
 
-    def _accept_completion(self) -> None:
+    def _selected_completion(self) -> dict[str, Any] | None:
+        items = self.state.composer.completion_items
+        if not items:
+            return None
+        return items[min(self.state.composer.completion_index, len(items) - 1)]
+
+    def _accept_completion(self, *, add_space: bool = False) -> None:
         items = self.state.composer.completion_items
         if not items:
             return
-        selected = items[self.state.composer.completion_index]
+        selected = self._selected_completion()
+        if selected is None:
+            return
         editor = self.query_one(PromptEditor)
-        if self.state.composer.completion_kind in {"slash", "command_value"}:
-            value = selected["value"]
-        else:
-            at = editor.text.rfind("@")
-            value = editor.text[:at] + selected["value"] + " "
+        value, offset = apply_completion(editor.text, selected, add_space=add_space)
         self._clear_completions()
         self._sync_completion_overlay()
         editor.load_text(value)
+        self._set_editor_cursor(offset)
         editor.focus()
+
+    def _set_editor_cursor(self, offset: int) -> None:
+        editor = self.query_one(PromptEditor)
+        offset = max(0, min(len(editor.text), offset))
+        before = editor.text[:offset]
+        editor.cursor_location = (before.count("\n"), len(before.rsplit("\n", 1)[-1]))
+        self.state.composer.cursor_offset = offset
 
     def _clear_completions(self) -> None:
         self.state.composer.completion_kind = ""
@@ -1372,12 +1662,64 @@ class AgentLabApp(App[None]):
         self.state.composer.completion_index = 0
 
     async def action_cycle_mode(self) -> None:
+        if self.secondary_overlay_active:
+            return
         mode = self.runtime.cycle_permission_mode()
         self.state.footer.mode = mode.value
         self.state.footer.notice = ""
         await self._refresh_regions(Region.FOOTER)
 
+    async def action_stash(self) -> None:
+        """Toggle the single in-memory Composer stash without polluting history."""
+
+        editor = self.query_one(PromptEditor)
+        composer = self.state.composer
+        if editor.text.strip():
+            composer.stashed_draft = editor.text
+            composer.stashed_cursor_offset = cursor_offset(editor.text, editor.cursor_location)
+            composer.stashed_mode = composer.mode
+            self._preserve_composer_mode_once = True
+            editor.load_text("")
+            composer.draft = ""
+            self.state.footer.notice = "Draft stashed"
+        elif composer.stashed_draft:
+            composer.mode = composer.stashed_mode
+            composer.placeholder = "Run shell command" if composer.mode == ComposerMode.SHELL else "Ask AgentLab, type / for commands"
+            editor.load_text(composer.stashed_draft)
+            self._set_editor_cursor(composer.stashed_cursor_offset)
+            composer.stashed_draft = ""
+            composer.stashed_cursor_offset = 0
+            self.state.footer.notice = "Draft restored"
+        else:
+            self.state.footer.notice = "No stashed draft"
+        await self._refresh_regions(Region.COMPOSER | Region.FOOTER)
+
+    async def action_history_search(self) -> None:
+        if self.state.composer.mode not in {ComposerMode.PROMPT, ComposerMode.SHELL}:
+            return
+        history = self.submissions.prompt_history
+        if history is None:
+            return
+        mode = self.state.composer.mode.value
+        entries = [entry for entry in reversed(history.read()) if entry.mode == mode]
+        if not entries:
+            self.state.footer.notice = "No prompt history"
+            await self._refresh_regions(Region.FOOTER)
+            return
+
+        self._open_inline_overlay(
+            OverlayRoute("history", "History search", entries=entries, data={"mode": mode}),
+            restore_draft=True,
+        )
+
+    async def _open_shortcut_help(self) -> None:
+        self._open_inline_overlay(
+            OverlayRoute("help", "Composer shortcuts", data={"bindings": self.tui_config.effective_keybindings()}),
+        )
+
     async def action_external_editor(self) -> None:
+        if self.secondary_overlay_active:
+            return
         if self.state.composer.mode not in {ComposerMode.PROMPT, ComposerMode.SHELL}:
             self.state.footer.notice = "Resolve the current decision before editing the draft"
             await self._refresh_regions(Region.FOOTER)
@@ -1413,6 +1755,8 @@ class AgentLabApp(App[None]):
         await self._refresh_regions(Region.COMPOSER | Region.FOOTER)
 
     async def action_toggle_details(self) -> None:
+        if self.secondary_overlay_active:
+            return
         transcript = self.state.displayed_transcript()
         expanded = not transcript.all_steps_expanded
         transcript.all_steps_expanded = expanded
@@ -1445,11 +1789,18 @@ class AgentLabApp(App[None]):
         await self._refresh_regions(Region.QUEUE | Region.COMPOSER | Region.FOOTER)
 
     async def action_toggle_tasks(self) -> None:
+        host = self.query_one(SecondaryOverlayHost)
+        if host.active:
+            if host.current is not None and host.current.kind == "theme":
+                host.post_message(SecondaryOverlayHost.ThemeSyntaxToggle())
+            return
         self.state.workspace.tasks_expanded = not self.state.workspace.tasks_expanded
         self.state.workspace.pane_visible = True
         await self._refresh_regions(Region.WORKSPACE)
 
     async def action_undo_latest(self) -> None:
+        if self.secondary_overlay_active:
+            return
         await self._cmd_undo("latest")
 
     async def action_open_diff(self) -> None:
@@ -1457,7 +1808,9 @@ class AgentLabApp(App[None]):
         if request is not None and request.kind == DecisionKind.SANDBOX_REVIEW:
             await self._open_decision_diff(request)
             return
-        self.push_screen(DiffScreen(title="Diff review", cwd=self.cwd, session=self.store))
+        self._open_inline_overlay(
+            OverlayRoute("diff", "Diff review", data={"diff": InlineDiff(title="Diff review", cwd=self.cwd, session=self.store)}),
+        )
 
     async def action_open_subagent(self) -> None:
         agents = self.state.workspace.agent_order
@@ -1472,6 +1825,8 @@ class AgentLabApp(App[None]):
         await self._refresh_regions(Region.WORKSPACE)
 
     async def action_cancel_run(self) -> None:
+        if self.secondary_overlay_active and self.query_one(SecondaryOverlayHost).cancel_current_request():
+            return
         if self._rewind_in_progress:
             return
         if not self.busy:
@@ -1484,6 +1839,8 @@ class AgentLabApp(App[None]):
         await self._refresh_regions(Region.FOOTER)
 
     async def action_eof_or_quit(self) -> None:
+        if self.secondary_overlay_active:
+            return
         editor = self.query_one(PromptEditor)
         if self.busy:
             await self.action_cancel_run()
@@ -1494,7 +1851,9 @@ class AgentLabApp(App[None]):
         review = dict(request.payload.get("diff_review") or {})
         if not review:
             review = {"diff": request.payload.get("diff", ""), "changed_files": request.payload.get("changed_files", [])}
-        self.push_screen(DiffScreen(review, title="Pending sandbox diff"))
+        self._open_inline_overlay(
+            OverlayRoute("diff", "Pending sandbox diff", data={"diff": InlineDiff(review, title="Pending sandbox diff")}),
+        )
 
     def _latest_diff(self) -> dict[str, Any] | None:
         return self.store.latest_run_diff()
@@ -1584,22 +1943,12 @@ class AgentLabApp(App[None]):
         items: list[CommandPanelItem],
         on_select: Callable[[str], Awaitable[None]] | None = None,
     ) -> None:
-        def selected(value: str | None) -> None:
-            if value is not None and on_select is not None:
-                asyncio.create_task(on_select(value))
-            else:
-                self.query_one(PromptEditor).focus()
-
-        self.push_screen(CommandPanelScreen(title, items), selected)
+        self._open_inline_overlay(OverlayRoute("selector", title, items=items, callback=on_select))
 
     def _open_resume_session_picker(self, items: list[CommandPanelItem]) -> None:
-        def selected(session_id: str | None) -> None:
-            if session_id:
-                asyncio.create_task(self._resume_session(session_id))
-            else:
-                self.query_one(PromptEditor).focus()
-
-        self.push_screen(ResumeSessionScreen(items), selected)
+        self._open_inline_overlay(
+            OverlayRoute("resume", "Resume conversation", items=items, callback=self._resume_session),
+        )
 
     async def _select_help_command(self, value: str) -> None:
         editor = self.query_one(PromptEditor)
@@ -1672,7 +2021,7 @@ class AgentLabApp(App[None]):
         register("help", "Browse commands and workflows", self._cmd_help, category="Session", kind=CommandKind.PANEL)
         register("clear", "Start a fresh resumable session", self._cmd_clear, aliases=("reset", "new"), category="Session")
         register("resume", "Resume a previous conversation", self._cmd_resume, aliases=("continue",), argument_hint="[SESSION_ID]", category="Session", kind=CommandKind.PANEL)
-        register("rename", "Rename the current session", self._cmd_rename, argument_hint="TITLE", category="Session")
+        register("rename", "Rename the current session", self._cmd_rename, argument_hint="TITLE", argument_required=True, category="Session")
         register("status", "Show runtime status", self._cmd_status, category="Session")
         register("exit", "Exit AgentLab", self._cmd_exit, category="Session")
         register("config", "Open configuration controls", self._cmd_config, aliases=("settings",), category="Configuration", kind=CommandKind.PANEL)
@@ -1696,6 +2045,9 @@ class AgentLabApp(App[None]):
         register("rewind", "Restore a previous message checkpoint", self._cmd_rewind, argument_hint="[MESSAGE_OR_CHECKPOINT]", category="AgentLab", kind=CommandKind.PANEL, source=CommandSource.AGENTLAB)
         register("recovery", "Resolve blocked workspace transactions", self._cmd_recovery, category="AgentLab", kind=CommandKind.PANEL, source=CommandSource.AGENTLAB)
         register("parallel", "Run explicit parallel research", self._cmd_parallel, argument_hint="research ...", category="AgentLab", source=CommandSource.AGENTLAB)
+        register("steer", "Send an immediate direction to the running agent", self._cmd_steer, argument_hint="MESSAGE", argument_required=True, category="AgentLab", source=CommandSource.AGENTLAB)
+        register("vim", "Enable or disable Vim input mode", self._cmd_vim, argument_hint="[on|off]", category="Configuration")
+        register("btw", "Ask an ephemeral side question", self._cmd_btw, argument_hint="[QUESTION]", category="Session")
         for name, description, reason in (
             ("hooks", "Inspect hook configuration", "Hook execution is not implemented yet."),
             ("statusline", "Configure a status line", "AgentLab has no external status-line protocol yet."),
@@ -1849,6 +2201,82 @@ class AgentLabApp(App[None]):
             await self._add_system(str(exc))
             return
         await self._add_system(f"session renamed: {title}")
+
+    async def _cmd_steer(self, rest: str) -> None:
+        text = rest.strip()
+        if not text:
+            await self._add_system("usage: /steer MESSAGE")
+            return
+        if self.runtime.request_steer(text):
+            await self._add_system("Steer sent to the active run")
+        else:
+            await self._add_system("No active run to steer")
+
+    async def _cmd_vim(self, rest: str) -> None:
+        value = rest.strip().casefold()
+        if value not in {"", "on", "off"}:
+            await self._add_system("usage: /vim [on|off]")
+            return
+        composer = self.state.composer
+        if not value:
+            await self._add_system(f"vim {'on' if composer.vim_enabled else 'off'}")
+            return
+        composer.vim_enabled = value == "on"
+        composer.vim_mode = VimMode.NORMAL if composer.vim_enabled else VimMode.INSERT
+        self.tui_config.vim_mode = composer.vim_enabled
+        try:
+            self.tui_config.save()
+        except OSError:
+            pass
+        editor = self.query_one(PromptEditor)
+        editor.set_class(composer.vim_enabled, "vim-enabled")
+        editor.set_class(composer.vim_mode == VimMode.NORMAL, "vim-normal")
+        self.state.footer.notice = f"Vim mode {'enabled' if composer.vim_enabled else 'disabled'}"
+        await self._refresh_regions(Region.COMPOSER | Region.FOOTER)
+
+    async def _cmd_btw(self, rest: str) -> None:
+        self._open_btw(rest.strip())
+
+    def _open_btw(self, question: str = "") -> None:
+        if self._btw_task is not None and not self._btw_task.done():
+            self.state.footer.notice = "A side question is already running"
+            return
+
+        self._open_inline_overlay(
+            OverlayRoute("btw", "By the way", data={"turns": [], "partial": "", "busy": False}),
+            restore_draft=True,
+        )
+        if question:
+            self.call_after_refresh(
+                lambda: self.query_one(SecondaryOverlayHost).post_message(SecondaryOverlayHost.BtwQuestion(question))
+            )
+
+    def _cancel_btw(self) -> None:
+        if self._btw_task is not None and not self._btw_task.done():
+            self._btw_task.cancel()
+        self._btw_task = None
+
+    async def _run_btw_question(self, question: str, previous: list[tuple[str, str]]) -> None:
+        try:
+            async for event in self.runtime.stream_side_question(question, turns=previous):
+                host = self.query_one(SecondaryOverlayHost)
+                if not host.active or host.current is None or host.current.kind != "btw":
+                    return
+                if event.type == "delta":
+                    host.append_btw_delta(event.content)
+                elif event.type == "completed":
+                    host.finish_btw()
+                elif event.type == "error":
+                    host.finish_btw(error=event.error)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            host = self.query_one(SecondaryOverlayHost)
+            if host.active and host.current is not None and host.current.kind == "btw":
+                host.finish_btw(error=_safe_error(exc))
+        finally:
+            if self._btw_task is asyncio.current_task():
+                self._btw_task = None
 
     async def _cmd_init(self, _: str) -> None:
         await self.submissions.submit("Create or update AGENTS.md with concise project instructions for future coding agents.")
@@ -2194,11 +2622,9 @@ class AgentLabApp(App[None]):
             await self._add_system("rewind: no checkpoints")
             return
 
-        def selected(checkpoint_id: str | None) -> None:
-            if checkpoint_id:
-                self._open_rewind_actions(checkpoint_id)
-
-        self.push_screen(RewindCheckpointScreen(candidates), selected)
+        self._open_inline_overlay(
+            OverlayRoute("rewind", "Rewind", candidates=candidates, callback=self._open_rewind_actions),
+        )
 
     async def _select_rewind_checkpoint(self, checkpoint_id: str) -> None:
         self._open_rewind_actions(checkpoint_id)
@@ -2237,7 +2663,7 @@ class AgentLabApp(App[None]):
                 await self._add_system(f"rewind failed: {_safe_error(exc)}")
                 return
 
-            def reviewed(_: None) -> None:
+            def reviewed(_: str) -> None:
                 self._open_command_panel(
                     "Apply rewind",
                     [
@@ -2247,7 +2673,14 @@ class AgentLabApp(App[None]):
                     self._confirm_rewind,
                 )
 
-            self.push_screen(DiffScreen(preview, title="Rewind code diff"), reviewed)
+            self._open_inline_overlay(
+                OverlayRoute(
+                    "diff",
+                    "Rewind code diff",
+                    callback=reviewed,
+                    data={"diff": InlineDiff(preview, title="Rewind code diff", continue_label="continue")},
+                )
+            )
             return
         await self._run_rewind(checkpoint_id, mode)
 
@@ -2379,36 +2812,48 @@ class AgentLabApp(App[None]):
             f"domains {len(shell.network.allowed_domains)} allow / {len(shell.network.denied_domains)} deny\n"
             f"- ignored untrusted sandbox settings: {', '.join(ignored_settings) or 'none'}\n"
             f"- sandbox violations in session: {len(violations)}\n"
-            f"- MCP: {len(self.runtime.mcp_manager.server_statuses())} servers"
+            f"- MCP: {len(self.runtime.mcp_manager.server_statuses())} servers\n"
+            f"- TUI keybindings: {', '.join(self.tui_config.diagnostics) or 'valid'}"
         )
 
     async def _cmd_theme(self, rest: str) -> None:
         if not rest:
-            self._open_command_panel(
-                "Theme",
-                [
-                    CommandPanelItem(
-                        ("● " if name == self.tui_config.theme else "  ") + THEME_DETAILS[name][0],
-                        value=name.value,
-                        detail=THEME_DETAILS[name][1],
-                    )
-                    for name in ThemeName
-                ],
-                self._select_theme,
+            self._open_inline_overlay(
+                OverlayRoute(
+                    "theme",
+                    "Theme",
+                    items=[
+                        CommandPanelItem(
+                            ("* " if name == self.tui_config.theme else "  ") + THEME_DETAILS[name][0],
+                            value=name.value,
+                            detail=THEME_DETAILS[name][1],
+                        )
+                        for name in ThemeName
+                    ],
+                    data={
+                        "original_theme": self.tui_config.theme,
+                        "original_syntax_highlighting": self.state.theme.syntax_highlighting,
+                    },
+                    selected=list(ThemeName).index(self.tui_config.theme),
+                )
             )
             return
         configured = parse_theme_name(rest)
         if configured is None:
             await self._add_system("usage: /theme absolutely|gippity|sesame|dracula|moonlit")
             return
-        self.tui_config.theme = configured
-        self.tui_config.save()
+        await self._apply_theme(configured, persist=True)
+
+    async def _apply_theme(self, configured: ThemeName, *, persist: bool) -> None:
+        if persist:
+            self.tui_config.theme = configured
+            self.tui_config.save()
         self.state.theme.name = configured
         self.state.theme.resolved = self._resolved_theme_mode(configured)
         self.theme = _theme_id(configured, self.state.theme.resolved)
         for entry in self.state.transcript.entries.values():
             entry.touch()
-        self.state.footer.notice = f"Theme {THEME_DETAILS[configured][0]}"
+        self.state.footer.notice = f"Theme {THEME_DETAILS[configured][0]}" if persist else ""
         await self._refresh_regions(
             Region.TRANSCRIPT | Region.LIVE | Region.WORKSPACE | Region.QUEUE | Region.COMPOSER | Region.FOOTER | Region.AGENT_PANEL
         )

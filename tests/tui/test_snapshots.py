@@ -8,10 +8,12 @@ import pytest
 from textual.containers import VerticalScroll
 
 from agentlab.core.diff import build_diff_set, build_file_diff
+from agentlab.session_runtime import RewindCandidate
 from agentlab.tui.app import AgentLabApp
 from agentlab.tui.components import ActivityPane, ComposerSlot, PromptEditor, TranscriptView, WorkspacePane
 from agentlab.tui.decisions import DecisionKind, DecisionRequest
 from agentlab.tui.events import Region
+from agentlab.tui.overlays import InlineDiff, OverlayRoute, SecondaryOverlayHost
 from agentlab.tui.screens import SubagentScreen
 from agentlab.tui.state import (
     AgentViewState,
@@ -48,6 +50,9 @@ SNAPSHOT_CASES = [
     ("inline-diff-dark-120x40", (120, 40), "agentlab-absolutely", "inline_diff"),
     ("inline-diff-light-120x40", (120, 40), "agentlab-absolutely-light", "inline_diff"),
     ("inline-diff-narrow-dark-40x16", (40, 16), "agentlab-absolutely", "inline_diff"),
+    ("theme-picker-dark-120x40", (120, 40), "agentlab-absolutely", "theme_picker"),
+    ("rewind-pane-dark-120x40", (120, 40), "agentlab-absolutely", "rewind_pane"),
+    ("btw-pane-dark-120x40", (120, 40), "agentlab-absolutely", "btw_pane"),
 ]
 
 
@@ -301,6 +306,31 @@ async def _populate(app: AgentLabApp, scenario: str) -> None:
         await app._on_runtime_event("tool_finished", {**payload, "status": "ok", "result": ""})
         await app._on_runtime_event("workspace_change_committed", transaction)
         await app._on_runtime_event("workspace_change_committed", transaction)
+        app._open_inline_overlay(
+            OverlayRoute("diff", "Diff review", data={"diff": InlineDiff(review, title="Diff review")})
+        )
+        return
+    if scenario == "theme_picker":
+        await app._cmd_theme("")
+        return
+    if scenario == "rewind_pane":
+        app._open_inline_overlay(
+            OverlayRoute(
+                "rewind",
+                "Rewind",
+                candidates=[
+                    RewindCandidate("checkpoint-new", "message-new", "event-new", "Refine the inline pane styling", "2026-07-29T10:30:00Z", 2, 14, 5, 0, True),
+                    RewindCandidate("checkpoint-old", "message-old", "event-old", "Inspect session recovery", "2026-07-29T09:15:00Z", 0, 0, 0, 0, False),
+                ],
+            )
+        )
+        return
+    if scenario == "btw_pane":
+        app._open_btw()
+        host = app.query_one(SecondaryOverlayHost)
+        host.begin_btw("Why does this pane stay outside the transcript?")
+        host.append_btw_delta("It is a temporary side conversation, so its messages never enter session history or model context.")
+        host.finish_btw()
         return
     if scenario == "exploration_flow":
         await app._on_runtime_event("run_started", {"run_id": "run-flow", "user_text": "Inspect the repository"})

@@ -37,7 +37,7 @@ class PromptHistoryNavigator:
 
     def previous(self, text: str, *, mode: str) -> PromptHistoryEntry | None:
         if self._index is None:
-            self._entries = list(reversed(self.store.read()))
+            self._entries = [entry for entry in reversed(self.store.read()) if entry.mode == mode]
             self._original = PromptHistoryEntry(text, mode, "", "")
             if not self._entries:
                 return None

@@ -38,6 +38,7 @@ class CommandArgument(BaseModel):
 
     hint: str = ""
     completer: str = ""
+    required: bool = False
 
 
 class CommandInvocation(BaseModel):
@@ -111,6 +112,7 @@ class SlashCommandRegistry:
         handler: CommandHandler | None,
         *,
         argument_hint: str = "",
+        argument_required: bool = False,
         aliases: Iterable[str] = (),
         category: str = "General",
         source: CommandSource = CommandSource.BUILTIN,
@@ -129,7 +131,7 @@ class SlashCommandRegistry:
             kind=kind,
             availability=availability,
             aliases=tuple(aliases),
-            argument=CommandArgument(hint=argument_hint),
+            argument=CommandArgument(hint=argument_hint, required=argument_required),
             disabled_reason=disabled_reason,
             handler=handler,
         )

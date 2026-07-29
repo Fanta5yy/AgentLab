@@ -57,7 +57,13 @@ class PromptHistoryEntry:
 
 
 class PromptHistoryStore:
-    """Append-only history shared by all sessions of one workspace."""
+    """Prompt history shared by all sessions of one workspace.
+
+    Records remain JSONL and are never trimmed automatically. Consecutive
+    identical entries in the same mode are collapsed while holding the write
+    lock; this gives recall the Claude Code behaviour without rewriting old
+    history or making a broken trailing line fatal.
+    """
 
     def __init__(self, paths: StoragePaths) -> None:
         self.paths = paths
@@ -73,6 +79,9 @@ class PromptHistoryStore:
         entry = PromptHistoryEntry(text, mode, session_id, now_iso())
         encoded = (json.dumps(entry.to_dict(), ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
         with exclusive_lock(self.lock_path):
+            previous = self._latest_valid_entry()
+            if previous is not None and previous.text == text and previous.mode == mode:
+                return previous
             self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
             fd = os.open(self.path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
             try:
@@ -86,6 +95,25 @@ class PromptHistoryStore:
             finally:
                 os.close(fd)
         return entry
+
+    def _latest_valid_entry(self) -> PromptHistoryEntry | None:
+        """Read the newest valid row while the caller holds ``lock_path``."""
+
+        if not self.path.exists():
+            return None
+        try:
+            with self.path.open("r", encoding="utf-8", errors="replace") as handle:
+                rows = handle.readlines()
+        except (OSError, UnicodeError):
+            return None
+        for line in reversed(rows):
+            try:
+                entry = PromptHistoryEntry.from_dict(json.loads(line))
+            except json.JSONDecodeError:
+                continue
+            if entry is not None:
+                return entry
+        return None
 
     def read(self) -> list[PromptHistoryEntry]:
         if not self.path.exists():

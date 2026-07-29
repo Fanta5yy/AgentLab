@@ -31,6 +31,65 @@ THEME_ALIASES: dict[str, ThemeName] = {
 }
 
 
+# These actions intentionally cover only the composer and its transient
+# overlays. Other application panes retain stable bindings and slash-command
+# entry points, so a text editing preference cannot accidentally hide a view.
+DEFAULT_KEYBINDINGS: dict[str, tuple[str, ...]] = {
+    "submit": ("enter",),
+    "newline": ("shift+enter", "alt+enter", "ctrl+j"),
+    "accept_completion": ("tab",),
+    "dismiss": ("escape",),
+    "history_previous": ("up", "ctrl+p"),
+    "history_next": ("down", "ctrl+n"),
+    "history_search": ("ctrl+r",),
+    "stash": ("ctrl+s",),
+    "external_editor": ("ctrl+g", "ctrl+x ctrl+e"),
+    "undo": ("ctrl+_", "ctrl+shift+-"),
+    "help": ("?",),
+    # These are contextual: the inline pane owns them only while it is open,
+    # so sharing the composer navigation defaults is deliberate.
+    "overlay_previous": ("up", "ctrl+p"),
+    "overlay_next": ("down", "ctrl+n"),
+    "overlay_accept": ("enter",),
+    "overlay_cancel": ("escape",),
+    "overlay_back": ("left",),
+}
+
+
+def _load_keybindings(value: object) -> tuple[dict[str, tuple[str, ...]], list[str]]:
+    """Read a small, fail-closed TOML surface without importing Textual here."""
+
+    if not isinstance(value, dict):
+        return {}, []
+    parsed: dict[str, tuple[str, ...]] = {}
+    diagnostics: list[str] = []
+    for action, raw in value.items():
+        if action not in DEFAULT_KEYBINDINGS:
+            diagnostics.append(f"Unknown keybinding action: {action}")
+            continue
+        if not isinstance(raw, list) or not all(isinstance(item, str) and item.strip() for item in raw):
+            diagnostics.append(f"Invalid keybinding for {action}; expected a string array")
+            continue
+        keys = tuple(item.strip().lower() for item in raw)
+        parsed[action] = keys
+    # Validate against the *effective* map, not just overrides. A bad override
+    # must never steal a default binding from another action at startup.
+    effective = dict(DEFAULT_KEYBINDINGS)
+    effective.update(parsed)
+    owners: dict[str, list[str]] = {}
+    for action, keys in effective.items():
+        for key in keys:
+            owners.setdefault(key, []).append(action)
+    for key, actions in owners.items():
+        if len(actions) < 2:
+            continue
+        overridden = [action for action in actions if action in parsed]
+        for action in overridden:
+            parsed.pop(action, None)
+            diagnostics.append(f"Keybinding {key} conflicts with {', '.join(actions)}; {action} reverted to default")
+    return parsed, diagnostics
+
+
 @dataclass(slots=True)
 class TuiConfig:
     theme: ThemeName = ThemeName.CLAUDE
@@ -38,6 +97,9 @@ class TuiConfig:
     editor: str = ""
     syntax_highlighting: bool = True
     recent_commands: list[str] = field(default_factory=list)
+    keybindings: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    vim_mode: bool = False
+    diagnostics: list[str] = field(default_factory=list, compare=False)
 
     @classmethod
     def load(cls, path: Path | None = None) -> "TuiConfig":
@@ -64,12 +126,17 @@ class TuiConfig:
             recent = []
         raw_syntax = data.get("syntax_highlighting", True)
         syntax_highlighting = raw_syntax if isinstance(raw_syntax, bool) else str(raw_syntax).casefold() not in {"0", "false", "off", "no"}
+        keybindings, diagnostics = _load_keybindings(data.get("keybindings"))
+        raw_vim = data.get("vim_mode", False)
         return cls(
             theme=theme,
             appearance=appearance,
             editor=str(data.get("editor") or ""),
             syntax_highlighting=syntax_highlighting,
             recent_commands=[str(item) for item in recent if str(item).strip()][:8],
+            keybindings=keybindings,
+            vim_mode=raw_vim if isinstance(raw_vim, bool) else str(raw_vim).casefold() in {"1", "true", "on", "yes"},
+            diagnostics=diagnostics,
         )
 
     def save(self, path: Path | None = None) -> Path:
@@ -83,12 +150,21 @@ class TuiConfig:
                     f"editor = {json.dumps(self.editor)}",
                     f"syntax_highlighting = {str(self.syntax_highlighting).lower()}",
                     f"recent_commands = {json.dumps(self.recent_commands)}",
+                    f"vim_mode = {str(self.vim_mode).lower()}",
+                    "",
+                    "[keybindings]",
+                    *[f"{key} = {json.dumps(list(value))}" for key, value in sorted(self.keybindings.items())],
                     "",
                 )
             ),
             encoding="utf-8",
         )
         return path
+
+    def effective_keybindings(self) -> dict[str, tuple[str, ...]]:
+        result = dict(DEFAULT_KEYBINDINGS)
+        result.update(self.keybindings)
+        return result
 
     def remember_command(self, name: str) -> None:
         canonical = name.strip().lower()

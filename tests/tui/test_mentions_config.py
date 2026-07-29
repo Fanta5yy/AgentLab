@@ -50,3 +50,25 @@ def test_tui_config_roundtrip_and_theme_detection(tmp_path: Path, monkeypatch: p
     assert resolve_theme(ThemeMode.AUTO, query_osc=False) == ThemeMode.DARK
     monkeypatch.setenv("COLORFGBG", "0;15")
     assert resolve_theme(ThemeMode.AUTO, query_osc=False) == ThemeMode.LIGHT
+
+
+def test_tui_config_loads_composer_keybindings_and_reports_invalid_values(tmp_path: Path) -> None:
+    path = tmp_path / "tui.toml"
+    path.write_text('[keybindings]\nstash = ["alt+s"]\nunknown = ["ctrl+q"]\nsubmit = "enter"\n', encoding="utf-8")
+
+    config = TuiConfig.load(path)
+
+    assert config.effective_keybindings()["stash"] == ("alt+s",)
+    assert config.effective_keybindings()["submit"] == ("enter",)
+    assert any("Unknown keybinding" in item for item in config.diagnostics)
+    assert any("Invalid keybinding" in item for item in config.diagnostics)
+
+
+def test_tui_config_reverts_overrides_that_collide_with_effective_defaults(tmp_path: Path) -> None:
+    path = tmp_path / "tui.toml"
+    path.write_text('[keybindings]\nsubmit = ["ctrl+s"]\n', encoding="utf-8")
+
+    config = TuiConfig.load(path)
+
+    assert config.effective_keybindings()["submit"] == ("enter",)
+    assert any("conflicts" in item for item in config.diagnostics)

@@ -323,3 +323,22 @@ def test_history_navigation_prefers_queue_and_restores_original_draft(tmp_path: 
     assert entry is not None and entry.text == "old"
     restored = controller.next_history()
     assert restored is not None and restored.text == recalled
+
+
+def test_history_navigation_is_mode_scoped(tmp_path: Path) -> None:
+    class Runtime:
+        cwd = tmp_path
+        busy = False
+        session_id = "session"
+
+    store = PromptHistoryStore(StoragePaths(tmp_path, home=tmp_path / "home"))
+    store.append("prompt entry", mode="prompt", session_id="one")
+    store.append("shell entry", mode="shell", session_id="one")
+
+    async def launch(_: PromptSubmission) -> None:
+        return None
+
+    controller = SubmissionController(state=AppState(), runtime=Runtime(), launch=launch, prompt_history=store)  # type: ignore[arg-type]
+    prompt = controller.previous_history("", mode="prompt")
+
+    assert prompt is not None and prompt.text == "prompt entry"

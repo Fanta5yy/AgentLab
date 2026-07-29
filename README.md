@@ -87,17 +87,21 @@ TUI 内的基本交互：
 - 直接输入文字 → 发给代理
 - `@path/to/file` → 把文件内容注入到当前输入
 - `!ls -la` → 以独立的直接 shell 权限链路执行命令；输入本身是 sandbox 内本地命令的一次性授权
+- `/` → 显示命令和 Skill；`Tab` 只接受补全，唯一或精确匹配且不需要必填参数的命令可直接按一次 `Enter` 执行
+- `Shift+Enter`、`Alt+Enter`、`Ctrl+J` 或行尾 `\` 加 `Enter` → 在输入中插入换行
+- `Ctrl+R` → 反向搜索当前模式的输入历史；`Tab`/`Esc` 回填，`Enter` 重发
+- `Ctrl+S` → stash/恢复草稿，不再把草稿作为 steer 发送
+- `?`（空输入）→ 打开 Composer 快捷键帮助；`/vim on|off` → 切换并持久化 Vim 编辑模式
+- Diff、rewind、主题、历史搜索、`/resume`、命令选择与 `/btw` → 保留当前 transcript，在底部以内联 Pane 展开；`Esc` 逐层返回或关闭
 - `Shift+Tab` → 在权限模式之间循环切换
 - `Ctrl+T` → 打开/收起任务面板
-- `Ctrl+X` → 打开子代理面板
-- `Ctrl+E` → 打开只读 Diff 审阅器：`Current` 查看 `git diff HEAD`，`T1…` 查看本会话各 run 的 transaction 净变更
 - `Ctrl+G` → 唤起外部编辑器编辑当前输入
 - `Ctrl+-` → 撤销最近一次 transaction 的代码改动
 - `Ctrl+O` → 展开/收起思考、工具和执行流摘要的完整详情；结构化写入 diff 从 60 行扩展到最多 400 行
 - 默认执行流会把两段可见 agent 正文之间的 Read/Search/List/Web 和所有 agent 前台 Bash 聚合为一个摘要；审批只是同一 Bash 的生命周期，不会拆出新行。活动摘要下方会短暂显示正在读取的文件、搜索词或命令，完成后自动移除。普通执行错误保留在摘要中并标红、在详情显示原因；拒绝、策略阻塞、取消、写入/transaction、后台任务和子代理保持独立可见。`Ctrl+O` 或点击摘要后，详情会先以灰色 Markdown 显示该段最近一次 thinking，再显示带状态点的语义化工具详情；长输出只保留有限预览。用户直接输入的 `!command` 始终独立。Checkpoint 仅用于 `/rewind`，不作为普通执行日志展示
 - `Ctrl+C` → 取消当前运行
 - `Esc Esc` → 忙碌时强制中断；空闲空草稿时打开 rewind；有草稿时保存并清空草稿
-- `↑/↓` → 优先取回可编辑队列，再浏览当前工作区的 prompt history
+- `↑/↓`、`Ctrl+P/N` → 先移动多行草稿，到首尾后优先取回可编辑队列，再浏览当前模式的 prompt history
 - `Shift+↑/↓` → 选择后台 Agent；`Enter`/`f` 查看详情，`k` 停止选中 Agent
 
 ---
@@ -113,6 +117,9 @@ TUI 内的基本交互：
 | `/resume`（`/continue`） | 恢复指定或最近的会话 |
 | `/rename TITLE` | 重命名当前会话 |
 | `/status` | 查看运行时状态 |
+| `/btw [QUESTION]` | 在临时覆盖层中询问旁路问题；不写入主会话或上下文 |
+| `/steer MESSAGE` | 向正在运行的 Agent 显式发送 steer |
+| `/vim [on\|off]` | 查看或切换 Composer 的 Vim 编辑模式 |
 | `/config`（`/settings`） | 打开配置面板；支持 `/config syntax on\|off` 控制 diff 语法高亮 |
 | `/model [NAME]` | 查看或切换模型 |
 | `/theme [absolutely\|gippity\|sesame\|dracula\|moonlit]` | 打开主题选择器或直接切换主题（选择会保存到 `~/.agentlab/tui.toml`） |
@@ -255,7 +262,7 @@ user-invocable: true                       # 可选，false 则不注册为斜�
 - 可能写 workspace 的 Bash 在执行前后快照整个 workspace，忽略 `.git`、`.agentlab`、虚拟环境、依赖目录和缓存。默认预算为 20000 个文件、单文件 16 MiB、总内容 256 MiB；超预算必须明确批准“无完整 rewind 运行”。
 - 后台 Bash 保存启动快照，完成后生成 observed diff；如果期间出现其他 AgentLab transaction，则降级为 `non_rewindable_concurrent`，只做审计，不声称全部变化都属于该 job。
 - 每条 Agent 用户消息都会创建 checkpoint；文件首次在该轮被修改前，before-state 会进入内容寻址 ArtifactStore，回合结束时冻结 end manifest。`/rewind` 的菜单只投影当前逻辑分支，显示该回合最终净 diff 的文件数和增删行数；选中代码作用域后才展示 diff 并校验 workspace 外部漂移，再恢复“代码和会话”“仅代码”或“仅会话”。
-- prompt history 独立存放在 `~/.agentlab/prompt-history/<project-key>.jsonl`，保存原始 prompt、shell 模式、session ID 和时间，不把 `@file` 展开的模型文本写入历史。历史记录不自动去重或裁剪；损坏行会被跳过。
+- prompt history 独立存放在 `~/.agentlab/prompt-history/<project-key>.jsonl`，保存原始 prompt、shell 模式、session ID 和时间，不把 `@file` 展开的模型文本写入历史。连续相同且同模式的输入会合并，历史不自动裁剪；损坏行会被跳过。TUI 偏好和 Composer 键位覆盖位于 `~/.agentlab/tui.toml` 的 `[keybindings]` 表。
 - Transaction 保存 before/after artifact、digest、diff、run/tool/checkpoint 关联。`/undo` 只撤销单次 transaction；`/diff` 将当前工作区的 `git diff HEAD` 与本会话各 run 的实际 transaction 分开审阅。Git 读能力（`status`、`diff`、`show`、`log`、`branch`、`rev-parse`、`ls-files`）可直接执行；`add` 和普通 `commit -m` 仍要审查并在 Seatbelt 中运行，重置、清理、切换分支、合并、变基、推送和配置修改必须人工处理或拒绝。
 - journal 无法确认外部混合状态时会阻止后续写入；`/recovery` 只提供“保留当前 workspace”的安全解锁，不会静默覆盖文件。
 - 工具调用会先持久化「即将执行」再真正执行；如果进程在执行途中崩溃，恢复时会把这类调用标记为 interrupted，不会自动重跑一遍。

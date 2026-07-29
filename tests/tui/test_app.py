@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 from rich.console import Console
+from textual.containers import VerticalScroll
 from textual.widgets import Static
 
 from agentlab.core.diff import build_diff_set, build_file_diff
@@ -21,7 +22,7 @@ from agentlab.tui.decisions import DecisionKind
 from agentlab.tui.events import Region
 from agentlab.tui.controllers import PromptHistoryNavigator
 from agentlab.tui.palette import palette_for
-from agentlab.tui.screens import CommandPanelScreen, ResumeSessionScreen, RewindCheckpointScreen
+from agentlab.tui.overlays import SecondaryOverlayHost
 from agentlab.tui.state import AgentViewState, PromptSubmission, QueueItem, ThemeName, TranscriptKind
 from tests.conftest import FakeProvider, FakeTurn
 
@@ -32,7 +33,7 @@ async def test_app_mounts_kimi_ordered_shell_and_submits_prompt(tmp_path: Path) 
     async with app.run_test(size=(80, 24)) as pilot:
         assert [widget.id for widget in app.screen.children] == ["transcript", "lower-chrome", "completion-menu"]
         assert [widget.id for widget in app.query_one("#lower-chrome").children] == [
-            "live-activity", "workspace-pane", "queue-pane", "composer-slot", "agent-panel", "two-line-footer"
+            "live-activity", "workspace-pane", "queue-pane", "composer-slot", "secondary-overlay", "agent-panel", "two-line-footer"
         ]
         editor = app.query_one(PromptEditor)
         editor.load_text("say hi")
@@ -188,15 +189,50 @@ async def test_theme_picker_lists_named_themes_and_applies_selection(tmp_path: P
     async with app.run_test() as pilot:
         await app._cmd_theme("")
         await pilot.pause()
-        panel = app.screen
-        assert isinstance(panel, CommandPanelScreen)
-        assert [item.value for item in panel.items] == [name.value for name in ThemeName]
+        overlay = app.query_one(SecondaryOverlayHost)
+        assert overlay.active
+        assert overlay.current is not None and overlay.current.kind == "theme"
+        assert [item.value for item in overlay.current.items] == [name.value for name in ThemeName]
+        overlay.close_all(cancelled=True)
 
         for name in ThemeName:
             await app._cmd_theme(name.value)
             assert app.tui_config.theme == name
             assert app.state.theme.name == name
             assert app.theme == f"agentlab-{name.value}"
+
+
+@pytest.mark.asyncio
+async def test_theme_picker_previews_then_reverts_or_commits_every_theme_setting(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("agentlab.tui.app.TuiConfig.save", lambda self: tmp_path / "tui.toml")
+    app = AgentLabApp(cwd=tmp_path, provider=FakeProvider([]))
+    original_theme = app.tui_config.theme
+    original_syntax = app.tui_config.syntax_highlighting
+
+    async with app.run_test() as pilot:
+        await app._cmd_theme("")
+        await pilot.press("down")
+        await pilot.press("ctrl+t")
+        await pilot.pause()
+        assert app.state.theme.name != original_theme
+        assert app.state.theme.syntax_highlighting != original_syntax
+        assert app.tui_config.theme == original_theme
+        assert app.tui_config.syntax_highlighting == original_syntax
+
+        await pilot.press("escape")
+        await pilot.pause()
+        assert app.state.theme.name == original_theme
+        assert app.state.theme.syntax_highlighting == original_syntax
+
+        await app._cmd_theme("")
+        await pilot.press("down")
+        await pilot.press("ctrl+t")
+        await pilot.press("enter")
+        await pilot.pause()
+        assert app.tui_config.theme == app.state.theme.name
+        assert app.tui_config.syntax_highlighting == app.state.theme.syntax_highlighting
 
 
 @pytest.mark.asyncio
@@ -903,7 +939,10 @@ async def test_resume_panel_switches_to_selected_session_and_replays_its_history
         editor.load_text("/resume")
         await pilot.press("enter")
         await pilot.pause()
-        assert isinstance(app.screen, ResumeSessionScreen)
+        overlay = app.query_one(SecondaryOverlayHost)
+        assert overlay.active
+        assert overlay.current is not None and overlay.current.kind == "resume"
+        assert app.query_one(TranscriptView).is_mounted
 
         await pilot.press("enter")
         for _ in range(20):
@@ -957,7 +996,9 @@ async def test_double_escape_opens_rewind_screen_when_idle_and_empty(tmp_path: P
         assert "Press Esc again" in app.state.footer.notice
         await pilot.press("escape")
         await pilot.pause()
-        assert isinstance(app.screen, RewindCheckpointScreen)
+        overlay = app.query_one(SecondaryOverlayHost)
+        assert overlay.active
+        assert overlay.current is not None and overlay.current.kind == "rewind"
         await pilot.press("escape")
 
 
@@ -979,6 +1020,99 @@ async def test_double_escape_saves_draft_and_up_recovers_it(tmp_path: Path) -> N
         await pilot.press("up")
         await pilot.pause()
         assert editor.text == "draft with  spaces"
+
+
+@pytest.mark.asyncio
+async def test_tab_accepts_completion_without_executing_and_stash_restores_draft(tmp_path: Path) -> None:
+    app = AgentLabApp(cwd=tmp_path, provider=FakeProvider([]))
+    async with app.run_test() as pilot:
+        editor = app.query_one(PromptEditor)
+        editor.load_text("/resume")
+        await pilot.pause()
+        await pilot.press("tab")
+        await pilot.pause()
+        assert editor.text == "/resume "
+        assert not app.query_one(SecondaryOverlayHost).active
+
+        editor.load_text("draft")
+        await pilot.press("ctrl+s")
+        await pilot.pause()
+        assert editor.text == ""
+        await pilot.press("ctrl+s")
+        await pilot.pause()
+        assert editor.text == "draft"
+
+
+@pytest.mark.asyncio
+async def test_history_search_and_btw_remain_outside_main_transcript(tmp_path: Path) -> None:
+    app = AgentLabApp(cwd=tmp_path, provider=FakeProvider([FakeTurn(content="side answer")]))
+    history = PromptHistoryStore(StoragePaths(tmp_path, home=tmp_path / "home"))
+    history.append("recalled", mode="prompt", session_id="old")
+    app.submissions.prompt_history = history
+    app.submissions.history = PromptHistoryNavigator(history)
+    async with app.run_test() as pilot:
+        await pilot.press("ctrl+r")
+        await pilot.pause()
+        overlay = app.query_one(SecondaryOverlayHost)
+        assert overlay.active
+        assert overlay.current is not None and overlay.current.kind == "history"
+        await pilot.press("tab")
+        await pilot.pause()
+        assert app.query_one(PromptEditor).text == "recalled"
+
+        app.query_one(PromptEditor).load_text("/btw explain state")
+        await pilot.pause()
+        await pilot.press("enter")
+        for _ in range(20):
+            await pilot.pause(0.03)
+            overlay = app.query_one(SecondaryOverlayHost)
+            if overlay.active and overlay.current is not None and overlay.current.kind == "btw" and not overlay.current.data["busy"]:
+                break
+        overlay = app.query_one(SecondaryOverlayHost)
+        assert overlay.active and overlay.current is not None and overlay.current.kind == "btw"
+        assert "side answer" in overlay.query_one("#secondary-overlay-body").render().plain
+        assert not app.store.messages()
+
+
+@pytest.mark.asyncio
+async def test_inline_overlay_preserves_a_transcript_row_on_narrow_terminal(tmp_path: Path) -> None:
+    app = AgentLabApp(cwd=tmp_path, provider=FakeProvider([]))
+    async with app.run_test(size=(40, 16)) as pilot:
+        await app._cmd_theme("")
+        await pilot.pause()
+        overlay = app.query_one(SecondaryOverlayHost)
+        transcript = app.query_one(TranscriptView)
+        assert overlay.display
+        assert transcript.display
+        assert transcript.region.height >= 1
+        for widget in app.screen.walk_children():
+            if widget.region.width == 0 or widget.region.height == 0:
+                continue
+            if any(isinstance(parent, VerticalScroll) for parent in widget.ancestors):
+                continue
+            assert widget.region.x >= 0
+            assert widget.region.y >= 0
+            assert widget.region.right <= 40
+            assert widget.region.bottom <= 16
+
+
+@pytest.mark.asyncio
+async def test_vim_mode_uses_normal_keys_until_insert_mode(tmp_path: Path) -> None:
+    app = AgentLabApp(cwd=tmp_path, provider=FakeProvider([]))
+    async with app.run_test() as pilot:
+        editor = app.query_one(PromptEditor)
+        editor.load_text("/vim on")
+        await pilot.pause()
+        await pilot.press("enter")
+        assert app.state.composer.vim_enabled
+        assert app.state.composer.vim_mode.value == "normal"
+
+        editor.load_text("abc")
+        await pilot.press("h")
+        assert editor.text == "abc"
+        await pilot.press("i")
+        await pilot.press("x")
+        assert editor.text == "abxc"
 
 
 @pytest.mark.asyncio

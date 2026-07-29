@@ -44,3 +44,21 @@ def test_prompt_history_keeps_raw_whitespace_and_skips_blank(tmp_path: Path) -> 
     assert store.append("  keep surrounding whitespace  ", mode="prompt", session_id="s") is not None
     assert store.append("   ", mode="prompt", session_id="s") is None
     assert [entry.text for entry in store.read()] == ["  keep surrounding whitespace  "]
+
+
+def test_prompt_history_collapses_only_consecutive_same_mode_entries(tmp_path: Path) -> None:
+    store = PromptHistoryStore(StoragePaths(tmp_path / "workspace", home=tmp_path / "home"))
+
+    first = store.append("same", mode="prompt", session_id="one")
+    duplicate = store.append("same", mode="prompt", session_id="two")
+    store.append("same", mode="shell", session_id="three")
+    store.append("other", mode="prompt", session_id="four")
+    store.append("same", mode="prompt", session_id="five")
+
+    assert duplicate == first
+    assert [(item.text, item.mode) for item in store.read()] == [
+        ("same", "prompt"),
+        ("same", "shell"),
+        ("other", "prompt"),
+        ("same", "prompt"),
+    ]
