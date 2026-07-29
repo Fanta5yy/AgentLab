@@ -80,6 +80,7 @@ class ToolExecutionContext:
     prepared_mutation: Any | None = None
     verification_command: bool = False
     shell_execution_origin: str = "agent"
+    shell_authorization: Any | None = None
     allow_non_rewindable_shell: bool = False
     mcp_manager: Any | None = None
     mcp_lock: Any | None = None

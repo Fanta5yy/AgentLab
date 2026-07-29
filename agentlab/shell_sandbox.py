@@ -47,6 +47,22 @@ class SandboxViolation:
         return {"kind": self.kind, "summary": self.summary, "evidence": self.evidence}
 
 
+@dataclass(frozen=True, slots=True)
+class SandboxFailure:
+    """A retry-relevant sandbox block, distinct from diagnostic noise."""
+
+    kind: str
+    reason: str
+    evidence: tuple[SandboxViolation, ...]
+
+    def metadata(self) -> dict[str, object]:
+        return {
+            "kind": self.kind,
+            "reason": self.reason,
+            "evidence": [item.metadata() for item in self.evidence],
+        }
+
+
 def detect_sandbox_violations(
     *, sandboxed: bool, stderr: str, blocked_hosts: tuple[str, ...] = ()
 ) -> tuple[SandboxViolation, ...]:
@@ -79,6 +95,17 @@ def detect_sandbox_violations(
         for violation in violations
         if not ((key := (violation.kind, violation.evidence)) in seen or seen.add(key))
     )
+
+
+def classify_sandbox_failure(*, return_code: int | None, violations: tuple[SandboxViolation, ...]) -> SandboxFailure | None:
+    """Only a failed command can be retried for a sandbox boundary issue."""
+
+    if return_code in {None, 0} or not violations:
+        return None
+    kinds = {item.kind for item in violations}
+    if "network" in kinds:
+        return SandboxFailure("network", "sandbox network policy blocked the command", violations)
+    return SandboxFailure("filesystem", "Seatbelt blocked a filesystem operation", violations)
 
 
 @dataclass(frozen=True, slots=True)

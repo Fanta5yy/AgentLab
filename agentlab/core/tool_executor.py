@@ -7,12 +7,15 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from time import monotonic
 from typing import Any
+from uuid import uuid4
 
 from agentlab.core.models import AgentRunConfig, ApprovalDecision, ToolStepState
 from agentlab.core.auto_reviewer import AutoClassifierAudit, AutoReviewAction, AutoReviewResult, AutoReviewRisk, ProviderAutoReviewer, RuleBasedAutoReviewer
 from agentlab.core.file_mutations import FileMutationError, ReadStateCache, prepare_edit, prepare_patch, prepare_write
 from agentlab.core.sandbox import GitWorktreeSandbox
-from agentlab.permissions import PermissionAction, PermissionDecision, PermissionMode, PermissionOutcome, PermissionRisk, PermissionWriteGrant, describe_tool, decide_tool_permission_outcome, permission_context_from_run_config, shell_policy_report, tool_allowlist_allows
+from agentlab.permissions import PermissionAction, PermissionDecision, PermissionMode, PermissionOutcome, PermissionRisk, PermissionWriteGrant, describe_tool, decide_tool_permission_outcome, effective_permission_policy, permission_context_from_run_config, shell_policy_report, tool_allowlist_allows
+from agentlab.shell_config import shell_config_from_run_config
+from agentlab.shell_policy import ShellAuthorization, ShellExecutionRoute, unsandboxed_retry_permission
 from agentlab.shell_errors import is_shell_unavailable_error, is_worktree_head_missing_error, shell_unavailable_message, shell_unavailable_metadata
 from agentlab.session_runtime import SessionRuntime
 from agentlab.tools import ToolRegistry, ToolResult, ToolStatus
@@ -72,12 +75,25 @@ def _session_memory_key(tool_name: str, arguments: dict[str, Any], cwd, *, permi
             cwd=cwd,
             run_config=run_config,
             run_in_background=bool(arguments.get("run_in_background", arguments.get("runInBackground", False))),
-            dangerously_disable_sandbox=bool(arguments.get("dangerously_disable_sandbox", arguments.get("dangerouslyDisableSandbox", False))),
+            dangerously_disable_sandbox=False,
         )
         if not report.sandboxed:
             return None
         return f"{tool_name}:{report.normalized_command}:network={report.network}:write={report.workspace_write}:backend={report.sandbox_backend}"
     return tool_name
+
+
+def _shell_retry_result_metadata(result: ToolResult) -> dict[str, object]:
+    """Keep retry audit compact and avoid duplicating potentially large shell output."""
+
+    return {
+        "status": result.status.value,
+        "outcome": str(result.metadata.get("shell_outcome") or ""),
+        "return_code": result.metadata.get("return_code"),
+        "error_type": result.metadata.get("error_type"),
+        "sandbox_failure": result.metadata.get("sandbox_failure"),
+        "output_ref": result.metadata.get("output_ref") or "",
+    }
 
 
 class ToolExecutor:
@@ -188,7 +204,7 @@ class ToolExecutor:
                 cwd=self.cwd,
                 run_config=self.run_config,
                 run_in_background=bool(tool_call.arguments.get("run_in_background", False)),
-                dangerously_disable_sandbox=bool(tool_call.arguments.get("dangerouslyDisableSandbox", False)),
+                dangerously_disable_sandbox=False,
                 user_direct_shell=user_direct_shell,
                 tool_call_id=tool_call.id,
             )
@@ -253,7 +269,7 @@ class ToolExecutor:
                 cwd=self.cwd,
                 run_config=self.run_config,
                 run_in_background=bool(tool_call.arguments.get("run_in_background", tool_call.arguments.get("runInBackground", False))),
-                dangerously_disable_sandbox=bool(tool_call.arguments.get("dangerously_disable_sandbox", tool_call.arguments.get("dangerouslyDisableSandbox", False))),
+                dangerously_disable_sandbox=False,
                 user_direct_shell=user_direct_shell,
                 tool_call_id=tool_call.id,
             )
@@ -433,7 +449,7 @@ class ToolExecutor:
     async def auto_review(self, tool_call, outcome: PermissionOutcome) -> tuple[AutoReviewResult, AutoClassifierAudit | None]:
         if tool_call.name == "Bash" and (
             outcome.risk == PermissionRisk.UNKNOWN
-            or str(outcome.metadata.get("shell_parse_status") or "ok") != "ok"
+            or str(outcome.metadata.get("shell_parse_status") or "ok") in {"too_complex", "invalid_syntax"}
             or bool(outcome.metadata.get("shell_unknown"))
         ):
             return AutoReviewResult(
@@ -764,6 +780,8 @@ class ToolExecutor:
         try:
             try:
                 result = await self.registry.run_validated(tool_call.name, tool_call.arguments, ctx)
+                if tool_call.name == "Bash":
+                    result = await self._maybe_retry_shell_after_sandbox_failure(step, tool_call, ctx, result)
             except asyncio.CancelledError:
                 ended_at = monotonic()
                 step.status = ToolStatus.CANCELLED.value
@@ -781,6 +799,106 @@ class ToolExecutor:
         step.error_type = str(result.metadata.get("error_type")) if result.metadata.get("error_type") else None
         result.metadata["duration_ms"] = step.duration_ms
         return result
+
+    async def _maybe_retry_shell_after_sandbox_failure(self, step, tool_call, ctx: ToolExecutionContext, result: ToolResult) -> ToolResult:
+        """Perform at most one host-authorized retry after a real Seatbelt block."""
+
+        if result.metadata.get("shell_outcome") != "sandbox_blocked":
+            return result
+        report = shell_policy_report(
+            command=str(tool_call.arguments.get("command") or ""),
+            mode=self.permission_mode,
+            cwd=self.cwd,
+            run_config=self.run_config,
+            run_in_background=bool(tool_call.arguments.get("run_in_background", False)),
+            tool_call_id=tool_call.id,
+        )
+        policy = effective_permission_policy(permission_context_from_run_config(self.run_config, mode=self.permission_mode))
+        retry_outcome = unsandboxed_retry_permission(
+            report,
+            policy=policy,
+            config=shell_config_from_run_config(self.run_config),
+        )
+        retry_outcome = replace(
+            retry_outcome,
+            metadata={
+                **retry_outcome.metadata,
+                "shell_retry": True,
+                "shell_retry_of_outcome": result.metadata.get("shell_outcome"),
+                "shell_retry_failure": result.metadata.get("sandbox_failure"),
+            },
+        )
+        if retry_outcome.action != PermissionAction.REVIEW_REQUIRED:
+            retry_audit = {
+                "tool_call_id": str(tool_call.id),
+                "command": report.normalized_command,
+                "first_result": _shell_retry_result_metadata(result),
+                "upgrade": {"eligible": False, "reason": retry_outcome.reason},
+                "approval": {"source": "none", "approved": False},
+                "grant": "",
+                "second_result": None,
+            }
+            self._record_shell_sandbox_retry(retry_audit)
+            result.metadata["sandbox_retry"] = {"attempted": False, "reason": retry_outcome.reason}
+            return result
+
+        approved = False
+        source = "user"
+        if policy.auto_review_enabled:
+            review, audit = await self.auto_review(tool_call, retry_outcome)
+            self.record_auto_review(tool_call, review, audit)
+            approved = review.action == AutoReviewAction.APPROVE
+            source = "auto_reviewer"
+        elif self.approve is not None:
+            approval = await self.approve(tool_call, PermissionDecision.ASK)
+            if isinstance(approval, bool):
+                approved = approval
+            else:
+                approved = bool(getattr(approval, "approved", False))
+        if not approved:
+            retry_audit = {
+                "tool_call_id": str(tool_call.id),
+                "command": report.normalized_command,
+                "first_result": _shell_retry_result_metadata(result),
+                "upgrade": {"eligible": True, "reason": retry_outcome.reason},
+                "approval": {"source": source, "approved": False},
+                "grant": "",
+                "second_result": None,
+            }
+            self._record_shell_sandbox_retry(retry_audit)
+            result.metadata["sandbox_retry"] = {"attempted": False, "reason": "fallback was not approved", "source": source}
+            return result
+
+        authorization = ShellAuthorization(
+            route=ShellExecutionRoute.UNSANDBOXED_RETRY,
+            grant_id=f"shell-retry-{uuid4().hex[:16]}",
+        )
+        retry_context = replace(ctx, shell_authorization=authorization)
+        retry = await self.registry.run_validated(tool_call.name, tool_call.arguments, retry_context)
+        retry_audit = {
+            "tool_call_id": str(tool_call.id),
+            "command": report.normalized_command,
+            "first_result": _shell_retry_result_metadata(result),
+            "upgrade": {"eligible": True, "reason": retry_outcome.reason},
+            "approval": {"source": source, "approved": True},
+            "grant": authorization.grant_id,
+            "second_result": _shell_retry_result_metadata(retry),
+        }
+        self._record_shell_sandbox_retry(retry_audit)
+        retry.metadata["sandbox_retry"] = {
+            "attempted": True,
+            "source": source,
+            "grant": authorization.grant_id,
+            "first_outcome": result.metadata.get("shell_outcome"),
+            "first_failure": result.metadata.get("sandbox_failure"),
+        }
+        return retry
+
+    def _record_shell_sandbox_retry(self, payload: dict[str, object]) -> None:
+        """Persist one complete fallback decision without storing raw command output."""
+
+        self.session.append("shell_sandbox_retry", payload, force_fsync=True)
+
 
     async def execute_many(self, planned: list[PlannedToolCall]) -> list[tuple[ToolStepState, ToolResult]]:
         results: list[tuple[ToolStepState, ToolResult]] = []

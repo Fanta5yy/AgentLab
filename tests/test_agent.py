@@ -1014,6 +1014,42 @@ async def test_accept_edits_writes_and_records_transaction(tmp_path: Path) -> No
 
 
 @pytest.mark.asyncio
+async def test_auto_shell_workflow_does_not_review_search_edit_test_or_noop_cwd_git(tmp_path: Path) -> None:
+    init_git_repo(tmp_path)
+    (tmp_path / "README.md").write_text("AgentLab shell workflow\n", encoding="utf-8")
+    approvals = 0
+
+    async def approve_should_not_run(*_: object) -> ApprovalDecision:
+        nonlocal approvals
+        approvals += 1
+        return ApprovalDecision.approve()
+
+    provider = FakeProvider(
+        [
+            FakeTurn(
+                tool_calls=[
+                    ToolCall("search-1", "Bash", {"command": "rg AgentLab README.md"}),
+                    ToolCall("test-1", "Bash", {"command": "pytest -q"}),
+                    ToolCall("git-1", "Bash", {"command": f"cd {tmp_path} && git status --short"}),
+                    ToolCall("write-1", "write_file", {"file_path": "generated.txt", "content": "created\n"}),
+                ]
+            ),
+            FakeTurn(content="done"),
+        ]
+    )
+    agent = make_agent(tmp_path, provider, mode=PermissionMode.AUTO, approve=approve_should_not_run)
+
+    result = await agent.run("search, update a file, run tests, and inspect Git status")
+
+    assert result.final_text == "done"
+    assert approvals == 0
+    assert (tmp_path / "generated.txt").read_text(encoding="utf-8") == "created\n"
+    assert not [event for event in agent.session.load_runtime_events() if event.event == "permission_requested"]
+    assert not [event for event in agent.session.load() if event.type == "security_event" and event.payload.get("event") == "auto_review_result"]
+    assert not [event for event in agent.session.load() if event.type == "shell_sandbox_retry"]
+
+
+@pytest.mark.asyncio
 async def test_apply_patch_uses_read_baseline_and_apply_transaction(tmp_path: Path) -> None:
     target = tmp_path / "hello.py"
     target.write_text("old one\nold two\n", encoding="utf-8")

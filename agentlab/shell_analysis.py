@@ -19,6 +19,8 @@ ShellRisk = Literal[
     "dangerous",
     "unknown",
 ]
+ShellParseStatus = Literal["ok", "legacy", "too_complex", "invalid_syntax"]
+GitCapability = Literal["none", "read", "stage", "commit", "destructive", "network", "config", "unknown"]
 
 # This classification is deliberately presentation-only. Permission and sandbox
 # decisions continue to use ``ShellCommandPlan.risk``; the TUI only needs a
@@ -26,6 +28,9 @@ ShellRisk = Literal[
 ShellDisplayCategory = Literal["list", "search", "read", "shell"]
 
 MAX_SECURITY_SUBCOMMANDS = 50
+_TREE_SITTER_PARSER: object | None = None
+_TREE_SITTER_ERROR = ""
+_TREE_SITTER_INITIALIZED = False
 
 _READ_ONLY = {
     "ls", "pwd", "cat", "head", "tail", "rg", "grep", "find", "printf", "echo",
@@ -62,6 +67,16 @@ _SAFE_ENV_VARS = {
     "CI", "DEBUG", "ENV", "LANG", "LC_ALL", "NODE_ENV", "NO_COLOR", "PYTHONPATH",
     "RUST_BACKTRACE", "TERM", "TZ", "VIRTUAL_ENV",
 }
+_GIT_OVERRIDE_ENV_VARS = {
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_INDEX_VERSION",
+    "GIT_CONFIG",
+    "GIT_CONFIG_GLOBAL",
+    "GIT_CONFIG_SYSTEM",
+    "GIT_CONFIG_NOSYSTEM",
+}
 _OPERATORS = ("&&", "||", "|&", "|", ";", "&", "\n")
 _URL_RE = re.compile(r"https?://[^\s'\"<>]+", re.IGNORECASE)
 _ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
@@ -75,6 +90,10 @@ _REMOTE_SCRIPT_RE = re.compile(
 )
 _SHELL_SUBSTITUTION_RE = re.compile(r"\$\(|`|<\(|>\(")
 _REDIRECT_RE = re.compile(r"(?:\d*>>?|\d*<<?|\d*<>|\d*>&\d+|&>>?)")
+_SENSITIVE_PATH_RE = re.compile(
+    r"(?:^|[\s'\"/=])(?:~/(?:\.ssh|\.aws|\.config/agentlab)|\.agentlab(?:/|$)|\.mcp\.json(?:\s|$)|\.env(?:$|\.(?!example(?:$|\s)|sample(?:$|\s)|template(?:$|\s))))",
+    re.IGNORECASE,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,13 +110,15 @@ class ShellSubcommand:
     workspace_write: bool
     cwd_change: bool
     git_metadata_write: bool
+    git_capability: GitCapability = "none"
+    unsafe_git_override: bool = False
 
 
 @dataclass(frozen=True, slots=True)
 class ShellCommandPlan:
     command: str
     normalized_command: str
-    parse_status: Literal["ok", "error", "too_complex"]
+    parse_status: ShellParseStatus
     parser_backend: str
     parser_error_code: str
     subcommands: tuple[ShellSubcommand, ...]
@@ -123,6 +144,10 @@ class ShellCommandPlan:
     external_path_write: bool
     environment_state_change: bool
     semantic_tags: tuple[ShellRisk, ...]
+    analysis_confident: bool = True
+    git_capabilities: tuple[GitCapability, ...] = ()
+    unsafe_git_override: bool = False
+    sensitive_path_reference: bool = False
 
     @property
     def rule_subjects(self) -> tuple[str, ...]:
@@ -131,6 +156,7 @@ class ShellCommandPlan:
     def metadata(self) -> dict[str, object]:
         return {
             "shell_parse_status": self.parse_status,
+            "shell_analysis_confident": self.analysis_confident,
             "shell_parser_backend": self.parser_backend,
             "shell_parser_error_code": self.parser_error_code,
             "shell_subcommands": list(self.rule_subjects),
@@ -147,6 +173,9 @@ class ShellCommandPlan:
             "shell_cwd_change": self.cwd_change,
             "shell_external_cwd_change": self.external_cwd_change,
             "shell_git_metadata_write": self.git_metadata_write,
+            "shell_git_capabilities": list(self.git_capabilities),
+            "shell_unsafe_git_override": self.unsafe_git_override,
+            "shell_sensitive_path_reference": self.sensitive_path_reference,
             "shell_external_path_write": self.external_path_write,
             "shell_environment_state_change": self.environment_state_change,
             "shell_semantic_tags": list(self.semantic_tags),
@@ -164,6 +193,27 @@ class ShellParserDiagnostic:
 
 def normalize_shell_command(command: str) -> str:
     return " ".join(command.strip().split())
+
+
+def strip_noop_cwd_prefix(command: str, cwd: Path) -> str:
+    """Remove the common ``cd <current> &&`` model prefix before execution.
+
+    It is intentionally narrow: only a literal first ``cd`` with one argument
+    is removed, so a real cwd transition remains visible to policy and audit.
+    """
+
+    if "&&" not in command:
+        return command
+    prefix, remainder = command.split("&&", 1)
+    try:
+        tokens = shlex.split(prefix)
+    except ValueError:
+        return command
+    if len(tokens) != 2 or tokens[0] != "cd":
+        return command
+    target = Path(tokens[1]).expanduser()
+    target = target.resolve(strict=False) if target.is_absolute() else (cwd / target).resolve(strict=False)
+    return remainder.strip() if target == cwd.resolve(strict=False) else command
 
 
 def shell_parser_diagnostic() -> ShellParserDiagnostic:
@@ -197,7 +247,7 @@ def analyze_shell_command(command: str) -> ShellCommandPlan:
     )
     network = bool(hosts or any(item.network for item in subcommands))
     workspace_write = any(item.workspace_write for item in subcommands) or any(token.lstrip().startswith(">") and not token.lstrip().startswith(">&") for token in redirects)
-    unknown = parse_status != "ok" or not subcommands or any(item.risk == "unknown" for item in subcommands) or has_substitution
+    unknown = parse_status in {"too_complex", "invalid_syntax"} or not subcommands or any(item.risk == "unknown" for item in subcommands) or has_substitution
     risk = _aggregate_risk(subcommands, dangerous=dangerous, network=network, workspace_write=workspace_write, unknown=unknown)
     read_only = bool(subcommands) and not dangerous and not network and not workspace_write and not unknown and all(item.read_only for item in subcommands)
     external_path_write = _has_external_path_write(subcommands, redirects)
@@ -239,6 +289,10 @@ def analyze_shell_command(command: str) -> ShellCommandPlan:
         external_path_write=external_path_write,
         environment_state_change=environment_state_change,
         semantic_tags=semantic_tags,
+        analysis_confident=parse_status == "ok",
+        git_capabilities=tuple(item.git_capability for item in subcommands if item.git_capability != "none"),
+        unsafe_git_override=any(item.unsafe_git_override for item in subcommands),
+        sensitive_path_reference=bool(_SENSITIVE_PATH_RE.search(command)),
     )
 
 
@@ -269,26 +323,22 @@ def classify_shell_display_category(command: str) -> ShellDisplayCategory:
     return "read"
 
 
-def strip_for_rule(command: str, *, allow_rule: bool) -> str:
-    try:
-        tokens = shlex.split(command)
-    except ValueError:
-        return normalize_shell_command(command)
-    index, _env, _wrappers = _prefix_index(tokens, allow_rule=allow_rule)
-    remaining = tokens[index:]
-    return shlex.join(remaining) if remaining else normalize_shell_command(command)
-
-
 def _parse_commands(
     command: str,
-) -> tuple[list[str], Literal["ok", "error", "too_complex"], str, str, set[str], dict[str, list[str]]]:
+) -> tuple[list[str], ShellParseStatus, str, str, set[str], dict[str, list[str]]]:
+    global _TREE_SITTER_INITIALIZED, _TREE_SITTER_PARSER, _TREE_SITTER_ERROR
     try:
-        from tree_sitter import Language, Parser
-        import tree_sitter_bash
+        if not _TREE_SITTER_INITIALIZED:
+            from tree_sitter import Language, Parser
+            import tree_sitter_bash
 
-        parser = Parser(Language(tree_sitter_bash.language()))
+            _TREE_SITTER_PARSER = Parser(Language(tree_sitter_bash.language()))
+            _TREE_SITTER_INITIALIZED = True
+        parser = _TREE_SITTER_PARSER
+        if parser is None:
+            raise ModuleNotFoundError("tree_sitter_bash")
         source = command.encode("utf-8")
-        tree = parser.parse(source)
+        tree = parser.parse(source)  # type: ignore[union-attr]
         root = tree.root_node
         commands: list[str] = []
         types: set[str] = set()
@@ -317,17 +367,28 @@ def _parse_commands(
         syntax["operators"] = list(dict.fromkeys(syntax["operators"]))
         for key in syntax:
             syntax[key] = list(dict.fromkeys(syntax[key]))
-        return commands, "error" if root.has_error else "ok", "tree_sitter_bash", "syntax_error" if root.has_error else "", types, syntax
+        if root.has_error:
+            return commands, "invalid_syntax", "tree_sitter_bash", "syntax_error", types, syntax
+        return commands, "ok", "tree_sitter_bash", "", types, syntax
     except ModuleNotFoundError:
         parser_error_code = "tree_sitter_unavailable"
     except Exception:
         parser_error_code = "tree_sitter_failure"
-    # Fail closed when the parser cannot run. The diagnostic is deliberately a
-    # stable category rather than an exception string, which may contain paths.
-    # Import/runtime failures stay fail-safe: simple splitting is only used
-    # to improve explanations, while parse_status prevents auto-approval.
-    parts = [part.strip() for part in re.split(r"\s*(?:&&|\|\||\|&|[;|&]|\n)\s*", command) if part.strip()]
-    return parts, "error", "tree_sitter_bash", parser_error_code, set(), {"operators": [], "redirects": [], "pipelines": [], "subshells": [], "heredocs": []}
+    _TREE_SITTER_INITIALIZED = True
+    _TREE_SITTER_PARSER = None
+    _TREE_SITTER_ERROR = parser_error_code
+    # The fallback accepts only a flat, inspectable subset. Dynamic shell
+    # features are too complex rather than silently treated as normal input.
+    if _legacy_is_safe_subset(command):
+        parts = [part.strip() for part in re.split(r"\s*(?:&&|\|\||\|&|[;|&]|\n)\s*", command) if part.strip()]
+        return parts, "legacy", "legacy_tokenizer", parser_error_code, set(), {"operators": [], "redirects": [], "pipelines": [], "subshells": [], "heredocs": []}
+    return [command.strip()] if command.strip() else [], "too_complex", "legacy_tokenizer", parser_error_code, set(), {"operators": [], "redirects": [], "pipelines": [], "subshells": [], "heredocs": []}
+
+
+def _legacy_is_safe_subset(command: str) -> bool:
+    if not command.strip() or len(command) > 10_000:
+        return False
+    return not bool(re.search(r"[$][(]|`|\$\{|<<|[(){}]", command))
 
 
 def _analyze_subcommand(text: str) -> ShellSubcommand:
@@ -341,9 +402,20 @@ def _analyze_subcommand(text: str) -> ShellSubcommand:
     executable = Path(tokens[0]).name if tokens else ""
     argv = tuple(tokens[1:]) if tokens else ()
     risk, read_only, network, workspace_write, git_write = _classify_simple(executable, argv, normalized)
+    git_capability = _git_capability(executable, argv)
+    unsafe_git_override = executable == "git" and (
+        any(name in _GIT_OVERRIDE_ENV_VARS for name in env)
+        or any(token.startswith("--git-dir=") or token.startswith("--work-tree=") for token in argv)
+    )
     return ShellSubcommand(
         text=text,
-        normalized=strip_for_rule(text, allow_rule=False),
+        # The same token sequence drives classification, permissions and UI.
+        # Do not re-parse this string in later policy layers.
+        normalized=(
+            shlex.join(tokens)
+            if tokens and all(name in _SAFE_ENV_VARS for name in env)
+            else normalized
+        ),
         executable=executable,
         argv=argv,
         env_assignments=tuple(env),
@@ -354,6 +426,8 @@ def _analyze_subcommand(text: str) -> ShellSubcommand:
         workspace_write=workspace_write,
         cwd_change=executable in {"cd", "pushd", "popd", "chdir"},
         git_metadata_write=git_write,
+        git_capability=git_capability,
+        unsafe_git_override=unsafe_git_override,
     )
 
 
@@ -389,6 +463,8 @@ def _classify_simple(executable: str, argv: tuple[str, ...], normalized: str) ->
                 return "read_only", True, False, False, False
             return "dangerous", False, False, True, True
         return "unknown", False, False, False, False
+    if executable in {"cd", "pushd", "popd", "chdir"}:
+        return ("read_only", True, False, False, False) if len(argv) <= 1 else ("unknown", False, False, False, False)
     if executable in {"python", "python3", "node", "ruby", "perl", "sh", "bash", "zsh"}:
         if executable in {"python", "python3"} and len(argv) >= 2 and argv[:2] == ("-m", "pytest"):
             return "workspace_write", False, False, True, False
@@ -407,6 +483,28 @@ def _classify_simple(executable: str, argv: tuple[str, ...], normalized: str) ->
     if executable in {"ruff", "black", "isort", "prettier", "eslint", "cargo", "go", "make"}:
         return "workspace_write", False, False, True, False
     return "unknown", False, False, False, False
+
+
+def _git_capability(executable: str, argv: tuple[str, ...]) -> GitCapability:
+    if executable != "git" or not argv:
+        return "none"
+    subcommand = argv[0]
+    if subcommand in {"status", "diff", "log", "show", "branch", "rev-parse", "ls-files"}:
+        return "read"
+    if subcommand == "add":
+        return "stage"
+    if subcommand == "commit":
+        if any(flag in {"--amend", "--no-verify", "-n"} for flag in argv[1:]):
+            return "destructive"
+        return "commit"
+    if subcommand in {"fetch", "pull", "push", "clone"}:
+        return "network"
+    if subcommand == "config":
+        read_flags = {"--get", "--get-all", "--get-regexp", "--list", "-l", "--show-origin", "--show-scope"}
+        return "read" if any(flag in read_flags for flag in argv[1:]) else "config"
+    if subcommand in {"reset", "clean", "restore", "checkout", "switch", "merge", "rebase", "rm", "mv", "tag", "worktree", "submodule", "filter-branch"}:
+        return "destructive"
+    return "unknown"
 
 
 def _aggregate_risk(

@@ -748,13 +748,21 @@ def _decide_tool_permission_outcome(
     # rule can remove a prompt only after Seatbelt is available; it cannot
     # turn an unavailable sandbox or a hard-danger command into an allow.
     if ToolCapability.RUN_SHELL in descriptor.capabilities or tool_name in SHELL_TOOLS:
+        if bool(arguments.get("dangerouslyDisableSandbox") or arguments.get("dangerously_disable_sandbox")):
+            return _outcome(
+                PermissionAction.HARD_DENY,
+                "dangerouslyDisableSandbox is a retired tool argument and cannot bypass the Shell sandbox",
+                risk=PermissionRisk.DANGEROUS,
+                agent_instruction="Run the command normally; only the host can authorize a one-shot fallback after a real sandbox failure.",
+                metadata=metadata,
+            )
         shell_report = shell_policy_report(
             command=str(arguments.get("command", "")),
             mode=mode,
             cwd=cwd,
             run_config=run_config,
             run_in_background=bool(arguments.get("run_in_background", arguments.get("runInBackground", False))),
-            dangerously_disable_sandbox=bool(arguments.get("dangerously_disable_sandbox", arguments.get("dangerouslyDisableSandbox", False))),
+            dangerously_disable_sandbox=False,
             user_direct_shell=user_direct_shell,
         )
         shell_outcome = shell_report.outcome
@@ -813,7 +821,7 @@ def _decide_tool_permission_outcome(
             cwd=cwd,
             run_config=run_config,
             run_in_background=bool(arguments.get("run_in_background", arguments.get("runInBackground", False))),
-            dangerously_disable_sandbox=bool(arguments.get("dangerously_disable_sandbox", arguments.get("dangerouslyDisableSandbox", False))),
+            dangerously_disable_sandbox=False,
             user_direct_shell=user_direct_shell,
         ).outcome
 
@@ -1274,12 +1282,11 @@ def _command_or_name_matches(pattern: str, value: str) -> bool:
 
 
 def _bash_rule_matches(rule: PermissionRule, arguments: dict) -> bool:
-    from agentlab.shell_analysis import analyze_shell_command, strip_for_rule
+    from agentlab.shell_analysis import analyze_shell_command
 
     specifier = rule.specifier.strip()
     for parameter, aliases in (
         ("run_in_background", ("run_in_background", "runInBackground")),
-        ("dangerouslyDisableSandbox", ("dangerously_disable_sandbox", "dangerouslyDisableSandbox")),
     ):
         prefix = f"{parameter}:"
         if specifier.startswith(prefix):
@@ -1289,14 +1296,12 @@ def _bash_rule_matches(rule: PermissionRule, arguments: dict) -> bool:
     if specifier.startswith("command:"):
         return False
     plan = analyze_shell_command(str(arguments.get("command") or ""))
-    if plan.parse_status != "ok" and rule.action == PermissionRuleAction.ALLOW:
+    if not plan.analysis_confident and rule.action == PermissionRuleAction.ALLOW:
         return False
-    allow_rule = rule.action == PermissionRuleAction.ALLOW
-    for subcommand in plan.subcommands:
-        subject = strip_for_rule(subcommand.text, allow_rule=allow_rule)
+    for subject in plan.rule_subjects:
         if not _command_or_name_matches(specifier, subject):
             return False
-    return bool(plan.subcommands)
+    return bool(plan.rule_subjects)
 
 
 def _mcp_rule_matches(pattern: str, subject: str) -> bool:

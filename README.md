@@ -151,7 +151,7 @@ TUI 内的基本交互：
 | `edit_file(file_path, old_string, new_string, replace_all=false)` | 基于完整读取凭证做精确文本替换 |
 | `write_file(file_path, content)` | 创建文件，或基于完整读取凭证覆盖已有文件 |
 | `apply_patch` | 原子化的多文件 patch |
-| `Bash(command, timeout?, description?, run_in_background?, dangerouslyDisableSandbox?)` | 在 macOS Seatbelt 中执行 Bash 兼容命令；默认 timeout 为 120000 ms，前台超时后转后台，workspace 变化生成 transaction |
+| `Bash(command, timeout?, description?, run_in_background?)` | 在 macOS Seatbelt 中执行 Bash 兼容命令；默认 timeout 为 120000 ms，前台超时后转后台，workspace 变化生成 transaction |
 | `ShellJobRead(job_id, offset?, limit?)` / `ShellJobStop(job_id)` | 增量读取后台命令状态与完整输出，或终止整个进程组 |
 | `web_search` / `web_fetch` | 公网搜索与抓取已批准的 URL |
 | `Agent` / `SendMessage` / `apply_agent_candidate` | 派发子代理、与后台子代理通信、审核并采纳子代理的沙盒改动 |
@@ -189,15 +189,15 @@ managed-settings.json                     # 组织托管配置
 
 用户级和 managed 设置可以完整生效。项目级与本地 settings 默认不可信：未 trust 时只能添加 `deny`/`ask`、切到 `plan`、关闭 auto 或危险 bypass、增加 filesystem deny 或 `sandbox.network.deniedDomains`；`allow`、Auto reviewer、filesystem allow 和联网放行等扩大权限的字段会被忽略并显示在 `/permissions`。普通本地读取本来就是广泛开放的，`additionalDirectories` 仅作为 legacy 字段读取并提示迁移，不再扩大 Shell cwd 或写入能力。即使项目已被信任，`sandbox.network.allowedPorts` 和 `shell.trustedBootstrap` 仍只能由用户级或 managed 设置开启。TUI 只会信任“当前工作区 + Git 身份 + 两份 settings 摘要”的组合；settings 或 Git 身份变化后自动失效。CLI/headless 保持受限，不会替项目文件写入信任记录。
 
-Bash 权限顺序固定为：硬安全边界/managed deny → 敏感路径和危险命令 → `deny`/显式 `ask` → `allow`/本次授权/已批准域名 → mode 的 sandbox 内默认策略 → 人工或 Auto reviewer。复合命令逐个子命令匹配，安全 wrapper 和环境变量前缀会按规则类型剥离；解析失败、命令替换或超过 50 个子命令时视为 `unknown`，不能自动放行。`rm -rf /`、删除 home、远程脚本 pipe shell、直接写 `.git/*` 等 circuit breaker 不能被规则或 Auto reviewer 放行。`/doctor` 会检查 `tree-sitter` / `tree-sitter-bash` 是否可用；若显示 parser unavailable，执行 `uv sync` 后重启。不会自动安装依赖，模型发起的 Bash 在解析器不可用时仍会 fail closed。
+Bash 权限顺序固定为：硬安全边界/managed deny → 敏感路径和危险命令 → `deny`/显式 `ask` → `allow`/本次授权/已批准域名 → mode 的 sandbox 内默认策略 → 人工或 Auto reviewer。复合命令逐个子命令匹配，安全 wrapper 和环境变量前缀会按规则类型剥离；无法可靠分析的动态语法、语法错误或超过 50 个子命令不能自动放行。Tree-sitter 不可用时，受限 legacy tokenizer 仍会处理无替换、无 heredoc 的平面常见命令及 `&&`/`||`/管道，所以搜索、测试和 `cd <workspace> && git status` 不会因为解析器短暂不可用而额外审批；超出该子集仍按 `unknown` 进入 review。`rm -rf /`、删除 home、远程脚本 pipe shell、直接写 `.git/*` 等 circuit breaker 不能被规则或 Auto reviewer 放行。`/doctor` 会报告主 parser 或 legacy 降级状态；不会自动安装依赖。
 
 模型和子代理的 `Bash` 在 macOS 以外、或 `sandbox-exec` 不可用时一律 fail closed。Seatbelt backend 从声明式 `EffectiveSandboxPolicy` 编译 profile：普通本地源码可读取，写入仍限 workspace、runtime 与用户精确授权的根；真实 home 中的 SSH/云凭据、浏览器和 Git 凭据、Keychain、AgentLab 控制目录及真实 `.env` 均拒绝读取。`.env.example`、`.sample`、`.template` 不属于真实环境文件，可正常读取。外部写入只能由用户批准精确文件或目录，Auto reviewer 无权授权。Shell 子进程不能直接连接外网，只能连接 AgentLab 的 loopback HTTP/HTTPS CONNECT 代理；Bash 与 `web_fetch` 共用精确 hostname / `*.example.com` 规则、公开地址验证和 DNS pinning。IP 字面量、localhost、私网/链路本地/非公网 DNS 结果均被拒绝，默认只允许 80/443，额外端口必须在用户级或 managed `sandbox.network.allowedPorts` 中显式列出。`deny` 始终优先。后台 job 遇到未预批准的动态 hostname 会直接拒绝，不在后台弹审批。
 
 Auto reviewer 是一次独立 provider 调用，不复用主 Agent 推理；它只接收 `review_required` 的越界请求，并返回 `allow | deny | escalate`、风险等级、原因和仅当前调用有效的 `once` grant。宿主程序会把高风险、凭据、workspace 外写入、关闭 sandbox、破坏性 Git/MCP、发布或删除外部数据强制转人工或拒绝。超时、无效 JSON 和 provider 不可用时不执行：交互模式转人工，非交互模式拒绝。连续三次同类拒绝后停止自动重试并提示替代方案。
 
-`safeSnapshot` 默认只持久化白名单环境变量，绝不保存或回放登录 shell 的 alias、function 与 `setopt`。只有用户级或 managed 明确设置 `shell.trustedBootstrap: true` 才会捕获并回放这类 bootstrap；`minimal` 仍可用。每次运行和后台 job 都会记录 backend 状态、有效网络策略与违规摘要。即使命令用后续 `echo` 把退出码变为 0，Seatbelt 拒绝也会使 Bash 结果报错并标记 `partial_execution`；`/doctor` 会显示 backend/profile 探针、环境模式、有效端口、被忽略的非可信配置和本 session 违规数量。
+`safeSnapshot` 默认只持久化白名单环境变量，绝不保存或回放登录 shell 的 alias、function 与 `setopt`。只有用户级或 managed 明确设置 `shell.trustedBootstrap: true` 才会捕获并回放这类 bootstrap；`minimal` 仍可用。每次运行和后台 job 都会记录 backend 状态、有效网络策略与违规摘要。命令 exit 0 时，stderr 中的 Seatbelt 噪声仅作为 `partial` 诊断保留，不会伪装成失败；只有非零退出且有明确 Seatbelt 证据才是 `sandbox_blocked`。此时可按 `sandbox.allowUnsandboxedFallback` 最多重试一次：网络先扩展本次 sandbox 域名授权，关闭 sandbox 的回退只允许已证明只读、无网络、无敏感路径的本地命令；Auto reviewer 以外的风险均转人工或拒绝。`shell.interactiveStallMs`（默认 20000）会终止无输出且等待交互输入的后台任务，并标记为 `awaiting_input`。
 
-`dangerouslyDisableSandbox=true` 仍会被解析并明确拒绝：v1 没有可以替代 Seatbelt 的普通 shell 后端，因此不会用人工确认换取无 sandbox 执行。`!command` 复用同一 Bash runtime 并标记为 `user_direct`：Seatbelt 可用时，用户输入命令本身就是一次性授权，即使 AST 暂时无法分类，也不会再弹重复确认。硬拒绝、用户显式 `deny` / `ask` 规则、未授权网络 hostname、无 sandbox 和无法完整 rewind 的命令仍保留原有阻断或人工确认；这条直接命令规则也不会放宽模型或子代理 Bash 的权限。
+`dangerouslyDisableSandbox` 已从模型可见的 Bash 参数中移除；遗留调用会明确拒绝，不能通过工具参数关闭边界。`!command` 复用同一 Bash runtime 并标记为 `user_direct`：Seatbelt 可用时，用户输入命令本身就是一次性授权，即使 AST 暂时无法分类，也不会再弹重复确认。硬拒绝、用户显式 `deny` / `ask` 规则、未授权网络 hostname、无 sandbox 和无法完整 rewind 的命令仍保留原有阻断或人工确认；这条直接命令规则也不会放宽模型或子代理 Bash 的权限。
 
 ---
 
@@ -244,7 +244,7 @@ user-invocable: true                       # 可选，false 则不注册为斜�
 - 会话记录默认存放在用户目录 `~/.agentlab/`，与项目工作区里的 `.agentlab/`（仅存配置）是分开的两套体系。
 - 每个「工作区 + 会话」对应一份 append-only 的 JSONL transcript，配合独立的 artifact、transaction、subagent、plan、task 存储分层落盘，即使中途崩溃也能从 transcript 确定性地重建状态，不依赖某个聚合快照。
 - Session v8 的 `seq` 表示物理追加顺序，`parent_id` 表示当前逻辑分支。rewind 不删历史，而是从旧消息接出新分支，废弃分支仍可审计。
-- v8 新增 `compact_boundary`、`microcompact_boundary`、`shell_cwd_changed`、`shell_job_*`、`shell_domain_decision` 和 `tool_selection` 事件。恢复时会还原 session cwd、域名授权、文件版本和 job 历史；崩溃前仍为 running 的 job 标记为 interrupted，不尝试根据旧 PID 重连。
+- v8 新增 `compact_boundary`、`microcompact_boundary`、`shell_cwd_changed`、`shell_job_*`、`shell_domain_decision`、`shell_sandbox_retry` 和 `tool_selection` 事件。`shell_sandbox_retry` 只保存两次执行的结构化结果、升级原因、审批来源和一次性 grant，不重复保存完整输出。恢复时会还原 session cwd、域名授权、文件版本和 job 历史；崩溃前仍为 running 的 job 标记为 interrupted，不尝试根据旧 PID 重连。
 - 每次模型响应完成还会写入 `model_completed` runtime event，持久化该次 provider 调用耗时；TUI 恢复后据此显示稳定的思考时长。早期 session 缺少该事件时不猜测时长，仍可按旧事件投影工具详情。
 - v8 boundary 保存 trigger/phase、source/retained message ids、preserved segment、token 统计、summary message id、cache telemetry 和 restore warnings。
 - v4-v7 transcript 只进入 legacy viewer。writer、`--resume` 和 `--continue` 都不会把旧会话当成可执行 session，也不做双写或自动转换。
@@ -252,7 +252,7 @@ user-invocable: true                       # 可选，false 则不注册为斜�
 - 后台 Bash 保存启动快照，完成后生成 observed diff；如果期间出现其他 AgentLab transaction，则降级为 `non_rewindable_concurrent`，只做审计，不声称全部变化都属于该 job。
 - 每条 Agent 用户消息都会创建 checkpoint；文件首次在该轮被修改前，before-state 会进入内容寻址 ArtifactStore，回合结束时冻结 end manifest。`/rewind` 的菜单只投影当前逻辑分支，显示该回合最终净 diff 的文件数和增删行数；选中代码作用域后才展示 diff 并校验 workspace 外部漂移，再恢复“代码和会话”“仅代码”或“仅会话”。
 - prompt history 独立存放在 `~/.agentlab/prompt-history/<project-key>.jsonl`，保存原始 prompt、shell 模式、session ID 和时间，不把 `@file` 展开的模型文本写入历史。历史记录不自动去重或裁剪；损坏行会被跳过。
-- Transaction 保存 before/after artifact、digest、diff、run/tool/checkpoint 关联。`/undo` 只撤销单次 transaction；`/diff` 将当前工作区的 `git diff HEAD` 与本会话各 run 的实际 transaction 分开审阅。Git 侧严格只读：不提供分支比较、历史浏览、stage/unstage、revert 或其他 Git 写操作。
+- Transaction 保存 before/after artifact、digest、diff、run/tool/checkpoint 关联。`/undo` 只撤销单次 transaction；`/diff` 将当前工作区的 `git diff HEAD` 与本会话各 run 的实际 transaction 分开审阅。Git 读能力（`status`、`diff`、`show`、`log`、`branch`、`rev-parse`、`ls-files`）可直接执行；`add` 和普通 `commit -m` 仍要审查并在 Seatbelt 中运行，重置、清理、切换分支、合并、变基、推送和配置修改必须人工处理或拒绝。
 - journal 无法确认外部混合状态时会阻止后续写入；`/recovery` 只提供“保留当前 workspace”的安全解锁，不会静默覆盖文件。
 - 工具调用会先持久化「即将执行」再真正执行；如果进程在执行途中崩溃，恢复时会把这类调用标记为 interrupted，不会自动重跑一遍。
 - 上下文接近预算上限时先运行 microcompact；仍超阈值时执行无工具模型摘要 full compact。压缩会追加 boundary，不改写或删除原始历史，`/compact` 可异步手动触发、列出 full/micro 记录或查看完整 boundary metadata。

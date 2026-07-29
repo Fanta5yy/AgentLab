@@ -7,6 +7,7 @@ import json
 import os
 import signal
 from contextlib import suppress
+from dataclasses import replace
 from pathlib import Path
 from uuid import uuid4
 
@@ -15,8 +16,10 @@ from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator
 from agentlab.permissions import PermissionDecision, PermissionMode, ToolCapability, permission_context_from_run_config, resolve_workspace_path, shell_policy_report
 from agentlab.shell_errors import shell_unavailable_message, shell_unavailable_metadata
 from agentlab.shell_config import shell_config_from_run_config
+from agentlab.shell_analysis import strip_noop_cwd_prefix
 from agentlab.shell_jobs import ShellJobManager, ShellJobRecord
 from agentlab.shell_runner import ShellExecutionOrigin, ShellRunRequest, ShellRunner
+from agentlab.shell_policy import ShellExecutionRoute
 from agentlab.core.file_mutations import (
     FileSnapshot,
     FileVersion,
@@ -872,7 +875,6 @@ class BashArgs(BaseModel):
     timeout_ms: int = Field(default=120_000, ge=1, le=600_000, alias="timeout")
     description: str = ""
     run_in_background: bool = Field(default=False, alias="run_in_background")
-    dangerously_disable_sandbox: bool = Field(default=False, alias="dangerouslyDisableSandbox")
 
 
 def verification_cache_paths() -> list[str]:
@@ -893,19 +895,28 @@ class BashTool(WorkspaceTool):
 
     async def run(self, args: BashArgs, ctx: ToolExecutionContext) -> ToolResult:
         cwd = self._shell_cwd(ctx)
+        command = strip_noop_cwd_prefix(args.command, cwd)
         mode = PermissionMode.normalize(ctx.permission_mode)
         config = shell_config_from_run_config(ctx.run_config)
         requested_timeout = args.timeout_ms if "timeout_ms" in args.model_fields_set else config.default_timeout_ms
         timeout_ms = min(requested_timeout, config.max_timeout_ms)
         policy = shell_policy_report(
-            command=args.command,
+            command=command,
             mode=mode,
             cwd=cwd,
             run_config=ctx.run_config,
             run_in_background=args.run_in_background,
-            dangerously_disable_sandbox=args.dangerously_disable_sandbox,
             tool_call_id=ctx.tool_call_id,
         )
+        authorization = getattr(ctx, "shell_authorization", None)
+        if authorization is not None and authorization.route == ShellExecutionRoute.UNSANDBOXED_RETRY:
+            policy = replace(policy, sandboxed=False, authorization=authorization)
+        if policy.plan.parse_status == "invalid_syntax":
+            return ToolResult(
+                ToolStatus.ERROR,
+                "Bash syntax is invalid. Fix the command before retrying.",
+                {"error_type": "shell_syntax", "retryable": True, **policy.metadata()},
+            )
         if policy.permission_decision == PermissionDecision.DENY:
             if not policy.sandbox_available:
                 return ToolResult(
@@ -1010,7 +1021,7 @@ class BashTool(WorkspaceTool):
 
         result = await ShellRunner().run(
             ShellRunRequest(
-                command=args.command,
+                command=command,
                 cwd=cwd,
                 workspace=self.cwd,
                 timeout_ms=timeout_ms,

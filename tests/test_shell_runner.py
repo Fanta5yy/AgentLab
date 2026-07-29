@@ -5,6 +5,7 @@ import os
 import shutil
 import subprocess
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -14,6 +15,7 @@ from agentlab.permissions import PermissionAction, PermissionContext, Permission
 from agentlab.session_runtime import SessionRuntime
 from agentlab.shell_config import SandboxNetworkConfig, ShellConfig
 from agentlab.shell_runner import SandboxStatus, ShellExecutionOrigin, ShellRunRequest, ShellRunner, SeatbeltBackend
+from agentlab.shell_policy import ShellAuthorization, ShellExecutionRoute
 from agentlab.tools import create_default_registry
 from agentlab.tools.base import ToolExecutionContext, ToolStatus
 
@@ -71,7 +73,7 @@ async def test_seatbelt_allows_mkdir_p_for_an_absolute_workspace_path(tmp_path: 
 
 
 @pytest.mark.asyncio
-async def test_seatbelt_violation_is_not_masked_by_a_later_successful_command(tmp_path: Path) -> None:
+async def test_seatbelt_violation_is_a_partial_result_when_the_main_command_succeeds(tmp_path: Path) -> None:
     session = _session(tmp_path)
     outside = tmp_path.parent / f"{tmp_path.name}-blocked-root"
     outside.mkdir()
@@ -81,9 +83,10 @@ async def test_seatbelt_violation_is_not_masked_by_a_later_successful_command(tm
         _context(session, AgentRunConfig(shell_config=ShellConfig())),
     )
 
-    assert result.status == ToolStatus.ERROR
+    assert result.status == ToolStatus.OK
     assert result.metadata["return_code"] == 0
-    assert result.metadata["error_type"] == "sandbox_violation"
+    assert result.metadata["shell_outcome"] == "partial"
+    assert result.metadata["error_type"] is None
     assert result.metadata["partial_execution"] is True
     assert any(item["kind"] == "filesystem" for item in result.metadata["sandbox_violations"])
     assert not (outside / "nested").exists()
@@ -119,6 +122,73 @@ async def test_background_job_persists_sandbox_violation_metadata(tmp_path: Path
 
 
 @pytest.mark.asyncio
+async def test_shell_result_semantics_keep_no_match_out_of_the_error_path(tmp_path: Path) -> None:
+    session = _session(tmp_path)
+    result = await create_default_registry(tmp_path).run_validated(
+        "Bash",
+        {"command": "rg token-that-does-not-exist ."},
+        _context(session, AgentRunConfig(shell_config=ShellConfig())),
+    )
+
+    assert result.status == ToolStatus.OK, f"{result.content}\nmetadata={result.metadata}"
+    assert result.metadata["return_code"] == 1
+    assert result.metadata["shell_outcome"] == "informational"
+    session.close()
+
+
+@pytest.mark.asyncio
+async def test_host_issued_one_shot_retry_can_run_without_seatbelt(tmp_path: Path) -> None:
+    session = _session(tmp_path)
+    config = AgentRunConfig(shell_config=ShellConfig())
+    primary = shell_policy_report(command="printf retry-ok", mode=PermissionMode.AUTO, cwd=tmp_path, run_config=config)
+    retry_policy = replace(
+        primary,
+        sandboxed=False,
+        authorization=ShellAuthorization(ShellExecutionRoute.UNSANDBOXED_RETRY, "test-grant"),
+    )
+    result = await ShellRunner().run(
+        ShellRunRequest(
+            command="printf retry-ok",
+            cwd=tmp_path,
+            workspace=tmp_path,
+            timeout_ms=5_000,
+            policy=retry_policy,
+            config=config.shell_config,
+            permission_mode=PermissionMode.AUTO,
+        ),
+        ToolExecutionContext(session=session, artifact_session=session, run_config=config, permission_mode=PermissionMode.AUTO),
+    )
+
+    assert result.status == ToolStatus.OK
+    assert result.metadata["sandboxed"] is False
+    assert "retry-ok" in result.content
+    session.close()
+
+
+@pytest.mark.asyncio
+async def test_background_prompt_is_stopped_as_awaiting_input(tmp_path: Path) -> None:
+    session = _session(tmp_path)
+    config = AgentRunConfig(shell_config=ShellConfig(interactive_stall_ms=1_000))
+    started = await create_default_registry(tmp_path).run_validated(
+        "Bash",
+        {"command": "printf 'Password:'; sleep 3", "run_in_background": True},
+        _context(session, config),
+    )
+    job_id = started.metadata["background_job_id"]
+    record = None
+    for _ in range(50):
+        await asyncio.sleep(0.05)
+        record = session.shell_jobs.read(job_id)
+        if record is not None and record.status == "awaiting_input":
+            break
+
+    assert record is not None
+    assert record.status == "awaiting_input"
+    assert record.awaiting_input is True
+    session.close()
+
+
+@pytest.mark.asyncio
 async def test_seatbelt_blocks_sensitive_file_reads_and_git_controls(tmp_path: Path) -> None:
     (tmp_path / ".env").write_text("SECRET=1\n", encoding="utf-8")
     (tmp_path / ".git" / "hooks").mkdir(parents=True)
@@ -129,7 +199,7 @@ async def test_seatbelt_blocks_sensitive_file_reads_and_git_controls(tmp_path: P
     secret = await registry.run_validated("Bash", {"command": "cat .env"}, _context(session, config))
     hook = await registry.run_validated("Bash", {"command": "touch .git/hooks/pre-commit"}, _context(session, config))
 
-    assert secret.status == ToolStatus.ERROR
+    assert secret.status == ToolStatus.DENIED
     assert "SECRET=1" not in secret.content
     assert hook.status == ToolStatus.DENIED
     await session.shell_jobs.stop_all()
@@ -156,13 +226,12 @@ async def test_seatbelt_allows_sensitive_workspace_metadata_but_denies_content_a
     assert listing.metadata["return_code"] == 0
     assert ".agentlab" in listing.content
     assert ".env" in listing.content
-    assert secret.status == ToolStatus.ERROR
+    assert secret.status == ToolStatus.DENIED
     assert "private history" not in secret.content
-    assert secret.metadata["error_type"] == "sandbox_violation"
-    assert secret.metadata["retryable"] is False
-    assert write.status == ToolStatus.ERROR
+    assert secret.metadata["shell_sensitive_path_reference"] is True
+    assert write.status == ToolStatus.DENIED
     assert not (agentlab_dir / "blocked.txt").exists()
-    assert dynamic_env_write.status == ToolStatus.ERROR
+    assert dynamic_env_write.status == ToolStatus.DENIED
     assert not (tmp_path / ".env.generated").exists()
     await session.shell_jobs.stop_all()
     session.close()

@@ -7,6 +7,8 @@ import inspect
 import json
 import os
 import signal
+import re
+from time import monotonic
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -16,7 +18,8 @@ from uuid import uuid4
 from agentlab.storage._atomic import atomic_write_json
 
 
-ShellJobStatus = Literal["queued", "running", "completed", "failed", "stopped", "interrupted"]
+ShellJobStatus = Literal["queued", "running", "awaiting_input", "completed", "failed", "stopped", "interrupted"]
+_INTERACTIVE_PROMPT_RE = re.compile(r"(?:password|passphrase|username|enter .*:|\[y/n\]|\(y/n\)|continue\?)[^\n]*$", re.IGNORECASE)
 CompletionCallback = Callable[["ShellJobRecord"], Awaitable[None] | None]
 CleanupCallback = Callable[[], Awaitable[None] | None]
 
@@ -50,6 +53,7 @@ class ShellJobRecord:
     transaction_id: str = ""
     rewindable: bool = False
     transaction_state: str = ""
+    awaiting_input: bool = False
 
 
 @dataclass(slots=True)
@@ -92,6 +96,7 @@ class ShellJobManager:
         final_cwd_path: Path,
         emit_progress,
         output_limit: int,
+        interactive_stall_ms: int = 20_000,
         blocked_hosts: Callable[[], set[str]] | None = None,
         on_complete: CompletionCallback | None = None,
         cleanup: CleanupCallback | None = None,
@@ -107,6 +112,7 @@ class ShellJobManager:
             env=env,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
+            stdin=asyncio.subprocess.DEVNULL,
             preexec_fn=os.setsid if hasattr(os, "setsid") else None,
         )
         record = ShellJobRecord(
@@ -130,6 +136,7 @@ class ShellJobManager:
                 final_cwd_path,
                 emit_progress,
                 output_limit,
+                interactive_stall_ms,
                 blocked_hosts=blocked_hosts,
                 on_complete=on_complete,
                 cleanup=cleanup,
@@ -222,6 +229,7 @@ class ShellJobManager:
         final_cwd_path: Path,
         emit_progress,
         output_limit: int,
+        interactive_stall_ms: int,
         *,
         blocked_hosts: Callable[[], set[str]] | None,
         on_complete: CompletionCallback | None,
@@ -229,9 +237,11 @@ class ShellJobManager:
     ) -> None:
         lock = asyncio.Lock()
         captured = 0
+        last_output_at = monotonic()
+        saw_interactive_prompt = False
 
         async def drain(stream: asyncio.StreamReader | None, channel: str, bucket: list[str]) -> None:
-            nonlocal captured
+            nonlocal captured, last_output_at, saw_interactive_prompt
             if stream is None:
                 return
             while True:
@@ -239,6 +249,8 @@ class ShellJobManager:
                 if not chunk:
                     return
                 text = chunk.decode("utf-8", errors="replace")
+                last_output_at = monotonic()
+                saw_interactive_prompt = saw_interactive_prompt or bool(_INTERACTIVE_PROMPT_RE.search(text))
                 if captured < output_limit:
                     remaining = output_limit - captured
                     bucket.append(text[:remaining])
@@ -260,6 +272,20 @@ class ShellJobManager:
             asyncio.create_task(drain(job.process.stdout, "stdout", job.stdout)),
             asyncio.create_task(drain(job.process.stderr, "stderr", job.stderr)),
         ]
+        async def watchdog() -> None:
+            while job.process.returncode is None:
+                await asyncio.sleep(0.25)
+                if not job.record.backgrounded or not saw_interactive_prompt:
+                    continue
+                if (monotonic() - last_output_at) * 1000 < interactive_stall_ms:
+                    continue
+                job.record.awaiting_input = True
+                job.record.status = "awaiting_input"
+                job.record.stopped = True
+                self._signal(job.process, signal.SIGTERM)
+                return
+
+        watchdog_task = asyncio.create_task(watchdog(), name=f"shell-job-watchdog:{job.record.job_id}")
         try:
             await job.process.wait()
             await asyncio.gather(*readers)
@@ -270,11 +296,15 @@ class ShellJobManager:
             job.record.status = "interrupted"
             raise
         finally:
+            watchdog_task.cancel()
+            await asyncio.gather(watchdog_task, return_exceptions=True)
             job.record.return_code = job.process.returncode
             job.record.completed_at = _now()
-            if job.record.stopped:
+            if job.record.status == "awaiting_input":
+                pass
+            elif job.record.stopped:
                 job.record.status = "stopped"
-            elif job.record.status != "interrupted":
+            elif job.record.status not in {"interrupted", "awaiting_input"}:
                 job.record.status = "completed" if job.process.returncode == 0 else "failed"
             try:
                 final_cwd = Path(final_cwd_path.read_text(encoding="utf-8").strip()).resolve()
@@ -297,7 +327,15 @@ class ShellJobManager:
                     job.record.transaction_state = f"error:{type(exc).__name__}"
             self._save(job.record)
             self.active.pop(job.record.job_id, None)
-            event = "shell_job_stopped" if job.record.stopped else "shell_job_interrupted" if job.record.status == "interrupted" else "shell_job_completed"
+            event = (
+                "shell_job_awaiting_input"
+                if job.record.status == "awaiting_input"
+                else "shell_job_stopped"
+                if job.record.stopped
+                else "shell_job_interrupted"
+                if job.record.status == "interrupted"
+                else "shell_job_completed"
+            )
             self._event(event, job.record)
             if cleanup is not None:
                 try:
@@ -311,7 +349,7 @@ class ShellJobManager:
     def _event(self, event: str, record: ShellJobRecord) -> None:
         payload = asdict(record)
         try:
-            self.session.append(event, payload, force_fsync=event in {"shell_job_completed", "shell_job_stopped", "shell_job_interrupted"})
+            self.session.append(event, payload, force_fsync=event in {"shell_job_completed", "shell_job_stopped", "shell_job_interrupted", "shell_job_awaiting_input"})
         except Exception:
             pass
         if self.notify is not None:

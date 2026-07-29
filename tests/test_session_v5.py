@@ -31,6 +31,29 @@ def test_session_v8_branches_parent_chain_and_keeps_abandoned_audit(tmp_path: Pa
     session.close()
 
 
+def test_shell_sandbox_retry_audit_is_persisted(tmp_path: Path) -> None:
+    session = runtime(tmp_path)
+    session.append(
+        "shell_sandbox_retry",
+        {
+            "tool_call_id": "bash-1",
+            "command": "git status --short",
+            "first_result": {"status": "error", "outcome": "sandbox_blocked"},
+            "upgrade": {"eligible": True, "reason": "read-only fallback"},
+            "approval": {"source": "auto_reviewer", "approved": True},
+            "grant": "shell-retry-test",
+            "second_result": {"status": "ok", "outcome": "success"},
+        },
+        force_fsync=True,
+    )
+
+    events = [entry for entry in session.reader.iter_entries() if entry.type == "shell_sandbox_retry"]
+    assert len(events) == 1
+    assert events[0].payload["approval"] == {"source": "auto_reviewer", "approved": True}
+    assert events[0].payload["second_result"]["outcome"] == "success"
+    session.close()
+
+
 def test_conversation_rewind_does_not_read_or_overwrite_workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     session = runtime(tmp_path)
     first = session.append_message({"role": "user", "content": "first"})

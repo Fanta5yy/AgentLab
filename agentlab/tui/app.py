@@ -561,7 +561,7 @@ class AgentLabApp(App[None]):
             self._queue_background_completion(payload)
         # Foreground Bash results are already rendered in the tool transcript. Only
         # surface completion notifications for commands that kept running in background.
-        if event_type in {"shell_job_completed", "shell_job_stopped", "shell_job_interrupted"} and payload.get("backgrounded"):
+        if event_type in {"shell_job_completed", "shell_job_stopped", "shell_job_interrupted", "shell_job_awaiting_input"} and payload.get("backgrounded"):
             if self.state.footer.busy:
                 self._shell_job_completions.append(dict(payload))
             else:
@@ -2039,7 +2039,7 @@ class AgentLabApp(App[None]):
                 CommandPanelItem("Mode", detail=f"backend={shell.sandbox_backend}; enabled={shell.enabled}; behavior follows {self.permission_mode.value}", disabled=True),
                 CommandPanelItem("Filesystem", detail=f"allowWrite={list(shell.filesystem.allow_write) or ['workspace']}; denyWrite={list(shell.filesystem.deny_write)}; denyRead={list(shell.filesystem.deny_read)}", disabled=True),
                 CommandPanelItem("Network", detail=f"ports={list(shell.network.allowed_ports)}; allow={list(shell.network.allowed_domains)}; deny={list(shell.network.denied_domains)}; session={sorted(self.runtime.run_config.shell_session_allowed_domains)}", disabled=True),
-                CommandPanelItem("Runtime", detail=f"fail-closed; trustedBootstrap={shell.trusted_bootstrap}; projectTrusted={getattr(context, 'project_trusted', False)}", disabled=True),
+                CommandPanelItem("Runtime", detail=f"fail-closed; unsandboxedFallback={shell.allow_unsandboxed_fallback}; interactiveStallMs={shell.interactive_stall_ms}; trustedBootstrap={shell.trusted_bootstrap}; projectTrusted={getattr(context, 'project_trusted', False)}", disabled=True),
             ],
         )
 
@@ -2361,7 +2361,7 @@ class AgentLabApp(App[None]):
             f"- shell AST parser: {parser_status}\n- session schema: {self.store.schema_version}\n"
             f"- sandbox: {sandbox.backend} {'available' if sandbox.available else 'unavailable'} ({sandbox.reason})\n"
             f"- sandbox profile: {sandbox.profile_compilation}; capabilities: {', '.join(sandbox.capabilities) or 'none'}\n"
-            f"- shell environment: {shell.environment}; trusted bootstrap: {'on' if getattr(shell, 'trusted_bootstrap', False) else 'off'}\n"
+            f"- shell environment: {shell.environment}; fallback: {'on' if shell.allow_unsandboxed_fallback else 'off'}; interactive stall: {shell.interactive_stall_ms}ms; trusted bootstrap: {'on' if getattr(shell, 'trusted_bootstrap', False) else 'off'}\n"
             f"- sandbox network: ports {', '.join(str(port) for port in getattr(shell.network, 'allowed_ports', (80, 443)))}; "
             f"domains {len(shell.network.allowed_domains)} allow / {len(shell.network.denied_domains)} deny\n"
             f"- ignored untrusted sandbox settings: {', '.join(ignored_settings) or 'none'}\n"

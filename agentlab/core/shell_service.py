@@ -38,7 +38,6 @@ class DirectShellService:
             {
                 "command": command,
                 "description": "User-authored !command",
-                "dangerouslyDisableSandbox": False,
             },
         )
         await self.agent._emit_event("run_started", run_state, {"user_text": f"!{command}", "model": "direct-shell", "source": "shell"})

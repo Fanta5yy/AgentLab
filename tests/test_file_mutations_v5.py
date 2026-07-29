@@ -35,15 +35,18 @@ def test_file_tool_schemas_are_strict_and_use_claude_style_names(tmp_path: Path)
     read = registry.get("read_file").args_model
     write = registry.get("write_file").args_model
     edit = registry.get("edit_file").args_model
+    bash = registry.get("Bash").args_model
 
     assert read.model_validate({"file_path": "a.py"}).file_path == "a.py"
     assert write.model_validate({"file_path": "a.py", "content": "x"}).file_path == "a.py"
     assert edit.model_validate({"file_path": "a.py", "old_string": "x", "new_string": "y"}).old_string == "x"
+    assert "dangerouslyDisableSandbox" not in bash.model_json_schema()["properties"]
     for model, value in (
         (read, {"path": "a.py"}),
         (read, {"file_path": "a.py", "offset_line": 1}),
         (write, {"path": "a.py", "content": "x"}),
         (edit, {"file_path": "a.py", "old": "x", "new": "y"}),
+        (bash, {"command": "pwd", "dangerouslyDisableSandbox": True}),
     ):
         with pytest.raises(Exception):
             model.model_validate(value)

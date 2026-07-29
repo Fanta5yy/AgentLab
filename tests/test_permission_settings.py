@@ -208,6 +208,26 @@ def test_invalid_network_allowed_ports_are_ignored_and_config_validation_rejects
         validate_shell_config(ShellConfig(network=SandboxNetworkConfig(allowed_ports=(80, 80))))
     with pytest.raises(ValueError, match="trustedBootstrap"):
         validate_shell_config(ShellConfig(trusted_bootstrap="true"))  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="interactiveStallMs"):
+        validate_shell_config(ShellConfig(interactive_stall_ms=10))
+
+
+def test_shell_fallback_and_stall_settings_follow_trust_rules(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    _write_json(
+        home / ".agentlab" / "settings.json",
+        {"sandbox": {"allowUnsandboxedFallback": False}, "shell": {"interactiveStallMs": 12_000}},
+    )
+    _write_json(
+        tmp_path / ".agentlab" / "settings.json",
+        {"sandbox": {"allowUnsandboxedFallback": True}},
+    )
+
+    loaded = load_permission_settings(tmp_path, home=home)
+
+    assert loaded.shell_config.allow_unsandboxed_fallback is False
+    assert loaded.shell_config.interactive_stall_ms == 12_000
+    assert "project.sandbox.allowUnsandboxedFallback" in loaded.ignored_untrusted_fields
 
 
 def test_project_trust_expires_when_git_identity_changes(tmp_path: Path) -> None:

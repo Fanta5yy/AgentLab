@@ -4,9 +4,20 @@ import json
 import stat
 from pathlib import Path
 
+import pytest
+
 import agentlab.shell_environment as shell_environment
 from agentlab.session_runtime import SessionRuntime
 from agentlab.shell_environment import ShellEnvironmentSnapshot
+
+
+@pytest.fixture(autouse=True)
+def clear_shell_environment_snapshot_cache() -> None:
+    """Capture monkeypatches must not leak a synthetic PATH into later tests."""
+
+    shell_environment._SNAPSHOT_CACHE.clear()
+    yield
+    shell_environment._SNAPSHOT_CACHE.clear()
 
 
 def test_shell_environment_capture_filters_secret_names(monkeypatch) -> None:

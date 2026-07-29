@@ -100,6 +100,10 @@ class ShellEnvironmentSnapshot:
             "TMPDIR": str(temp),
             "PYTHONDONTWRITEBYTECODE": "1",
             "GIT_OPTIONAL_LOCKS": "0",
+            "GIT_EDITOR": "true",
+            "GIT_TERMINAL_PROMPT": "0",
+            "PAGER": "cat",
+            "GIT_PAGER": "cat",
             # Apple Git invokes xcrun.  Disable its per-user temp cache so
             # the shell sandbox never needs access to the shared Darwin temp
             # directory outside this command's runtime directory.

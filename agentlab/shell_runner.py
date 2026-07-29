@@ -16,15 +16,18 @@ from agentlab.permissions import ApprovalPolicy, PermissionMode, effective_permi
 from agentlab.shell_config import ShellConfig
 from agentlab.shell_environment import ShellEnvironmentSnapshot
 from agentlab.shell_jobs import ActiveShellJob, ShellJobManager
-from agentlab.shell_policy import ShellPolicyReport
+from agentlab.shell_policy import ShellExecutionRoute, ShellPolicyReport
 from agentlab.shell_proxy import DomainPolicy, DomainProxy
 from agentlab.shell_sandbox import (
     EffectiveSandboxPolicy,
     SandboxExecution,
+    SandboxFailure,
     SandboxStatus,
+    SandboxViolation,
     SeatbeltBackend,
     ShellSandboxBackend,
     detect_sandbox_violations,
+    classify_sandbox_failure,
     shell_sandbox_backend,
 )
 from agentlab.tool_artifacts import preview_with_artifact
@@ -37,6 +40,17 @@ class ShellExecutionOrigin(StrEnum):
     AGENT = "agent"
     SUBAGENT = "subagent"
     USER_DIRECT = "user_direct"
+
+
+class ShellOutcome(StrEnum):
+    SUCCESS = "success"
+    INFORMATIONAL = "informational"
+    PARTIAL = "partial"
+    COMMAND_FAILED = "command_failed"
+    SANDBOX_BLOCKED = "sandbox_blocked"
+    TIMED_OUT = "timed_out"
+    INTERRUPTED = "interrupted"
+    BACKGROUNDED = "backgrounded"
 
 
 # Backward-compatible import aliases for callers that previously imported the
@@ -68,7 +82,11 @@ class ShellRunner:
             return ToolResult(ToolStatus.ERROR, "Bash requires an active v8 session.", {"error_type": "session_required"})
         permission = permission_context_from_run_config(ctx.run_config, mode=request.permission_mode)
         effective_permission = effective_permission_policy(permission)
-        if not request.policy.sandboxed and not effective_permission.dangerous_bypass:
+        unsandboxed_retry = (
+            request.policy.authorization.route == ShellExecutionRoute.UNSANDBOXED_RETRY
+            and bool(request.policy.authorization.grant_id)
+        )
+        if not request.policy.sandboxed and not effective_permission.dangerous_bypass and not unsandboxed_retry:
             return ToolResult(
                 ToolStatus.ERROR,
                 "Bash execution was blocked because this AgentLab version requires an available macOS Seatbelt sandbox.",
@@ -114,7 +132,13 @@ class ShellRunner:
 
         sandboxed = request.policy.sandboxed
         backend = shell_sandbox_backend(request.config)
-        status = backend.status() if sandboxed else SandboxStatus("none", True, "explicit dangerous bypass", ("full_access",), "not_applicable")
+        status = backend.status() if sandboxed else SandboxStatus(
+            "none",
+            True,
+            "one-shot approved unsandboxed retry" if unsandboxed_retry else "explicit dangerous bypass",
+            ("full_access",),
+            "not_applicable",
+        )
         if sandboxed and not status.available:
             shutil.rmtree(runtime_dir, ignore_errors=True)
             return ToolResult(
@@ -188,6 +212,7 @@ class ShellRunner:
             final_cwd_path=final_cwd_path,
             emit_progress=ctx.emit_progress,
             output_limit=request.config.max_output_chars,
+            interactive_stall_ms=request.config.interactive_stall_ms,
             blocked_hosts=lambda: set(proxy.blocked_hosts),
             on_complete=on_complete,
             cleanup=cleanup,
@@ -360,7 +385,9 @@ def _background_result(
             "sandbox_status": job.record.sandbox_status,
             "sandbox_violations": list(job.record.sandbox_violations),
             "partial_execution": job.record.partial_execution,
+            "awaiting_input": job.record.awaiting_input,
             "effective_network_policy": job.record.effective_network_policy,
+            "shell_outcome": ShellOutcome.BACKGROUNDED.value,
         },
     )
 
@@ -375,7 +402,12 @@ def _completed_result(job: ActiveShellJob, request: ShellRunRequest, ctx: ToolEx
         f"exit={job.record.return_code}\n\nSTDOUT:\n{stdout}\nSTDERR:\n{stderr}"
     )
     violations = list(job.record.sandbox_violations)
-    sandbox_denied = bool(violations)
+    parsed_violations = tuple(
+        SandboxViolation(str(item.get("kind") or "filesystem"), str(item.get("summary") or "Seatbelt denied an operation"), str(item.get("evidence") or ""))
+        for item in violations
+    )
+    failure = classify_sandbox_failure(return_code=job.record.return_code, violations=parsed_violations)
+    outcome = _interpret_shell_outcome(job, request, failure)
     metadata = {
         **request.policy.metadata(),
         "stdout": stdout,
@@ -393,23 +425,14 @@ def _completed_result(job: ActiveShellJob, request: ShellRunRequest, ctx: ToolEx
         "sandbox_status": job.record.sandbox_status,
         "sandbox_violations": violations,
         "partial_execution": job.record.partial_execution,
+        "awaiting_input": job.record.awaiting_input,
         "effective_network_policy": job.record.effective_network_policy,
         "cwd_reset": cwd_reset,
-        "error_type": (
-            "timeout"
-            if job.record.timed_out and not job.record.backgrounded
-            else "sandbox_violation"
-            if sandbox_denied
-            else None
-            if job.record.return_code == 0
-            else "tool_error"
-        ),
-        "retryable": False if sandbox_denied else None,
-        "recommended_next_action": (
-            "The sandbox denied a protected path. Do not retry the same Bash command; use Glob, Grep, or Read for workspace discovery."
-            if sandbox_denied
-            else ""
-        ),
+        "shell_outcome": outcome.value,
+        "sandbox_failure": failure.metadata() if failure is not None else None,
+        "error_type": _shell_error_type(outcome),
+        "retryable": outcome == ShellOutcome.SANDBOX_BLOCKED,
+        "recommended_next_action": _shell_next_action(outcome, failure),
     }
     preview, metadata = preview_with_artifact(
         ctx=ctx,
@@ -418,7 +441,49 @@ def _completed_result(job: ActiveShellJob, request: ShellRunRequest, ctx: ToolEx
         metadata=metadata,
         limit=min(ctx.output_limit, request.config.max_output_chars),
     )
-    return ToolResult(ToolStatus.OK if job.record.return_code == 0 and not sandbox_denied else ToolStatus.ERROR, preview, metadata)
+    return ToolResult(
+        ToolStatus.OK if outcome in {ShellOutcome.SUCCESS, ShellOutcome.INFORMATIONAL, ShellOutcome.PARTIAL} else ToolStatus.ERROR,
+        preview,
+        metadata,
+    )
+
+
+def _interpret_shell_outcome(
+    job: ActiveShellJob,
+    request: ShellRunRequest,
+    failure: SandboxFailure | None,
+) -> ShellOutcome:
+    if job.record.status == "interrupted":
+        return ShellOutcome.INTERRUPTED
+    if job.record.timed_out and not job.record.backgrounded:
+        return ShellOutcome.TIMED_OUT
+    if failure is not None:
+        return ShellOutcome.SANDBOX_BLOCKED
+    if job.record.return_code == 0:
+        return ShellOutcome.PARTIAL if job.record.sandbox_violations else ShellOutcome.SUCCESS
+    executables = {item.executable for item in request.policy.plan.subcommands}
+    if job.record.return_code == 1 and executables and executables <= {"rg", "grep", "diff", "test", "["}:
+        return ShellOutcome.INFORMATIONAL
+    if job.record.return_code == 1 and executables == {"find"}:
+        return ShellOutcome.PARTIAL
+    return ShellOutcome.COMMAND_FAILED
+
+
+def _shell_error_type(outcome: ShellOutcome) -> str | None:
+    return {
+        ShellOutcome.SANDBOX_BLOCKED: "sandbox_violation",
+        ShellOutcome.TIMED_OUT: "timeout",
+        ShellOutcome.INTERRUPTED: "interrupted",
+        ShellOutcome.COMMAND_FAILED: "tool_error",
+    }.get(outcome)
+
+
+def _shell_next_action(outcome: ShellOutcome, failure: SandboxFailure | None) -> str:
+    if outcome != ShellOutcome.SANDBOX_BLOCKED or failure is None:
+        return ""
+    if failure.kind == "network":
+        return "Request the exact hostname capability and retry inside the sandbox."
+    return "A one-time read-only sandbox fallback may be requested when the command has no side effects."
 
 
 def _resolve_setting_path(workspace: Path, value: str) -> Path:

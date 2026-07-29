@@ -36,6 +36,8 @@ class ShellConfig:
     max_timeout_ms: int = 600_000
     max_output_chars: int = 30_000
     background_on_timeout: bool = True
+    allow_unsandboxed_fallback: bool = True
+    interactive_stall_ms: int = 20_000
     environment: ShellEnvironmentMode = "safeSnapshot"
     trusted_bootstrap: bool = False
 
@@ -53,12 +55,16 @@ def validate_shell_config(config: ShellConfig, _mode=None) -> None:
         raise ValueError("shell.maxTimeoutMs cannot exceed 600000")
     if config.max_output_chars < 1 or config.max_output_chars > 150_000:
         raise ValueError("shell.maxOutputChars must be between 1 and 150000")
+    if config.interactive_stall_ms < 1_000 or config.interactive_stall_ms > config.max_timeout_ms:
+        raise ValueError("shell.interactiveStallMs must be between 1000 and shell.maxTimeoutMs")
     if config.sandbox_backend != "seatbelt":
         raise ValueError("sandbox.backend must be seatbelt")
     if config.environment not in {"safeSnapshot", "minimal"}:
         raise ValueError("shell.environment must be safeSnapshot or minimal")
     if not isinstance(config.trusted_bootstrap, bool):
         raise ValueError("shell.trustedBootstrap must be a boolean")
+    if not isinstance(config.allow_unsandboxed_fallback, bool):
+        raise ValueError("sandbox.allowUnsandboxedFallback must be a boolean")
     if any(
         isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65_535
         for port in config.network.allowed_ports

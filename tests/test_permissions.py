@@ -20,9 +20,12 @@ from agentlab.permissions import (
     resolve_workspace_path,
 )
 from agentlab.core.models import AgentRunConfig
+import agentlab.shell_analysis as shell_analysis
 from agentlab.shell_analysis import analyze_shell_command, classify_shell_display_category, shell_parser_diagnostic
 from agentlab.shell_config import SandboxNetworkConfig, ShellConfig, load_shell_config
 from agentlab.permissions import shell_policy_report
+from agentlab.shell_policy import unsandboxed_retry_permission
+from agentlab.permissions import effective_permission_policy
 
 
 def test_permission_mode_cycles_through_interactive_modes() -> None:
@@ -386,7 +389,7 @@ def test_shell_policy_mode_semantics(tmp_path: Path) -> None:
     assert accept_install_report.permission_decision == (PermissionDecision.ASK if accept_install_report.sandbox_available else PermissionDecision.DENY)
 
 
-def test_shell_parser_failure_is_diagnostic_and_fails_closed(
+def test_shell_parser_failure_uses_bounded_legacy_analysis(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -397,13 +400,16 @@ def test_shell_parser_failure_is_diagnostic_and_fails_closed(
             raise ModuleNotFoundError(name)
         return original_import(name, *args, **kwargs)
 
+    monkeypatch.setattr(shell_analysis, "_TREE_SITTER_INITIALIZED", False)
+    monkeypatch.setattr(shell_analysis, "_TREE_SITTER_PARSER", None)
     monkeypatch.setattr(builtins, "__import__", blocked_tree_sitter)
     plan = analyze_shell_command("ls -la")
 
-    assert plan.parse_status == "error"
-    assert plan.parser_backend == "tree_sitter_bash"
+    assert plan.parse_status == "legacy"
+    assert plan.parser_backend == "legacy_tokenizer"
     assert plan.parser_error_code == "tree_sitter_unavailable"
-    assert not plan.read_only
+    assert plan.read_only
+    assert not plan.analysis_confident
     assert plan.metadata()["shell_parser_error_code"] == "tree_sitter_unavailable"
     diagnostic = shell_parser_diagnostic()
     assert not diagnostic.available
@@ -423,7 +429,7 @@ def test_shell_parser_failure_is_diagnostic_and_fails_closed(
         cwd=tmp_path,
         user_direct_shell=True,
     )
-    assert normal == PermissionDecision.ASK
+    assert normal == PermissionDecision.ALLOW
     assert direct == PermissionDecision.ALLOW
 
 
@@ -496,7 +502,7 @@ def test_user_direct_shell_preserves_explicit_and_os_safety_boundaries(
     assert explicit_ask.action == PermissionAction.REVIEW_REQUIRED
     assert explicit_deny.action == PermissionAction.HARD_DENY
     assert network.action == PermissionAction.REVIEW_REQUIRED
-    assert unsandboxed.action == PermissionAction.BLOCKED_BY_SANDBOX
+    assert unsandboxed.action == PermissionAction.HARD_DENY
 
 
 def test_shell_display_category_mirrors_claude_code_exploration_labels() -> None:
@@ -505,6 +511,37 @@ def test_shell_display_category_mirrors_claude_code_exploration_labels() -> None
     assert classify_shell_display_category("cat README.md | head -20") == "read"
     assert classify_shell_display_category("git status --short") == "shell"
     assert classify_shell_display_category("echo ready && mkdir generated") == "shell"
+
+
+def test_auto_shell_normal_workflow_stays_inside_sandbox_without_review(tmp_path: Path) -> None:
+    for command in (
+        "rg TODO .",
+        "cd " + str(tmp_path) + " && git status --short",
+        "pytest -q",
+        "printf generated > generated.txt",
+    ):
+        report = shell_policy_report(command=command, mode=PermissionMode.AUTO, cwd=tmp_path)
+        assert report.outcome.action == PermissionAction.ALLOW
+        assert report.sandboxed is report.sandbox_available
+
+
+def test_git_capabilities_and_external_writes_use_separate_boundaries(tmp_path: Path) -> None:
+    assert shell_policy_report(command="git status --short", mode=PermissionMode.AUTO, cwd=tmp_path).outcome.action == PermissionAction.ALLOW
+    assert shell_policy_report(command="git add README.md", mode=PermissionMode.AUTO, cwd=tmp_path).outcome.action == PermissionAction.REVIEW_REQUIRED
+    destructive = shell_policy_report(command="git reset --hard", mode=PermissionMode.AUTO, cwd=tmp_path)
+    assert destructive.outcome.action == PermissionAction.REVIEW_REQUIRED
+    assert destructive.outcome.metadata["auto_review_forbidden"] is True
+    assert shell_policy_report(command="GIT_INDEX_FILE=.git/alt git status", mode=PermissionMode.AUTO, cwd=tmp_path).outcome.action == PermissionAction.HARD_DENY
+    assert shell_policy_report(command="cd /tmp && touch outside", mode=PermissionMode.AUTO, cwd=tmp_path).outcome.action == PermissionAction.REVIEW_REQUIRED
+
+
+def test_unsandboxed_retry_is_limited_to_read_only_local_commands(tmp_path: Path) -> None:
+    report = shell_policy_report(command="git status --short", mode=PermissionMode.AUTO, cwd=tmp_path)
+    policy = effective_permission_policy(PermissionContext(mode=PermissionMode.AUTO))
+    assert unsandboxed_retry_permission(report, policy=policy, config=ShellConfig()).action == PermissionAction.REVIEW_REQUIRED
+    for command in ("pytest -q", "curl https://example.com", "cat .agentlab/history.jsonl", "cd /tmp && touch outside"):
+        candidate = shell_policy_report(command=command, mode=PermissionMode.AUTO, cwd=tmp_path)
+        assert unsandboxed_retry_permission(candidate, policy=policy, config=ShellConfig()).action == PermissionAction.HARD_DENY
 
 
 def test_shell_policy_structured_outcomes(tmp_path: Path) -> None:

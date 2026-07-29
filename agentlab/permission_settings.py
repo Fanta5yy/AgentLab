@@ -41,6 +41,7 @@ class PermissionSettings:
     allow_managed_permission_rules_only: bool = False
     sandbox_enabled: bool | None = None
     sandbox_backend: str | None = None
+    sandbox_allow_unsandboxed_fallback: bool | None = None
     filesystem_allow_write: tuple[str, ...] | None = None
     filesystem_deny_write: tuple[str, ...] | None = None
     filesystem_deny_read: tuple[str, ...] | None = None
@@ -52,6 +53,7 @@ class PermissionSettings:
     shell_max_timeout_ms: int | None = None
     shell_max_output_chars: int | None = None
     shell_background_on_timeout: bool | None = None
+    shell_interactive_stall_ms: int | None = None
     shell_environment: str | None = None
     shell_trusted_bootstrap: bool | None = None
     auto_review_model: str = ""
@@ -331,6 +333,12 @@ def load_permission_settings(
                 if _last("shell_background_on_timeout") is not None
                 else True
             ),
+            allow_unsandboxed_fallback=(
+                _last("sandbox_allow_unsandboxed_fallback")
+                if _last("sandbox_allow_unsandboxed_fallback") is not None
+                else True
+            ),
+            interactive_stall_ms=int(_last("shell_interactive_stall_ms") or 20_000),
             environment=str(_last("shell_environment") or "safeSnapshot"),  # type: ignore[arg-type]
             trusted_bootstrap=bool(_last("shell_trusted_bootstrap") or False),
         ),
@@ -562,6 +570,9 @@ def _load_one(path: Path, scope: PermissionSettingsScope, *, cwd: Path) -> tuple
             allow_managed_permission_rules_only=bool(data.get("allowManagedPermissionRulesOnly", False)),
             sandbox_enabled=_optional_bool(sandbox, "enabled", "sandbox.enabled"),
             sandbox_backend=backend,
+            sandbox_allow_unsandboxed_fallback=_optional_bool(
+                sandbox, "allowUnsandboxedFallback", "sandbox.allowUnsandboxedFallback"
+            ),
             filesystem_allow_write=_string_tuple(filesystem, "allowWrite", "sandbox.filesystem.allowWrite"),
             filesystem_deny_write=_string_tuple(filesystem, "denyWrite", "sandbox.filesystem.denyWrite"),
             filesystem_deny_read=_string_tuple(filesystem, "denyRead", "sandbox.filesystem.denyRead"),
@@ -573,6 +584,7 @@ def _load_one(path: Path, scope: PermissionSettingsScope, *, cwd: Path) -> tuple
             shell_max_timeout_ms=_optional_int(shell, "maxTimeoutMs", "shell.maxTimeoutMs"),
             shell_max_output_chars=_optional_int(shell, "maxOutputChars", "shell.maxOutputChars"),
             shell_background_on_timeout=_optional_bool(shell, "backgroundOnTimeout", "shell.backgroundOnTimeout"),
+            shell_interactive_stall_ms=_optional_int(shell, "interactiveStallMs", "shell.interactiveStallMs"),
             shell_environment=environment,
             shell_trusted_bootstrap=_optional_bool(shell, "trustedBootstrap", "shell.trustedBootstrap"),
             auto_review_model=str(auto.get("model") or ""),
@@ -595,6 +607,8 @@ def _restrict_untrusted_workspace_settings(item: PermissionSettings) -> tuple[Pe
         ignored.append("sandbox.backend")
     if item.sandbox_enabled is not None:
         ignored.append("sandbox.enabled")
+    if item.sandbox_allow_unsandboxed_fallback is True:
+        ignored.append("sandbox.allowUnsandboxedFallback")
     if item.filesystem_allow_write is not None:
         ignored.append("sandbox.filesystem.allowWrite")
     if item.filesystem_allow_read is not None:
@@ -616,6 +630,7 @@ def _restrict_untrusted_workspace_settings(item: PermissionSettings) -> tuple[Pe
             disable_auto_mode=item.disable_auto_mode,
             approval_policy=item.approval_policy,
             allow_managed_permission_rules_only=False,
+            sandbox_allow_unsandboxed_fallback=(False if item.sandbox_allow_unsandboxed_fallback is False else None),
             filesystem_deny_write=item.filesystem_deny_write,
             filesystem_deny_read=item.filesystem_deny_read,
             network_denied_domains=item.network_denied_domains,
@@ -623,6 +638,7 @@ def _restrict_untrusted_workspace_settings(item: PermissionSettings) -> tuple[Pe
             shell_max_timeout_ms=item.shell_max_timeout_ms,
             shell_max_output_chars=item.shell_max_output_chars,
             shell_background_on_timeout=item.shell_background_on_timeout,
+            shell_interactive_stall_ms=item.shell_interactive_stall_ms,
             shell_environment=item.shell_environment,
         ),
         tuple(ignored),
