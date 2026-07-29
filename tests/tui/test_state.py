@@ -156,6 +156,27 @@ def test_thinking_defaults_to_single_line_summary_and_expands_on_demand() -> Non
     assert "that must stay collapsed" in expanded
 
 
+def test_expanded_tool_details_use_a_continuation_rail() -> None:
+    state = AppState()
+    entry = TranscriptEntry(
+        id="run:model:1:tool:shell",
+        kind=TranscriptKind.TOOL,
+        tool_name="Bash",
+        arguments={"command": "pytest -q"},
+        content="first line\nsecond line",
+        metadata={"exit_code": 0, "duration_ms": 1200},
+        expanded=True,
+    )
+    state.transcript.upsert(entry)
+
+    rendered = _render_text(TranscriptEntryWidget(state, entry.id, default_tool_renderers())._render_entry(entry))
+
+    assert "● Ran" in rendered
+    assert "  ⎿ Exit status: 0" in rendered
+    assert "Output:" in rendered
+    assert "second line" in rendered
+
+
 def test_read_tools_roll_up_into_expandable_group() -> None:
     state = AppState()
     reduce_event(state, adapt_runtime_event("run_started", {"run_id": "run-1", "user_text": "read"}))
@@ -295,6 +316,7 @@ def test_expanded_group_shows_only_latest_thinking_before_tool_details() -> None
     assert "latest thought" in rendered
     assert "older thought" not in rendered
     assert rendered.index("latest thought") < rendered.index("● Read")
+    assert "  ⎿ " in rendered
 
 
 def test_tool_progress_without_model_call_updates_bound_tool_without_model_zero_entry() -> None:

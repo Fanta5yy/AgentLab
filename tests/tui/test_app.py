@@ -20,6 +20,7 @@ from agentlab.tui.components import AgentPanel, ActivityPane, CompletionMenu, Pr
 from agentlab.tui.decisions import DecisionKind
 from agentlab.tui.events import Region
 from agentlab.tui.controllers import PromptHistoryNavigator
+from agentlab.tui.palette import palette_for
 from agentlab.tui.screens import CommandPanelScreen, ResumeSessionScreen, RewindCheckpointScreen
 from agentlab.tui.state import AgentViewState, PromptSubmission, QueueItem, ThemeName, TranscriptKind
 from tests.conftest import FakeProvider, FakeTurn
@@ -75,8 +76,10 @@ async def test_shell_parser_diagnostic_is_shown_at_startup_and_in_doctor(
 
     async with app.run_test(size=(80, 24)) as pilot:
         await pilot.pause()
-        startup_messages = [entry.content for entry in app.state.transcript.entries.values()]
-        assert any("Shell AST parser is unavailable" in message and "uv sync" in message for message in startup_messages)
+        footer = app.query_one(TwoLineFooter)
+        secondary = footer.query_one("#footer-secondary", Static)
+        assert "Shell AST parser unavailable" in secondary.render().plain
+        assert not any("Shell AST parser is unavailable" in entry.content for entry in app.state.transcript.entries.values())
 
         await app._cmd_doctor("")
         doctor_messages = [entry.content for entry in app.state.transcript.entries.values()]
@@ -88,6 +91,49 @@ async def test_shell_parser_diagnostic_is_shown_at_startup_and_in_doctor(
             and "ignored untrusted sandbox settings:" in message
             for message in doctor_messages
         )
+
+
+@pytest.mark.asyncio
+async def test_user_prompt_uses_a_full_width_role_surface_and_compact_marker(tmp_path: Path) -> None:
+    app = AgentLabApp(cwd=tmp_path, provider=FakeProvider([]))
+    async with app.run_test(size=(80, 24)) as pilot:
+        await app._on_runtime_event("run_started", {"run_id": "run", "user_text": "Inspect the TUI"})
+        await pilot.pause()
+
+        entry = next(item for item in app.state.transcript.entries.values() if item.kind == TranscriptKind.USER)
+        widget = app.query_one(TranscriptView).widgets[entry.id]
+        colors = palette_for(app.state)
+        console = Console(width=80, record=True, file=StringIO())
+        console.print(widget.render()._renderable)
+
+        assert widget.has_class("entry-user")
+        assert widget.styles.background.hex == colors.user_surface
+        assert console.export_text().lstrip().startswith("› Inspect the TUI")
+
+
+@pytest.mark.asyncio
+async def test_expanded_activity_group_uses_execution_surface(tmp_path: Path) -> None:
+    app = AgentLabApp(cwd=tmp_path, provider=FakeProvider([]))
+    payload = {
+        "run_id": "run",
+        "model_call": 1,
+        "tool_call_id": "read-1",
+        "name": "Read",
+        "arguments": {"file_path": "README.md"},
+        "status": "ok",
+        "result": "first line",
+    }
+    async with app.run_test(size=(80, 24)):
+        await app._on_runtime_event("run_started", {"run_id": "run", "user_text": "Inspect README"})
+        await app._on_runtime_event("tool_requested", payload)
+        await app._on_runtime_event("tool_finished", payload)
+        group = next(entry for entry in app.state.transcript.entries.values() if entry.kind == TranscriptKind.ACTIVITY_GROUP)
+
+        await app.action_toggle_details()
+
+        widget = app.query_one(TranscriptView).widgets[group.id]
+        assert widget.has_class("details-expanded")
+        assert widget.styles.background.hex == palette_for(app.state).execution_surface
 
 
 @pytest.mark.asyncio

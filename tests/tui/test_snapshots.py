@@ -37,6 +37,8 @@ SNAPSHOT_CASES = [
     ("plan-light-80x24", (80, 24), "agentlab-absolutely-light", "plan"),
     ("tools-dark-120x40", (120, 40), "agentlab-absolutely", "tools"),
     ("exploration-flow-dark-120x40", (120, 40), "agentlab-absolutely", "exploration_flow"),
+    ("expanded-execution-dark-120x40", (120, 40), "agentlab-absolutely", "expanded_execution"),
+    ("expanded-execution-light-120x40", (120, 40), "agentlab-absolutely-light", "expanded_execution"),
     ("queue-tasks-dark-80x24", (80, 24), "agentlab-absolutely", "queue_tasks"),
     ("single-agent-dark-80x24", (80, 24), "agentlab-absolutely", "single_agent"),
     ("agent-group-light-120x40", (120, 40), "agentlab-absolutely-light", "agent_group"),
@@ -62,6 +64,17 @@ async def test_tui_svg_snapshot(
     monkeypatch.setattr("agentlab.tui.components.monotonic", lambda: 10.0)
     monkeypatch.setattr("agentlab.tui.events.monotonic", lambda: 10.0)
     app = AgentLabApp(cwd=tmp_path, provider=FakeProvider([]))
+    monkeypatch.setattr(
+        app.runtime,
+        "context_details",
+        lambda: {
+            "active_tokens": 24_000,
+            "effective_window": 200_000,
+            "remaining_tokens": 176_000,
+            "auto_compact_threshold": 180_000,
+            "last_compact_type": "none",
+        },
+    )
     # Slash completion normally incorporates user-local recency. Snapshots
     # must describe a stable base command catalog; ordering itself is
     # covered by command-registry tests.
@@ -293,6 +306,10 @@ async def _populate(app: AgentLabApp, scenario: str) -> None:
         await app._on_runtime_event("run_started", {"run_id": "run-flow", "user_text": "Inspect the repository"})
         await app._on_runtime_event("model_completed", {"run_id": "run-flow", "model_call": 1, "duration_ms": 1200})
         await app._on_runtime_event(
+            "thinking_message",
+            {"run_id": "run-flow", "model_call": 1, "content": "I will inspect the repository structure before summarizing it."},
+        )
+        await app._on_runtime_event(
             "assistant_progress",
             {"run_id": "run-flow", "model_call": 1, "content": "I will inspect the repository structure first."},
         )
@@ -322,6 +339,10 @@ async def _populate(app: AgentLabApp, scenario: str) -> None:
             {"run_id": "run-flow", "model_call": 2, "content": "Now I will inspect the execution flow."},
         )
         await app._on_runtime_event("model_completed", {"run_id": "run-flow", "model_call": 2, "duration_ms": 2500})
+        await app._on_runtime_event(
+            "thinking_message",
+            {"run_id": "run-flow", "model_call": 2, "content": "I will inspect the execution events and record any failed reads."},
+        )
         second_tools = (
             ("shell-2", "Bash", {"command": "find agentlab -type f | sort"}, "ok", ""),
             ("read-2", "Read", {"file_path": "notes/missing.md"}, "error", "File not found"),
@@ -342,6 +363,10 @@ async def _populate(app: AgentLabApp, scenario: str) -> None:
                 await app._on_runtime_event("permission_requested", payload)
             await app._on_runtime_event("tool_started", payload)
             await app._on_runtime_event("tool_finished", {**payload, "status": status, "result": result})
+        return
+    if scenario == "expanded_execution":
+        await _populate(app, "exploration_flow")
+        await app.action_toggle_details()
         return
     if scenario == "approval":
         await app._on_runtime_event("run_started", {"run_id": "run-approval", "user_text": "Run the focused tests"})

@@ -22,3 +22,12 @@ def test_themed_markdown_uses_dracula_semantic_roles_instead_of_rich_defaults() 
     assert "#c9a8f7" in svg  # heading and table header
     assert "#e7b6d2" in svg  # secondary heading
     assert "#a9e4ed" in svg  # inline code
+
+
+def test_every_theme_defines_distinct_message_and_execution_surfaces() -> None:
+    for name in ThemeName:
+        palette = palette_for_name(name)
+        assert palette.user_surface != palette.background
+        assert palette.execution_surface != palette.background
+        assert palette.execution_gutter not in {palette.background, palette.execution_surface}
+        assert palette.utility_surface != palette.background

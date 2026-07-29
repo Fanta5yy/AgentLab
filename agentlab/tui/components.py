@@ -22,7 +22,7 @@ from agentlab.core.diff import DiffSet
 from agentlab.tui.decisions import DecisionKind, DecisionRequest
 from agentlab.tui.diff_render import EXPANDED_ROWS, INLINE_ROWS, DiffRenderOptions, render_diff_set
 from agentlab.tui.markdown import ThemedMarkdown
-from agentlab.tui.palette import palette_for
+from agentlab.tui.palette import SemanticPalette, palette_for
 from agentlab.tui.renderers import ToolPresentation, ToolRendererRegistry, default_tool_renderers
 from agentlab.tui.state import ActivitySummary, IDLE_AGENTS_ROW, AgentViewState, AppState, ComposerMode, TranscriptEntry, TranscriptKind, TranscriptState
 
@@ -100,15 +100,35 @@ class TranscriptEntryWidget(Static):
         if not force and self.rendered_revision == entry.revision:
             return
         self.rendered_revision = entry.revision
-        self.set_classes(f"transcript-entry entry-{entry.kind.value} status-{_css_name(entry.status)}")
+        expanded = entry.expanded and entry.kind in {
+            TranscriptKind.THINKING,
+            TranscriptKind.TOOL,
+            TranscriptKind.ACTIVITY_GROUP,
+        }
+        self.set_classes(
+            f"transcript-entry entry-{entry.kind.value} status-{_css_name(entry.status)}"
+            + (" details-expanded" if expanded else "")
+        )
+        self._sync_surface(entry, expanded=expanded)
         self.update(self._render_entry(entry))
+
+    def _sync_surface(self, entry: TranscriptEntry, *, expanded: bool) -> None:
+        """Apply role-specific surfaces without making presentation state durable."""
+
+        colors = palette_for(self.state)
+        if entry.kind == TranscriptKind.USER:
+            self.styles.background = colors.user_surface
+        elif expanded:
+            self.styles.background = colors.execution_surface
+        else:
+            self.styles.background = colors.background
 
     def _render_entry(self, entry: TranscriptEntry):
         colors = palette_for(self.state)
         if entry.id == "welcome":
             return self._render_welcome(entry)
         if entry.kind == TranscriptKind.USER:
-            return _role_grid("✨", Text(entry.content, style=f"bold {colors.role_user}"))
+            return _role_grid("›", Text(entry.content, style=f"bold {colors.role_user}"), marker_style=colors.role_user)
         if entry.kind == TranscriptKind.ASSISTANT:
             content = ThemedMarkdown(entry.content, colors) if entry.content else Text("Responding...", style=colors.text_dim)
             return _role_grid("●", content, marker_style=colors.text)
@@ -221,15 +241,15 @@ class TranscriptEntryWidget(Static):
         presentation = self.renderers.render(entry, self.state)
         colors = palette_for(self.state)
         tone = _tone_color(self.state, presentation.tone)
-        text = Text()
-        text.append(f"{presentation.marker} ", style=tone)
-        text.append(presentation.action, style=f"bold {tone}")
+        heading = Text()
+        heading.append(f"{presentation.marker} ", style=tone)
+        heading.append(presentation.action, style=f"bold {tone}")
         if presentation.label:
-            text.append(f" {presentation.label}", style=f"bold {colors.primary}")
+            heading.append(f" {presentation.label}", style=f"bold {colors.primary}")
         if presentation.argument:
-            text.append(f" ({_one_line(presentation.argument, 180)})", style=colors.text_dim)
+            heading.append(f" ({_one_line(presentation.argument, 180)})", style=colors.text_dim)
         if presentation.chip:
-            text.append(f" · {presentation.chip}", style=colors.text_dim)
+            heading.append(f" · {presentation.chip}", style=colors.text_dim)
         review = _structured_diff(entry)
         if review is not None:
             width = max(12, (self.size.width or 180) - 2)
@@ -243,7 +263,7 @@ class TranscriptEntryWidget(Static):
                     show_file_headers=len(review.files) > 1,
                 ),
             )
-            return Group(text, Padding(diff, (1, 0, 0, 2)))
+            return Group(heading, _execution_rail(diff, colors))
         preview = list(presentation.preview_lines)
         if entry.tool_name == "Agent" and str(entry.metadata.get("agent_id") or ""):
             preview = preview[:2]
@@ -252,9 +272,10 @@ class TranscriptEntryWidget(Static):
         # Unmounted reducer/widget tests have no active Textual app; mounted
         # entries use their live width while the fallback remains bounded.
         line_width = max(16, (self.size.width - 4) if self.size.width else 180)
-        for line in preview:
-            text.append(f"\n  {_one_line(line, line_width)}", style=colors.text_dim)
-        return text
+        if not preview:
+            return heading
+        lines = [Text(_one_line(line, line_width), style=colors.text_dim) for line in preview]
+        return Group(heading, _execution_rail(Group(*lines), colors))
 
     def _render_activity_group(self, entry: TranscriptEntry) -> Text:
         colors = palette_for(self.state)
@@ -288,7 +309,8 @@ class TranscriptEntryWidget(Static):
         if cancelled:
             text.append(f" · {cancelled} cancelled", style=colors.warning)
         if active and live_hint:
-            text.append(f"\n  ⎿ {_one_line(live_hint, 140)}", style=colors.text_dim)
+            text.append("\n  ⎿ ", style=colors.execution_gutter)
+            text.append(_one_line(live_hint, 140), style=colors.text_dim)
         return text
 
     def _render_expanded_activity_group(self, entry: TranscriptEntry):
@@ -303,7 +325,7 @@ class TranscriptEntryWidget(Static):
         renderables: list[Any] = []
         if latest_thinking is not None:
             heading = Text("∴ Thinking...", style=f"italic {colors.text_dim}")
-            renderables.append(Group(heading, Padding(ThemedMarkdown(latest_thinking.content, colors), (0, 0, 0, 2))))
+            renderables.append(Group(heading, Padding(ThemedMarkdown(latest_thinking.content, colors), (0, 0, 0, 4))))
 
         for member in members:
             if member.kind != TranscriptKind.TOOL:
@@ -408,6 +430,7 @@ class ActivityPane(Static):
             self.update("")
             return
         colors = palette_for(self.state)
+        self.styles.background = colors.utility_surface
         frames = BRAILLE_FRAMES if live.phase in {"composing", "thinking"} else WORK_FRAMES
         frame = frames[int(monotonic() / 0.08) % len(frames)]
         width = self.size.width or self.app.size.width
@@ -428,6 +451,7 @@ class WorkspacePane(Static):
             self.update("")
             return
         colors = palette_for(self.state)
+        self.styles.background = colors.utility_surface
         width = max(1, self.size.width or self.app.size.width)
         text = Text("─" * width, style=colors.border)
         if tasks:
@@ -455,6 +479,7 @@ class QueuePane(Static):
             self.update("")
             return
         colors = palette_for(self.state)
+        self.styles.background = colors.utility_surface
         text = Text("─" * max(1, self.size.width or self.app.size.width), style=colors.border)
         for item in items[:4]:
             if item.submission.shell:
@@ -520,6 +545,7 @@ class AgentPanel(Static):
             self.update("")
             return
         colors = palette_for(self.state)
+        self.styles.background = colors.utility_surface
         navigation = self.state.navigation
         selected = navigation.selected_subagent_id
         text = Text()
@@ -649,6 +675,7 @@ class PromptFrame(Horizontal):
     def sync(self, state: AppState) -> None:
         shell = state.composer.mode == ComposerMode.SHELL
         self.set_class(shell, "shell-mode")
+        self.styles.background = palette_for(state).surface
         marker = self.query_one("#prompt-marker", Static)
         marker.update("!" if shell else ">")
         self.border_title = " ! shell mode " if shell else ""
@@ -832,6 +859,7 @@ class TwoLineFooter(Vertical):
     def sync(self) -> None:
         footer = self.state.footer
         colors = palette_for(self.state)
+        self.styles.background = colors.utility_surface
         width = max(1, self.size.width or self.app.size.width)
         first = Text()
         mode_label, mode_style = _mode_indicator(footer.mode, colors)
@@ -871,17 +899,13 @@ class TwoLineFooter(Vertical):
             budget = f"calls: {footer.main_model_calls}+{footer.auxiliary_model_calls}"
             if footer.budget_continuations:
                 budget += f" | continued: {footer.budget_continuations}"
-        second = Text()
         notice = footer.notice
         if notice:
-            second.append(_one_line(notice, width), style=f"bold {colors.warning}")
-        if context:
-            available = max(0, width - second.cell_len - len(context) - (len(budget) + 3 if budget else 0))
-            second.append(" " * available)
-            second.append(context, style=colors.text)
-        if budget and second.cell_len + len(budget) + 3 <= width:
-            second.append(" | ", style=colors.text_muted)
-            second.append(budget, style=colors.text_dim)
+            second = Text(_one_line(notice, width), style=f"bold {colors.warning}")
+        elif context:
+            second = Text(context, style=colors.text)
+        else:
+            second = Text(budget, style=colors.text_dim)
         second.truncate(width, overflow="ellipsis")
         self.query_one("#footer-primary", Static).update(first)
         self.query_one("#footer-secondary", Static).update(second)
@@ -978,9 +1002,19 @@ def _approval_body(payload: dict[str, Any]) -> str:
 
 def _role_grid(marker: str, content: Any, marker_style: str = "") -> Table:
     table = Table.grid(padding=0, expand=True)
-    table.add_column(width=3, no_wrap=True)
+    table.add_column(width=2, no_wrap=True)
     table.add_column(ratio=1)
     table.add_row(Text(f"{marker} ", style=marker_style), content)
+    return table
+
+
+def _execution_rail(content: Any, colors: SemanticPalette) -> Table:
+    """Keep wrapped tool detail aligned under a Claude-style continuation rail."""
+
+    table = Table.grid(padding=0, expand=True)
+    table.add_column(width=4, no_wrap=True)
+    table.add_column(ratio=1)
+    table.add_row(Text("  ⎿ ", style=colors.execution_gutter), content)
     return table
 
 

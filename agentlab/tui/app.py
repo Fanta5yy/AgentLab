@@ -131,7 +131,7 @@ class AgentLabApp(App[None]):
 
     #transcript {
         height: 1fr;
-        padding: 1 1 0 1;
+        padding: 0 1;
         scrollbar-size-vertical: 1;
         background: $background;
     }
@@ -144,12 +144,20 @@ class AgentLabApp(App[None]):
         color: $text;
     }
 
-    .entry-user, .entry-assistant, .entry-thinking, .entry-tool, .entry-tool_group,
+    .entry-user, .entry-assistant, .entry-thinking, .entry-tool, .entry-activity_group,
     .entry-plan, .entry-compaction, .entry-step_summary {
         margin-top: 1;
     }
 
-    .entry-thinking, .entry-tool, .entry-tool_group, .entry-status, .entry-compaction, .entry-step_summary {
+    .entry-user {
+        padding: 0 1;
+    }
+
+    .details-expanded {
+        padding: 1 1;
+    }
+
+    .entry-thinking, .entry-tool, .entry-activity_group, .entry-status, .entry-compaction, .entry-step_summary {
         color: $text-muted;
     }
 
@@ -162,6 +170,7 @@ class AgentLabApp(App[None]):
         height: auto;
         max-height: 2;
         padding: 0 1;
+        background: $surface;
         color: $text-muted;
         display: none;
     }
@@ -171,6 +180,7 @@ class AgentLabApp(App[None]):
         max-height: 12;
         overflow-y: hidden;
         padding: 0 1;
+        background: $surface;
         color: $text-muted;
         display: none;
     }
@@ -180,14 +190,15 @@ class AgentLabApp(App[None]):
         max-height: 7;
         overflow-y: hidden;
         padding: 0 1;
+        background: $surface;
         display: none;
     }
 
     #composer-slot {
         height: auto;
-        min-height: 3;
+        min-height: 2;
         max-height: 18;
-        padding: 0;
+        padding: 0 1;
         background: $background;
     }
 
@@ -196,6 +207,7 @@ class AgentLabApp(App[None]):
         max-height: 8;
         overflow-y: hidden;
         padding: 0 1;
+        background: $surface;
         color: $text-muted;
         display: none;
     }
@@ -213,9 +225,9 @@ class AgentLabApp(App[None]):
         height: 3;
         min-height: 3;
         max-height: 10;
-        padding: 0 1;
+        padding: 0;
         border: round $panel;
-        background: $background;
+        background: $surface;
     }
 
     #prompt-frame:focus-within {
@@ -240,7 +252,7 @@ class AgentLabApp(App[None]):
         max-height: 8;
         padding: 0;
         border: none;
-        background: $background;
+        background: $surface;
         color: $text;
     }
 
@@ -285,7 +297,7 @@ class AgentLabApp(App[None]):
         height: 2;
         min-height: 2;
         padding: 0 1;
-        background: $background;
+        background: $surface;
         color: $text-muted;
     }
 
@@ -508,10 +520,11 @@ class AgentLabApp(App[None]):
             )
         parser = shell_parser_diagnostic()
         if not parser.available:
-            await self._add_system(
-                f"Shell AST parser is unavailable ({parser.error_code or 'tree_sitter_failure'}). "
-                "Agent-issued Bash commands will require approval. Run `uv sync`, then restart AgentLab."
+            diagnostic = (
+                "Shell AST parser unavailable; Bash commands require approval. "
+                "Run /doctor for details."
             )
+            self.state.footer.notice = f"{self.state.footer.notice} · {diagnostic}".strip(" ·")
         await self._refresh_regions(Region.TRANSCRIPT | Region.LIVE | Region.WORKSPACE | Region.QUEUE | Region.COMPOSER | Region.FOOTER | Region.AGENT_PANEL)
         self.query_one(PromptEditor).focus()
         if self.startup_prompt and not self._provider_startup_error:
