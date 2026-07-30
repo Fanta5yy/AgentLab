@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import IntFlag, auto
+from math import exp
 from time import monotonic
 from typing import Any
 
@@ -15,6 +16,8 @@ from agentlab.tui.state import (
     AgentViewState,
     ActivityItem,
     AppState,
+    COMPACTION_COMPLETION_SECONDS,
+    COMPACTION_COMPLETE_HOLD_SECONDS,
     CompactionProgressState,
     PresentationRow,
     ToolPresentationBinding,
@@ -205,10 +208,45 @@ def reduce_event(state: AppState, event: UiEvent) -> Region:
         _show_completed_thought(state, duration_ms, now=monotonic())
         return Region.TRANSCRIPT | Region.LIVE
 
-    if event_type in {"microcompact_start", "full_compact_start", "compact_restore_start"}:
+    if event_type == "full_compact_start":
+        compaction_id = str(payload.get("compaction_id") or f"{run_id}:{len(state.transcript.order)}")
+        progress = CompactionProgressState(
+            run_id=run_id,
+            compaction_id=compaction_id,
+            started_at=monotonic(),
+            phase="summarizing",
+            input_tokens=max(0, int(payload.get("before_tokens") or 0)),
+            effective_context_window_tokens=max(0, int(payload.get("effective_context_window_tokens") or 0)),
+        )
+        state.live.compaction = progress
+        state.live.visible = False
+        state.live.phase = "compacting"
+        state.live.label = ""
+        entry = TranscriptEntry(
+            id=f"compaction:{compaction_id}",
+            kind=TranscriptKind.COMPACTION,
+            run_id=run_id,
+            title="Compacting",
+            status="running",
+            metadata={**payload, "compaction_id": compaction_id},
+            streaming=True,
+        )
+        current = state.transcript.upsert(entry)
+        if current is not entry:
+            current.title = entry.title
+            current.status = entry.status
+            current.metadata.update(entry.metadata)
+            current.streaming = True
+            current.touch()
+        return Region.TRANSCRIPT | Region.FOOTER
+
+    if event_type == "compact_restore_start" and state.live.compaction is not None:
+        state.live.compaction.phase = "restoring"
+        return Region.TRANSCRIPT | Region.FOOTER
+
+    if event_type in {"microcompact_start", "compact_restore_start"}:
         labels = {
             "microcompact_start": ("Microcompacting", "Clearing old tool results"),
-            "full_compact_start": ("Compacting conversation...", "Generating handoff summary"),
             "compact_restore_start": ("Restoring context", "Reattaching durable session state"),
         }
         title, detail = labels[event_type]
@@ -217,44 +255,41 @@ def reduce_event(state: AppState, event: UiEvent) -> Region:
         if item_id not in state.live.order:
             state.live.order.append(item_id)
         state.live.visible = True
-        if event_type == "full_compact_start":
-            state.live.compaction = CompactionProgressState(
-                run_id=run_id,
-                compaction_id=str(payload.get("compaction_id") or ""),
-                started_at=monotonic(),
-                phase="summarizing",
-                input_tokens=max(0, int(payload.get("before_tokens") or 0)),
-            )
-            state.live.phase = "compacting"
-            state.live.label = title
-        elif event_type == "compact_restore_start" and state.live.compaction is not None:
-            state.live.compaction.phase = "restoring"
-            state.live.phase = "compacting"
-            state.live.label = "Restoring context..."
-        else:
-            state.live.phase = "waiting"
-            state.live.label = detail
+        state.live.phase = "waiting"
+        state.live.label = detail
         return Region.LIVE | Region.FOOTER
 
     if event_type == "compact_restore_end" and state.live.compaction is not None:
-        state.live.compaction.phase = "finalizing"
-        state.live.phase = "compacting"
-        state.live.label = "Finalizing compaction..."
-        return Region.LIVE | Region.FOOTER
+        return Region.TRANSCRIPT | Region.FOOTER
 
     if event_type in {"microcompact_end", "full_compact_end", "compact_failed", "compact_circuit_breaker", "compact_cancelled"}:
         for item in state.live.items.values():
             if ":compact:" in item.id and item.status in {"waiting", "running", "preparing"}:
                 item.status = "error" if event_type in {"compact_failed", "compact_circuit_breaker", "compact_cancelled"} else "done"
                 item.revision += 1
+        if event_type == "full_compact_end" and state.live.compaction is not None:
+            progress = state.live.compaction
+            now = monotonic()
+            progress.phase = "completing"
+            progress.completion_started_at = now
+            progress.completion_from_percent = _compact_estimated_progress(now - progress.started_at)
+            progress.completion_visible_until = now + COMPACTION_COMPLETION_SECONDS + COMPACTION_COMPLETE_HOLD_SECONDS
+            state.live.phase = "compacting"
+            state.live.label = ""
+            return Region.TRANSCRIPT | Region.FOOTER
         # The failure itself is rendered as a durable system message by the
         # foreground task. Keeping this transient pane visible would look like
         # a stuck compact after its task has already ended.
+        progress = state.live.compaction
+        if progress is not None:
+            entry_id = f"compaction:{progress.compaction_id}"
+            state.transcript.entries.pop(entry_id, None)
+            state.transcript.order = [item for item in state.transcript.order if item != entry_id]
         state.live.compaction = None
         state.live.label = ""
         state.live.visible = False
         state.live.phase = "idle"
-        return Region.LIVE | Region.FOOTER
+        return Region.TRANSCRIPT | Region.LIVE | Region.FOOTER
 
     if event_type in {"thinking_delta", "thinking_message"}:
         entry = _model_entry(state, event, TranscriptKind.THINKING)
@@ -485,18 +520,26 @@ def reduce_event(state: AppState, event: UiEvent) -> Region:
 
     if event_type in {"compaction_finished", "context_compacted", "microcompaction_finished", "microcompact_end"}:
         compaction_id = str(payload.get("compaction_id") or f"{run_id}:{len(state.transcript.order)}")
-        state.transcript.upsert(
-            TranscriptEntry(
-                id=f"compaction:{compaction_id}",
-                kind=TranscriptKind.COMPACTION,
-                run_id=run_id,
-                title="Microcompacted" if event_type in {"microcompaction_finished", "microcompact_end"} else "Compacted",
-                content=str(payload.get("summary_markdown") or payload.get("summary") or ""),
-                status=str(payload.get("strategy") or "completed"),
-                metadata=dict(payload),
-                expanded=state.transcript.all_steps_expanded,
-            )
+        entry = TranscriptEntry(
+            id=f"compaction:{compaction_id}",
+            kind=TranscriptKind.COMPACTION,
+            run_id=run_id,
+            title="Microcompacted" if event_type in {"microcompaction_finished", "microcompact_end"} else "Compacted",
+            content=str(payload.get("summary_markdown") or payload.get("summary") or ""),
+            status=str(payload.get("strategy") or "completed"),
+            metadata=dict(payload),
+            streaming=bool(state.live.compaction and state.live.compaction.compaction_id == compaction_id),
+            expanded=state.transcript.all_steps_expanded,
         )
+        current = state.transcript.upsert(entry)
+        if current is not entry:
+            current.title = entry.title
+            current.content = entry.content
+            current.status = entry.status
+            current.metadata = entry.metadata
+            current.streaming = entry.streaming
+            current.expanded = current.expanded or entry.expanded
+            current.touch()
         return Region.TRANSCRIPT | Region.FOOTER
 
     if event_type in FINISHED_RUN_EVENTS:
@@ -1254,6 +1297,11 @@ def _narration_label(state: AppState, fallback: str) -> str:
         task = active_tasks[-1]
         return str(task.get("active_form") or task.get("subject") or fallback)
     return fallback
+
+
+def _compact_estimated_progress(elapsed_seconds: float) -> int:
+    seconds = max(0.0, elapsed_seconds)
+    return min(95, round((1 - exp(-seconds / 90.0)) * 100))
 
 
 def _show_completed_thought(state: AppState, duration_ms: int, *, now: float) -> None:

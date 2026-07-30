@@ -106,19 +106,45 @@ def test_full_compact_progress_is_ephemeral_after_failure_or_cancellation() -> N
         ),
     )
     assert state.live.compaction is not None
-    assert state.live.visible
+    assert not state.live.visible
     assert state.live.phase == "compacting"
+    assert state.transcript.entries["compaction:compact-1"].streaming
 
     reduce_event(state, adapt_runtime_event("compact_failed", {"run_id": "compact-run", "error": "provider unavailable"}))
     assert state.live.compaction is None
     assert not state.live.visible
     assert state.live.phase == "idle"
+    assert "compaction:compact-1" not in state.transcript.entries
 
     reduce_event(state, adapt_runtime_event("full_compact_start", {"run_id": "compact-run", "compaction_id": "compact-2"}))
     reduce_event(state, adapt_runtime_event("compact_cancelled", {"run_id": "compact-run"}))
     assert state.live.compaction is None
     assert not state.live.visible
     assert state.live.phase == "idle"
+
+
+def test_full_compact_completion_enters_a_brief_terminal_animation(monkeypatch) -> None:
+    state = AppState()
+    timestamps = iter((100.0, 107.5))
+    monkeypatch.setattr(tui_events, "monotonic", lambda: next(timestamps))
+
+    reduce_event(
+        state,
+        adapt_runtime_event(
+            "full_compact_start",
+            {"run_id": "compact-run", "compaction_id": "compact-1", "before_tokens": 2_600},
+        ),
+    )
+    reduce_event(state, adapt_runtime_event("full_compact_end", {"run_id": "compact-run"}))
+
+    progress = state.live.compaction
+    assert progress is not None
+    assert progress.phase == "completing"
+    assert progress.completion_started_at == 107.5
+    assert progress.completion_from_percent == 8
+    assert abs(progress.completion_visible_until - 107.98) < 0.000_001
+    assert not state.live.visible
+    assert state.live.phase == "compacting"
 
 
 def test_live_narration_prefers_active_task_over_tool_and_model_phase() -> None:

@@ -158,6 +158,7 @@ class ContextManager:
             "before_tokens": before_tokens,
             "active_tokens_before": before_tokens,
             "model_context_window_tokens": self.context_token_budget(),
+            "effective_context_window_tokens": self.compaction_budget().effective_context_tokens,
             "target_tokens": self.compaction_budget().auto_compact_tokens,
             "quality_warnings": [],
             "pre_tokens": before_tokens,

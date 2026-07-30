@@ -9,6 +9,8 @@ from typing import Any
 from uuid import uuid4
 
 IDLE_AGENTS_ROW = "__idle_agents__"
+COMPACTION_COMPLETION_SECONDS = 0.320
+COMPACTION_COMPLETE_HOLD_SECONDS = 0.160
 
 
 class TranscriptKind(StrEnum):
@@ -302,6 +304,10 @@ class CompactionProgressState:
     started_at: float = 0.0
     phase: str = "summarizing"
     input_tokens: int = 0
+    effective_context_window_tokens: int = 0
+    completion_started_at: float = 0.0
+    completion_from_percent: int = 0
+    completion_visible_until: float = 0.0
     error: str = ""
 
 

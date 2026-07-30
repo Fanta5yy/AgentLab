@@ -1851,6 +1851,8 @@ class CodingAgent:
         cleared_tool_results: list[str] | None = None,
         cache_hit_tokens: int = 0,
         cache_miss_tokens: int = 0,
+        duration_ms: int = 0,
+        effective_context_window_tokens: int = 0,
         error: str = "",
     ) -> dict:
         """Use one stable event schema for all compact lifecycle events."""
@@ -1870,6 +1872,8 @@ class CodingAgent:
             "cleared_tool_results": list(cleared_tool_results or []),
             "cache_hit_tokens": cache_hit_tokens,
             "cache_miss_tokens": cache_miss_tokens,
+            "duration_ms": duration_ms,
+            "effective_context_window_tokens": effective_context_window_tokens,
             "error": error,
         }
 
@@ -1929,6 +1933,7 @@ class CodingAgent:
             phase=phase,
             direction=direction,
             before_tokens=before_tokens,
+            effective_context_window_tokens=self.context.compaction_budget().effective_context_tokens,
         )
         durable_failures = self.session.consecutive_auto_compaction_failures()
         self._active_compaction_failures = max(self._active_compaction_failures, durable_failures)
@@ -1942,6 +1947,7 @@ class CodingAgent:
                 {**event_context, "failures": self._active_compaction_failures, "error": "automatic compact circuit breaker is open"},
             )
             raise RuntimeError("automatic compaction circuit breaker is open")
+        compact_started_at = monotonic()
         await self._emit_event(
             "full_compact_start",
             None,
@@ -1986,6 +1992,7 @@ class CodingAgent:
             )
             compacted.payload["strategy"] = "model_summary"
             compacted.payload.setdefault("compaction_id", compaction_id)
+            compacted.payload["duration_ms"] = max(0, round((monotonic() - compact_started_at) * 1000))
             compacted.payload["media_degraded"] = media_degraded
             capabilities = self.provider.compaction_capabilities(self.model, self.run_config)
             compacted.payload["provider_capabilities"] = {
@@ -2171,27 +2178,6 @@ class CodingAgent:
                 markers.append(f"{marker}:{field}")
         return copy, markers
 
-    def _compacted_history_display(self, source_message_ids: list[str]) -> str:
-        """Build a TUI-only audit view without duplicating history on disk."""
-
-        messages = {
-            str(message.get("id") or ""): message
-            for message in self.session.messages()
-            if message.get("id")
-        }
-        lines: list[str] = []
-        for message_id in source_message_ids:
-            message = messages.get(message_id)
-            if message is None:
-                lines.append("[previous compact summary]")
-                continue
-            role = str(message.get("role") or "message")
-            content = str(message.get("content") or "")
-            lines.append(f"[{role}]\n{content}")
-            if message.get("tool_calls"):
-                lines.append("[tool_calls]\n" + json.dumps(message["tool_calls"], ensure_ascii=False, indent=2, default=str))
-        return "\n\n".join(lines)
-
     async def _record_microcompaction(
         self,
         run_id: str,
@@ -2262,6 +2248,8 @@ class CodingAgent:
             cleared_tool_results=list(payload.get("cleared_tool_results") or []),
             cache_hit_tokens=int(payload.get("cache_hit_tokens") or 0),
             cache_miss_tokens=int(payload.get("cache_miss_tokens") or 0),
+            duration_ms=int(payload.get("duration_ms") or 0),
+            effective_context_window_tokens=int(payload.get("effective_context_window_tokens") or 0),
         )
         await self._emit_event("compact_restore_start", run_state, event_payload)
         restored_messages: list[dict] = []
@@ -2349,7 +2337,6 @@ class CodingAgent:
                 "initiation": request.trigger,
                 "cause": request.cause,
                 "direction": request.direction,
-                "replaced_history": self._compacted_history_display(list(payload.get("source_message_ids") or [])),
                 "quality_warnings": compacted.payload.get("quality_warnings", []),
                 "restore_failed": bool(restore_warnings),
                 "restore_warnings": restore_warnings,

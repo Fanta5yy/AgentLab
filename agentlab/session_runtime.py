@@ -114,6 +114,7 @@ class CompactionRecord:
     active_tokens_before: int = 0
     active_tokens_after: int = 0
     model_context_window_tokens: int = 0
+    effective_context_window_tokens: int = 0
     target_tokens: int = 0
     compaction_usage: dict[str, Any] = field(default_factory=dict)
     media_degraded: list[str] = field(default_factory=list)
@@ -131,6 +132,7 @@ class CompactionRecord:
     restore_failed: bool = False
     restore_warnings: list[str] = field(default_factory=list)
     tokens_freed: int = 0
+    duration_ms: int = 0
     cache_hit_tokens: int = 0
     cache_miss_tokens: int = 0
     created_at: str = ""
@@ -823,6 +825,7 @@ class SessionRuntime:
         data["lineage"] = dict(data.get("lineage") or {})
         data.setdefault("pre_tokens", int(data.get("before_tokens") or 0))
         data.setdefault("post_tokens", int(data.get("after_tokens") or 0))
+        data.setdefault("effective_context_window_tokens", 0)
         data.setdefault("summary_tokens", 0)
         data.setdefault("pre_compact_discovered_tools", [])
         data.setdefault("compaction_usage", {})
@@ -830,6 +833,7 @@ class SessionRuntime:
         data.setdefault("restore_failed", False)
         data.setdefault("restore_warnings", [])
         data.setdefault("tokens_freed", max(0, int(data.get("pre_tokens") or 0) - int(data.get("post_tokens") or 0)))
+        data.setdefault("duration_ms", 0)
         entry = self.writer.append("compact_boundary", data, force_fsync=True)
         self.append_plan_reference()
         self.append_task_reminder(reason="compact")

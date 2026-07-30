@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
+import re
 
 from pygments.token import Comment, Keyword, Name, Number, Operator, String, Token
 from rich.console import Console, ConsoleOptions, RenderResult
@@ -12,6 +13,16 @@ from rich.syntax import SyntaxTheme
 from rich.theme import Theme
 
 from agentlab.tui.palette import SemanticPalette
+
+
+_DOCUMENT_MARKDOWN_FENCE = re.compile(r"\A```(?:markdown|md)\s*\n(.*)\n```\s*\Z", re.IGNORECASE | re.DOTALL)
+
+
+def unwrap_markdown_document(markup: str) -> str:
+    """Remove a provider-added fence around an entire Markdown document."""
+
+    match = _DOCUMENT_MARKDOWN_FENCE.match(markup.strip())
+    return match.group(1) if match is not None else markup
 
 
 class PaletteSyntaxTheme(SyntaxTheme):

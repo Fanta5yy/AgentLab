@@ -4,7 +4,7 @@ from io import StringIO
 
 from rich.console import Console
 
-from agentlab.tui.markdown import ThemedMarkdown
+from agentlab.tui.markdown import ThemedMarkdown, unwrap_markdown_document
 from agentlab.tui.palette import palette_for_name
 from agentlab.tui.state import ThemeName
 
@@ -31,3 +31,10 @@ def test_every_theme_defines_distinct_message_and_execution_surfaces() -> None:
         assert palette.execution_surface != palette.background
         assert palette.execution_gutter not in {palette.background, palette.execution_surface}
         assert palette.utility_surface != palette.background
+
+
+def test_unwrap_markdown_document_removes_only_an_outer_markdown_fence() -> None:
+    markup = "```markdown\n## Summary\n\n- Keep this\n\n```python\nprint('code')\n```\n```"
+
+    assert unwrap_markdown_document(markup) == "## Summary\n\n- Keep this\n\n```python\nprint('code')\n```"
+    assert unwrap_markdown_document("```python\n## Not a document\n```").startswith("```python")

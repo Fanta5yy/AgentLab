@@ -8,6 +8,7 @@ from time import monotonic
 from typing import Any
 
 from rich import box
+from rich.cells import cell_len
 from rich.console import Group
 from rich.padding import Padding
 from rich.panel import Panel
@@ -23,7 +24,7 @@ from agentlab.core.diff import DiffSet
 from agentlab.tui.decisions import DecisionKind, DecisionRequest
 from agentlab.tui.config import DEFAULT_KEYBINDINGS
 from agentlab.tui.diff_render import EXPANDED_ROWS, INLINE_ROWS, DiffRenderOptions, render_diff_set
-from agentlab.tui.markdown import ThemedMarkdown
+from agentlab.tui.markdown import ThemedMarkdown, unwrap_markdown_document
 from agentlab.tui.palette import SemanticPalette, palette_for
 from agentlab.tui.renderers import ToolPresentation, ToolRendererRegistry, default_tool_renderers
 from agentlab.tui.state import (
@@ -31,6 +32,7 @@ from agentlab.tui.state import (
     IDLE_AGENTS_ROW,
     AgentViewState,
     AppState,
+    COMPACTION_COMPLETION_SECONDS,
     CompactionProgressState,
     ComposerMode,
     TranscriptEntry,
@@ -49,12 +51,6 @@ FOOTER_TIPS = (
     "ctrl+g editor",
     "ctrl+r history",
     "? shortcuts",
-)
-
-COMPACTION_TIPS = (
-    "Run agentlab --continue or agentlab --resume to resume a conversation",
-    "Run /context to inspect what is using the context window",
-    "Use /compact FOCUS to prioritize a handoff detail",
 )
 
 STRUCTURED_DIFF_TOOLS = frozenset({"Write", "Edit", "NotebookEdit", "write_file", "edit_file", "apply_patch", "sandbox_apply"})
@@ -84,27 +80,41 @@ class TranscriptEntryWidget(Static):
 
     def on_mount(self) -> None:
         self.refresh_entry(force=True)
-        self.set_interval(0.08, self._animate)
+        self.set_interval(0.08, self._refresh_compaction_presentation)
 
     def on_resize(self, _: events.Resize) -> None:
         entry = self.transcript.entries.get(self.entry_id)
         if entry is not None and (entry.id == "welcome" or _structured_diff(entry) is not None):
             self.refresh_entry(force=True)
 
-    def _animate(self) -> None:
+    def _refresh_compaction_presentation(self) -> None:
         entry = self.transcript.entries.get(self.entry_id)
-        if entry is None:
+        if entry is None or entry.kind != TranscriptKind.COMPACTION:
             return
-        agent_active = False
-        if entry.tool_name == "Agent":
-            agent_id = str(entry.metadata.get("agent_id") or "")
-            agent = self.state.workspace.agents.get(agent_id)
-            agent_active = agent is not None and agent.phase in {"queued", "running", "waiting_permission"}
-        if entry.streaming or agent_active:
+        progress = _live_compaction_for_entry(self.state, entry)
+        if progress is None:
+            return
+        now = monotonic()
+        if (
+            progress.phase == "completing"
+            and now >= progress.completion_visible_until
+            and entry.status != "running"
+        ):
+            self.state.live.compaction = None
+            if self.state.live.phase == "compacting":
+                self.state.live.visible = False
+                self.state.live.phase = "idle"
+                self.state.live.label = ""
+            entry.streaming = False
+            entry.touch()
             self.refresh_entry(force=True)
+            return
+        self.refresh_entry(force=True)
 
     async def on_click(self) -> None:
         entry = self.transcript.entries[self.entry_id]
+        if entry.kind == TranscriptKind.COMPACTION and _live_compaction_for_entry(self.state, entry) is not None:
+            return
         if entry.kind in {
             TranscriptKind.TOOL,
             TranscriptKind.ACTIVITY_GROUP,
@@ -123,6 +133,7 @@ class TranscriptEntryWidget(Static):
             TranscriptKind.THINKING,
             TranscriptKind.TOOL,
             TranscriptKind.ACTIVITY_GROUP,
+            TranscriptKind.COMPACTION,
         }
         self.set_classes(
             f"transcript-entry entry-{entry.kind.value} status-{_css_name(entry.status)}"
@@ -165,17 +176,7 @@ class TranscriptEntryWidget(Static):
             text.append(entry.content, style=colors.text)
             return text
         if entry.kind == TranscriptKind.COMPACTION:
-            marker = "▾" if entry.expanded else "●"
-            text = Text(f"{marker} {entry.title}", style=colors.text_dim)
-            if entry.expanded:
-                if entry.content:
-                    text.append(f"\n\nSummary\n{entry.content}", style=colors.text_dim)
-                history = str(entry.metadata.get("replaced_history") or "")
-                if history:
-                    text.append(f"\n\nReplaced history\n{history}", style=colors.text_dim)
-            else:
-                text.append(" · ctrl+o to see full summary", style=colors.text_muted)
-            return text
+            return self._render_compaction(entry)
         if entry.kind == TranscriptKind.SUBAGENT:
             return Text(entry.content, style=colors.primary)
         if entry.kind == TranscriptKind.STATUS:
@@ -382,6 +383,71 @@ class TranscriptEntryWidget(Static):
 
         return Group(*renderables) if renderables else Text("No execution details", style=colors.text_dim)
 
+    def _render_compaction(self, entry: TranscriptEntry):
+        """Render a compact boundary as a full-width transcript divider."""
+
+        colors = palette_for(self.state)
+        # Expanded entries add one cell of horizontal padding on each side.
+        # Textual applies the class after this render pass, so content_size can
+        # still be the collapsed width here; account for that directly.
+        outer_width = self.size.width or self.app.size.width
+        padding_width = 2 if entry.expanded else 0
+        width = max(1, min(self.content_size.width or outer_width, outer_width - padding_width))
+        progress = _live_compaction_for_entry(self.state, entry)
+        if progress is not None:
+            return _render_compaction_progress_divider(progress, width=width, colors=colors)
+
+        metadata = entry.metadata
+        direction = str(metadata.get("direction") or "full")
+        micro = entry.title == "Microcompacted"
+        label = "Microcompacted old tool results" if micro else "Compacted"
+        if not micro and direction == "from":
+            label += " from here"
+        elif not micro and direction == "up_to":
+            label += " up to here"
+        heading = _render_compaction_complete_divider(label, metadata, width=width, colors=colors)
+        if not entry.expanded:
+            return heading
+
+        summary: Any | None = None
+        if entry.content:
+            markup = unwrap_markdown_document(entry.content)
+            summary = Group(
+                _execution_rail(Text("Summary", style=f"bold {colors.primary}"), colors),
+                Padding(ThemedMarkdown(markup, colors), (0, 0, 0, 4)),
+            )
+        else:
+            summary = _execution_rail(Text("No summary was recorded.", style=colors.text_dim), colors)
+
+        messages = max(0, int(metadata.get("messages_summarized") or 0))
+        before_tokens = max(0, int(metadata.get("before_tokens") or 0))
+        after_tokens = max(0, int(metadata.get("after_tokens") or 0))
+        duration_ms = max(0, int(metadata.get("duration_ms") or 0))
+        tokens_freed = max(0, int(metadata.get("tokens_freed") or 0))
+        stats: list[str] = []
+        if duration_ms:
+            stats.append(f"completed in {_format_duration(duration_ms)}")
+        if messages:
+            stats.append(f"{messages} messages summarized")
+        if before_tokens or after_tokens:
+            stats.append(f"context {_format_tokens(before_tokens)} -> {_format_tokens(after_tokens)} tokens")
+        if tokens_freed:
+            stats.append(f"freed {_format_tokens(tokens_freed)} tokens")
+        detail: list[Any] = []
+        if stats:
+            detail.append(Text(" · ".join(stats), style=colors.text_dim))
+
+        media_degraded = [str(item) for item in metadata.get("media_degraded", []) if item]
+        if media_degraded:
+            detail.append(Text("Media degraded: " + ", ".join(media_degraded), style=colors.warning))
+        restore_warnings = [str(item) for item in metadata.get("restore_warnings", []) if item]
+        if restore_warnings:
+            detail.append(Text("Restore warning: " + "; ".join(restore_warnings), style=colors.warning))
+        renderables: list[Any] = [heading, summary]
+        if detail:
+            renderables.append(_execution_rail(Group(*detail), colors))
+        return Group(*renderables)
+
 class TranscriptView(VerticalScroll):
     class LoadOlder(Message):
         pass
@@ -466,7 +532,7 @@ class ActivityPane(Static):
             live.label = f"Thought for {max(1, (duration_ms + 999) // 1000)}s"
         self.display = (
             live.visible
-            and live.phase in {"waiting", "tool", "shell", "composing", "thinking", "thought", "compacting"}
+            and live.phase in {"waiting", "tool", "shell", "composing", "thinking", "thought"}
             and self.state.composer.mode in {ComposerMode.PROMPT, ComposerMode.SHELL}
         )
         if not self.display:
@@ -478,16 +544,6 @@ class ActivityPane(Static):
             return
         colors = palette_for(self.state)
         self.styles.background = colors.utility_surface
-        if live.compaction is not None:
-            self.update(
-                _compaction_progress_text(
-                    live.compaction,
-                    now=now,
-                    width=self.size.width or self.app.size.width,
-                    colors=colors,
-                )
-            )
-            return
         frames = BRAILLE_FRAMES if live.phase in {"composing", "thinking"} else WORK_FRAMES
         frame = frames[int(monotonic() / 0.08) % len(frames)]
         width = self.size.width or self.app.size.width
@@ -502,54 +558,124 @@ def compact_progress_percent(elapsed_seconds: float) -> int:
     return min(95, round((1 - exp(-seconds / 90.0)) * 100))
 
 
-def _compaction_progress_text(
+def compact_progress_for_state(progress: CompactionProgressState, now: float) -> int:
+    """Return local compact progress, including the terminal 100% animation."""
+
+    if progress.phase != "completing":
+        return compact_progress_percent(now - progress.started_at)
+    elapsed = max(0.0, now - progress.completion_started_at)
+    ratio = min(1.0, elapsed / COMPACTION_COMPLETION_SECONDS)
+    return min(100, round(progress.completion_from_percent + (100 - progress.completion_from_percent) * ratio))
+
+
+def _live_compaction_for_entry(state: AppState, entry: TranscriptEntry) -> CompactionProgressState | None:
+    progress = state.live.compaction
+    if progress is None:
+        return None
+    compaction_id = str(entry.metadata.get("compaction_id") or entry.id.removeprefix("compaction:"))
+    return progress if compaction_id == progress.compaction_id else None
+
+
+def _render_compaction_progress_divider(
     progress: CompactionProgressState,
     *,
-    now: float,
     width: int,
     colors: SemanticPalette,
 ) -> Text:
+    percent = compact_progress_for_state(progress, monotonic())
+    label = Text()
+    phase_label = "Restoring context" if progress.phase == "restoring" else "Compacting conversation"
+    label.append(phase_label, style=f"bold {colors.primary}")
+    label.append(f" · {percent}%", style=colors.accent)
+    usage = _compact_progress_usage(progress, width)
+    if usage:
+        label.append(" · ", style=colors.text_dim)
+        label.append(usage, style=colors.text_dim)
+    return _compaction_divider(label, width=width, colors=colors, progress=percent / 100.0)
+
+
+def _render_compaction_complete_divider(
+    label: str,
+    metadata: dict[str, Any],
+    *,
+    width: int,
+    colors: SemanticPalette,
+) -> Text:
+    center = Text(label, style=f"bold {colors.primary}")
+    usage = _compact_complete_usage(metadata, width)
+    if usage:
+        center.append(" · ", style=colors.text_dim)
+        center.append(usage, style=colors.text_dim)
+    return _compaction_divider(center, width=width, colors=colors)
+
+
+def _compact_progress_usage(progress: CompactionProgressState, width: int) -> str:
+    tokens = _format_tokens(progress.input_tokens)
+    window = progress.effective_context_window_tokens
+    if window <= 0 or width < 54:
+        return "" if width < 40 else tokens
+    percent = _compact_percent(progress.input_tokens, window)
+    if width >= 88:
+        return f"{tokens} / {_format_tokens(window)} ({percent}%)"
+    return f"{tokens} ({percent}%)"
+
+
+def _compact_complete_usage(metadata: dict[str, Any], width: int) -> str:
+    before = max(0, int(metadata.get("active_tokens_before") or metadata.get("before_tokens") or 0))
+    after = max(0, int(metadata.get("active_tokens_after") or metadata.get("after_tokens") or 0))
+    window = max(0, int(metadata.get("effective_context_window_tokens") or 0))
+    before_text = _format_tokens(before)
+    after_text = _format_tokens(after)
+    if window <= 0:
+        return f"{before_text} → {after_text}"
+    before_percent = _compact_percent(before, window)
+    after_percent = _compact_percent(after, window)
+    if width >= 98:
+        return f"{before_text} / {_format_tokens(window)} ({before_percent}%) → {after_text} / {_format_tokens(window)} ({after_percent}%)"
+    if width >= 58:
+        return f"{before_text} ({before_percent}%) → {after_text} ({after_percent}%)"
+    return f"{before_text}→{after_text} · {before_percent}%→{after_percent}%"
+
+
+def _compact_percent(tokens: int, window: int) -> int:
+    if window <= 0:
+        return 0
+    return min(100, round(max(0, tokens) / window * 100))
+
+
+def _compaction_divider(
+    center: Text,
+    *,
+    width: int,
+    colors: SemanticPalette,
+    progress: float | None = None,
+) -> Text:
     width = max(1, width)
-    elapsed_seconds = max(0.0, now - progress.started_at)
-    percent = compact_progress_percent(elapsed_seconds)
+    if cell_len(center.plain) >= width - 4:
+        compact = center.copy()
+        compact.truncate(width, overflow="ellipsis")
+        return compact
 
-    if progress.phase == "failed":
-        error = _one_line(progress.error or "Compaction failed", max(1, width - 21))
-        return Text(f"✗ Compaction failed: {error}", style=colors.error)
-
-    label = "Restoring context..." if progress.phase == "restoring" else "Compacting conversation..."
-    if width < 24:
-        return Text(_one_line(f"✳ {label} {percent}%", width), style=colors.primary)
-
+    rail = max(0, width - cell_len(center.plain))
+    left = rail // 2
+    right = rail - left
     result = Text()
-    result.append("✳ ", style=colors.primary)
-    result.append(label, style=colors.primary)
-    if width >= 45:
-        elapsed = _format_duration(int(elapsed_seconds * 1000))
-        result.append(
-            _one_line(
-                f" ({elapsed} · ↑ {_format_tokens(progress.input_tokens)} tokens)",
-                max(1, width - len(result.plain)),
-            ),
-            style=colors.text_dim,
-        )
-
-    bar_width = min(40, max(8, width - 9))
-    bar = _compact_progress_bar(percent / 100.0, bar_width)
-    result.append("\n  ", style=colors.text_dim)
-    result.append(bar, style=colors.primary)
-    result.append(f" {percent}%", style=colors.text_dim)
-
-    if width >= 45:
-        tip_index = int(elapsed_seconds // 8) % len(COMPACTION_TIPS)
-        result.append("\n  └ Tip: ", style=colors.text_dim)
-        result.append(_one_line(COMPACTION_TIPS[tip_index], max(1, width - 10)), style=colors.text_dim)
+    if progress is None:
+        result.append("─" * left, style=colors.border)
+    else:
+        filled = round(rail * max(0.0, min(1.0, progress)))
+        left_filled = min(left, filled)
+        result.append("━" * left_filled, style=colors.primary)
+        result.append("─" * (left - left_filled), style=colors.text_muted)
+    result.append(center)
+    if progress is None:
+        result.append("─" * right, style=colors.border)
+    else:
+        filled = round(rail * max(0.0, min(1.0, progress)))
+        right_filled = max(0, min(right, filled - left))
+        result.append("━" * right_filled, style=colors.primary)
+        result.append("─" * (right - right_filled), style=colors.text_muted)
     return result
-
-
-def _compact_progress_bar(ratio: float, width: int) -> str:
-    filled = round(max(0.0, min(1.0, ratio)) * width)
-    return "▲" * filled + "△" * max(0, width - filled)
 
 
 class WorkspacePane(Static):

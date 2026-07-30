@@ -8,6 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from rich.cells import cell_len
 from rich.console import Console
 from textual.containers import VerticalScroll
 from textual.widgets import Static
@@ -18,13 +19,13 @@ from agentlab.session_runtime import RewindCandidate, SessionEvent, SessionRunti
 from agentlab.storage import PromptHistoryStore, StoragePaths
 from agentlab.tui.app import AgentLabApp
 from agentlab.providers import ProviderResponse
-from agentlab.tui.components import AgentPanel, ActivityPane, CompletionMenu, PromptEditor, PromptFrame, TranscriptEntryWidget, TranscriptView, TwoLineFooter, WorkspacePane, compact_progress_percent
+from agentlab.tui.components import AgentPanel, ActivityPane, CompletionMenu, PromptEditor, PromptFrame, TranscriptEntryWidget, TranscriptView, TwoLineFooter, WorkspacePane, _render_compaction_complete_divider, _render_compaction_progress_divider, compact_progress_for_state, compact_progress_percent
 from agentlab.tui.decisions import DecisionKind
 from agentlab.tui.events import Region
 from agentlab.tui.controllers import PromptHistoryNavigator
 from agentlab.tui.palette import palette_for
 from agentlab.tui.overlays import SecondaryOverlayHost
-from agentlab.tui.state import AgentViewState, PromptSubmission, QueueItem, ThemeName, TranscriptKind
+from agentlab.tui.state import AgentViewState, AppState, CompactionProgressState, PromptSubmission, QueueItem, ThemeName, TranscriptKind
 from tests.conftest import FakeProvider, FakeTurn
 
 
@@ -751,18 +752,24 @@ async def test_ctrl_o_collapses_and_expands_read_group_members(tmp_path: Path) -
 
 
 @pytest.mark.asyncio
-async def test_compaction_marker_and_ctrl_o_expand_summary_and_replaced_history(tmp_path: Path) -> None:
+async def test_compaction_uses_execution_summary_and_markdown_details(tmp_path: Path) -> None:
     app = AgentLabApp(cwd=tmp_path, provider=FakeProvider([]))
-    async with app.run_test() as pilot:
-        await app._on_runtime_event("full_compact_start", {"run_id": "run"})
-        assert any(item.label == "Compacting conversation..." for item in app.state.live.items.values())
+    async with app.run_test(size=(100, 28)) as pilot:
         await app._on_runtime_event(
             "compaction_finished",
             {
                 "run_id": "run",
                 "compaction_id": "compact-1",
-                "summary": "Current task and constraints.",
-                "replaced_history": "Earlier user request and tool results.",
+                "summary_markdown": "```markdown\n# Handoff\n\n- **Continue** with `tests`\n\n| Key | Value |\n| --- | --- |\n| status | ready |\n```",
+                "duration_ms": 17_200,
+                "messages_summarized": 12,
+                "before_tokens": 14_000,
+                "after_tokens": 1_600,
+                "active_tokens_before": 14_000,
+                "active_tokens_after": 1_600,
+                "effective_context_window_tokens": 800_000,
+                "tokens_freed": 12_400,
+                "direction": "full",
             },
         )
         await pilot.pause()
@@ -770,15 +777,64 @@ async def test_compaction_marker_and_ctrl_o_expand_summary_and_replaced_history(
         widget = app.query_one(TranscriptView).widgets["compaction:compact-1"]
         collapsed = widget._render_entry(app.state.transcript.entries["compaction:compact-1"]).plain
         assert "Compacted" in collapsed
-        assert "ctrl+o to see full summary" in collapsed
-        assert "Earlier user request" not in collapsed
+        assert "13.7k / 781.2k (2%) → 1.6k / 781.2k (0%)" in collapsed
+        assert "Replaced history" not in collapsed
+        assert "previous compact summary" not in collapsed
 
         await pilot.press("ctrl+o")
-        expanded = widget._render_entry(app.state.transcript.entries["compaction:compact-1"]).plain
+        assert "details-expanded" in widget.classes
+        assert widget.styles.background.hex == palette_for(app.state).execution_surface
+        expanded_renderable = widget._render_entry(app.state.transcript.entries["compaction:compact-1"])
+        console = Console(width=100, record=True, file=StringIO())
+        console.print(expanded_renderable)
+        expanded = console.export_text()
         assert "Summary" in expanded
-        assert "Current task and constraints." in expanded
-        assert "Replaced history" in expanded
-        assert "Earlier user request and tool results." in expanded
+        assert "Handoff" in expanded
+        assert "Continue with tests" in expanded
+        assert "status" in expanded
+        assert "12 messages summarized" in expanded
+        assert "completed in 17s" in expanded
+        assert "freed 12.1k tokens" in expanded
+        assert "Replaced history" not in expanded
+        assert "previous compact summary" not in expanded
+
+        # The expanded surface has horizontal padding. Its divider must fit
+        # the resulting content box, and the summary remains a Rich Markdown
+        # renderable rather than falling back to its source markers.
+        rendered_lines = [widget.render_line(row).text for row in range(widget.size.height)]
+        assert "Compacted" in rendered_lines[0]
+        assert rendered_lines[1].lstrip().startswith("⎿ Summary")
+        assert not any(line.lstrip().startswith(("# ", "## ", "- **")) for line in rendered_lines)
+
+
+@pytest.mark.asyncio
+async def test_compaction_click_and_partial_labels_share_execution_summary(tmp_path: Path) -> None:
+    app = AgentLabApp(cwd=tmp_path, provider=FakeProvider([]))
+    async with app.run_test(size=(100, 28)) as pilot:
+        for compaction_id, direction, expected in (
+            ("compact-from", "from", "Compacted from here"),
+            ("compact-up-to", "up_to", "Compacted up to here"),
+        ):
+            await app._on_runtime_event(
+                "compaction_finished",
+                {
+                    "run_id": "run",
+                    "compaction_id": compaction_id,
+                    "direction": direction,
+                    "before_tokens": 2_600,
+                    "after_tokens": 600,
+                    "effective_context_window_tokens": 10_000,
+                    "summary_markdown": "## Summary\n\n- Continue safely.",
+                },
+            )
+            widget = app.query_one(TranscriptView).widgets[f"compaction:{compaction_id}"]
+            assert expected in widget._render_entry(app.state.transcript.entries[f"compaction:{compaction_id}"]).plain
+
+        first = app.query_one(TranscriptView).widgets["compaction:compact-from"]
+        await first.on_click()
+        await pilot.pause()
+        assert app.state.transcript.entries["compaction:compact-from"].expanded
+        assert "details-expanded" in first.classes
 
 
 def test_compact_progress_curve_matches_claude_code() -> None:
@@ -786,6 +842,88 @@ def test_compact_progress_curve_matches_claude_code() -> None:
     assert compact_progress_percent(7.5) == 8
     assert compact_progress_percent(90) == 63
     assert compact_progress_percent(9_000) == 95
+
+
+def test_compact_completion_interpolates_to_100_percent() -> None:
+    progress = CompactionProgressState(
+        started_at=100.0,
+        phase="completing",
+        completion_started_at=107.5,
+        completion_from_percent=8,
+        completion_visible_until=107.98,
+    )
+
+    assert compact_progress_for_state(progress, 107.5) == 8
+    assert compact_progress_for_state(progress, 107.66) == 54
+    assert compact_progress_for_state(progress, 107.82) == 100
+
+
+@pytest.mark.asyncio
+async def test_compact_completion_stays_visible_through_the_100_percent_hold(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app = AgentLabApp(cwd=tmp_path, provider=FakeProvider([]))
+    async with app.run_test(size=(100, 28)) as pilot:
+        await app._on_runtime_event("full_compact_start", {"run_id": "run", "compaction_id": "compact-1"})
+        progress_widget = app.query_one(TranscriptView).widgets["compaction:compact-1"]
+        await progress_widget.on_click()
+        await pilot.pause()
+        assert not app.state.transcript.entries["compaction:compact-1"].expanded
+        await app._on_runtime_event("full_compact_end", {"run_id": "run"})
+        await app._on_runtime_event(
+            "context_compacted",
+            {"run_id": "run", "compaction_id": "compact-1", "summary": "done", "before_tokens": 2_600, "after_tokens": 600},
+        )
+        assert [entry_id for entry_id in app.state.transcript.order if entry_id.startswith("compaction:")] == ["compaction:compact-1"]
+        progress = app.state.live.compaction
+        assert progress is not None
+        widget = app.query_one(TranscriptView).widgets["compaction:compact-1"]
+
+        monkeypatch.setattr(
+            "agentlab.tui.components.monotonic",
+            lambda: progress.completion_visible_until - 0.01,
+        )
+        widget._refresh_compaction_presentation()
+        assert "100%" in widget._render_entry(app.state.transcript.entries["compaction:compact-1"]).plain
+
+        monkeypatch.setattr(
+            "agentlab.tui.components.monotonic",
+            lambda: progress.completion_visible_until + 0.01,
+        )
+        widget._refresh_compaction_presentation()
+        assert app.state.live.compaction is None
+        assert not app.state.transcript.entries["compaction:compact-1"].streaming
+        assert "Compacted" in widget._render_entry(app.state.transcript.entries["compaction:compact-1"]).plain
+        await pilot.pause()
+
+
+@pytest.mark.parametrize("theme", [ThemeName.CLAUDE, ThemeName.CODEX, ThemeName.KIMI])
+def test_compact_dividers_fit_widths_and_use_theme_semantic_colors(theme: ThemeName) -> None:
+    state = AppState()
+    state.theme.name = theme
+    colors = palette_for(state)
+    metadata = {
+        "before_tokens": 14_000,
+        "after_tokens": 1_600,
+        "effective_context_window_tokens": 800_000,
+    }
+    progress = CompactionProgressState(input_tokens=14_000, effective_context_window_tokens=800_000)
+
+    wide = _render_compaction_complete_divider("Compacted", metadata, width=120, colors=colors)
+    medium = _render_compaction_complete_divider("Compacted", metadata, width=80, colors=colors)
+    narrow = _render_compaction_complete_divider("Compacted", metadata, width=40, colors=colors)
+    progress_line = _render_compaction_progress_divider(progress, width=40, colors=colors)
+    wide_progress_line = _render_compaction_progress_divider(progress, width=120, colors=colors)
+
+    assert "/ 781.2k" in wide.plain
+    assert "(2%) → 1.6k (0%)" in medium.plain
+    assert "13.7k→1.6k · 2%→0%" in narrow.plain
+    assert "Compacting conversation" in progress_line.plain
+    assert all(cell_len(line.plain) <= width for line, width in ((wide, 120), (medium, 80), (narrow, 40), (progress_line, 40)))
+    assert any(colors.primary in str(span.style) for span in wide.spans)
+    assert any(colors.primary in str(span.style) for span in wide_progress_line.spans)
+    assert any(colors.text_muted in str(span.style) for span in wide_progress_line.spans)
 
 
 @pytest.mark.asyncio
@@ -818,12 +956,12 @@ async def test_manual_compact_runs_in_background_and_renders_claude_style_progre
         assert app.state.live.compaction is not None
 
         monkeypatch.setattr("agentlab.tui.components.monotonic", lambda: 1_007.5)
-        activity = app.query_one(ActivityPane)
-        activity.sync()
-        rendered = activity.render().plain
-        assert "Compacting conversation..." in rendered
+        compaction_id = app.state.live.compaction.compaction_id
+        widget = app.query_one(TranscriptView).widgets[f"compaction:{compaction_id}"]
+        rendered = widget._render_entry(app.state.transcript.entries[f"compaction:{compaction_id}"]).plain
+        assert "Compacting conversation" in rendered
         assert "8%" in rendered
-        assert "agentlab --continue" in rendered
+        assert rendered.startswith("━") or rendered.startswith("─")
         assert "compact_progress" not in [event.payload.get("event") for event in app.store.load() if event.type == "runtime_event"]
 
         provider.release.set()
@@ -844,13 +982,13 @@ async def test_compact_progress_preserves_status_and_percent_in_narrow_terminal(
             {"run_id": "compact-run", "compaction_id": "compact-1", "before_tokens": 2_600},
         )
         await pilot.pause()
-        activity = app.query_one(ActivityPane)
-        activity.sync()
-        rendered = activity.render().plain
+        widget = app.query_one(TranscriptView).widgets["compaction:compact-1"]
+        rendered = widget._render_entry(app.state.transcript.entries["compaction:compact-1"]).plain
 
-        assert "Compacting conversation..." in rendered
+        assert "Compacting conversation" in rendered
         assert "%" in rendered
         assert "Tip:" not in rendered
+        assert "\n" not in rendered
 
 
 @pytest.mark.asyncio

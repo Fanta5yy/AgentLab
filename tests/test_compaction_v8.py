@@ -164,6 +164,12 @@ async def test_full_compact_uses_tool_free_model_summary_and_v9_boundary(tmp_pat
         session=session,
         run_config=AgentRunConfig(context_window_chars=120, compact_trigger_ratio=0.1),
     )
+    emitted: list[tuple[str, dict]] = []
+
+    async def capture(event: str, payload: dict) -> None:
+        emitted.append((event, payload))
+
+    agent.emit = capture
     session.append_message({"role": "user", "content": "old " * 800})
     session.append_message({"role": "assistant", "content": "old work"})
 
@@ -183,6 +189,12 @@ async def test_full_compact_uses_tool_free_model_summary_and_v9_boundary(tmp_pat
     assert compact.summary_message_id
     assert compact.active_projection == [{"kind": "summary", "summary_message_id": compact.summary_message_id}]
     assert compact.messages_summarized == len(compact.source_message_ids)
+    assert compact.duration_ms >= 0
+    assert compact.effective_context_window_tokens > 0
+    context_compacted = next(payload for event, payload in emitted if event == "context_compacted")
+    assert context_compacted["duration_ms"] == compact.duration_ms
+    assert context_compacted["effective_context_window_tokens"] == compact.effective_context_window_tokens
+    assert "replaced_history" not in context_compacted
 
 
 @pytest.mark.asyncio
