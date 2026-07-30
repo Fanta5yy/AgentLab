@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 
@@ -7,9 +8,10 @@ import pytest
 
 from agentlab.core.models import AgentRunConfig, AgentRunRecord, ApprovalDecision, UsageInfo
 from agentlab.permissions import PermissionContext, PermissionMode
+from agentlab.providers import ProviderResponse
 from agentlab.session_runtime import SessionRuntime
 from agentlab.shell_config import ShellConfig
-from agentlab.tui.runtime import AgentLabRuntime
+from agentlab.tui.runtime import AgentLabRuntime, RuntimeBusyError
 from agentlab.tui.state import TranscriptKind
 from tests.conftest import FakeProvider, FakeTurn, init_git_repo
 
@@ -48,6 +50,38 @@ async def test_runtime_runs_prompt_and_direct_shell_through_one_event_boundary(t
     assert direct_result["role"] == "assistant"
     assert not [message for message in runtime.store.messages() if message.get("role") == "tool" and str(message.get("tool_call_id") or "").startswith("shell-call-")]
     assert not [message for message in runtime.provider.requests[-1]["messages"] if message.get("role") == "tool"]
+    await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_runtime_compact_holds_lock_and_cancel_leaves_no_boundary(tmp_path: Path) -> None:
+    class GatedCompactionProvider(FakeProvider):
+        def __init__(self) -> None:
+            super().__init__([])
+            self.entered = asyncio.Event()
+            self.release = asyncio.Event()
+
+        async def complete_compaction(self, messages, *, model, run_config=None):
+            self.compaction_requests.append({"messages": messages, "model": model, "run_config": run_config})
+            self.entered.set()
+            await self.release.wait()
+            return ProviderResponse("summary", [])
+
+    provider = GatedCompactionProvider()
+    runtime = AgentLabRuntime(cwd=tmp_path, provider=provider)
+    runtime.store.append_message({"role": "user", "content": "old request"})
+    runtime.store.append_message({"role": "assistant", "content": "old response"})
+
+    task = asyncio.create_task(runtime.compact())
+    await asyncio.wait_for(provider.entered.wait(), timeout=1)
+    assert runtime.busy
+    with pytest.raises(RuntimeBusyError):
+        await runtime.run_prompt("next request")
+
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert runtime.store.latest_compaction() is None
     await runtime.close()
 
 

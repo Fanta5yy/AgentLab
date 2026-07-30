@@ -289,6 +289,23 @@ class ActivityNarration:
 
 
 @dataclass(slots=True)
+class CompactionProgressState:
+    """Ephemeral Claude Code-style full-compaction progress.
+
+    The transcript remains the durable source of truth. This state only gives
+    the live pane enough information to render a time-based progress estimate
+    while the summary model request is in flight.
+    """
+
+    run_id: str = ""
+    compaction_id: str = ""
+    started_at: float = 0.0
+    phase: str = "summarizing"
+    input_tokens: int = 0
+    error: str = ""
+
+
+@dataclass(slots=True)
 class LivePaneState:
     run_id: str = ""
     items: dict[str, ActivityItem] = field(default_factory=dict)
@@ -297,6 +314,7 @@ class LivePaneState:
     phase: str = "idle"
     label: str = ""
     narration: ActivityNarration = field(default_factory=ActivityNarration)
+    compaction: CompactionProgressState | None = None
 
 
 @dataclass(slots=True)

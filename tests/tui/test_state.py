@@ -96,6 +96,31 @@ def test_live_activity_projects_runtime_phases_and_clears_completed_tools() -> N
     assert state.live.label == ""
 
 
+def test_full_compact_progress_is_ephemeral_after_failure_or_cancellation() -> None:
+    state = AppState()
+    reduce_event(
+        state,
+        adapt_runtime_event(
+            "full_compact_start",
+            {"run_id": "compact-run", "compaction_id": "compact-1", "before_tokens": 2_600},
+        ),
+    )
+    assert state.live.compaction is not None
+    assert state.live.visible
+    assert state.live.phase == "compacting"
+
+    reduce_event(state, adapt_runtime_event("compact_failed", {"run_id": "compact-run", "error": "provider unavailable"}))
+    assert state.live.compaction is None
+    assert not state.live.visible
+    assert state.live.phase == "idle"
+
+    reduce_event(state, adapt_runtime_event("full_compact_start", {"run_id": "compact-run", "compaction_id": "compact-2"}))
+    reduce_event(state, adapt_runtime_event("compact_cancelled", {"run_id": "compact-run"}))
+    assert state.live.compaction is None
+    assert not state.live.visible
+    assert state.live.phase == "idle"
+
+
 def test_live_narration_prefers_active_task_over_tool_and_model_phase() -> None:
     state = AppState()
     reduce_event(
@@ -135,6 +160,46 @@ def test_run_completion_marks_requested_activity_inactive_before_next_run() -> N
     assert state.live.label == "Starting run..."
 
 
+def test_run_failed_projects_provider_error_into_the_transcript() -> None:
+    state = AppState()
+    reduce_event(state, adapt_runtime_event("run_started", {"run_id": "run", "user_text": "hello"}))
+
+    reduce_event(
+        state,
+        adapt_runtime_event(
+            "run_failed",
+            {
+                "run_id": "run",
+                "error": "Error code: 402 - {'error': {'message': 'Insufficient Balance'}}",
+            },
+        ),
+    )
+
+    entry = state.transcript.entries["run:status:run_failed"]
+    assert entry.kind == TranscriptKind.STATUS
+    assert entry.status == "error"
+    assert entry.content == "Provider balance is insufficient (HTTP 402). Check the provider balance or select another configured model."
+    assert not state.footer.busy
+    assert not state.live.visible
+
+    rendered = _render_text(TranscriptEntryWidget(state, entry.id, default_tool_renderers())._render_entry(entry))
+    assert "✗ Run failed" in rendered
+    assert "Provider balance is insufficient" in rendered
+
+    replay = AppState()
+    reduce_event(replay, adapt_runtime_event("run_started", {"run_id": "run", "user_text": "hello"}))
+    replayed = adapt_session_event(
+        SessionEvent(
+            "runtime_event",
+            {"event": "run_failed", "run_id": "run", "error": "Error code: 402 - Insufficient Balance"},
+            "2026-07-30T06:00:00+00:00",
+        )
+    )
+    assert replayed is not None
+    reduce_event(replay, replayed)
+    assert replay.transcript.entries["run:status:run_failed"].content.startswith("Provider balance is insufficient")
+
+
 def test_thinking_defaults_to_single_line_summary_and_expands_on_demand() -> None:
     state = AppState()
     entry = TranscriptEntry(
@@ -171,8 +236,10 @@ def test_expanded_tool_details_use_a_continuation_rail() -> None:
 
     rendered = _render_text(TranscriptEntryWidget(state, entry.id, default_tool_renderers())._render_entry(entry))
 
-    assert "● Ran" in rendered
-    assert "  ⎿ Exit status: 0" in rendered
+    assert "● Bash" in rendered
+    assert "Ran a command" not in rendered
+    assert "  ⎿ Command: pytest -q" in rendered
+    assert "    Exit status: 0" in rendered
     assert "Output:" in rendered
     assert "second line" in rendered
 
@@ -480,8 +547,40 @@ def test_activity_group_keeps_failed_tool_details_behind_expansion() -> None:
     assert group.activity.failed_count == 1
     group.expanded = True
     rendered = _render_text(TranscriptEntryWidget(state, group.id, default_tool_renderers())._render_entry(group))
-    assert "Command failed" in rendered
+    assert "✗ Bash" in rendered
+    assert "Command failed" not in rendered
     assert "tests failed" in rendered
+
+
+def test_expanded_activity_group_uses_stable_search_name_and_input_order() -> None:
+    state = AppState()
+    payload = {
+        "run_id": "run",
+        "model_call": 1,
+        "tool_call_id": "glob",
+        "name": "Glob",
+        "arguments": {"pattern": "**/*.py", "path": "agentlab"},
+    }
+    reduce_event(state, adapt_runtime_event("tool_requested", payload))
+    reduce_event(
+        state,
+        adapt_runtime_event(
+            "tool_finished",
+            {
+                **payload,
+                "status": "ok",
+                "result": "agentlab/tui/renderers.py",
+                "metadata": {"match_count": 1, "matches": ["agentlab/tui/renderers.py"]},
+            },
+        ),
+    )
+
+    group = state.transcript.entries["run:model:1:activity:0"]
+    group.expanded = True
+    rendered = _render_text(TranscriptEntryWidget(state, group.id, default_tool_renderers())._render_entry(group))
+
+    assert "● Search (pattern: **/*.py · path: agentlab) · Found 1 file" in rendered
+    assert "Matched" not in rendered
 
 
 def test_run_completion_keeps_grouped_execution_errors_in_the_summary() -> None:

@@ -459,11 +459,14 @@ class AgentLabRuntime:
         direction: str = "full",
         pivot_message_id: str = "",
     ) -> SessionEvent:
-        return await self.ensure_agent().compact_now(
-            focus,
-            direction=direction,
-            pivot_message_id=pivot_message_id,
-        )
+        if self.busy:
+            raise RuntimeBusyError("AgentLab is already running.")
+        async with self._run_lock:
+            return await self.ensure_agent().compact_now(
+                focus,
+                direction=direction,
+                pivot_message_id=pivot_message_id,
+            )
 
     def undo(self, target: str = "latest"):
         transaction = self.store.latest_apply_transaction() if target == "latest" else self.store.get_apply_transaction(target)

@@ -15,6 +15,7 @@ from agentlab.tui.state import (
     AgentViewState,
     ActivityItem,
     AppState,
+    CompactionProgressState,
     PresentationRow,
     ToolPresentationBinding,
     TranscriptEntry,
@@ -140,6 +141,7 @@ def reduce_event(state: AppState, event: UiEvent) -> Region:
     regions = Region.FOOTER
 
     if event_type == "run_started":
+        state.live.compaction = None
         state.live.items.clear()
         state.live.order.clear()
         state.live.narration.thinking_started_at = None
@@ -215,17 +217,43 @@ def reduce_event(state: AppState, event: UiEvent) -> Region:
         if item_id not in state.live.order:
             state.live.order.append(item_id)
         state.live.visible = True
-        state.live.phase = "waiting"
-        state.live.label = detail
+        if event_type == "full_compact_start":
+            state.live.compaction = CompactionProgressState(
+                run_id=run_id,
+                compaction_id=str(payload.get("compaction_id") or ""),
+                started_at=monotonic(),
+                phase="summarizing",
+                input_tokens=max(0, int(payload.get("before_tokens") or 0)),
+            )
+            state.live.phase = "compacting"
+            state.live.label = title
+        elif event_type == "compact_restore_start" and state.live.compaction is not None:
+            state.live.compaction.phase = "restoring"
+            state.live.phase = "compacting"
+            state.live.label = "Restoring context..."
+        else:
+            state.live.phase = "waiting"
+            state.live.label = detail
         return Region.LIVE | Region.FOOTER
 
-    if event_type in {"microcompact_end", "full_compact_end", "compact_restore_end", "compact_failed", "compact_circuit_breaker"}:
+    if event_type == "compact_restore_end" and state.live.compaction is not None:
+        state.live.compaction.phase = "finalizing"
+        state.live.phase = "compacting"
+        state.live.label = "Finalizing compaction..."
+        return Region.LIVE | Region.FOOTER
+
+    if event_type in {"microcompact_end", "full_compact_end", "compact_failed", "compact_circuit_breaker", "compact_cancelled"}:
         for item in state.live.items.values():
             if ":compact:" in item.id and item.status in {"waiting", "running", "preparing"}:
-                item.status = "error" if event_type in {"compact_failed", "compact_circuit_breaker"} else "done"
+                item.status = "error" if event_type in {"compact_failed", "compact_circuit_breaker", "compact_cancelled"} else "done"
                 item.revision += 1
-        state.live.label = "" if event_type not in {"compact_failed", "compact_circuit_breaker"} else "Compaction failed"
-        state.live.visible = event_type in {"compact_failed", "compact_circuit_breaker"}
+        # The failure itself is rendered as a durable system message by the
+        # foreground task. Keeping this transient pane visible would look like
+        # a stuck compact after its task has already ended.
+        state.live.compaction = None
+        state.live.label = ""
+        state.live.visible = False
+        state.live.phase = "idle"
         return Region.LIVE | Region.FOOTER
 
     if event_type in {"thinking_delta", "thinking_message"}:
@@ -502,6 +530,18 @@ def reduce_event(state: AppState, event: UiEvent) -> Region:
         for entry in list(state.transcript.entries.values()):
             if entry.kind == TranscriptKind.ACTIVITY_GROUP and entry.run_id == run_id:
                 _refresh_activity_group(state, entry)
+        if event_type == "run_failed":
+            state.transcript.upsert(
+                TranscriptEntry(
+                    id=f"{run_id}:status:run_failed",
+                    kind=TranscriptKind.STATUS,
+                    run_id=run_id,
+                    title="Run failed",
+                    content=_run_failure_content(payload),
+                    status="error",
+                    metadata=dict(payload),
+                )
+            )
         return Region.TRANSCRIPT | Region.LIVE | Region.FOOTER
 
     if event_type in {"run_continued", "verification_started", "verification_finished", "steer_drained"}:
@@ -528,6 +568,13 @@ def reduce_event(state: AppState, event: UiEvent) -> Region:
         return Region.TRANSCRIPT | Region.FOOTER
 
     return regions
+
+
+def _run_failure_content(payload: dict[str, Any]) -> str:
+    error = " ".join(str(payload.get("error") or "The model request failed.").split())
+    if "insufficient balance" in error.casefold():
+        return "Provider balance is insufficient (HTTP 402). Check the provider balance or select another configured model."
+    return error[:500]
 
 
 def _current_segment_id(state: AppState, run_id: str) -> str:

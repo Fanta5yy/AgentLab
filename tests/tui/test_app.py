@@ -17,7 +17,8 @@ from agentlab.shell_analysis import ShellParserDiagnostic
 from agentlab.session_runtime import RewindCandidate, SessionEvent, SessionRuntime
 from agentlab.storage import PromptHistoryStore, StoragePaths
 from agentlab.tui.app import AgentLabApp
-from agentlab.tui.components import AgentPanel, ActivityPane, CompletionMenu, PromptEditor, PromptFrame, TranscriptEntryWidget, TranscriptView, TwoLineFooter, WorkspacePane
+from agentlab.providers import ProviderResponse
+from agentlab.tui.components import AgentPanel, ActivityPane, CompletionMenu, PromptEditor, PromptFrame, TranscriptEntryWidget, TranscriptView, TwoLineFooter, WorkspacePane, compact_progress_percent
 from agentlab.tui.decisions import DecisionKind
 from agentlab.tui.events import Region
 from agentlab.tui.controllers import PromptHistoryNavigator
@@ -110,6 +111,31 @@ async def test_user_prompt_uses_a_full_width_role_surface_and_compact_marker(tmp
         assert widget.has_class("entry-user")
         assert widget.styles.background.hex == colors.user_surface
         assert console.export_text().lstrip().startswith("› Inspect the TUI")
+
+
+@pytest.mark.asyncio
+async def test_provider_failure_is_visible_in_the_mounted_transcript(tmp_path: Path) -> None:
+    app = AgentLabApp(cwd=tmp_path, provider=FakeProvider([]))
+
+    async with app.run_test(size=(80, 24)) as pilot:
+        await app._on_runtime_event("run_started", {"run_id": "run", "user_text": "hello"})
+        await app._on_runtime_event(
+            "run_failed",
+            {
+                "run_id": "run",
+                "error": "Error code: 402 - {'error': {'message': 'Insufficient Balance'}}",
+            },
+        )
+        await pilot.pause()
+
+        entry = app.state.transcript.entries["run:status:run_failed"]
+        widget = app.query_one(TranscriptView).widgets[entry.id]
+        console = Console(width=80, record=True, file=StringIO())
+        console.print(widget._render_entry(entry))
+
+        rendered = console.export_text()
+        assert "✗ Run failed" in rendered
+        assert "Provider balance is insufficient" in rendered
 
 
 @pytest.mark.asyncio
@@ -598,7 +624,8 @@ async def test_workspace_transaction_renders_one_inline_tool_diff(tmp_path: Path
         widget = view.widgets[tool_ids[0]]
         console.print(widget._render_entry(app.state.transcript.entries[tool_ids[0]]))
         rendered = console.export_text()
-        assert rendered.count("Update (example.py)") == 1
+        assert rendered.count("Write (path: example.py) · +1 -1 lines") == 1
+        assert "Update (example.py)" not in rendered
         assert "example.py  +1 -1" not in rendered
         assert "@@" not in rendered
 
@@ -752,6 +779,78 @@ async def test_compaction_marker_and_ctrl_o_expand_summary_and_replaced_history(
         assert "Current task and constraints." in expanded
         assert "Replaced history" in expanded
         assert "Earlier user request and tool results." in expanded
+
+
+def test_compact_progress_curve_matches_claude_code() -> None:
+    assert compact_progress_percent(0) == 0
+    assert compact_progress_percent(7.5) == 8
+    assert compact_progress_percent(90) == 63
+    assert compact_progress_percent(9_000) == 95
+
+
+@pytest.mark.asyncio
+async def test_manual_compact_runs_in_background_and_renders_claude_style_progress(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class GatedCompactionProvider(FakeProvider):
+        def __init__(self) -> None:
+            super().__init__([])
+            self.entered = asyncio.Event()
+            self.release = asyncio.Event()
+
+        async def complete_compaction(self, messages, *, model, run_config=None):
+            self.compaction_requests.append({"messages": messages, "model": model, "run_config": run_config})
+            self.entered.set()
+            await self.release.wait()
+            return ProviderResponse("## Summary\n- Continue the task.", [])
+
+    provider = GatedCompactionProvider()
+    app = AgentLabApp(cwd=tmp_path, provider=provider)
+    monkeypatch.setattr("agentlab.tui.events.monotonic", lambda: 1_000.0)
+    async with app.run_test(size=(100, 28)) as pilot:
+        app.store.append_message({"role": "user", "content": "old request"})
+        app.store.append_message({"role": "assistant", "content": "old response"})
+        await app._cmd_compact("")
+        await asyncio.wait_for(provider.entered.wait(), timeout=1)
+        assert app.current_task is not None
+        assert app.runtime.busy
+        assert app.state.live.compaction is not None
+
+        monkeypatch.setattr("agentlab.tui.components.monotonic", lambda: 1_007.5)
+        activity = app.query_one(ActivityPane)
+        activity.sync()
+        rendered = activity.render().plain
+        assert "Compacting conversation..." in rendered
+        assert "8%" in rendered
+        assert "agentlab --continue" in rendered
+        assert "compact_progress" not in [event.payload.get("event") for event in app.store.load() if event.type == "runtime_event"]
+
+        provider.release.set()
+        for _ in range(20):
+            await pilot.pause(0.05)
+            if app.current_task is None:
+                break
+        assert app.current_task is None
+        assert any(entry.kind == TranscriptKind.COMPACTION for entry in app.state.transcript.entries.values())
+
+
+@pytest.mark.asyncio
+async def test_compact_progress_preserves_status_and_percent_in_narrow_terminal(tmp_path: Path) -> None:
+    app = AgentLabApp(cwd=tmp_path, provider=FakeProvider([]))
+    async with app.run_test(size=(40, 16)) as pilot:
+        await app._on_runtime_event(
+            "full_compact_start",
+            {"run_id": "compact-run", "compaction_id": "compact-1", "before_tokens": 2_600},
+        )
+        await pilot.pause()
+        activity = app.query_one(ActivityPane)
+        activity.sync()
+        rendered = activity.render().plain
+
+        assert "Compacting conversation..." in rendered
+        assert "%" in rendered
+        assert "Tip:" not in rendered
 
 
 @pytest.mark.asyncio
@@ -1087,7 +1186,15 @@ async def test_double_escape_partial_compact_actions_call_runtime_with_selected_
         ]
 
         await app._select_rewind_action("cp-1|summarize_from")
+        for _ in range(20):
+            await pilot.pause(0.05)
+            if app.current_task is None:
+                break
         await app._select_rewind_action("cp-1|summarize_up_to")
+        for _ in range(20):
+            await pilot.pause(0.05)
+            if app.current_task is None:
+                break
 
     assert calls == [("from", "m-1"), ("up_to", "m-1")]
 

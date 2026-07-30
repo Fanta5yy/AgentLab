@@ -41,6 +41,7 @@ SNAPSHOT_CASES = [
     ("exploration-flow-dark-120x40", (120, 40), "agentlab-absolutely", "exploration_flow"),
     ("expanded-execution-dark-120x40", (120, 40), "agentlab-absolutely", "expanded_execution"),
     ("expanded-execution-light-120x40", (120, 40), "agentlab-absolutely-light", "expanded_execution"),
+    ("tool-narrow-light-40x16", (40, 16), "agentlab-absolutely-light", "narrow_tool"),
     ("queue-tasks-dark-80x24", (80, 24), "agentlab-absolutely", "queue_tasks"),
     ("single-agent-dark-80x24", (80, 24), "agentlab-absolutely", "single_agent"),
     ("agent-group-light-120x40", (120, 40), "agentlab-absolutely-light", "agent_group"),
@@ -309,6 +310,25 @@ async def _populate(app: AgentLabApp, scenario: str) -> None:
         app._open_inline_overlay(
             OverlayRoute("diff", "Diff review", data={"diff": InlineDiff(review, title="Diff review")})
         )
+        return
+    if scenario == "narrow_tool":
+        await app._on_runtime_event("run_started", {"run_id": "run-narrow", "user_text": "Update one file"})
+        file = build_file_diff(
+            path="agentlab/tui/renderers.py",
+            before="label = 'old'\n",
+            after="label = 'new'\n",
+        )
+        review = build_diff_set(source="tool_preview", files=[file]).to_payload()
+        payload = {
+            "run_id": "run-narrow",
+            "model_call": 1,
+            "tool_call_id": "write-narrow",
+            "name": "Write",
+            "arguments": {"file_path": "agentlab/tui/renderers.py"},
+            "diff_preview": review,
+        }
+        await app._on_runtime_event("tool_requested", payload)
+        await app._on_runtime_event("tool_finished", {**payload, "status": "ok", "result": ""})
         return
     if scenario == "theme_picker":
         await app._cmd_theme("")

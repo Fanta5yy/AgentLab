@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from math import exp
 from dataclasses import replace
 from time import monotonic
 from typing import Any
@@ -25,7 +26,18 @@ from agentlab.tui.diff_render import EXPANDED_ROWS, INLINE_ROWS, DiffRenderOptio
 from agentlab.tui.markdown import ThemedMarkdown
 from agentlab.tui.palette import SemanticPalette, palette_for
 from agentlab.tui.renderers import ToolPresentation, ToolRendererRegistry, default_tool_renderers
-from agentlab.tui.state import ActivitySummary, IDLE_AGENTS_ROW, AgentViewState, AppState, ComposerMode, TranscriptEntry, TranscriptKind, TranscriptState, VimMode
+from agentlab.tui.state import (
+    ActivitySummary,
+    IDLE_AGENTS_ROW,
+    AgentViewState,
+    AppState,
+    CompactionProgressState,
+    ComposerMode,
+    TranscriptEntry,
+    TranscriptKind,
+    TranscriptState,
+    VimMode,
+)
 
 
 BRAILLE_FRAMES = ("⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏")
@@ -37,6 +49,12 @@ FOOTER_TIPS = (
     "ctrl+g editor",
     "ctrl+r history",
     "? shortcuts",
+)
+
+COMPACTION_TIPS = (
+    "Run agentlab --continue or agentlab --resume to resume a conversation",
+    "Run /context to inspect what is using the context window",
+    "Use /compact FOCUS to prioritize a handoff detail",
 )
 
 STRUCTURED_DIFF_TOOLS = frozenset({"Write", "Edit", "NotebookEdit", "write_file", "edit_file", "apply_patch", "sandbox_apply"})
@@ -160,6 +178,11 @@ class TranscriptEntryWidget(Static):
             return text
         if entry.kind == TranscriptKind.SUBAGENT:
             return Text(entry.content, style=colors.primary)
+        if entry.kind == TranscriptKind.STATUS:
+            failed = entry.status in {"error", "failed"}
+            marker = "✗ " if failed else ""
+            title = f"{entry.title} · " if entry.title else ""
+            return Text(marker + title + entry.content, style=colors.error if failed else colors.text_dim)
         title = f"{entry.title} · " if entry.title else ""
         return Text(title + entry.content, style=colors.text_dim)
 
@@ -250,13 +273,30 @@ class TranscriptEntryWidget(Static):
         tone = _tone_color(self.state, presentation.tone)
         heading = Text()
         heading.append(f"{presentation.marker} ", style=tone)
-        heading.append(presentation.action, style=f"bold {tone}")
-        if presentation.label:
-            heading.append(f" {presentation.label}", style=f"bold {colors.primary}")
-        if presentation.argument:
-            heading.append(f" ({_one_line(presentation.argument, 180)})", style=colors.text_dim)
-        if presentation.chip:
-            heading.append(f" · {presentation.chip}", style=colors.text_dim)
+        heading.append(presentation.display_name, style=f"bold {tone}")
+
+        # A tool name is the stable anchor of the row. Reserve it first, then
+        # independently bound input and result text so a narrow terminal never
+        # lets the result chip push the title into an incoherent wrapped row.
+        line_width = max(24, (self.size.width - 4) if self.size.width else 180)
+        remaining = max(0, line_width - len(presentation.display_name) - 3)
+        input_summary = presentation.input_summary
+        result_summary = presentation.result_summary
+        if input_summary and result_summary and remaining >= 16:
+            result_budget = min(len(result_summary), max(8, remaining // 3))
+            input_budget = max(8, remaining - result_budget - 6)
+            input_summary = _one_line(input_summary, input_budget)
+            result_summary = _one_line(result_summary, result_budget)
+        elif input_summary:
+            input_summary = _one_line(input_summary, max(8, remaining - 3))
+            result_summary = ""
+        elif result_summary:
+            result_summary = _one_line(result_summary, max(8, remaining - 3))
+
+        if input_summary:
+            heading.append(f" ({input_summary})", style=colors.text_dim)
+        if result_summary:
+            heading.append(f" · {result_summary}", style=colors.text_dim)
         review = _structured_diff(entry)
         if review is not None:
             width = max(12, (self.size.width or 180) - 2)
@@ -278,10 +318,10 @@ class TranscriptEntryWidget(Static):
                 preview.append("")
         # Unmounted reducer/widget tests have no active Textual app; mounted
         # entries use their live width while the fallback remains bounded.
-        line_width = max(16, (self.size.width - 4) if self.size.width else 180)
+        detail_width = max(16, (self.size.width - 4) if self.size.width else 180)
         if not preview:
             return heading
-        lines = [Text(_one_line(line, line_width), style=colors.text_dim) for line in preview]
+        lines = [Text(_one_line(line, detail_width), style=colors.text_dim) for line in preview]
         return Group(heading, _execution_rail(Group(*lines), colors))
 
     def _render_activity_group(self, entry: TranscriptEntry) -> Text:
@@ -426,7 +466,7 @@ class ActivityPane(Static):
             live.label = f"Thought for {max(1, (duration_ms + 999) // 1000)}s"
         self.display = (
             live.visible
-            and live.phase in {"waiting", "tool", "shell", "composing", "thinking", "thought"}
+            and live.phase in {"waiting", "tool", "shell", "composing", "thinking", "thought", "compacting"}
             and self.state.composer.mode in {ComposerMode.PROMPT, ComposerMode.SHELL}
         )
         if not self.display:
@@ -438,11 +478,78 @@ class ActivityPane(Static):
             return
         colors = palette_for(self.state)
         self.styles.background = colors.utility_surface
+        if live.compaction is not None:
+            self.update(
+                _compaction_progress_text(
+                    live.compaction,
+                    now=now,
+                    width=self.size.width or self.app.size.width,
+                    colors=colors,
+                )
+            )
+            return
         frames = BRAILLE_FRAMES if live.phase in {"composing", "thinking"} else WORK_FRAMES
         frame = frames[int(monotonic() / 0.08) % len(frames)]
         width = self.size.width or self.app.size.width
         label = _one_line(live.label or "Running...", max(8, width - 3))
         self.update(Text(f"{frame} {label}", style=colors.primary))
+
+
+def compact_progress_percent(elapsed_seconds: float) -> int:
+    """Mirror Claude Code's asymptotic full-compact progress indicator."""
+
+    seconds = max(0.0, elapsed_seconds)
+    return min(95, round((1 - exp(-seconds / 90.0)) * 100))
+
+
+def _compaction_progress_text(
+    progress: CompactionProgressState,
+    *,
+    now: float,
+    width: int,
+    colors: SemanticPalette,
+) -> Text:
+    width = max(1, width)
+    elapsed_seconds = max(0.0, now - progress.started_at)
+    percent = compact_progress_percent(elapsed_seconds)
+
+    if progress.phase == "failed":
+        error = _one_line(progress.error or "Compaction failed", max(1, width - 21))
+        return Text(f"✗ Compaction failed: {error}", style=colors.error)
+
+    label = "Restoring context..." if progress.phase == "restoring" else "Compacting conversation..."
+    if width < 24:
+        return Text(_one_line(f"✳ {label} {percent}%", width), style=colors.primary)
+
+    result = Text()
+    result.append("✳ ", style=colors.primary)
+    result.append(label, style=colors.primary)
+    if width >= 45:
+        elapsed = _format_duration(int(elapsed_seconds * 1000))
+        result.append(
+            _one_line(
+                f" ({elapsed} · ↑ {_format_tokens(progress.input_tokens)} tokens)",
+                max(1, width - len(result.plain)),
+            ),
+            style=colors.text_dim,
+        )
+
+    bar_width = min(40, max(8, width - 9))
+    bar = _compact_progress_bar(percent / 100.0, bar_width)
+    result.append("\n  ", style=colors.text_dim)
+    result.append(bar, style=colors.primary)
+    result.append(f" {percent}%", style=colors.text_dim)
+
+    if width >= 45:
+        tip_index = int(elapsed_seconds // 8) % len(COMPACTION_TIPS)
+        result.append("\n  └ Tip: ", style=colors.text_dim)
+        result.append(_one_line(COMPACTION_TIPS[tip_index], max(1, width - 10)), style=colors.text_dim)
+    return result
+
+
+def _compact_progress_bar(ratio: float, width: int) -> str:
+    filled = round(max(0.0, min(1.0, ratio)) * width)
+    return "▲" * filled + "△" * max(0, width - filled)
 
 
 class WorkspacePane(Static):

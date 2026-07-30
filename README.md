@@ -142,7 +142,7 @@ TUI 内的基本交互：
 | `/parallel research ...` | 派发并行调研子代理 |
 | `/exit` | 退出 |
 
-`/compact` 的默认流程是 `microcompact -> budget check -> tool-free model handoff summary -> v9 boundary fsync -> source restore`。
+`/compact` 的默认流程是 `microcompact -> budget check -> tool-free model handoff summary -> v9 boundary fsync -> source restore`。它在前台以后台 task 执行，不会占住终端事件循环：压缩期间显示三行 `Compacting conversation...` 面板、时间型进度条和可轮换提示；进度是本地单调时钟的估算，不是 provider 返回的真实完成比例，也不会写入 transcript。
 `/compact list` 同时列出 full compact 和 microcompact；`/compact show latest` 显示方向、摘要、projection、token 统计和 restore warning。DeepSeek 的 prefix cache hit/miss 会写入 usage telemetry，但 AgentLab 不实现 Anthropic 专属 cache-edit。
 
 ---

@@ -180,7 +180,7 @@ class AgentLabApp(App[None]):
 
     #live-activity {
         height: auto;
-        max-height: 2;
+        max-height: 3;
         padding: 0 1;
         background: $surface;
         color: $text-muted;
@@ -1032,7 +1032,7 @@ class AgentLabApp(App[None]):
         # terminals reduce it through the normal band allocator below.
         overlay_height = 18 if overlay.display else 0
         activity_height = (
-            min(2, activity.get_content_height(self.size, self.size, self.size.width))
+            min(3, activity.get_content_height(self.size, self.size, self.size.width))
             if activity.display
             else 0
         )
@@ -1131,6 +1131,57 @@ class AgentLabApp(App[None]):
             return
         self.current_task = asyncio.create_task(self._run_submission(submission))
         await asyncio.sleep(0)
+
+    async def _launch_compaction(
+        self,
+        focus: str = "",
+        *,
+        direction: str = "full",
+        pivot_message_id: str = "",
+    ) -> None:
+        """Start a foreground compact without blocking Textual's message pump."""
+
+        if self.current_task is not None and not self.current_task.done():
+            self.state.footer.notice = "AgentLab is already running"
+            await self._refresh_regions(Region.FOOTER)
+            return
+        self.current_task = asyncio.create_task(
+            self._run_compaction(focus, direction=direction, pivot_message_id=pivot_message_id)
+        )
+        await asyncio.sleep(0)
+
+    async def _run_compaction(
+        self,
+        focus: str,
+        *,
+        direction: str,
+        pivot_message_id: str,
+    ) -> None:
+        self.state.footer.busy = True
+        await self._refresh_regions(Region.FOOTER)
+        try:
+            event = await self.runtime.compact(
+                focus=focus,
+                direction=direction,
+                pivot_message_id=pivot_message_id,
+            )
+        except asyncio.CancelledError:
+            await self._on_runtime_event("compact_cancelled", {"run_id": self.runtime.active_run_id})
+            raise
+        except Exception as exc:
+            await self._add_system(f"compact failed: {_safe_error(exc)}")
+        else:
+            adapted = adapt_session_event(event)
+            if adapted is not None:
+                await self.streaming.replay([adapted])
+        finally:
+            self.state.footer.busy = False
+            if self.current_task is asyncio.current_task():
+                self.current_task = None
+            self._refresh_context()
+            await self._refresh_regions(Region.FOOTER | Region.QUEUE)
+            if not await self.submissions.schedule_next():
+                await self._launch_background_notification_if_idle()
 
     async def _run_submission(self, submission: PromptSubmission) -> None:
         self.state.footer.busy = True
@@ -2549,14 +2600,7 @@ class AgentLabApp(App[None]):
                 )
             )
             return
-        try:
-            event = await self.runtime.compact(rest)
-        except Exception as exc:
-            await self._add_system(f"compact failed: {str(exc)}")
-            return
-        adapted = adapt_session_event(event)
-        if adapted is not None:
-            await self.streaming.replay([adapted])
+        await self._launch_compaction(rest)
 
     async def _cmd_undo(self, rest: str) -> None:
         try:
@@ -2676,13 +2720,11 @@ class AgentLabApp(App[None]):
             try:
                 candidate = next(item for item in self.runtime.list_rewind_candidates() if item.checkpoint_id == checkpoint_id)
                 direction = "from" if mode == "summarize_from" else "up_to"
-                event = await self.runtime.compact(direction=direction, pivot_message_id=candidate.message_id)
             except Exception as exc:
                 await self._add_system(f"compact failed: {_safe_error(exc)}")
                 return
-            adapted = adapt_session_event(event)
-            if adapted is not None:
-                await self.streaming.replay([adapted])
+            self.query_one(SecondaryOverlayHost).close_all(cancelled=False)
+            await self._launch_compaction(direction=direction, pivot_message_id=candidate.message_id)
             return
         if mode in {"both", "code"}:
             try:
