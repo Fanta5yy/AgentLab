@@ -79,7 +79,7 @@ class ShellRunner:
         from agentlab.tools.base import ToolResult, ToolStatus
 
         if ctx.session is None:
-            return ToolResult(ToolStatus.ERROR, "Bash requires an active v8 session.", {"error_type": "session_required"})
+            return ToolResult(ToolStatus.ERROR, "Bash requires an active v9 session.", {"error_type": "session_required"})
         permission = permission_context_from_run_config(ctx.run_config, mode=request.permission_mode)
         effective_permission = effective_permission_policy(permission)
         unsandboxed_retry = (

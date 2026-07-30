@@ -49,6 +49,6 @@ def test_cli_continue_requires_a_session_and_excludes_resume(tmp_path: Path) -> 
     conflict = CliRunner().invoke(app, ["--cwd", str(tmp_path), "--continue", "--resume", "session-id"])
 
     assert missing.exit_code == 2
-    assert "No resumable v8 session found" in missing.output
+    assert "No resumable v9 session found" in missing.output
     assert conflict.exit_code == 2
     assert "either --resume or --continue" in conflict.output

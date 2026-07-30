@@ -2315,6 +2315,16 @@ class AgentLabApp(App[None]):
                     ),
                     disabled=True,
                 ),
+                CommandPanelItem(
+                    "Automatic compaction",
+                    detail=f"{details['until_auto_percent']}% until auto-compact",
+                    disabled=True,
+                ),
+                CommandPanelItem(
+                    "Prompt sources",
+                    detail=", ".join(details["prompt_diagnostics"].get("prompt_section_ids", [])) or "none",
+                    disabled=True,
+                ),
                 CommandPanelItem("Last compact", detail=details["last_compact_type"], disabled=True),
                 CommandPanelItem("Compactions", detail=str(len(records)), disabled=True),
                 CommandPanelItem("Compact now", value="compact", detail="generate a model handoff summary"),
@@ -2527,10 +2537,10 @@ class AgentLabApp(App[None]):
                 "\n".join(
                     [
                         f"Compaction {record.compaction_id} ({record.strategy})",
-                        f"trigger={record.trigger_reason} phase={record.phase}",
+                        f"initiation={record.initiation} cause={record.cause} direction={record.direction} phase={record.phase}",
                         f"tokens={record.before_tokens:,}->{record.after_tokens:,} freed={record.tokens_freed:,} summary={record.summary_tokens:,}",
-                        f"messages={record.messages_summarized} source={len(record.source_message_ids)} retained={len(record.retained_message_ids)}",
-                        f"preserved_segment={record.preserved_segment}",
+                        f"messages={record.messages_summarized} source={len(record.source_message_ids)} prefix={len(record.preserved_prefix_message_ids)} suffix={len(record.preserved_suffix_message_ids)}",
+                        f"projection={record.active_projection}",
                         f"summary_message_id={record.summary_message_id}",
                         f"restore_warning={warnings}",
                         "",
@@ -2615,7 +2625,10 @@ class AgentLabApp(App[None]):
         if self._rewind_in_progress:
             return
         try:
-            candidates = self.runtime.list_rewind_candidates()
+            # Claude Code keeps this picker intentionally compact. Older
+            # checkpoints remain reachable through /rewind, while the double
+            # Esc gesture prioritizes the seven most recent user turns.
+            candidates = self.runtime.list_rewind_candidates()[:7]
         except Exception as exc:
             await self._add_system(f"rewind: could not list checkpoints: {_safe_error(exc)}")
             return
@@ -2644,10 +2657,12 @@ class AgentLabApp(App[None]):
         self._open_command_panel(
             "Rewind scope",
             [
-                CommandPanelItem("Code and conversation", value=f"{checkpoint_id}|both", detail="restore files, task/plan state, mode, and branch" if not code_disabled else code_detail, disabled=code_disabled),
-                CommandPanelItem("Code only", value=f"{checkpoint_id}|code", detail=code_detail, disabled=code_disabled),
-                CommandPanelItem("Conversation only", value=f"{checkpoint_id}|conversation", detail="branch transcript and restore session state"),
-                CommandPanelItem("Cancel", value=f"{checkpoint_id}|cancel"),
+                CommandPanelItem("Restore code and conversation", value=f"{checkpoint_id}|both", detail="restore files, task/plan state, mode, and branch" if not code_disabled else code_detail, disabled=code_disabled),
+                CommandPanelItem("Restore conversation only", value=f"{checkpoint_id}|conversation", detail="branch transcript and restore session state"),
+                CommandPanelItem("Restore code only", value=f"{checkpoint_id}|code", detail=code_detail, disabled=code_disabled),
+                CommandPanelItem("Summarize from here", value=f"{checkpoint_id}|summarize_from", detail="keep earlier complete rounds"),
+                CommandPanelItem("Summarize up to here", value=f"{checkpoint_id}|summarize_up_to", detail="keep later complete rounds"),
+                CommandPanelItem("Never mind", value=f"{checkpoint_id}|cancel"),
             ],
             self._select_rewind_action,
         )
@@ -2656,6 +2671,18 @@ class AgentLabApp(App[None]):
         checkpoint_id, _, mode = value.partition("|")
         if mode == "cancel":
             self.query_one(PromptEditor).focus()
+            return
+        if mode in {"summarize_from", "summarize_up_to"}:
+            try:
+                candidate = next(item for item in self.runtime.list_rewind_candidates() if item.checkpoint_id == checkpoint_id)
+                direction = "from" if mode == "summarize_from" else "up_to"
+                event = await self.runtime.compact(direction=direction, pivot_message_id=candidate.message_id)
+            except Exception as exc:
+                await self._add_system(f"compact failed: {_safe_error(exc)}")
+                return
+            adapted = adapt_session_event(event)
+            if adapted is not None:
+                await self.streaming.replay([adapted])
             return
         if mode in {"both", "code"}:
             try:

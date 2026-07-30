@@ -65,6 +65,16 @@ class ProviderCacheCapabilities:
     server_side_segment_delete: bool = False
 
 
+@dataclass(frozen=True, slots=True)
+class ProviderCompactionCapabilities:
+    """Provider features that affect a compact request, not transcript shape."""
+
+    context_management: bool = False
+    preserve_thinking: bool = False
+    media_policy: str = "placeholder"
+    token_counting: bool = False
+
+
 @dataclass(slots=True)
 class ModelContextProfile:
     """Provider/model context limits in tokens."""
@@ -124,6 +134,16 @@ class LLMProvider(ABC):
 
         return ProviderCacheCapabilities()
 
+    def compaction_capabilities(self, model: str, run_config: Any | None = None) -> ProviderCompactionCapabilities:
+        """Describe optional compact protocol support.
+
+        Core always has a local, observable summary fallback.  A provider may
+        later opt into an Anthropic-style protocol without leaking that format
+        into sessions or other providers.
+        """
+
+        return ProviderCompactionCapabilities()
+
     def count_tokens(self, messages: list[dict[str, Any]], model: str) -> int | None:
         """Return provider/tokenizer-specific prompt tokens when available."""
 
@@ -145,6 +165,22 @@ class LLMProvider(ABC):
         """
 
         return None
+
+    async def complete_compaction(
+        self,
+        messages: list[dict[str, Any]],
+        *,
+        model: str,
+        run_config: Any | None = None,
+    ) -> ProviderResponse:
+        """Perform a tool-free summary call while retaining run configuration.
+
+        The default is intentionally ordinary chat completion.  This separate
+        method is the capability boundary for providers that can carry
+        thinking or native context-management fields.
+        """
+
+        return await self.complete(messages=messages, tools=[], model=model)
 
     @abstractmethod
     async def complete(

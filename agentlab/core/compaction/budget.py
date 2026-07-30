@@ -20,7 +20,13 @@ class CompactionBudget:
     def from_config(cls, provider_context_tokens: int, run_config: AgentRunConfig, *, model_max_output_tokens: int | None = None) -> "CompactionBudget":
         configured_reserve = max(0, int(run_config.compact_summary_reserved_tokens))
         provider_output = max(0, int(model_max_output_tokens or 0))
-        reserve = min(provider_output, configured_reserve) if provider_output else configured_reserve
+        # A fixed 20k reserve is correct for normal long-context models, but
+        # it must not erase an intentionally small test/provider window. Keep
+        # at least three quarters of the advertised context usable.
+        window_cap = max(0, int(provider_context_tokens) // 4)
+        reserve = min(configured_reserve, window_cap)
+        if provider_output:
+            reserve = min(reserve, provider_output)
         effective = max(1, int(provider_context_tokens) - reserve)
         # ``0`` means use the Claude Code compatible buffer threshold.  A
         # positive ratio is retained only for deliberately small test windows

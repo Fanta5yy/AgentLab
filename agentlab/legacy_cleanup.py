@@ -1,4 +1,4 @@
-"""Explicit cleanup for workspace-local AgentLab state that v8 no longer uses."""
+"""Explicit cleanup for workspace-local AgentLab state that v9 no longer uses."""
 
 from __future__ import annotations
 

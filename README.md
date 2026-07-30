@@ -37,10 +37,10 @@ Agent Loop、工具系统、权限模型、Session 持久化、上下文压缩�
 - **Task List**：结构化的任务拆分与验收跟踪，长任务不再靠一条隐形的待办清单。
 - **Subagent（子代理）**：可以派发只读或沙盒可写的子代理去并行调研/试验，主代理审核后再决定是否采纳子代理的改动。
 - **MCP 客户端**：可接入任意 MCP Server，工具会作为 `mcp__<server>__<tool>` 动态出现在工具列表里。
-- **Session v8 持久化**：对话、Task、Plan、Artifact、Transaction、Checkpoint、Subagent 和 Shell Job 分层落盘；transcript 物理追加但允许逻辑分支，支持 `--resume` / `--continue`、`/undo` 和消息级 `/rewind`。v4-v7 会话标记为 legacy，只允许查看、审计和导出，不再继续写入。
+- **Session v9 持久化**：对话、Task、Plan、Artifact、Transaction、Checkpoint、Subagent 和 Shell Job 分层落盘；transcript 物理追加但允许逻辑分支，支持 `--resume` / `--continue`、`/undo` 和消息级 `/rewind`。v4-v8 会话标记为 legacy，只允许查看、审计和导出，不再继续写入。
 - **Claude Code 风格 Bash 运行时**：独立的 sandbox runtime 统一编译有效策略；Tree-sitter 解析复合命令，macOS Seatbelt 限制文件和 socket，带 DNS pinning 的 loopback 代理做 hostname 审批，支持安全 Shell 环境、session cwd、后台 job、违规审计、超时转后台和完整输出 artifact。
 - **Claude Code 风格编辑闭环**：主代理直接编辑真实工作区；已有文件必须先完整读取，审批与提交共享一份 mutation plan，并通过内容哈希 CAS、原子替换和可恢复 transaction 防止覆盖外部改动。
-- **Claude Code 风格上下文管理**：每次请求前先做 microcompact，清理旧工具结果为带 hash/artifact 引用的索引卡；仍超预算时调用无工具模型生成接管式 handoff summary，再写入 v8 boundary 并恢复 Plan、Task、MCP、工具和 agent 状态。摘要失败不使用本地兜底，连续三次自动失败会打开 circuit breaker。
+- **Claude Code 风格上下文管理**：每次请求前先做 microcompact，清理旧工具结果为带 hash/artifact 引用的索引卡；仍超预算时调用无工具模型生成接管式 handoff summary。v9 的 full compact 用摘要替换全部 active 历史，不保留 recent tail；`from` / `up_to` 只保留局部摘要另一侧的完整 API round。boundary fsync 后按来源重注入 Plan、Task、MCP、工具和 agent 状态。摘要失败不使用本地兜底，连续三次自动失败会打开 circuit breaker。
 - **Skills**：用一份 Markdown（`SKILL.md`）就能定义项目级或用户级的自定义斜杠工作流。
 
 ---
@@ -142,8 +142,8 @@ TUI 内的基本交互：
 | `/parallel research ...` | 派发并行调研子代理 |
 | `/exit` | 退出 |
 
-`/compact` 的默认流程是 `microcompact -> budget check -> model handoff summary -> v8 boundary -> restore`。
-`/compact list` 同时列出 full compact 和 microcompact；`/compact show latest` 显示摘要、保留分段、token 统计和 restore warning。DeepSeek 的 prefix cache hit/miss 会写入 usage telemetry，但 AgentLab 不实现 Anthropic 专属 cache-edit。
+`/compact` 的默认流程是 `microcompact -> budget check -> tool-free model handoff summary -> v9 boundary fsync -> source restore`。
+`/compact list` 同时列出 full compact 和 microcompact；`/compact show latest` 显示方向、摘要、projection、token 统计和 restore warning。DeepSeek 的 prefix cache hit/miss 会写入 usage telemetry，但 AgentLab 不实现 Anthropic 专属 cache-edit。
 
 ---
 
@@ -254,11 +254,11 @@ user-invocable: true                       # 可选，false 则不注册为斜�
 
 - 会话记录默认存放在用户目录 `~/.agentlab/`，与项目工作区里的 `.agentlab/`（仅存配置）是分开的两套体系。
 - 每个「工作区 + 会话」对应一份 append-only 的 JSONL transcript，配合独立的 artifact、transaction、subagent、plan、task 存储分层落盘，即使中途崩溃也能从 transcript 确定性地重建状态，不依赖某个聚合快照。
-- Session v8 的 `seq` 表示物理追加顺序，`parent_id` 表示当前逻辑分支。rewind 不删历史，而是从旧消息接出新分支，废弃分支仍可审计。
-- v8 新增 `compact_boundary`、`microcompact_boundary`、`shell_cwd_changed`、`shell_job_*`、`shell_domain_decision`、`shell_sandbox_retry` 和 `tool_selection` 事件。`shell_sandbox_retry` 只保存两次执行的结构化结果、升级原因、审批来源和一次性 grant，不重复保存完整输出。恢复时会还原 session cwd、域名授权、文件版本和 job 历史；崩溃前仍为 running 的 job 标记为 interrupted，不尝试根据旧 PID 重连。
+- Session v9 的 `seq` 表示物理追加顺序，`parent_id` 表示当前逻辑分支。rewind 不删历史，而是从旧消息接出新分支，废弃分支仍可审计。
+- v9 使用 `compact_boundary`、`microcompact_boundary`、`context_injection`、`shell_cwd_changed`、`shell_job_*`、`shell_domain_decision`、`shell_sandbox_retry` 和 `tool_selection` 事件。`shell_sandbox_retry` 只保存两次执行的结构化结果、升级原因、审批来源和一次性 grant，不重复保存完整输出。恢复时会还原 session cwd、域名授权、文件版本和 job 历史；崩溃前仍为 running 的 job 标记为 interrupted，不尝试根据旧 PID 重连。
 - 每次模型响应完成还会写入 `model_completed` runtime event，持久化该次 provider 调用耗时；TUI 恢复后据此显示稳定的思考时长。早期 session 缺少该事件时不猜测时长，仍可按旧事件投影工具详情。
-- v8 boundary 保存 trigger/phase、source/retained message ids、preserved segment、token 统计、summary message id、cache telemetry 和 restore warnings。
-- v4-v7 transcript 只进入 legacy viewer。writer、`--resume` 和 `--continue` 都不会把旧会话当成可执行 session，也不做双写或自动转换。
+- v9 boundary 保存 `direction`、`initiation`、`cause`、source、前/后保留消息、composable `active_projection`、summary message、token/cache/media telemetry 与 restore warnings。full projection 只有 summary node，绝不隐式保留 tail。
+- v4-v8 transcript 只进入 legacy viewer。writer、`--resume` 和 `--continue` 都不会把旧会话当成可执行 session，也不做双写或自动转换。
 - 可能写 workspace 的 Bash 在执行前后快照整个 workspace，忽略 `.git`、`.agentlab`、虚拟环境、依赖目录和缓存。默认预算为 20000 个文件、单文件 16 MiB、总内容 256 MiB；超预算必须明确批准“无完整 rewind 运行”。
 - 后台 Bash 保存启动快照，完成后生成 observed diff；如果期间出现其他 AgentLab transaction，则降级为 `non_rewindable_concurrent`，只做审计，不声称全部变化都属于该 job。
 - 每条 Agent 用户消息都会创建 checkpoint；文件首次在该轮被修改前，before-state 会进入内容寻址 ArtifactStore，回合结束时冻结 end manifest。`/rewind` 的菜单只投影当前逻辑分支，显示该回合最终净 diff 的文件数和增删行数；选中代码作用域后才展示 diff 并校验 workspace 外部漂移，再恢复“代码和会话”“仅代码”或“仅会话”。
@@ -321,7 +321,7 @@ agentlab cleanup-legacy --cwd /path/to/workspace --migrate-mcp --delete --yes
 ```text
 agentlab/
   cli.py                # Typer 入口，负责启动 TUI
-  session_runtime.py     # 组合 Session v8、Transaction、Checkpoint、Shell Job，提供运行时视图
+  session_runtime.py     # 组合 Session v9、Transaction、Checkpoint、Shell Job，提供运行时视图
   env.py                 # .env 多路径加载
   config.py              # 默认模型、上下文窗口等全局常量
   permissions.py         # 集中式权限判定
@@ -331,7 +331,7 @@ agentlab/
   shell_*.py              # AST、权限报告、环境、Seatbelt、域名代理和后台 Job
   core/                    # Agent Loop、compaction 子系统、工具执行、Subagent、Sandbox
     compaction/            # budget、micro/full compact、restore、coordinator
-  storage/                 # Session v8：transcript、task、plan、artifact、transaction、checkpoint
+  storage/                 # Session v9：transcript、task、plan、artifact、transaction、checkpoint
   providers/               # LLM Provider 抽象与实现（当前：DeepSeek）
   tools/                   # 内置工具与 ToolRegistry
   tui/                     # Textual 全屏界面：state / reducer / widgets / commands

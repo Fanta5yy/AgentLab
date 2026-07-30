@@ -75,7 +75,6 @@ class EvalCaseManifest(BaseModel):
     verifier_timeout_seconds: int = Field(default=120, ge=1, le=600)
     context_window_chars: int | None = Field(default=None, ge=1000)
     compact_trigger_ratio: float = Field(default=0.80, gt=0.0, le=1.0)
-    recent_turns_to_keep: int = Field(default=6, ge=1, le=50)
     tags: list[str] = Field(default_factory=list)
     seed_messages: list[EvalSeedMessage] = Field(default_factory=list)
     seed_tasks: list[EvalSeedTask] = Field(default_factory=list)

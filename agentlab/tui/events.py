@@ -206,7 +206,7 @@ def reduce_event(state: AppState, event: UiEvent) -> Region:
     if event_type in {"microcompact_start", "full_compact_start", "compact_restore_start"}:
         labels = {
             "microcompact_start": ("Microcompacting", "Clearing old tool results"),
-            "full_compact_start": ("Compacting conversation", "Generating handoff summary"),
+            "full_compact_start": ("Compacting conversation...", "Generating handoff summary"),
             "compact_restore_start": ("Restoring context", "Reattaching durable session state"),
         }
         title, detail = labels[event_type]
@@ -462,7 +462,7 @@ def reduce_event(state: AppState, event: UiEvent) -> Region:
                 id=f"compaction:{compaction_id}",
                 kind=TranscriptKind.COMPACTION,
                 run_id=run_id,
-                title="Context microcompacted" if event_type in {"microcompaction_finished", "microcompact_end"} else "Context compacted",
+                title="Microcompacted" if event_type in {"microcompaction_finished", "microcompact_end"} else "Compacted",
                 content=str(payload.get("summary_markdown") or payload.get("summary") or ""),
                 status=str(payload.get("strategy") or "completed"),
                 metadata=dict(payload),

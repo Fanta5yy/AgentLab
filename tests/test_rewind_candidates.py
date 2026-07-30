@@ -61,6 +61,6 @@ def test_rewind_candidates_follow_active_branch_after_rewind_and_compaction(tmp_
     active = session.append_message({"role": "user", "content": "active"})
     active_checkpoint = session.create_checkpoint(active, permission_mode="default")
     session.finalize_checkpoint(active_checkpoint.checkpoint_id)
-    session.append_compaction({"source_message_ids": [first.payload["id"]], "retained_message_ids": [active.payload["id"]]})
+    session.append_compaction({"summary": "first turn summarized", "source_message_ids": [first.payload["id"]]})
 
     assert [candidate.prompt for candidate in session.list_rewind_candidates()] == ["active", "first"]

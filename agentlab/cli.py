@@ -76,7 +76,7 @@ def main(
         case_sensitive=False,
     ),
     resume: Optional[str] = typer.Option(None, "--resume", help="Resume a session id."),
-    continue_session: bool = typer.Option(False, "--continue", help="Continue the most recently updated v8 session for this workspace."),
+    continue_session: bool = typer.Option(False, "--continue", help="Continue the most recently updated v9 session for this workspace."),
     debug: bool = typer.Option(False, "--debug", help="Show provider/tool debug details in the transcript."),
     shell_sandbox_backend: ShellSandboxBackend | None = typer.Option(None, "--shell-sandbox-backend", help="Shell sandbox backend override: seatbelt."),
     dangerously_skip_permissions: bool = typer.Option(False, "--dangerously-skip-permissions", help="Disable approvals and the Shell sandbox for this session."),
@@ -103,7 +103,7 @@ def main(
 
         summaries = [item for item in SessionRuntime.list_session_summaries(cwd) if item.schema_version == SCHEMA_VERSION]
         if not summaries:
-            typer.echo("No resumable v8 session found for this workspace.", err=True)
+            typer.echo("No resumable v9 session found for this workspace.", err=True)
             raise typer.Exit(2)
         resume = summaries[0].session_id
 

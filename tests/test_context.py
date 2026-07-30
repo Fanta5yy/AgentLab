@@ -114,9 +114,9 @@ def test_compaction_summary_preserves_active_plan_sections(tmp_path: Path) -> No
     assert "Tests pass" in compacted.summary
 
 
-def test_compaction_never_splits_tool_use_from_tool_result(tmp_path: Path) -> None:
+def test_partial_compaction_keeps_complete_tool_rounds_together(tmp_path: Path) -> None:
     store = SessionRuntime(tmp_path)
-    store.append_message({"role": "user", "content": "old " * 200})
+    old_user = store.append_message({"role": "user", "content": "old " * 200})
     store.append_message(
         {
             "role": "assistant",
@@ -125,7 +125,7 @@ def test_compaction_never_splits_tool_use_from_tool_result(tmp_path: Path) -> No
         }
     )
     store.append_message({"role": "tool", "tool_call_id": "old-call", "name": "read_file", "content": "old result"})
-    store.append_message({"role": "user", "content": "recent"})
+    recent_user = store.append_message({"role": "user", "content": "recent"})
     store.append_message(
         {
             "role": "assistant",
@@ -134,21 +134,23 @@ def test_compaction_never_splits_tool_use_from_tool_result(tmp_path: Path) -> No
         }
     )
     store.append_message({"role": "tool", "tool_call_id": "recent-call", "name": "read_file", "content": "recent result"})
-    context = ContextManager(
-        tmp_path,
-        store,
-        run_config=AgentRunConfig(recent_tail_tokens=20, recent_turns_to_keep=1),
-    )
+    context = ContextManager(tmp_path, store)
 
     compacted = context.compact(
+        direction="up_to",
+        pivot_message_id=old_user.payload["id"],
         summary_override="## Primary Request and Intent\n- Preserve complete tool call/result pairs.",
     )
 
-    retained = compacted.payload["retained_message_ids"]
-    by_id = {message["id"]: message for message in store.messages()}
-    retained_messages = [by_id[item] for item in retained]
-    assert [message["role"] for message in retained_messages] == ["user", "assistant", "tool"]
-    assert retained_messages[-1]["tool_call_id"] == "recent-call"
+    assert compacted.payload["direction"] == "up_to"
+    assert compacted.payload["source_message_ids"] == [
+        old_user.payload["id"],
+        *[message["id"] for message in store.messages()[1:3]],
+    ]
+    assert compacted.payload["preserved_suffix_message_ids"] == [
+        recent_user.payload["id"],
+        *[message["id"] for message in store.messages()[4:6]],
+    ]
 
 
 def test_context_projects_legacy_direct_shell_result_without_orphan_tool_message(tmp_path: Path) -> None:
@@ -182,11 +184,7 @@ def test_three_consecutive_compactions_resume_the_same_active_context(tmp_path: 
     store.append_message({"role": "assistant", "content": "turn 0 result"})
     store.append_message({"role": "user", "content": "turn 1 request"})
     store.append_message({"role": "assistant", "content": "turn 1 result"})
-    context = ContextManager(
-        tmp_path,
-        store,
-        run_config=AgentRunConfig(recent_tail_tokens=1, recent_turns_to_keep=1),
-    )
+    context = ContextManager(tmp_path, store)
 
     for index in range(3):
         compacted = context.compact(
@@ -279,11 +277,7 @@ def test_compaction_requires_model_generated_summary(tmp_path: Path) -> None:
     store.append_message({"role": "assistant", "content": "The behavior may be correct."})
     store.append_message({"role": "user", "content": "Continue with the current request."})
     store.append_message({"role": "assistant", "content": "Current work is still pending."})
-    context = ContextManager(
-        tmp_path,
-        store,
-        run_config=AgentRunConfig(recent_tail_tokens=1, recent_turns_to_keep=1),
-    )
+    context = ContextManager(tmp_path, store)
 
     with pytest.raises(RuntimeError, match="model-generated summary"):
         context.compact("prompt contract")
@@ -295,11 +289,7 @@ def test_model_summary_payload_preserves_evidence_classes(tmp_path: Path) -> Non
     store.append_message({"role": "assistant", "content": "The behavior may be correct."})
     store.append_message({"role": "user", "content": "Continue with the current request."})
     store.append_message({"role": "assistant", "content": "Current work is still pending."})
-    context = ContextManager(
-        tmp_path,
-        store,
-        run_config=AgentRunConfig(recent_tail_tokens=1, recent_turns_to_keep=1),
-    )
+    context = ContextManager(tmp_path, store)
 
     compacted = context.compact(
         "prompt contract",

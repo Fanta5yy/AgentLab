@@ -27,8 +27,16 @@ class HookResult:
 
 @dataclass(slots=True)
 class CompactHookRequest:
+    """Public compact hook contract.
+
+    ``trigger`` is intentionally limited to manual/auto. ``cause`` retains
+    internal overflow diagnostics without turning it into a hook trigger.
+    """
+
     trigger: str
     phase: str
+    direction: str = "full"
+    cause: str = "proactive"
     summary: str = ""
     compaction_id: str = ""
     before_tokens: int = 0

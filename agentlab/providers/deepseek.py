@@ -13,7 +13,7 @@ from openai import AsyncOpenAI
 from agentlab.config import DEFAULT_BASE_URL
 from agentlab.core.models import AgentRunConfig, UsageInfo
 from agentlab.env import load_agentlab_env
-from agentlab.providers.base import LLMProvider, ModelContextProfile, ProviderCacheCapabilities, ProviderEvent, ProviderResponse, ToolCall
+from agentlab.providers.base import LLMProvider, ModelContextProfile, ProviderCacheCapabilities, ProviderCompactionCapabilities, ProviderEvent, ProviderResponse, ToolCall
 
 
 MAX_TOOL_CALL_DELTA_BYTES = 64 * 1024
@@ -54,6 +54,17 @@ class DeepSeekProvider(LLMProvider):
 
     def cache_capabilities(self, model: str, run_config: AgentRunConfig | None = None) -> ProviderCacheCapabilities:
         return ProviderCacheCapabilities(automatic_prefix_cache=True)
+
+    def compaction_capabilities(self, model: str, run_config: AgentRunConfig | None = None) -> ProviderCompactionCapabilities:
+        # The OpenAI-compatible DeepSeek surface has neither Anthropic
+        # context-management edits nor portable image/document replay.  The
+        # core therefore sends visible markers and records the downgrade.
+        return ProviderCompactionCapabilities(
+            context_management=False,
+            preserve_thinking=bool(getattr(run_config, "thinking_enabled", False)),
+            media_policy="placeholder",
+            token_counting=False,
+        )
 
     async def complete(
         self,

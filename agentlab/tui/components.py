@@ -149,8 +149,14 @@ class TranscriptEntryWidget(Static):
         if entry.kind == TranscriptKind.COMPACTION:
             marker = "▾" if entry.expanded else "●"
             text = Text(f"{marker} {entry.title}", style=colors.text_dim)
-            if entry.expanded and entry.content:
-                text.append(f"\n  {entry.content}", style=colors.text_dim)
+            if entry.expanded:
+                if entry.content:
+                    text.append(f"\n\nSummary\n{entry.content}", style=colors.text_dim)
+                history = str(entry.metadata.get("replaced_history") or "")
+                if history:
+                    text.append(f"\n\nReplaced history\n{history}", style=colors.text_dim)
+            else:
+                text.append(" · ctrl+o to see full summary", style=colors.text_muted)
             return text
         if entry.kind == TranscriptKind.SUBAGENT:
             return Text(entry.content, style=colors.primary)

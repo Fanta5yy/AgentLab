@@ -8,7 +8,6 @@ from typing import Any, Literal
 
 from agentlab.config import (
     AUTO_COMPACT_THRESHOLD,
-    COMPACT_TARGET_TOKENS,
     MAX_MODEL_CALLS,
     MAX_AUTO_BUDGET_CONTINUATIONS,
     MAX_AUXILIARY_MODEL_CALLS,
@@ -17,7 +16,6 @@ from agentlab.config import (
     MAX_TOOL_STEPS,
     MODEL_CONTEXT_WINDOW_TOKENS,
     MODEL_CALL_SEGMENT,
-    RECENT_TAIL_TOKENS,
     RESERVED_OUTPUT_TOKENS,
     SINGLE_ITEM_TOKEN_LIMIT,
     SUBAGENT_MODEL_TIMEOUT_SECONDS,
@@ -164,8 +162,6 @@ class AgentRunConfig:
     auto_compact_threshold: float = AUTO_COMPACT_THRESHOLD
     context_window_chars: int | None = None
     model_context_window_tokens: int = MODEL_CONTEXT_WINDOW_TOKENS
-    compact_target_tokens: int = COMPACT_TARGET_TOKENS
-    recent_tail_tokens: int = RECENT_TAIL_TOKENS
     single_item_token_limit: int = SINGLE_ITEM_TOKEN_LIMIT
     tool_result_token_limit: int = TOOL_RESULT_TOKEN_LIMIT
     reserved_output_tokens: int = RESERVED_OUTPUT_TOKENS
@@ -185,9 +181,14 @@ class AgentRunConfig:
     # aliases for old settings, but they do not select a second runtime path.
     compaction_strategy: Literal["auto", "model_summary", "local", "openai_responses", "anthropic_context_editing", "off"] = "model_summary"
     compact_trigger_ratio: float = 0.0
-    compact_target_ratio: float = 0.20
-    recent_turns_to_keep: int = 6
     recent_tool_results_to_keep: int = 3
+    # Full compaction inherits the main model unless explicitly narrowed for
+    # summary quality/cost experiments. Fallbacks affect only the summary call.
+    compact_model: str = ""
+    compact_fallback_models: tuple[str, ...] = ()
+    thinking_enabled: bool = False
+    auto_compact_enabled: bool = True
+    manual_compact_enabled: bool = True
     verification_commands: tuple[str, ...] = ()
     shell_config: Any | None = None
     shell_session_allowed_domains: set[str] = field(default_factory=set)

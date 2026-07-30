@@ -14,7 +14,7 @@ from textual.widgets import Static
 
 from agentlab.core.diff import build_diff_set, build_file_diff
 from agentlab.shell_analysis import ShellParserDiagnostic
-from agentlab.session_runtime import RewindCandidate, SessionRuntime
+from agentlab.session_runtime import RewindCandidate, SessionEvent, SessionRuntime
 from agentlab.storage import PromptHistoryStore, StoragePaths
 from agentlab.tui.app import AgentLabApp
 from agentlab.tui.components import AgentPanel, ActivityPane, CompletionMenu, PromptEditor, PromptFrame, TranscriptEntryWidget, TranscriptView, TwoLineFooter, WorkspacePane
@@ -724,6 +724,37 @@ async def test_ctrl_o_collapses_and_expands_read_group_members(tmp_path: Path) -
 
 
 @pytest.mark.asyncio
+async def test_compaction_marker_and_ctrl_o_expand_summary_and_replaced_history(tmp_path: Path) -> None:
+    app = AgentLabApp(cwd=tmp_path, provider=FakeProvider([]))
+    async with app.run_test() as pilot:
+        await app._on_runtime_event("full_compact_start", {"run_id": "run"})
+        assert any(item.label == "Compacting conversation..." for item in app.state.live.items.values())
+        await app._on_runtime_event(
+            "compaction_finished",
+            {
+                "run_id": "run",
+                "compaction_id": "compact-1",
+                "summary": "Current task and constraints.",
+                "replaced_history": "Earlier user request and tool results.",
+            },
+        )
+        await pilot.pause()
+
+        widget = app.query_one(TranscriptView).widgets["compaction:compact-1"]
+        collapsed = widget._render_entry(app.state.transcript.entries["compaction:compact-1"]).plain
+        assert "Compacted" in collapsed
+        assert "ctrl+o to see full summary" in collapsed
+        assert "Earlier user request" not in collapsed
+
+        await pilot.press("ctrl+o")
+        expanded = widget._render_entry(app.state.transcript.entries["compaction:compact-1"]).plain
+        assert "Summary" in expanded
+        assert "Current task and constraints." in expanded
+        assert "Replaced history" in expanded
+        assert "Earlier user request and tool results." in expanded
+
+
+@pytest.mark.asyncio
 async def test_decision_replaces_composer_and_restores_draft_focus(tmp_path: Path) -> None:
     app = AgentLabApp(cwd=tmp_path, provider=FakeProvider([]))
     async with app.run_test() as pilot:
@@ -1020,6 +1051,45 @@ async def test_double_escape_opens_rewind_screen_when_idle_and_empty(tmp_path: P
         assert overlay.active
         assert overlay.current is not None and overlay.current.kind == "rewind"
         await pilot.press("escape")
+
+
+@pytest.mark.asyncio
+async def test_double_escape_partial_compact_actions_call_runtime_with_selected_message(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    app = AgentLabApp(cwd=tmp_path, provider=FakeProvider([]))
+    candidate = RewindCandidate("cp-1", "m-1", "e-1", "make change", "2026-01-01T00:00:00Z", 1, 1, 0, 0, True)
+    calls: list[tuple[str, str]] = []
+
+    async def compact(*, direction: str, pivot_message_id: str, **_: object) -> SessionEvent:
+        calls.append((direction, pivot_message_id))
+        return SessionEvent(
+            "compact_boundary",
+            {"compaction_id": f"partial-{direction}", "direction": direction, "summary": "partial summary"},
+            "2026-01-01T00:00:00Z",
+        )
+
+    monkeypatch.setattr(app.runtime, "list_rewind_candidates", lambda: [candidate])
+    monkeypatch.setattr(app.runtime, "rewind_preview", lambda _: {"files": []})
+    monkeypatch.setattr(app.runtime, "compact", compact)
+    async with app.run_test() as pilot:
+        await pilot.press("escape")
+        await pilot.press("escape")
+        await pilot.pause()
+        app._open_rewind_actions(candidate.checkpoint_id)
+        overlay = app.query_one(SecondaryOverlayHost)
+        assert overlay.current is not None
+        assert [item.label for item in overlay.current.items] == [
+            "Restore code and conversation",
+            "Restore conversation only",
+            "Restore code only",
+            "Summarize from here",
+            "Summarize up to here",
+            "Never mind",
+        ]
+
+        await app._select_rewind_action("cp-1|summarize_from")
+        await app._select_rewind_action("cp-1|summarize_up_to")
+
+    assert calls == [("from", "m-1"), ("up_to", "m-1")]
 
 
 @pytest.mark.asyncio

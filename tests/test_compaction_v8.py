@@ -129,7 +129,7 @@ def test_microcompact_whitelist_and_time_gate() -> None:
 async def test_pre_model_microcompact_persists_index_cards_without_full_compact(tmp_path: Path) -> None:
     provider = FakeProvider([FakeTurn(content="done")])
     session = SessionRuntime(tmp_path)
-    config = AgentRunConfig(microcompact_keep_recent=5, context_window_chars=40_000)
+    config = AgentRunConfig(microcompact_keep_recent=5, context_window_chars=400_000)
     agent = make_agent(tmp_path, provider, session=session, run_config=config)
     for index in range(7):
         session.append_message(
@@ -154,7 +154,7 @@ async def test_pre_model_microcompact_persists_index_cards_without_full_compact(
 
 
 @pytest.mark.asyncio
-async def test_full_compact_uses_tool_free_model_summary_and_v8_boundary(tmp_path: Path) -> None:
+async def test_full_compact_uses_tool_free_model_summary_and_v9_boundary(tmp_path: Path) -> None:
     summary = "## Primary Request and Intent\n- Continue the task.\n## Next Steps\n- Run tests."
     provider = FakeProvider([FakeTurn(content=summary), FakeTurn(content="done")])
     session = SessionRuntime(tmp_path)
@@ -162,7 +162,7 @@ async def test_full_compact_uses_tool_free_model_summary_and_v8_boundary(tmp_pat
         tmp_path,
         provider,
         session=session,
-        run_config=AgentRunConfig(context_window_chars=120, compact_trigger_ratio=0.1, recent_turns_to_keep=1),
+        run_config=AgentRunConfig(context_window_chars=120, compact_trigger_ratio=0.1),
     )
     session.append_message({"role": "user", "content": "old " * 800})
     session.append_message({"role": "assistant", "content": "old work"})
@@ -176,11 +176,12 @@ async def test_full_compact_uses_tool_free_model_summary_and_v8_boundary(tmp_pat
     compact = session.latest_compaction()
     assert compact is not None
     assert compact.strategy == "model_summary"
-    assert compact.trigger_reason == "auto"
+    assert compact.initiation == "auto"
+    assert compact.cause == "proactive"
     assert compact.phase == "pre_model"
     assert compact.summary == summary
     assert compact.summary_message_id
-    assert compact.preserved_segment["anchor_message_id"] == compact.summary_message_id
+    assert compact.active_projection == [{"kind": "summary", "summary_message_id": compact.summary_message_id}]
     assert compact.messages_summarized == len(compact.source_message_ids)
 
 
@@ -192,7 +193,7 @@ async def test_summary_failure_leaves_active_history_and_boundary_unchanged(tmp_
         tmp_path,
         provider,
         session=session,
-        run_config=AgentRunConfig(context_window_chars=120, compact_trigger_ratio=0.1, recent_turns_to_keep=1),
+        run_config=AgentRunConfig(context_window_chars=120, compact_trigger_ratio=0.1),
     )
     old = session.append_message({"role": "user", "content": "old " * 800})
     session.append_message({"role": "assistant", "content": "old work"})
@@ -205,7 +206,7 @@ async def test_summary_failure_leaves_active_history_and_boundary_unchanged(tmp_
     assert any(event.event == "compact_failed" for event in session.load_runtime_events())
 
 
-def test_v8_projection_uses_latest_boundary_segment_and_keeps_audit(tmp_path: Path) -> None:
+def test_v9_projection_uses_explicit_summary_and_suffix_and_keeps_audit(tmp_path: Path) -> None:
     session = SessionRuntime(tmp_path)
     first = session.append_message({"role": "user", "content": "first"})
     kept = session.append_message({"role": "assistant", "content": "keep"})
@@ -213,22 +214,22 @@ def test_v8_projection_uses_latest_boundary_segment_and_keeps_audit(tmp_path: Pa
         {
             "summary": "summary one",
             "source_message_ids": [first.payload["id"]],
-            "retained_message_ids": [kept.payload["id"]],
             "summary_message_id": "summary-1",
-            "preserved_segment": {
-                "head_message_id": kept.payload["id"],
-                "anchor_message_id": "summary-1",
-                "tail_message_id": kept.payload["id"],
-            },
+            "summary_message": "summary message",
+            "direction": "up_to",
+            "active_projection": [
+                {"kind": "summary", "summary_message_id": "summary-1"},
+                {"kind": "message", "message_id": kept.payload["id"]},
+            ],
+            "preserved_suffix_message_ids": [kept.payload["id"]],
         }
     )
     next_message = session.append_message({"role": "user", "content": "next"})
 
-    assert [message["content"] for message in session.active_messages_after_compaction()] == ["keep", "next"]
+    assert [message["content"] for message in session.active_messages_after_compaction()] == ["summary message", "keep", "next"]
     compact = session.latest_compaction()
     assert compact is not None
-    assert compact.retained_message_ids == [kept.payload["id"]]
-    assert compact.preserved_segment["tail_message_id"] == kept.payload["id"]
+    assert compact.preserved_suffix_message_ids == [kept.payload["id"]]
     assert next_message.payload["id"] not in compact.source_message_ids
     assert len(session.reader.read_all()) > len(session.reader.active_entries())
 
@@ -268,14 +269,15 @@ async def test_hooks_restore_metadata_and_pre_failure_semantics(tmp_path: Path) 
         tmp_path,
         FakeProvider([FakeTurn(content="## Primary Request and Intent\n- old")]),
         session=session,
-        run_config=AgentRunConfig(recent_tail_tokens=1, recent_turns_to_keep=1),
+        run_config=AgentRunConfig(),
         hooks=[hook],
     )
 
     await agent.compact_now()
 
     assert hook.calls == ["pre", "post", "start"]
-    assert any(message.get("content") == "post hook context" for message in session.messages())
+    assert not any(message.get("content") == "post hook context" for message in session.messages())
+    assert any(message.get("content") == "post hook context" for message in agent.context.build_messages())
     restore = [entry for entry in session.reader.read_all() if entry.type == "session_metadata" and entry.payload.get("kind") == "compact_restore"]
     assert restore[-1].payload["metadata"]["post_compact"]["post"] is True
 
@@ -287,7 +289,7 @@ async def test_hooks_restore_metadata_and_pre_failure_semantics(tmp_path: Path) 
         tmp_path / "failing",
         FakeProvider([FakeTurn(content="should not be used")]),
         session=failing_session,
-        run_config=AgentRunConfig(recent_tail_tokens=1, recent_turns_to_keep=1),
+        run_config=AgentRunConfig(),
         hooks=[CompactHook(fail_pre=True)],
     )
     with pytest.raises(RuntimeError, match="pre hook failed"):
@@ -311,15 +313,15 @@ async def test_three_auto_compact_failures_open_durable_circuit_breaker(tmp_path
         tmp_path,
         EmptySummaryProvider([]),
         session=session,
-        run_config=AgentRunConfig(recent_tail_tokens=1, recent_turns_to_keep=1, max_compaction_failures=3),
+        run_config=AgentRunConfig(max_compaction_failures=3),
     )
     agent._active_run_id = "circuit-run"
 
     for _ in range(3):
         with pytest.raises(RuntimeError, match="empty content"):
-            await agent._compact_context(focus="", trigger_reason="auto", phase="pre_model")
+            await agent._compact_context(focus="", initiation="auto", cause="proactive", phase="pre_model")
     with pytest.raises(RuntimeError, match="circuit breaker"):
-        await agent._compact_context(focus="", trigger_reason="auto", phase="pre_model")
+        await agent._compact_context(focus="", initiation="auto", cause="proactive", phase="pre_model")
 
     assert session.consecutive_auto_compaction_failures() == 3
     assert any(event.event == "compact_circuit_breaker" for event in session.load_runtime_events())

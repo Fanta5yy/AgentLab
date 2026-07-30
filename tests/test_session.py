@@ -20,11 +20,11 @@ def runtime(tmp_path: Path, session_id: str | None = None) -> SessionRuntime:
     return SessionRuntime(workspace, session_id, storage_home=tmp_path / "home")
 
 
-def test_runtime_writes_only_user_scoped_session_v8(tmp_path: Path) -> None:
+def test_runtime_writes_only_user_scoped_session_v9(tmp_path: Path) -> None:
     session = runtime(tmp_path)
     session.append_message({"role": "user", "content": "hello"})
 
-    assert session.schema_version == SESSION_SCHEMA_VERSION == 8
+    assert session.schema_version == SESSION_SCHEMA_VERSION == 9
     assert str(UUID(session.session_id)) == session.session_id
     assert session.transcript_path == session.paths.project_root / f"{session.session_id}.jsonl"
     header = TranscriptReader(session.transcript_path, session.session_id).read_all()[0]
@@ -33,18 +33,18 @@ def test_runtime_writes_only_user_scoped_session_v8(tmp_path: Path) -> None:
     assert header.payload["created_by_version"]
 
 
-def test_runtime_resume_and_catalog_use_v8_transcript(tmp_path: Path) -> None:
+def test_runtime_resume_and_catalog_use_v9_transcript(tmp_path: Path) -> None:
     session = runtime(tmp_path)
     session.append_message({"role": "user", "content": "explain storage"})
     session.append_message({"role": "assistant", "content": "done"})
-    session.set_title("Session v8")
+    session.set_title("Session v9")
     session.close()
 
     restored = runtime(tmp_path, session.session_id)
     summaries = SessionRuntime.list_session_summaries(session.cwd, storage_home=tmp_path / "home")
 
     assert [message["content"] for message in restored.messages()] == ["explain storage", "done"]
-    assert summaries[0].title == "Session v8"
+    assert summaries[0].title == "Session v9"
     assert summaries[0].event_count == 4
 
 
@@ -60,19 +60,23 @@ def test_runtime_rejects_invalid_transcript_data(tmp_path: Path) -> None:
         SessionRuntime(workspace, "bad", storage_home=tmp_path / "home")
 
 
-def test_compaction_keeps_retained_entries_without_rewriting(tmp_path: Path) -> None:
+def test_full_compaction_replaces_all_active_history_without_rewriting(tmp_path: Path) -> None:
     session = runtime(tmp_path)
     old = session.append_message({"role": "user", "content": "old"}).payload["id"]
-    retained = session.append_message({"role": "assistant", "content": "recent"}).payload["id"]
+    session.append_message({"role": "assistant", "content": "recent"})
     prefix = session.transcript_path.read_bytes()
 
     session.append_compaction(
-        {"summary": "old summarized", "source_message_ids": [old], "retained_message_ids": [retained]}
+        {"summary": "old summarized", "source_message_ids": [old]}
     )
     session.append_message({"role": "user", "content": "new"})
 
     assert session.transcript_path.read_bytes().startswith(prefix)
-    assert [message["content"] for message in session.active_messages_after_compaction()] == ["recent", "new"]
+    active = session.active_messages_after_compaction()
+    assert [message["role"] for message in active] == ["user", "user"]
+    assert "old summarized" in active[0]["content"]
+    assert "recent" not in active[0]["content"]
+    assert active[1]["content"] == "new"
     assert session.latest_compaction().summary == "old summarized"
 
 
@@ -82,7 +86,7 @@ def test_plan_state_survives_approval_compaction_and_resume(tmp_path: Path) -> N
     session.plans.write(entered.slug, "# Durable plan\n\nValidate after restart.")
     approved = session.review_plan(approved=True)
     session.append_message({"role": "user", "content": "old"})
-    session.append_compaction({"summary": "continue execution", "source_message_ids": [], "retained_message_ids": []})
+    session.append_compaction({"summary": "continue execution", "source_message_ids": []})
     session.close()
 
     restored = runtime(tmp_path, session.session_id)
@@ -99,7 +103,7 @@ def test_approved_plan_hash_mismatch_falls_back_to_transcript(tmp_path: Path) ->
     approved_markdown = "# Approved\n\nUse the durable transcript copy."
     session.plans.write(entered.slug, approved_markdown)
     session.review_plan(approved=True)
-    session.append_compaction({"summary": "continue", "source_message_ids": [], "retained_message_ids": []})
+    session.append_compaction({"summary": "continue", "source_message_ids": []})
     plan_path = session.plans.read(entered.slug).path
     plan_path.chmod(0o600)
     plan_path.write_text("tampered", encoding="utf-8")
@@ -119,7 +123,7 @@ def test_missing_approved_plan_file_falls_back_to_transcript(tmp_path: Path) -> 
     approved_markdown = "# Approved\n\nRecover this exact plan."
     session.plans.write(entered.slug, approved_markdown)
     session.review_plan(approved=True)
-    session.append_compaction({"summary": "continue", "source_message_ids": [], "retained_message_ids": []})
+    session.append_compaction({"summary": "continue", "source_message_ids": []})
     session.plans.read(entered.slug).path.unlink()
 
     restored = session.latest_approved_plan()

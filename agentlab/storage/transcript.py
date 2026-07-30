@@ -1,4 +1,4 @@
-"""Append-only Transcript v8 implementation with logical branch parents."""
+"""Append-only Transcript v9 implementation with composable compact summaries."""
 
 from __future__ import annotations
 
@@ -17,11 +17,12 @@ from agentlab import __version__
 from agentlab.storage._atomic import LifecycleLock, LockUnavailableError
 
 
-SCHEMA_VERSION = 8
-LEGACY_SCHEMA_VERSIONS = frozenset({4, 5, 6, 7})
+SCHEMA_VERSION = 9
+LEGACY_SCHEMA_VERSIONS = frozenset({4, 5, 6, 7, 8})
 ENTRY_TYPES = {
     "session_start",
     "message",
+    "context_injection",
     "session_metadata",
     "compact_boundary",
     "microcompact_boundary",
@@ -89,7 +90,7 @@ class TranscriptEntry:
     def from_dict(cls, raw: dict[str, Any]) -> "TranscriptEntry":
         version = int(raw.get("schema_version") or 0)
         if version not in {*LEGACY_SCHEMA_VERSIONS, SCHEMA_VERSION}:
-            raise TranscriptIntegrityError("Unsupported transcript schema; only v4-v8 are readable")
+            raise TranscriptIntegrityError("Unsupported transcript schema; only v4-v9 are readable")
         payload = raw.get("payload")
         if not isinstance(payload, dict):
             raise TranscriptIntegrityError("Transcript payload must be an object")
@@ -251,32 +252,49 @@ class TranscriptReader:
         return lineage
 
     def _active_entries_with_compaction(self, entries: list[TranscriptEntry]) -> list[TranscriptEntry]:
+        # Older sessions remain inspectable but no longer get an executable
+        # compaction projection. This avoids carrying v8 tail semantics into
+        # the v9 runtime.
+        if entries and entries[0].schema_version != SCHEMA_VERSION:
+            return entries
         boundary = next((entry for entry in reversed(entries) if entry.type == "compact_boundary"), None)
         if boundary is None:
             return entries
-        # v8 boundaries identify retained conversation by message id.  Resolve
-        # those ids against the immutable lineage instead of copying entry ids
-        # into the public payload.  ``retained_entry_ids`` is accepted only for
-        # hand-authored/early-v8 records.
-        retained_message_ids = [str(item) for item in boundary.payload.get("retained_message_ids", []) if item]
+
         message_by_id = {
             str(entry.payload.get("id") or ""): entry
             for entry in entries
             if entry.seq < boundary.seq and entry.type == "message" and entry.payload.get("id")
         }
-        if retained_message_ids:
-            retained_entries_by_key = {message_id: message_by_id[message_id] for message_id in retained_message_ids if message_id in message_by_id}
-            missing = [message_id for message_id in retained_message_ids if message_id not in retained_entries_by_key]
-            if missing:
-                raise TranscriptIntegrityError(f"Compact boundary references missing retained messages: {', '.join(missing)}")
-            retained_entries = [retained_entries_by_key[item] for item in retained_message_ids]
-        else:
-            retained_entry_ids = [str(item) for item in boundary.payload.get("retained_entry_ids", []) if item]
-            entry_by_id = {entry.entry_id: entry for entry in entries if entry.seq < boundary.seq and entry.type == "message"}
-            missing = [entry_id for entry_id in retained_entry_ids if entry_id not in entry_by_id]
-            if missing:
-                raise TranscriptIntegrityError(f"Compact boundary references missing retained entries: {', '.join(missing)}")
-            retained_entries = [entry_by_id[item] for item in retained_entry_ids]
+        summaries_by_id = {
+            str(entry.payload.get("summary_message_id") or ""): entry
+            for entry in entries
+            if entry.type == "compact_boundary" and entry.payload.get("summary_message_id")
+        }
+        projection = boundary.payload.get("active_projection")
+        if not isinstance(projection, list):
+            raise TranscriptIntegrityError("v9 compact boundary is missing active_projection")
+
+        projected_messages: list[TranscriptEntry] = []
+        for reference in projection:
+            if not isinstance(reference, dict):
+                raise TranscriptIntegrityError("Compact projection contains an invalid node")
+            kind = str(reference.get("kind") or "")
+            if kind == "message":
+                message_id = str(reference.get("message_id") or "")
+                message = message_by_id.get(message_id)
+                if message is None:
+                    raise TranscriptIntegrityError(f"Compact projection references missing message: {message_id}")
+                projected_messages.append(message)
+                continue
+            if kind == "summary":
+                summary_id = str(reference.get("summary_message_id") or "")
+                owner = summaries_by_id.get(summary_id)
+                if owner is None:
+                    raise TranscriptIntegrityError(f"Compact projection references missing summary: {summary_id}")
+                projected_messages.append(self._summary_message_entry(owner))
+                continue
+            raise TranscriptIntegrityError(f"Compact projection contains unsupported node kind: {kind}")
 
         tail = [entry for entry in entries if entry.seq > boundary.seq]
         # Compaction replaces old conversational messages, not durable state
@@ -289,28 +307,38 @@ class TranscriptReader:
             if entry.seq < boundary.seq
             and entry.type not in {"session_start", "message", "compact_boundary", "microcompact_boundary"}
         ]
-        return [*state_before_boundary, boundary, *retained_entries, *tail]
+        return [*state_before_boundary, boundary, *projected_messages, *tail]
+
+    @staticmethod
+    def _summary_message_entry(boundary: TranscriptEntry) -> TranscriptEntry:
+        payload = boundary.payload
+        summary_id = str(payload.get("summary_message_id") or boundary.entry_id)
+        summary = str(payload.get("summary") or "")
+        content = str(payload.get("summary_message") or summary)
+        return TranscriptEntry(
+            schema_version=boundary.schema_version,
+            session_id=boundary.session_id,
+            entry_id=f"summary:{summary_id}",
+            parent_id=boundary.parent_id,
+            seq=boundary.seq,
+            timestamp=boundary.timestamp,
+            type="message",
+            payload={
+                "id": summary_id,
+                "role": "user",
+                "content": content,
+                "metadata": {
+                    "synthetic": True,
+                    "source": "compact_summary",
+                    "compaction_id": payload.get("compaction_id", boundary.entry_id),
+                    "direction": payload.get("direction", "full"),
+                    "summary": summary,
+                },
+            },
+        )
 
     def active_messages(self, *, repair: bool = False) -> list[dict[str, Any]]:
-        messages: list[dict[str, Any]] = []
-        for entry in self.active_entries(repair=repair):
-            if entry.type == "message":
-                messages.append(dict(entry.payload))
-            elif entry.type == "compact_boundary" and entry.payload.get("summary"):
-                messages.insert(
-                    0,
-                    {
-                        "role": "system",
-                        "content": str(entry.payload["summary"]),
-                        "metadata": {
-                            "synthetic": True,
-                            "source": "compact_boundary",
-                            "compaction_id": entry.payload.get("compaction_id", entry.entry_id),
-                            "preserved_segment": entry.payload.get("preserved_segment", {}),
-                        },
-                    },
-                )
-        return messages
+        return [dict(entry.payload) for entry in self.active_entries(repair=repair) if entry.type == "message"]
 
     def audit(self) -> dict[str, Any]:
         entries = self.read_all(repair=False)

@@ -111,20 +111,29 @@ def test_transcript_rejects_broken_linear_chain(tmp_path: Path, field: str, valu
         TranscriptReader(path, "session-1").read_all()
 
 
-def test_compact_boundary_replays_retained_messages_and_tail(tmp_path: Path) -> None:
+def test_v9_compact_boundary_replays_explicit_projection(tmp_path: Path) -> None:
     storage = paths(tmp_path)
     writer = TranscriptWriter(storage.transcript_path("session-1"), "session-1", workspace=str(storage.workspace))
-    old = writer.append("message", {"role": "user", "content": "old"})
-    retained = writer.append("message", {"role": "assistant", "content": "recent"})
+    writer.append("message", {"id": "old", "role": "user", "content": "old"})
+    retained = writer.append("message", {"id": "recent", "role": "assistant", "content": "recent"})
     writer.append(
         "compact_boundary",
-        {"summary": "old was handled", "compacted_through_entry_id": old.entry_id, "retained_entry_ids": [retained.entry_id]},
+        {
+            "summary": "old was handled",
+            "summary_message": "summary message",
+            "summary_message_id": "summary-1",
+            "direction": "from",
+            "active_projection": [
+                {"kind": "message", "message_id": "recent"},
+                {"kind": "summary", "summary_message_id": "summary-1"},
+            ],
+        },
     )
     writer.append("message", {"role": "user", "content": "new"})
 
     active = TranscriptReader(writer.path, "session-1").active_messages()
 
-    assert [message["content"] for message in active] == ["old was handled", "recent", "new"]
+    assert [message["content"] for message in active] == ["recent", "summary message", "new"]
 
 
 def test_catalog_is_project_scoped(tmp_path: Path) -> None:

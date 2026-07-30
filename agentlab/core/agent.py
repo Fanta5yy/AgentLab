@@ -215,14 +215,29 @@ class CodingAgent:
 
         self._cancel_requested = True
 
-    async def compact_now(self, focus: str = "") -> SessionEvent:
+    async def compact_now(
+        self,
+        focus: str = "",
+        *,
+        direction: str = "full",
+        pivot_message_id: str = "",
+    ) -> SessionEvent:
         """Run an explicit Claude Code style manual compact."""
 
+        if not self.run_config.manual_compact_enabled or self.run_config.compaction_strategy == "off":
+            raise RuntimeError("manual compaction is disabled")
         run_state = RunState(run_id=f"compact-{uuid4().hex[:10]}", user_text=focus, status=RunStatus.MODEL_STARTED)
         previous_run_id = self._active_run_id
         self._active_run_id = run_state.run_id
         try:
-            compacted = await self._compact_context(focus=focus, trigger_reason="manual", phase="pre_model")
+            compacted = await self._compact_context(
+                focus=focus,
+                initiation="manual",
+                cause="proactive",
+                phase="pre_model",
+                direction=direction,
+                pivot_message_id=pivot_message_id,
+            )
             return await self._record_compaction(run_state.run_id, run_state, compacted)
         finally:
             self._active_run_id = previous_run_id
@@ -398,7 +413,7 @@ class CodingAgent:
                 await self._emit_event("model_started", run_state, {"user_text": visible_user_text, "model_call": model_calls, "model": self.model})
                 model_started_at = monotonic()
                 compactions_before = len(self.session.list_compactions())
-                messages = await self._messages_for_model(run_id, run_state, usage, trigger_reason="auto", phase="pre_model")
+                messages = await self._messages_for_model(run_id, run_state, usage, initiation="auto", cause="proactive", phase="pre_model")
                 if await self._drain_pending_steers(run_state):
                     messages = self.context.build_messages()
                 protocol_retry_turn = protocol_error_count == 1
@@ -475,6 +490,10 @@ class CodingAgent:
                 assistant_content = provider_event.content
                 has_tool_calls = bool(provider_event.tool_calls)
                 assistant_message = {"role": "assistant", "content": assistant_content}
+                if provider_event.thinking and self.run_config.thinking_enabled:
+                    # Keep thinking attached to its assistant API round so a
+                    # partial compact cannot move it away from tool calls.
+                    assistant_message["metadata"] = {"thinking": provider_event.thinking}
                 if has_tool_calls:
                     assistant_message["tool_calls"] = [
                         {
@@ -913,10 +932,16 @@ class CodingAgent:
                     if self._is_approved_plan_result(result):
                         self._append_approved_plan_execution_message(result)
 
-                    if not self._cancel_requested and self._request_context_status(self.context.build_messages()).needs_compaction and self.context.has_compactable_messages():
+                    if (
+                        not self._cancel_requested
+                        and self.run_config.auto_compact_enabled
+                        and self._request_context_status(self.context.build_messages()).needs_compaction
+                        and self.context.has_compactable_messages()
+                    ):
                         compacted = await self._compact_context(
                             focus="",
-                            trigger_reason="auto",
+                            initiation="auto",
+                            cause="proactive",
                             phase="post_tool",
                         )
                         await self._record_compaction(run_id, run_state, compacted)
@@ -1218,7 +1243,7 @@ class CodingAgent:
             run_state,
             {"user_text": run_state.user_text, "model_call": run_state.model_calls, "model": self.model, "budget_final": True},
         )
-        messages = await self._messages_for_model(run_id, run_state, usage, trigger_reason="auto", phase="pre_model")
+        messages = await self._messages_for_model(run_id, run_state, usage, initiation="auto", cause="proactive", phase="pre_model")
         messages = self._messages_with_budget_final_prompt(messages, stop_reason)
         provider_event = await self._consume_with_context_retry(run_id, run_state, messages, usage, tools_enabled=False)
         usage.merge(provider_event.usage)
@@ -1736,11 +1761,12 @@ class CodingAgent:
             if not self._is_context_overflow(exc):
                 raise
             self._raise_if_cancelled()
-            await self._run_microcompaction(run_id, run_state, trigger_reason="overflow", phase="on_context_overflow")
+            await self._run_microcompaction(run_id, run_state, initiation="auto", phase="on_context_overflow")
             compacted = await self._compact_context(
                 focus="context overflow retry",
                 messages=messages,
-                trigger_reason="overflow",
+                initiation="auto",
+                cause="overflow",
                 phase="on_context_overflow",
             )
             await self._record_compaction(run_id, run_state, compacted)
@@ -1782,18 +1808,20 @@ class CodingAgent:
         run_state: RunState,
         usage: UsageInfo,
         *,
-        trigger_reason: str,
+        initiation: str,
+        cause: str,
         phase: str,
     ) -> list[dict]:
-        await self._run_microcompaction(run_id, run_state, trigger_reason=trigger_reason, phase=phase)
+        await self._run_microcompaction(run_id, run_state, initiation=initiation, phase=phase)
         messages = self.context.build_messages()
         status = self._request_context_status(messages)
         usage.merge(status.usage())
-        if status.needs_compaction and self.context.has_compactable_messages():
+        if self.run_config.auto_compact_enabled and status.needs_compaction and self.context.has_compactable_messages():
             compacted = await self._compact_context(
                 focus="",
                 messages=messages,
-                trigger_reason=trigger_reason,
+                initiation=initiation,
+                cause=cause,
                 phase=phase,
             )
             await self._record_compaction(run_id, run_state, compacted)
@@ -1811,8 +1839,10 @@ class CodingAgent:
         self,
         *,
         compaction_id: str,
-        trigger: str,
+        initiation: str,
+        cause: str,
         phase: str,
+        direction: str = "full",
         before_tokens: int = 0,
         after_tokens: int = 0,
         tokens_freed: int = 0,
@@ -1828,7 +1858,9 @@ class CodingAgent:
         return {
             "run_id": self._active_run_id,
             "compaction_id": compaction_id,
-            "trigger": trigger,
+            "initiation": initiation,
+            "cause": cause,
+            "direction": direction,
             "phase": phase,
             "before_tokens": before_tokens,
             "after_tokens": after_tokens,
@@ -1846,14 +1878,15 @@ class CodingAgent:
         run_id: str,
         run_state: RunState,
         *,
-        trigger_reason: str,
+        initiation: str,
         phase: str,
     ) -> None:
         compaction_id = f"microcompact-{uuid4().hex[:10]}"
         before_tokens = self._request_context_status(self.context.build_messages()).active_tokens
         base = self._compaction_event_payload(
             compaction_id=compaction_id,
-            trigger=trigger_reason,
+            initiation=initiation,
+            cause="proactive",
             phase=phase,
             before_tokens=before_tokens,
         )
@@ -1865,7 +1898,7 @@ class CodingAgent:
                 run_state,
                 result,
                 compaction_id=compaction_id,
-                trigger_reason=trigger_reason,
+                initiation=initiation,
                 phase=phase,
                 before_tokens=before_tokens,
             )
@@ -1881,21 +1914,26 @@ class CodingAgent:
         *,
         focus: str,
         messages: list[dict] | None = None,
-        trigger_reason: str = "manual",
+        initiation: str = "manual",
+        cause: str = "proactive",
         phase: str = "pre_model",
+        direction: str = "full",
+        pivot_message_id: str = "",
     ) -> CompactedContext:
         compaction_id = f"compact-{uuid4().hex[:10]}"
         before_tokens = self._request_context_status(messages or self.context.build_messages()).active_tokens
         event_context = self._compaction_event_payload(
             compaction_id=compaction_id,
-            trigger=trigger_reason,
+            initiation=initiation,
+            cause=cause,
             phase=phase,
+            direction=direction,
             before_tokens=before_tokens,
         )
         durable_failures = self.session.consecutive_auto_compaction_failures()
         self._active_compaction_failures = max(self._active_compaction_failures, durable_failures)
         if (
-            trigger_reason != "manual"
+            initiation == "auto"
             and self._active_compaction_failures >= max(1, self.run_config.max_compaction_failures)
         ):
             await self._emit_event(
@@ -1909,31 +1947,55 @@ class CodingAgent:
             None,
             {**event_context, "focus": focus},
         )
-        hook_context = HookContext(str(self.cwd), self.session.session_id, trigger_reason, phase)
+        hook_context = HookContext(str(self.cwd), self.session.session_id, initiation, phase, compaction_id)
         try:
             pre_result = await run_compact_hooks(
                 self.hooks,
                 "pre_compact",
                 hook_context,
-                CompactHookRequest(trigger_reason, phase, compaction_id=compaction_id),
+                CompactHookRequest(initiation, phase, direction=direction, cause=cause, compaction_id=compaction_id),
                 fail_fast=True,
             )
+            if pre_result.metadata.get("block") or pre_result.metadata.get("prevent_compaction"):
+                reason = str(pre_result.metadata.get("reason") or pre_result.display_message or "PreCompact hook blocked compaction")
+                raise RuntimeError(reason)
             self._active_compact_prompt_instructions = "\n".join(
                 str(item.get("content") or "") for item in pre_result.injections if item.get("content")
             )
             # Provider-native compaction remains an extension point, but it is
             # deliberately outside the default Claude-compatible chain.
             # Every full compact below is a tool-free model handoff summary.
-            summary_override, compaction_usage = await self._model_generated_summary(focus=focus)
+            source, _, _ = self.context._partition_for_compaction(
+                self.session.active_messages_after_compaction(),
+                direction=direction,
+                pivot_message_id=pivot_message_id,
+            )
+            summary_override, compaction_usage, media_degraded = await self._model_generated_summary(
+                source=self.context._prepare_active_messages(source),
+                focus=focus,
+            )
             compacted = self.context.compact(
                 focus,
-                trigger_reason=trigger_reason,
+                initiation=initiation,
+                cause=cause,
                 phase=phase,
+                direction=direction,
+                pivot_message_id=pivot_message_id,
                 summary_override=summary_override,
                 usage=compaction_usage,
             )
             compacted.payload["strategy"] = "model_summary"
             compacted.payload.setdefault("compaction_id", compaction_id)
+            compacted.payload["media_degraded"] = media_degraded
+            capabilities = self.provider.compaction_capabilities(self.model, self.run_config)
+            compacted.payload["provider_capabilities"] = {
+                "context_management": capabilities.context_management,
+                "preserve_thinking": capabilities.preserve_thinking,
+                "media_policy": capabilities.media_policy,
+                "token_counting": capabilities.token_counting,
+                "thinking_inherited": bool(self.run_config.thinking_enabled),
+                "compact_models": list(self._compact_models()),
+            }
         except Exception as exc:
             self._active_compaction_failures += 1
             await self._emit_event(
@@ -1947,43 +2009,51 @@ class CodingAgent:
         self._active_compaction_failures = 0
         return compacted
 
-    async def _model_generated_summary(self, *, focus: str) -> tuple[str | None, UsageInfo | None]:
-        messages = self.session.active_messages_after_compaction()
-        previous = self.session.latest_compaction()
-        retained = self.context._retained_messages(messages)
-        source = [message for message in messages if str(message.get("id", "")) not in {str(item.get("id", "")) for item in retained}]
-        if not source and not (previous and previous.summary):
+    async def _model_generated_summary(
+        self,
+        *,
+        source: list[dict],
+        focus: str,
+    ) -> tuple[str, UsageInfo | None, list[str]]:
+        if not source:
             raise RuntimeError("Not enough messages to compact")
         if not self._reserve_auxiliary_model_call():
             raise RuntimeError("compact summary auxiliary model-call budget exhausted")
         last_error: Exception | None = None
         retry_source = list(source)
+        media_degraded: list[str] = []
         for attempt in range(3):
-            prompt = self._compaction_prompt(retry_source, previous.summary if previous else "", focus)
-            request = [
-                {"role": "system", "content": "You summarize coding-agent sessions into anchored Markdown context."},
-                {"role": "user", "content": prompt},
-            ]
-            try:
-                response = await self.provider.complete(messages=request, tools=[], model=self.model)
-                summary = response.content.strip()
-                if not summary:
-                    raise RuntimeError("compact summary provider returned empty content")
-                return summary, response.usage
-            except Exception as exc:
-                last_error = exc
-                if not self._is_context_overflow(exc) or attempt == 2:
-                    raise
-                if attempt == 0:
-                    # Attachments can be re-injected from durable session or
-                    # artifact state. Do not force their bytes through the
-                    # summary request.
-                    retry_source = self._without_reinjectable_attachments(retry_source)
-                else:
-                    # The remaining request is still too large. Drop one or
-                    # more complete oldest API rounds, never a lone tool call
-                    # or result, then try once more.
-                    retry_source = self._drop_oldest_compact_rounds(retry_source)
+            request, degraded = self._compaction_request(retry_source, focus=focus, include_media_markers=attempt == 0)
+            media_degraded = list(dict.fromkeys([*media_degraded, *degraded]))
+            overflow = False
+            for model in self._compact_models():
+                try:
+                    response = await self.provider.complete_compaction(
+                        messages=request,
+                        model=model,
+                        run_config=self.run_config,
+                    )
+                    summary = response.content.strip()
+                    if not summary:
+                        raise RuntimeError("compact summary provider returned empty content")
+                    return summary, response.usage, media_degraded
+                except Exception as exc:
+                    last_error = exc
+                    overflow = overflow or self._is_context_overflow(exc)
+                    if not self._is_context_overflow(exc) and model == self._compact_models()[-1]:
+                        raise
+            if not overflow or attempt == 2:
+                raise last_error or RuntimeError("compact summary failed")
+            if attempt == 0:
+                # Attachments have durable references and are reintroduced by
+                # their owning source. Remove their payload before the first
+                # retry, retaining only explicit degradation telemetry.
+                retry_source = self._without_reinjectable_attachments(retry_source)
+            else:
+                # Still over budget: cut only whole oldest provider rounds.
+                # A tool call/result pair and its associated thinking stay on
+                # the same side of this boundary.
+                retry_source = self._drop_oldest_compact_rounds(retry_source)
         raise last_error or RuntimeError("compact summary failed")
 
     @staticmethod
@@ -2017,15 +2087,36 @@ class CodingAgent:
     def _drop_oldest_compact_rounds(self, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
         rounds = self.context._complete_turns(messages)
         if len(rounds) <= 1:
-            return messages[-1:]
-        # A fifth of API rounds is enough to make measurable progress while
-        # retaining the current task and its latest tool/result pair.
-        drop_count = max(1, len(rounds) // 5)
+            return messages
+        drop_count = max(1, len(rounds) // 3)
         return [message for round_messages in rounds[drop_count:] for message in round_messages]
 
-    def _compaction_prompt(self, messages: list[dict], previous_summary: str, focus: str) -> str:
+    def _compact_models(self) -> tuple[str, ...]:
+        models = (self.run_config.compact_model.strip() or self.model, *self.run_config.compact_fallback_models)
+        return tuple(dict.fromkeys(model for model in models if model))
+
+    def _compaction_request(
+        self,
+        source: list[dict[str, Any]],
+        *,
+        focus: str,
+        include_media_markers: bool,
+    ) -> tuple[list[dict[str, Any]], list[str]]:
+        """Build a tool-free, provider-neutral summary API turn.
+
+        The source sequence retains roles, native tool call/result linkage and
+        stored thinking.  Only media becomes an explicit portable marker for
+        the currently supported DeepSeek-style provider path.
+        """
+
+        source_messages: list[dict[str, Any]] = []
+        degraded: list[str] = []
+        for message in source:
+            normalized, markers = self._summary_safe_message(message, include_media_markers=include_media_markers)
+            source_messages.append(normalized)
+            degraded.extend(markers)
         parts = [
-            "Create a detailed handoff summary for continuing a coding-agent session.",
+            "Create a detailed handoff summary for continuing this coding-agent session.",
             "Keep this exact section order:",
             "## Primary Request and Intent\n## All User Requirements\n## User Feedback That Changed Direction\n## Key Technical Concepts\n## Files and Code Sections\n## Errors and Fixes\n## Active Approved Plan\n## Constraints & Preferences\n## Progress\n## Tests and Verification\n## Blockers\n## Current Work Before Compaction\n## Pending Tasks\n## Next Steps",
             (
@@ -2040,12 +2131,66 @@ class CodingAgent:
             parts.append(f"<pre-compact-hook-instructions>\n{self._active_compact_prompt_instructions}\n</pre-compact-hook-instructions>")
         if focus:
             parts.append(f"Focus: {focus}")
-        if previous_summary:
-            parts.append(f"<previous-summary>\n{previous_summary}\n</previous-summary>")
-        serialized = self.context._serialize_messages(messages)
         parts.append("Never call tools. Return only the Markdown summary; do not mention this compaction request.")
-        parts.append(f"<conversation>\n{serialized}\n</conversation>")
-        return "\n\n".join(parts)
+        return [
+            {"role": "system", "content": "You summarize coding-agent sessions into anchored Markdown context."},
+            *source_messages,
+            {"role": "user", "content": "\n\n".join(parts)},
+        ], list(dict.fromkeys(degraded))
+
+    @staticmethod
+    def _summary_safe_message(message: dict[str, Any], *, include_media_markers: bool) -> tuple[dict[str, Any], list[str]]:
+        copy: dict[str, Any] = {key: value for key, value in message.items() if key in {"role", "content", "name", "tool_call_id", "tool_calls", "thinking"}}
+        metadata = dict(message.get("metadata") or {})
+        if metadata.get("thinking") and "thinking" not in copy:
+            copy["thinking"] = str(metadata["thinking"])
+        content = copy.get("content", "")
+        markers: list[str] = []
+        attachment_types = {"image", "image_url", "input_image", "document", "file", "input_file"}
+        if isinstance(content, list):
+            blocks: list[str] = []
+            for block in content:
+                if not isinstance(block, dict):
+                    blocks.append(str(block))
+                    continue
+                block_type = str(block.get("type") or "")
+                if block_type in attachment_types:
+                    marker = "[image]" if "image" in block_type else "[document]"
+                    if include_media_markers:
+                        blocks.append(marker)
+                    markers.append(f"{marker}:{block_type}")
+                else:
+                    blocks.append(str(block.get("text") or block.get("content") or ""))
+            copy["content"] = "\n".join(part for part in blocks if part)
+        else:
+            copy["content"] = str(content)
+        for field, marker in (("attachments", "[document]"), ("images", "[image]"), ("documents", "[document]")):
+            if metadata.get(field):
+                if include_media_markers:
+                    copy["content"] = (str(copy.get("content") or "") + "\n" + marker).strip()
+                markers.append(f"{marker}:{field}")
+        return copy, markers
+
+    def _compacted_history_display(self, source_message_ids: list[str]) -> str:
+        """Build a TUI-only audit view without duplicating history on disk."""
+
+        messages = {
+            str(message.get("id") or ""): message
+            for message in self.session.messages()
+            if message.get("id")
+        }
+        lines: list[str] = []
+        for message_id in source_message_ids:
+            message = messages.get(message_id)
+            if message is None:
+                lines.append("[previous compact summary]")
+                continue
+            role = str(message.get("role") or "message")
+            content = str(message.get("content") or "")
+            lines.append(f"[{role}]\n{content}")
+            if message.get("tool_calls"):
+                lines.append("[tool_calls]\n" + json.dumps(message["tool_calls"], ensure_ascii=False, indent=2, default=str))
+        return "\n\n".join(lines)
 
     async def _record_microcompaction(
         self,
@@ -2054,7 +2199,7 @@ class CodingAgent:
         result,
         *,
         compaction_id: str,
-        trigger_reason: str,
+        initiation: str,
         phase: str,
         before_tokens: int,
     ) -> None:
@@ -2062,14 +2207,13 @@ class CodingAgent:
             "run_id": run_id,
             **result.payload(),
             "compaction_id": compaction_id,
-            "trigger": trigger_reason,
+            "initiation": initiation,
             "phase": phase,
             "pre_tokens": before_tokens,
             "post_tokens": max(0, before_tokens - int(result.tokens_freed)),
             "summary_tokens": 0,
             "messages_summarized": 0,
             "source_message_ids": list(result.cleared_message_ids),
-            "retained_message_ids": [],
         }
         event = self.session.append_microcompaction(payload)
         payload = dict(event.payload)
@@ -2079,7 +2223,8 @@ class CodingAgent:
             run_state,
             self._compaction_event_payload(
                 compaction_id=str(payload.get("compaction_id") or event.entry_id),
-                trigger=str(payload.get("trigger") or trigger_reason),
+                initiation=str(payload.get("initiation") or initiation),
+                cause="proactive",
                 phase=str(payload.get("phase") or phase),
                 before_tokens=before_tokens,
                 after_tokens=after_tokens,
@@ -2093,18 +2238,22 @@ class CodingAgent:
         event = self.session.append_compaction(payload)
         payload = dict(event.payload)
         request = CompactHookRequest(
-            trigger=str(payload.get("trigger_reason") or "auto"),
+            trigger=str(payload.get("initiation") or "auto"),
             phase=str(payload.get("phase") or "pre_model"),
+            direction=str(payload.get("direction") or "full"),
+            cause=str(payload.get("cause") or "proactive"),
             summary=compacted.summary,
             compaction_id=str(payload.get("compaction_id") or event.entry_id),
             before_tokens=int(payload.get("before_tokens") or 0),
             after_tokens=int(payload.get("after_tokens") or compacted.estimated_tokens),
         )
-        restore = PostCompactStateRestorer(self.session)
+        restore = PostCompactStateRestorer(self.session, sources=self.context.reinjection_sources())
         event_payload = self._compaction_event_payload(
             compaction_id=request.compaction_id,
-            trigger=request.trigger,
+            initiation=request.trigger,
+            cause=request.cause,
             phase=request.phase,
+            direction=request.direction,
             before_tokens=request.before_tokens,
             after_tokens=request.after_tokens,
             tokens_freed=int(payload.get("tokens_freed") or 0),
@@ -2141,6 +2290,7 @@ class CodingAgent:
         )
         restore_warnings = [*restore.warnings, *post_result.metadata.get("errors", []), *session_result.metadata.get("errors", [])]
         hook_metadata = {
+            "restore_sources": list(restore.diagnostics),
             "post_compact": dict(post_result.metadata),
             "session_start_after_compact": dict(session_result.metadata),
         }
@@ -2171,13 +2321,12 @@ class CodingAgent:
             )
         for injection in [*post_result.injections, *session_result.injections]:
             if injection.get("content"):
-                self.session.append_message(
+                self.session.append_context_injection(
                     {
                         "role": str(injection.get("role") or "system"),
                         "content": str(injection["content"]),
                         "metadata": {
                             **dict(injection.get("metadata") or {}),
-                            "synthetic": True,
                             "source": "post_compact_hook",
                         },
                     }
@@ -2197,7 +2346,10 @@ class CodingAgent:
                 "estimated_chars": compacted.estimated_chars,
                 "estimated_tokens": compacted.estimated_tokens,
                 "strategy": compacted.payload.get("strategy", "model_summary"),
-                "trigger_reason": request.trigger,
+                "initiation": request.trigger,
+                "cause": request.cause,
+                "direction": request.direction,
+                "replaced_history": self._compacted_history_display(list(payload.get("source_message_ids") or [])),
                 "quality_warnings": compacted.payload.get("quality_warnings", []),
                 "restore_failed": bool(restore_warnings),
                 "restore_warnings": restore_warnings,

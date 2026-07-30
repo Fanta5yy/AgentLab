@@ -3,38 +3,49 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Callable
 
 from agentlab.session_runtime import SessionRuntime
+
+
+@dataclass(frozen=True, slots=True)
+class ReinjectionSource:
+    """One durable context source that is rebuilt after a compact boundary."""
+
+    name: str
+    budget_tokens: int
+    loader: Callable[[], Any]
 
 
 @dataclass(slots=True)
 class PostCompactStateRestorer:
     session: SessionRuntime
+    sources: tuple[ReinjectionSource, ...] = ()
     warnings: list[str] = field(default_factory=list)
+    diagnostics: list[dict[str, Any]] = field(default_factory=list)
 
     def restore(self) -> list[dict[str, Any]]:
         injections: list[dict[str, Any]] = []
-        # Keep the order stable so a compacted request is reconstructed with
-        # the same precedence as a fresh session.  ContextManager supplies the
-        # workspace instructions and runtime snapshots; this restorer handles
-        # durable/session-owned state and optional provider integrations.
-        sources = (
-            ("project_instructions", getattr(self.session, "project_context_injections", None)),
-            ("plan_and_tasks", getattr(self.session, "context_injections", None)),
-            ("mcp", getattr(self.session, "mcp_context_injections", None)),
-            ("tools", getattr(self.session, "tool_context_injections", None)),
-            ("agents", getattr(self.session, "agent_context_injections", None)),
-            ("skills", getattr(self.session, "skill_context_injections", None)),
-            ("permissions", getattr(self.session, "permission_context_injections", None)),
+        # Keep source order and budgets explicit. The next ContextManager
+        # request owns the actual prompt construction; restore probes every
+        # source so a durable boundary can report a missing plan, tool state,
+        # or runtime snapshot without rolling the boundary back.
+        sources = self.sources or (
+            ReinjectionSource("plan_and_tasks", 12_000, self.session.context_injections),
         )
-        for name, source in sources:
-            if source is None:
-                continue
+        for source in sources:
             try:
-                value = source()
+                value = source.loader()
+                self.diagnostics.append(
+                    {
+                        "source": source.name,
+                        "budget_tokens": source.budget_tokens,
+                        "available": bool(value),
+                    }
+                )
                 if value:
-                    injections.extend(dict(item) for item in value if isinstance(item, dict))
+                    if isinstance(value, list):
+                        injections.extend(dict(item) for item in value if isinstance(item, dict))
             except Exception as exc:
-                self.warnings.append(f"{name}: {exc}")
+                self.warnings.append(f"{source.name}: {exc}")
         return injections
