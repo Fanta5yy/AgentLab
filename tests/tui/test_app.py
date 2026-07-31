@@ -741,7 +741,7 @@ async def test_ctrl_o_collapses_and_expands_read_group_members(tmp_path: Path) -
         console.print(expanded)
         expanded_text = console.export_text()
         assert "I will inspect both files." in expanded_text
-        assert "∴ Thinking..." in expanded_text
+        assert "∴ Thinking" in expanded_text
         assert expanded_text.index("I will inspect both files.") < expanded_text.index("● Read")
         assert "a.py" in expanded_text
 

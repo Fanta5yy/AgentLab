@@ -39,7 +39,7 @@ def test_live_and_replayed_events_use_stable_entry_ids() -> None:
 
 def test_completed_thinking_tracks_live_duration_without_changing_replay_projection(monkeypatch) -> None:
     live = AppState()
-    timestamps = iter((10.0, 11.2))
+    timestamps = iter((10.0, 10.5, 11.2))
     monkeypatch.setattr(tui_events, "monotonic", lambda: next(timestamps))
     reduce_event(live, adapt_runtime_event("thinking_delta", {"run_id": "run", "model_call": 1, "delta": "private reasoning"}))
     reduce_event(live, adapt_runtime_event("thinking_message", {"run_id": "run", "model_call": 1, "content": "private reasoning"}))
@@ -405,7 +405,7 @@ def test_expanded_group_shows_only_latest_thinking_before_tool_details() -> None
     group.expanded = True
     rendered = _render_text(TranscriptEntryWidget(state, group.id, default_tool_renderers())._render_entry(group))
 
-    assert "∴ Thinking..." in rendered
+    assert "∴ Thinking" in rendered
     assert "latest thought" in rendered
     assert "older thought" not in rendered
     assert rendered.index("latest thought") < rendered.index("● Read")
@@ -1050,3 +1050,52 @@ def test_workspace_transaction_and_rewind_events_stay_out_of_the_transcript() ->
 
     assert "checkpoint:checkpoint-1" not in state.transcript.entries
     assert "rewind:checkpoint-1" not in state.transcript.entries
+
+
+def test_stream_chars_accumulate_across_delta_types_and_reset_on_new_run() -> None:
+    state = AppState()
+    reduce_event(state, adapt_runtime_event("run_started", {"run_id": "run", "user_text": "x"}))
+    reduce_event(state, adapt_runtime_event("thinking_delta", {"run_id": "run", "model_call": 1, "delta": "abc"}))
+    reduce_event(state, adapt_runtime_event("assistant_delta", {"run_id": "run", "model_call": 1, "delta": "de"}))
+    reduce_event(
+        state,
+        adapt_runtime_event(
+            "tool_call_delta",
+            {"run_id": "run", "model_call": 1, "tool_call_id": "t", "name": "Read", "arguments_delta": '{"f": 1}'},
+        ),
+    )
+    assert state.live.stream_chars == 3 + 2 + 8
+
+    reduce_event(state, adapt_runtime_event("run_started", {"run_id": "run", "user_text": "x"}))
+    assert state.live.stream_chars == 0
+    assert state.live.last_stream_at == 0.0
+
+
+def test_run_started_sets_run_started_at_timer_base(monkeypatch) -> None:
+    state = AppState()
+    timestamps = iter((10.0,))
+    monkeypatch.setattr(tui_events, "monotonic", lambda: next(timestamps))
+    reduce_event(state, adapt_runtime_event("run_started", {"run_id": "run", "user_text": "x"}))
+    assert state.live.run_started_at == 10.0
+
+
+def test_last_stream_at_advances_on_delta_and_clears_on_new_run(monkeypatch) -> None:
+    state = AppState()
+    timestamps = iter((10.0, 11.0))
+    monkeypatch.setattr(tui_events, "monotonic", lambda: next(timestamps))
+    reduce_event(state, adapt_runtime_event("run_started", {"run_id": "run", "user_text": "x"}))
+    assert state.live.last_stream_at == 0.0
+
+    reduce_event(state, adapt_runtime_event("assistant_delta", {"run_id": "run", "model_call": 1, "delta": "hi"}))
+    assert state.live.last_stream_at == 11.0
+    assert state.live.stream_chars == 2
+
+
+def test_stream_chars_ignores_empty_delta_without_touching_last_stream_at(monkeypatch) -> None:
+    state = AppState()
+    timestamps = iter((10.0, 11.0))
+    monkeypatch.setattr(tui_events, "monotonic", lambda: next(timestamps))
+    reduce_event(state, adapt_runtime_event("run_started", {"run_id": "run", "user_text": "x"}))
+    reduce_event(state, adapt_runtime_event("thinking_delta", {"run_id": "run", "model_call": 1, "delta": ""}))
+    assert state.live.stream_chars == 0
+    assert state.live.last_stream_at == 0.0

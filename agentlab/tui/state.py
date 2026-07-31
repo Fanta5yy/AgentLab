@@ -321,6 +321,12 @@ class LivePaneState:
     label: str = ""
     narration: ActivityNarration = field(default_factory=ActivityNarration)
     compaction: CompactionProgressState | None = None
+    # 本次 run 的流式字符累加：tokens 估算 = chars / 4（Claude Code 同款，非 API usage）。
+    # last_stream_at 用于卡住检测；run_started_at 是活动行计时基准。三者均为 UI 瞬态，
+    # 与 narration 一样不会被持久化到 session transcript。
+    stream_chars: int = 0
+    last_stream_at: float = 0.0
+    run_started_at: float = 0.0
 
 
 @dataclass(slots=True)

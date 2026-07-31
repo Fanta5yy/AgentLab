@@ -106,6 +106,12 @@ async def test_tui_svg_snapshot(
             welcome.touch()
         await app._refresh_regions(Region.TRANSCRIPT | Region.LIVE | Region.WORKSPACE | Region.QUEUE | Region.COMPOSER | Region.FOOTER)
         await _populate(app, scenario)
+        # 活动行的 token 追帧值依赖 sync 被调用的次数（有状态），而快照只把
+        # monotonic patch 成常量。强制多跑几次让 _displayed_tokens 收敛到 target，
+        # 使快照结果与 sync 次数解耦（gap<=0 后恒等）。
+        pane = app.query_one(ActivityPane)
+        for _ in range(50):
+            pane.sync()
         await pilot.pause()
         # Snapshot the product's normal follow mode, rather than whichever
         # position Textual's deferred scroll callback happened to reach.

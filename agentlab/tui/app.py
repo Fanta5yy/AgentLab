@@ -184,6 +184,7 @@ class AgentLabApp(App[None]):
         padding: 0 1;
         background: $surface;
         color: $text-muted;
+        text-wrap: nowrap;
         display: none;
     }
 

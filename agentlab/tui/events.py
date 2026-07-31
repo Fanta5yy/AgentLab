@@ -166,6 +166,9 @@ def reduce_event(state: AppState, event: UiEvent) -> Region:
         state.live.visible = True
         state.live.phase = "waiting"
         state.live.label = "Starting run..."
+        state.live.stream_chars = 0
+        state.live.last_stream_at = 0.0
+        state.live.run_started_at = monotonic()
         state.footer.busy = True
         return Region.TRANSCRIPT | Region.LIVE | Region.FOOTER
 
@@ -295,6 +298,7 @@ def reduce_event(state: AppState, event: UiEvent) -> Region:
             if entry.started_at is None:
                 entry.started_at = monotonic()
             entry.content += str(payload.get("delta") or "")
+            _count_stream_chars(state, str(payload.get("delta") or ""))
             entry.streaming = True
         else:
             thought_now = monotonic() if entry.started_at is not None else 0.0
@@ -329,6 +333,7 @@ def reduce_event(state: AppState, event: UiEvent) -> Region:
         entry = _model_entry(state, event, TranscriptKind.ASSISTANT)
         if event_type == "assistant_delta":
             entry.content += str(payload.get("delta") or "")
+            _count_stream_chars(state, str(payload.get("delta") or ""))
             entry.streaming = True
         else:
             entry.content = str(payload.get("content") or entry.content)
@@ -348,6 +353,7 @@ def reduce_event(state: AppState, event: UiEvent) -> Region:
         entry.title = str(payload.get("name") or entry.tool_name or "Preparing tool")
         entry.tool_name = str(payload.get("name") or entry.tool_name)
         entry.arguments_text += str(payload.get("arguments_delta") or "")
+        _count_stream_chars(state, str(payload.get("arguments_delta") or ""))
         entry.status = "preparing"
         entry.streaming = True
         if entry.started_at is None:
@@ -1274,6 +1280,17 @@ def entry_is_hidden_by_group(
         if entry.kind == TranscriptKind.STEP_SUMMARY and not entry.expanded and entry_id in entry.member_ids:
             return True
     return False
+
+
+def _count_stream_chars(state: AppState, delta: str) -> None:
+    """累计本次 run 的流式字符数，供左下角活动行估算实时 token 数。
+
+    与 Claude Code 一致，用流式字符数而非 API usage（usage 只在请求结束时才有）。
+    delta 每批到达都刷新 last_stream_at，作为卡住检测的时间基准。
+    """
+    if delta:
+        state.live.stream_chars += len(delta)
+        state.live.last_stream_at = monotonic()
 
 
 def _narration_label(state: AppState, fallback: str) -> str:
