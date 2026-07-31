@@ -428,6 +428,15 @@ class SecondaryOverlayHost(Vertical):
         self.display = False
         self.post_message(self.Closed(root, cancelled=cancelled))
 
+    def dismiss_current(self) -> None:
+        """Return from a nested pane without cancelling its root picker."""
+
+        if len(self.routes) <= 1:
+            self.close_all(cancelled=True)
+            return
+        self.routes.pop()
+        self._sync()
+
     def cancel_current_request(self) -> bool:
         """Consume Ctrl+C only for overlays that have a local cancellation."""
 
@@ -474,8 +483,7 @@ class SecondaryOverlayHost(Vertical):
             elif route.kind == "diff" and self._diff(route).close_detail():
                 self._sync()
             elif len(self.routes) > 1:
-                self.routes.pop()
-                self._sync()
+                self.dismiss_current()
             else:
                 self.close_all(cancelled=True)
             return True
@@ -556,7 +564,7 @@ class SecondaryOverlayHost(Vertical):
             if relative >= start:
                 route.selected = index
         self._sync()
-        if route.kind in {"selector", "resume", "rewind", "theme"}:
+        if route.kind in {"selector", "resume", "rewind", "rewind_confirm", "theme"}:
             self._select_item(route)
         event.stop()
 
@@ -587,7 +595,11 @@ class SecondaryOverlayHost(Vertical):
     def _select_item(self, route: OverlayRoute) -> None:
         if route.kind == "rewind":
             if route.candidates:
-                self.post_message(self.Selected(route, route.candidates[route.selected].checkpoint_id))
+                candidate = route.candidates[route.selected]
+                if candidate.checkpoint_id:
+                    self.post_message(self.Selected(route, candidate.checkpoint_id))
+                else:
+                    self.close_all(cancelled=False)
             return
         item = self._selected_item(route)
         if item is None:
@@ -688,7 +700,9 @@ class SecondaryOverlayHost(Vertical):
         if route.kind == "history":
             return title, self._render_history(route, width), "Ctrl+R next · Tab/Esc load · Enter run · Ctrl+C cancel"
         if route.kind == "rewind":
-            return title, self._render_rewind(route, width), "Up/Down select · Enter continue · Esc close"
+            return title, self._render_rewind(route, width), "Enter to continue · Esc to exit"
+        if route.kind == "rewind_confirm":
+            return title, self._render_rewind_confirm(route, width), "Up/Down select · Enter continue · Esc back"
         if route.kind == "help":
             return title, self._render_help(route), "Esc close"
         if route.kind == "btw":
@@ -750,7 +764,13 @@ class SecondaryOverlayHost(Vertical):
             candidate = candidates[index]
             self._row_offsets.append((body.plain.count("\n"), index))
             selected = index == route.selected
-            prompt = " ".join(candidate.prompt.split()) or "(empty prompt)"
+            if not candidate.checkpoint_id:
+                body.append("› " if selected else "  ", style=colors.accent if selected else colors.text_dim)
+                body.append("(current)", style=f"italic {colors.accent}" if selected else f"italic {colors.text_dim}")
+                if index != end - 1:
+                    body.append("\n")
+                continue
+            prompt = " ".join(candidate.prompt.split()) or "((empty message))"
             if len(prompt) > max(20, width - 6):
                 prompt = prompt[: max(17, width - 9)].rstrip() + "..."
             body.append("› " if selected else "  ", style=colors.accent if selected else colors.text_dim)
@@ -766,6 +786,38 @@ class SecondaryOverlayHost(Vertical):
         if end < len(candidates):
             body.append(f"\n↓ {len(candidates) - end} more below", style=colors.text_muted)
         return body or Text("No messages can be rewound in this session.", style=colors.text_dim)
+
+    def _render_rewind_confirm(self, route: OverlayRoute, width: int) -> Text:
+        colors = palette_for(self.app.state)  # type: ignore[attr-defined]
+        candidate = route.data.get("candidate")
+        if not isinstance(candidate, RewindCandidate):
+            return Text("Message not found.", style=colors.error)
+        body = Text("Confirm you want to restore ", style=colors.text)
+        if not candidate.has_code_changes:
+            body.append("the conversation ", style=colors.text)
+        body.append("to the point before you sent this message:\n", style=colors.text)
+        prompt = " ".join(candidate.prompt.split()) or "((empty message))"
+        body.append("│ ", style=colors.text_dim)
+        body.append(_truncate(prompt, max(16, width - 4)), style=colors.text)
+        if candidate.created_at:
+            body.append(f"\n  ({candidate.created_at[:19].replace('T', ' ')})", style=colors.text_dim)
+        body.append("\n\n")
+        self._row_offsets = []
+        for index, item in enumerate(route.items):
+            if index:
+                body.append("\n")
+            self._row_offsets.append((body.plain.count("\n"), index))
+            selected = index == route.selected
+            body.append("› " if selected else "  ", style=colors.accent if selected else colors.text_dim)
+            body.append(item.label, style=f"bold {colors.accent}" if selected else colors.text)
+        selected_item = self._selected_item(route)
+        if selected_item is not None:
+            body.append("\n\n", style=colors.text)
+            body.append(_rewind_option_description(selected_item.value, candidate), style=colors.text_dim)
+        if route.notice:
+            body.append("\n\n", style=colors.text)
+            body.append(route.notice, style=colors.error)
+        return body
 
     def _render_help(self, route: OverlayRoute) -> Text:
         colors = palette_for(self.app.state)  # type: ignore[attr-defined]
@@ -891,3 +943,20 @@ def _prompt_preview(value: str) -> str:
 
 def _truncate(value: str, width: int) -> str:
     return value if len(value) <= width else value[: max(1, width - 3)].rstrip() + "..."
+
+
+def _rewind_option_description(option: str, candidate: RewindCandidate) -> str:
+    if option == "summarize":
+        return "Messages after this point will be summarized."
+    if option in {"both", "conversation"}:
+        conversation = "The conversation will be forked."
+    else:
+        conversation = "The conversation will be unchanged."
+    if option in {"both", "code"}:
+        files = candidate.changed_files
+        code = f"The code will be restored in {files} file{'s' if files != 1 else ''} (+{candidate.additions} -{candidate.deletions})."
+    elif option != "summarize":
+        code = "The code will be unchanged."
+    else:
+        code = ""
+    return "\n".join(part for part in (conversation, code) if part)

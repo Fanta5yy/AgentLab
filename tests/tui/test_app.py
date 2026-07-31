@@ -25,7 +25,7 @@ from agentlab.tui.events import Region
 from agentlab.tui.controllers import PromptHistoryNavigator
 from agentlab.tui.palette import palette_for
 from agentlab.tui.overlays import SecondaryOverlayHost
-from agentlab.tui.state import AgentViewState, AppState, CompactionProgressState, PromptSubmission, QueueItem, ThemeName, TranscriptKind
+from agentlab.tui.state import AgentViewState, AppState, ComposerMode, CompactionProgressState, PromptSubmission, QueueItem, ThemeName, TranscriptKind
 from tests.conftest import FakeProvider, FakeTurn
 
 
@@ -1291,7 +1291,60 @@ async def test_double_escape_opens_rewind_screen_when_idle_and_empty(tmp_path: P
 
 
 @pytest.mark.asyncio
-async def test_double_escape_partial_compact_actions_call_runtime_with_selected_message(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(
+    ("replay_input", "mode", "expected_mode"),
+    [
+        ("retry @src/config.py", "conversation", ComposerMode.PROMPT),
+        ("/review auth", "conversation", ComposerMode.PROMPT),
+        ("!git status --short", "both", ComposerMode.SHELL),
+    ],
+)
+async def test_conversation_rewind_prefills_the_composer_without_submitting(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    replay_input: str,
+    mode: str,
+    expected_mode: ComposerMode,
+) -> None:
+    app = AgentLabApp(cwd=tmp_path, provider=FakeProvider([]))
+    calls: list[tuple[str, str]] = []
+
+    async def rewind(target: str, *, mode: str) -> dict[str, object]:
+        calls.append((target, mode))
+        return {"checkpoint_id": target, "transaction_id": "", "replay_input": replay_input}
+
+    monkeypatch.setattr(app.runtime, "rewind", rewind)
+    async with app.run_test() as pilot:
+        await app._run_rewind("checkpoint-1", mode)
+        await pilot.pause()
+
+        editor = app.query_one(PromptEditor)
+        assert editor.text == replay_input
+        assert editor.has_focus
+        assert app.state.composer.mode == expected_mode
+        assert app.current_task is None
+
+    assert calls == [("checkpoint-1", mode)]
+
+
+@pytest.mark.asyncio
+async def test_code_only_rewind_does_not_prefill_the_composer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    app = AgentLabApp(cwd=tmp_path, provider=FakeProvider([]))
+
+    async def rewind(target: str, *, mode: str) -> dict[str, object]:
+        return {"checkpoint_id": target, "transaction_id": "", "replay_input": "must stay hidden"}
+
+    monkeypatch.setattr(app.runtime, "rewind", rewind)
+    async with app.run_test() as pilot:
+        await app._run_rewind("checkpoint-1", "code")
+        await pilot.pause()
+
+        assert app.query_one(PromptEditor).text == ""
+        assert app.state.composer.draft == ""
+
+
+@pytest.mark.asyncio
+async def test_rewind_candidates_and_scope_match_claude_code_menu(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     app = AgentLabApp(cwd=tmp_path, provider=FakeProvider([]))
     candidate = RewindCandidate("cp-1", "m-1", "e-1", "make change", "2026-01-01T00:00:00Z", 1, 1, 0, 0, True)
     calls: list[tuple[str, str]] = []
@@ -1305,36 +1358,105 @@ async def test_double_escape_partial_compact_actions_call_runtime_with_selected_
         )
 
     monkeypatch.setattr(app.runtime, "list_rewind_candidates", lambda: [candidate])
-    monkeypatch.setattr(app.runtime, "rewind_preview", lambda _: {"files": []})
     monkeypatch.setattr(app.runtime, "compact", compact)
     async with app.run_test() as pilot:
         await pilot.press("escape")
         await pilot.press("escape")
         await pilot.pause()
-        app._open_rewind_actions(candidate.checkpoint_id)
         overlay = app.query_one(SecondaryOverlayHost)
-        assert overlay.current is not None
+        assert overlay.current is not None and overlay.current.kind == "rewind"
+        assert overlay.current.selected == 1
+        assert overlay.current.candidates[-1].checkpoint_id == ""
+        await pilot.press("up")
+        await pilot.press("enter")
+        await pilot.pause()
+        assert overlay.current is not None and overlay.current.kind == "rewind_confirm"
         assert [item.label for item in overlay.current.items] == [
             "Restore code and conversation",
-            "Restore conversation only",
-            "Restore code only",
+            "Restore conversation",
+            "Restore code",
             "Summarize from here",
-            "Summarize up to here",
             "Never mind",
         ]
 
-        await app._select_rewind_action("cp-1|summarize_from")
-        for _ in range(20):
-            await pilot.pause(0.05)
-            if app.current_task is None:
-                break
-        await app._select_rewind_action("cp-1|summarize_up_to")
+        await app._select_rewind_action("summarize")
         for _ in range(20):
             await pilot.pause(0.05)
             if app.current_task is None:
                 break
 
-    assert calls == [("from", "m-1"), ("up_to", "m-1")]
+    assert calls == [("from", "m-1")]
+
+
+@pytest.mark.asyncio
+async def test_rewind_without_code_changes_hides_code_scopes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    app = AgentLabApp(cwd=tmp_path, provider=FakeProvider([]))
+    candidate = RewindCandidate("cp-1", "m-1", "e-1", "inspect", "2026-01-01T00:00:00Z", 0, 0, 0, 0, False)
+    monkeypatch.setattr(app.runtime, "list_rewind_candidates", lambda: [candidate])
+    async with app.run_test() as pilot:
+        await app._open_rewind_candidates()
+        overlay = app.query_one(SecondaryOverlayHost)
+        assert overlay.current is not None and overlay.current.kind == "rewind"
+        assert overlay.current.selected == 1
+        await pilot.press("up")
+        await pilot.press("enter")
+        await pilot.pause()
+
+        assert overlay.current is not None and overlay.current.kind == "rewind_confirm"
+        assert [item.label for item in overlay.current.items] == [
+            "Restore conversation",
+            "Summarize from here",
+            "Never mind",
+        ]
+        assert not any(item.disabled for item in overlay.current.items)
+        await pilot.press("escape")
+        await pilot.pause()
+        assert overlay.current is not None and overlay.current.kind == "rewind"
+
+
+@pytest.mark.asyncio
+async def test_rewind_overlay_restores_a_draft_without_a_duplicate_or_automatic_run(tmp_path: Path) -> None:
+    provider = FakeProvider([FakeTurn(content="retried")])
+    app = AgentLabApp(cwd=tmp_path, provider=provider)
+    async with app.run_test() as pilot:
+        message = app.store.append_message(
+            {"role": "user", "content": "expanded @config.py", "metadata": {"display_text": "retry @config.py"}}
+        )
+        checkpoint = app.store.create_checkpoint(message, permission_mode="default")
+        app.store.append_message({"role": "assistant", "content": "old result"})
+        app.store.finalize_checkpoint(checkpoint.checkpoint_id)
+        await app._reset_session_projection(announce_restore=False)
+
+        await app._open_rewind_candidates()
+        await pilot.pause()
+        await pilot.press("up")
+        await pilot.press("enter")
+        await pilot.pause()
+        overlay = app.query_one(SecondaryOverlayHost)
+        assert overlay.current is not None and overlay.current.kind == "rewind_confirm"
+        await pilot.press("enter")
+        await pilot.pause()
+
+        editor = app.query_one(PromptEditor)
+        assert not overlay.active
+        assert editor.text == "retry @config.py"
+        assert editor.has_focus
+        assert app.current_task is None
+        assert not app.state.live.visible
+        assert not app.store.messages()
+        entries = list(app.state.transcript.entries.values())
+        assert not any(entry.kind == TranscriptKind.USER and entry.content == "retry @config.py" for entry in entries)
+        assert not any(entry.title in {"Rewind", "AgentLab"} for entry in entries)
+        assert not provider.requests
+
+        await pilot.press("enter")
+        for _ in range(20):
+            await pilot.pause(0.05)
+            if app.current_task is None:
+                break
+
+        assert provider.requests
+        assert any(message["content"] == "retry @config.py" for message in app.store.messages())
 
 
 @pytest.mark.asyncio

@@ -553,12 +553,37 @@ class SessionRuntime:
             diffs.append(build_file_diff(path=path, before=before.text, after=after_text, before_exists=before.version.exists, after_exists=target.exists))
         return build_diff_set(source="tool_preview", files=diffs).to_payload()
 
+    def _rewind_message_entry(self, checkpoint: Checkpoint):
+        """Return the durable user message that owns a rewind checkpoint."""
+
+        entry = next(
+            (item for item in self.reader.read_all(repair=True) if item.entry_id == checkpoint.entry_id),
+            None,
+        )
+        if entry is None:
+            raise FileMutationError("Checkpoint message is missing", error_type="rewind_conflict")
+        if entry.type != "message" or str(entry.payload.get("role") or "") != "user":
+            raise FileMutationError("Checkpoint does not reference a user message", error_type="rewind_conflict")
+        if not entry.parent_id:
+            raise FileMutationError("Checkpoint message has no rewind parent", error_type="rewind_conflict")
+        return entry
+
+    @staticmethod
+    def _replay_input(message: dict[str, Any]) -> str:
+        """Recover the user-visible prompt without replaying expanded context."""
+
+        metadata = message.get("metadata")
+        if isinstance(metadata, dict) and isinstance(metadata.get("display_text"), str):
+            return str(metadata["display_text"])
+        return str(message.get("content") or "")
+
     def rewind_checkpoint(self, checkpoint_id: str, *, restore_code: bool, restore_conversation: bool) -> dict[str, Any]:
         """Restore a tracked code checkpoint and optionally branch transcript history."""
 
         checkpoint = self.checkpoints.get(checkpoint_id)
         if checkpoint is None:
             raise FileMutationError("Checkpoint not found", error_type="rewind_conflict")
+        message_entry = self._rewind_message_entry(checkpoint) if restore_conversation else None
         head: dict[str, CheckpointFile] = {}
         if restore_code:
             self.rewind_preview(checkpoint_id)
@@ -591,6 +616,7 @@ class SessionRuntime:
                 transaction_id = commit_prepared(plan, session=self, read_cache=ReadStateCache())
             self.checkpoints.set_head_to_checkpoint(checkpoint)
         if restore_conversation:
+            assert message_entry is not None
             self.tasks.restore_snapshot(checkpoint.task_state)
             if checkpoint.plan_state.get("slug") and checkpoint.plan_state.get("markdown"):
                 slug = str(checkpoint.plan_state["slug"])
@@ -611,16 +637,20 @@ class SessionRuntime:
                     "permission_mode": checkpoint.permission_mode,
                     "external_effects_preserved": True,
                 },
-                parent_id=checkpoint.entry_id,
+                # The selected message itself is retried from the composer, so
+                # the new logical branch must begin immediately before it.
+                parent_id=message_entry.parent_id,
                 force_fsync=True,
             )
             logical_entry_id = entry.entry_id
+            replay_input = self._replay_input(message_entry.payload)
             if not restore_code:
                 self.checkpoints.set_current(checkpoint.checkpoint_id)
         else:
             logical_entry_id = ""
+            replay_input = ""
         self.active_checkpoint_id = checkpoint.checkpoint_id
-        return {
+        result = {
             "checkpoint_id": checkpoint.checkpoint_id,
             "transaction_id": transaction_id,
             "logical_entry_id": logical_entry_id,
@@ -628,6 +658,9 @@ class SessionRuntime:
             "task_state": checkpoint.task_state,
             "plan_state": checkpoint.plan_state,
         }
+        if restore_conversation:
+            result["replay_input"] = replay_input
+        return result
 
     @staticmethod
     def _content_blocks(message: dict[str, Any]) -> list[dict[str, Any]]:

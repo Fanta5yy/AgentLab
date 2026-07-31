@@ -132,8 +132,6 @@ def adapt_session_event(event: SessionEvent, *, fallback_index: int = 0) -> UiEv
         return adapt_runtime_event(str(payload.pop("event", "workspace_change_committed")), payload)
     if event.type == "checkpoint_created":
         return adapt_runtime_event("checkpoint_created", dict(event.payload))
-    if event.type == "rewind_event":
-        return adapt_runtime_event("rewind_completed", dict(event.payload))
     return None
 
 
@@ -430,18 +428,10 @@ def reduce_event(state: AppState, event: UiEvent) -> Region:
         return Region.FOOTER
 
     if event_type in {"rewind_started", "rewind_completed", "rewind_failed"}:
-        state.transcript.upsert(
-            TranscriptEntry(
-                id=f"rewind:{payload.get('checkpoint_id') or len(state.transcript.order)}",
-                kind=TranscriptKind.STATUS,
-                run_id=run_id,
-                title="Rewind",
-                content=str(payload.get("error") or payload.get("checkpoint_id") or ""),
-                status="error" if event_type == "rewind_failed" else "ok",
-                metadata=dict(payload),
-            )
-        )
-        return Region.TRANSCRIPT | Region.FOOTER
+        # Rewind records are durable audit state. A successful conversation
+        # rewind must look exactly like the point before the selected prompt.
+        # Failures are rendered in the still-open rewind confirmation pane.
+        return Region.FOOTER
 
     if event_type in {
         "sandbox_started",

@@ -178,17 +178,19 @@ async def test_inline_rewind_esc_returns_through_nested_routes(tmp_path: Path, m
     app = AgentLabApp(cwd=tmp_path, provider=FakeProvider([]))
     candidate = RewindCandidate("cp-1", "m-1", "e-1", "refactor the menu", "2026-01-01T00:00:00Z", 1, 2, 1, 0, True)
     monkeypatch.setattr(app.runtime, "list_rewind_candidates", lambda: [candidate])
-    monkeypatch.setattr(app.runtime, "rewind_preview", lambda _: {"source": "preview", "files": []})
 
     async with app.run_test(size=(80, 24)) as pilot:
         await app._open_rewind_candidates()
         await pilot.pause()
         overlay = app.query_one(SecondaryOverlayHost)
         assert overlay.depth == 1
+        # The picker defaults to the virtual (current) row, so select the
+        # real candidate before confirming a rewind scope.
+        await pilot.press("up")
         await pilot.press("enter")
         await pilot.pause()
         assert overlay.depth == 2
-        assert overlay.current is not None and overlay.current.title == "Rewind scope"
+        assert overlay.current is not None and overlay.current.kind == "rewind_confirm"
 
         await pilot.press("escape")
         await pilot.pause()

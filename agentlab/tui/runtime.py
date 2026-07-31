@@ -515,7 +515,14 @@ class AgentLabRuntime:
                 await self.event_sink("rewind_failed", failed)
                 raise
             completed = {"run_id": "rewind", **result, "mode": mode}
-            self.store.append_runtime_event(AgentEvent(event="rewind_completed", run_id="rewind", payload={key: value for key, value in completed.items() if key != "run_id"}))
+            durable_completed = {
+                key: value
+                for key, value in completed.items()
+                if key not in {"run_id", "replay_input"}
+            }
+            self.store.append_runtime_event(
+                AgentEvent(event="rewind_completed", run_id="rewind", payload=durable_completed)
+            )
             await self.event_sink("rewind_completed", completed)
             return result
 

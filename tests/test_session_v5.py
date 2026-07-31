@@ -24,8 +24,9 @@ def test_session_v9_branches_parent_chain_and_keeps_abandoned_audit(tmp_path: Pa
     session.append_message({"role": "assistant", "content": "new branch"})
 
     assert SESSION_SCHEMA_VERSION == 9
-    assert [message["content"] for message in session.messages()] == ["first", "new branch"]
+    assert [message["content"] for message in session.messages()] == ["new branch"]
     assert result["logical_entry_id"]
+    assert result["replay_input"] == "first"
     all_messages = [entry.payload["content"] for entry in session.reader.read_all() if entry.type == "message"]
     assert all_messages == ["first", "old branch", "new branch"]
     session.close()
@@ -66,7 +67,70 @@ def test_conversation_rewind_does_not_read_or_overwrite_workspace(tmp_path: Path
     monkeypatch.setattr("agentlab.session_runtime.snapshot_file", fail_snapshot)
     result = session.rewind_checkpoint(checkpoint.checkpoint_id, restore_code=False, restore_conversation=True)
     assert result["logical_entry_id"]
+    assert result["replay_input"] == "first"
     assert (tmp_path / "external.txt").read_text(encoding="utf-8") == "external"
+    session.close()
+
+
+@pytest.mark.parametrize(
+    ("payload", "expected"),
+    [
+        ({"role": "user", "content": "plain"}, "plain"),
+        (
+            {
+                "role": "user",
+                "content": "inspect @config.py\n<workspace_file>expanded</workspace_file>",
+                "metadata": {"display_text": "inspect @config.py"},
+            },
+            "inspect @config.py",
+        ),
+        (
+            {
+                "role": "user",
+                "content": "Follow the workflow instructions",
+                "metadata": {"display_text": "/review auth", "slash_command": "review"},
+            },
+            "/review auth",
+        ),
+        ({"role": "user", "content": "!git status --short", "metadata": {"source": "shell"}}, "!git status --short"),
+    ],
+)
+def test_conversation_rewind_returns_user_visible_input(tmp_path: Path, payload: dict[str, object], expected: str) -> None:
+    session = runtime(tmp_path)
+    message = session.append_message(payload)
+    checkpoint = session.create_checkpoint(message, permission_mode="default")
+
+    result = session.rewind_checkpoint(checkpoint.checkpoint_id, restore_code=False, restore_conversation=True)
+
+    assert result["replay_input"] == expected
+    assert session.messages() == []
+    session.close()
+
+
+def test_code_only_rewind_does_not_branch_or_return_replay_input(tmp_path: Path) -> None:
+    session = runtime(tmp_path)
+    message = session.append_message({"role": "user", "content": "keep this conversation"})
+    checkpoint = session.create_checkpoint(message, permission_mode="default")
+    session.append_message({"role": "assistant", "content": "original response"})
+
+    result = session.rewind_checkpoint(checkpoint.checkpoint_id, restore_code=False, restore_conversation=False)
+
+    assert "replay_input" not in result
+    assert [message["content"] for message in session.messages()] == ["keep this conversation", "original response"]
+    session.close()
+
+
+def test_conversation_rewind_before_a_compact_boundary_excludes_the_selected_message(tmp_path: Path) -> None:
+    session = runtime(tmp_path)
+    message = session.append_message({"role": "user", "content": "summarize this turn"})
+    checkpoint = session.create_checkpoint(message, permission_mode="default")
+    session.append_message({"role": "assistant", "content": "completed"})
+    session.append_compaction({"summary": "turn summary", "source_message_ids": [message.payload["id"]]})
+
+    result = session.rewind_checkpoint(checkpoint.checkpoint_id, restore_code=False, restore_conversation=True)
+
+    assert result["replay_input"] == "summarize this turn"
+    assert session.messages() == []
     session.close()
 
 

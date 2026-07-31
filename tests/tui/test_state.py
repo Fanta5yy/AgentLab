@@ -1039,7 +1039,7 @@ def test_unattributed_workspace_transaction_uses_one_fallback_entry() -> None:
     assert entries[0].metadata["transaction_id"] == "transaction-1"
 
 
-def test_workspace_transaction_and_rewind_events_project_without_legacy_sandbox() -> None:
+def test_workspace_transaction_and_rewind_events_stay_out_of_the_transcript() -> None:
     state = AppState()
 
     reduce_event(
@@ -1049,4 +1049,4 @@ def test_workspace_transaction_and_rewind_events_project_without_legacy_sandbox(
     reduce_event(state, adapt_runtime_event("rewind_completed", {"run_id": "rewind", "checkpoint_id": "checkpoint-1"}))
 
     assert "checkpoint:checkpoint-1" not in state.transcript.entries
-    assert state.transcript.entries["rewind:checkpoint-1"].status == "ok"
+    assert "rewind:checkpoint-1" not in state.transcript.entries

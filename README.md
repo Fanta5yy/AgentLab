@@ -254,14 +254,14 @@ user-invocable: true                       # 可选，false 则不注册为斜�
 
 - 会话记录默认存放在用户目录 `~/.agentlab/`，与项目工作区里的 `.agentlab/`（仅存配置）是分开的两套体系。
 - 每个「工作区 + 会话」对应一份 append-only 的 JSONL transcript，配合独立的 artifact、transaction、subagent、plan、task 存储分层落盘，即使中途崩溃也能从 transcript 确定性地重建状态，不依赖某个聚合快照。
-- Session v9 的 `seq` 表示物理追加顺序，`parent_id` 表示当前逻辑分支。rewind 不删历史，而是从旧消息接出新分支，废弃分支仍可审计。
+- Session v9 的 `seq` 表示物理追加顺序，`parent_id` 表示当前逻辑分支。rewind 不删历史，而是从选中用户消息之前接出新分支，并把该输入回放到 Composer；废弃分支仍可审计。
 - v9 使用 `compact_boundary`、`microcompact_boundary`、`context_injection`、`shell_cwd_changed`、`shell_job_*`、`shell_domain_decision`、`shell_sandbox_retry` 和 `tool_selection` 事件。`shell_sandbox_retry` 只保存两次执行的结构化结果、升级原因、审批来源和一次性 grant，不重复保存完整输出。恢复时会还原 session cwd、域名授权、文件版本和 job 历史；崩溃前仍为 running 的 job 标记为 interrupted，不尝试根据旧 PID 重连。
 - 每次模型响应完成还会写入 `model_completed` runtime event，持久化该次 provider 调用耗时；TUI 恢复后据此显示稳定的思考时长。早期 session 缺少该事件时不猜测时长，仍可按旧事件投影工具详情。
 - v9 boundary 保存 `direction`、`initiation`、`cause`、source、前/后保留消息、composable `active_projection`、summary message、token/cache/media telemetry 与 restore warnings。full projection 只有 summary node，绝不隐式保留 tail。
 - v4-v8 transcript 只进入 legacy viewer。writer、`--resume` 和 `--continue` 都不会把旧会话当成可执行 session，也不做双写或自动转换。
 - 可能写 workspace 的 Bash 在执行前后快照整个 workspace，忽略 `.git`、`.agentlab`、虚拟环境、依赖目录和缓存。默认预算为 20000 个文件、单文件 16 MiB、总内容 256 MiB；超预算必须明确批准“无完整 rewind 运行”。
 - 后台 Bash 保存启动快照，完成后生成 observed diff；如果期间出现其他 AgentLab transaction，则降级为 `non_rewindable_concurrent`，只做审计，不声称全部变化都属于该 job。
-- 每条 Agent 用户消息都会创建 checkpoint；文件首次在该轮被修改前，before-state 会进入内容寻址 ArtifactStore，回合结束时冻结 end manifest。`/rewind` 的菜单只投影当前逻辑分支，显示该回合最终净 diff 的文件数和增删行数；选中代码作用域后才展示 diff 并校验 workspace 外部漂移，再恢复“代码和会话”“仅代码”或“仅会话”。
+- 每条 Agent 用户消息都会创建 checkpoint；文件首次在该轮被修改前，before-state 会进入内容寻址 ArtifactStore，回合结束时冻结 end manifest。`/rewind` 仿照 Claude Code：候选页显示最近六条历史消息和虚拟的 `(current)`，并展示该回合最终净 diff；有代码差异时提供 `Restore code and conversation`、`Restore conversation`、`Restore code`，无差异时只保留会话恢复，不显示灰色代码项。真正恢复代码才校验 workspace 外部漂移。恢复会话会回到该消息发送前，把原始输入放回 Composer 供编辑或重发，不自动执行，也不留下 rewind 状态行；代码恢复不改变 Composer。
 - prompt history 独立存放在 `~/.agentlab/prompt-history/<project-key>.jsonl`，保存原始 prompt、shell 模式、session ID 和时间，不把 `@file` 展开的模型文本写入历史。连续相同且同模式的输入会合并，历史不自动裁剪；损坏行会被跳过。TUI 偏好和 Composer 键位覆盖位于 `~/.agentlab/tui.toml` 的 `[keybindings]` 表。
 - Transaction 保存 before/after artifact、digest、diff、run/tool/checkpoint 关联。`/undo` 只撤销单次 transaction；`/diff` 将当前工作区的 `git diff HEAD` 与本会话各 run 的实际 transaction 分开审阅。Git 读能力（`status`、`diff`、`show`、`log`、`branch`、`rev-parse`、`ls-files`）可直接执行；`add` 和普通 `commit -m` 仍要审查并在 Seatbelt 中运行，重置、清理、切换分支、合并、变基、推送和配置修改必须人工处理或拒绝。
 - journal 无法确认外部混合状态时会阻止后续写入；`/recovery` 只提供“保留当前 workspace”的安全解锁，不会静默覆盖文件。

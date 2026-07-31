@@ -34,7 +34,7 @@ from agentlab.mcp import McpManager
 from agentlab.permission_settings import persist_permission_rule, remove_permission_rule
 from agentlab.permissions import PermissionMode, PermissionRuleAction, resolve_workspace_path
 from agentlab.providers import LLMProvider
-from agentlab.session_runtime import SessionRuntime
+from agentlab.session_runtime import RewindCandidate, SessionRuntime
 from agentlab.storage import PromptHistoryEntry, PromptHistoryStore
 from agentlab.shell_analysis import shell_parser_diagnostic
 from agentlab.shell_config import ShellSandboxBackend, shell_config_from_run_config
@@ -636,7 +636,9 @@ class AgentLabApp(App[None]):
         depth = host.depth
         result = callback(message.value)
         if asyncio.iscoroutine(result):
-            await result
+            result = await result
+        if result is False:
+            return
         if host.current is route and host.depth == depth:
             host.close_all(cancelled=False)
 
@@ -875,7 +877,7 @@ class AgentLabApp(App[None]):
             if not await self.submissions.schedule_next():
                 await self._launch_background_notification_if_idle()
 
-    async def _restore_session(self) -> None:
+    async def _restore_session(self, *, announce: bool = True) -> None:
         events = self.runtime.replay_events()
         # Fresh sessions now write a policy audit snapshot before the UI
         # mounts. A security-only transcript is not a resumable conversation.
@@ -902,7 +904,8 @@ class AgentLabApp(App[None]):
         pending_steers = self.store.pending_steers()
         if pending_steers:
             self.state.footer.notice = f"{len(pending_steers)} pending steer message{'s' if len(pending_steers) != 1 else ''} will join the next run"
-        await self._add_system(f"Restored session {self.store.session_id}")
+        if announce:
+            await self._add_system(f"Restored session {self.store.session_id}")
 
     def _restore_workspace(self) -> None:
         for task in self.store.tasks.list():
@@ -1958,7 +1961,7 @@ class AgentLabApp(App[None]):
             navigation.agent_panel_active = bool(active)
         self.query_one(AgentPanel).sync()
 
-    async def _reset_session_projection(self) -> None:
+    async def _reset_session_projection(self, *, announce_restore: bool = True) -> None:
         """Rebuild the visual projection after swapping the runtime session."""
         theme = self.state.theme
         self.state = AppState()
@@ -1983,7 +1986,7 @@ class AgentLabApp(App[None]):
             prompt_history=PromptHistoryStore(self.runtime.store.paths),
         )
         self._rebind_components()
-        await self._restore_session()
+        await self._restore_session(announce=announce_restore)
         self._restore_workspace()
         self._refresh_context()
         await self._refresh_regions(Region.TRANSCRIPT | Region.LIVE | Region.WORKSPACE | Region.QUEUE | Region.COMPOSER | Region.FOOTER | Region.AGENT_PANEL)
@@ -2651,10 +2654,9 @@ class AgentLabApp(App[None]):
             if target is None:
                 await self._add_system(f"rewind: checkpoint or message not found: {parts[0]}")
                 return
-            if parts[1] == "conversation":
-                await self._run_rewind(target.checkpoint_id, parts[1])
-            else:
-                await self._select_rewind_action(f"{target.checkpoint_id}|{parts[1]}")
+            error = await self._run_rewind(target.checkpoint_id, parts[1])
+            if error:
+                await self._add_system(error)
             return
         if parts:
             target = self.store.checkpoints.get(parts[0]) or self.store.checkpoint_for_message(parts[0])
@@ -2669,110 +2671,104 @@ class AgentLabApp(App[None]):
         if self._rewind_in_progress:
             return
         try:
-            # Claude Code keeps this picker intentionally compact. Older
-            # checkpoints remain reachable through /rewind, while the double
-            # Esc gesture prioritizes the seven most recent user turns.
-            candidates = self.runtime.list_rewind_candidates()[:7]
+            # Claude Code shows the six latest historical user turns in
+            # chronological order plus a selected virtual current prompt.
+            candidates = list(reversed(self.runtime.list_rewind_candidates()[:6]))
         except Exception as exc:
             await self._add_system(f"rewind: could not list checkpoints: {_safe_error(exc)}")
             return
-        if not candidates:
-            await self._add_system("rewind: no checkpoints")
-            return
+        candidates.append(RewindCandidate("", "", "", "", "", 0, 0, 0, 0, False))
 
         self._open_inline_overlay(
-            OverlayRoute("rewind", "Rewind", candidates=candidates, callback=self._open_rewind_actions),
+            OverlayRoute(
+                "rewind",
+                "Rewind",
+                candidates=candidates,
+                callback=self._open_rewind_actions,
+                selected=len(candidates) - 1,
+                data={"description": "Restore the code and/or conversation to the point before..."},
+            ),
         )
 
     async def _select_rewind_checkpoint(self, checkpoint_id: str) -> None:
         self._open_rewind_actions(checkpoint_id)
 
     def _open_rewind_actions(self, checkpoint_id: str) -> None:
-        code_disabled = False
-        code_detail = "restore tracked workspace files"
         try:
-            preview = self.runtime.rewind_preview(checkpoint_id)
-            if not preview.get("files"):
-                code_disabled = True
-                code_detail = "no current tracked code difference"
+            candidate = next(item for item in self.runtime.list_rewind_candidates() if item.checkpoint_id == checkpoint_id)
         except Exception as exc:
-            code_disabled = True
-            code_detail = f"code unavailable: {_safe_error(exc)}"
-        self._open_command_panel(
-            "Rewind scope",
+            host = self.query_one(SecondaryOverlayHost)
+            if host.current is not None:
+                host.current.notice = f"Message not found: {_safe_error(exc)}"
+                host.refresh_view()
+            return
+        items = [
+            CommandPanelItem("Restore conversation", value="conversation"),
+        ]
+        if candidate.has_code_changes:
+            items = [
+                CommandPanelItem("Restore code and conversation", value="both"),
+                *items,
+                CommandPanelItem("Restore code", value="code"),
+            ]
+        items.extend(
             [
-                CommandPanelItem("Restore code and conversation", value=f"{checkpoint_id}|both", detail="restore files, task/plan state, mode, and branch" if not code_disabled else code_detail, disabled=code_disabled),
-                CommandPanelItem("Restore conversation only", value=f"{checkpoint_id}|conversation", detail="branch transcript and restore session state"),
-                CommandPanelItem("Restore code only", value=f"{checkpoint_id}|code", detail=code_detail, disabled=code_disabled),
-                CommandPanelItem("Summarize from here", value=f"{checkpoint_id}|summarize_from", detail="keep earlier complete rounds"),
-                CommandPanelItem("Summarize up to here", value=f"{checkpoint_id}|summarize_up_to", detail="keep later complete rounds"),
-                CommandPanelItem("Never mind", value=f"{checkpoint_id}|cancel"),
-            ],
-            self._select_rewind_action,
+                CommandPanelItem("Summarize from here", value="summarize"),
+                CommandPanelItem("Never mind", value="nevermind"),
+            ]
+        )
+        self._open_inline_overlay(
+            OverlayRoute(
+                "rewind_confirm",
+                "Rewind",
+                items=items,
+                callback=self._select_rewind_action,
+                data={"candidate": candidate, "checkpoint_id": checkpoint_id},
+            )
         )
 
-    async def _select_rewind_action(self, value: str) -> None:
-        checkpoint_id, _, mode = value.partition("|")
-        if mode == "cancel":
-            self.query_one(PromptEditor).focus()
-            return
-        if mode in {"summarize_from", "summarize_up_to"}:
-            try:
-                candidate = next(item for item in self.runtime.list_rewind_candidates() if item.checkpoint_id == checkpoint_id)
-                direction = "from" if mode == "summarize_from" else "up_to"
-            except Exception as exc:
-                await self._add_system(f"compact failed: {_safe_error(exc)}")
-                return
+    async def _select_rewind_action(self, mode: str) -> bool:
+        host = self.query_one(SecondaryOverlayHost)
+        route = host.current
+        if route is None or route.kind != "rewind_confirm":
+            return False
+        checkpoint_id = str(route.data.get("checkpoint_id") or "")
+        candidate = route.data.get("candidate")
+        if not checkpoint_id or not isinstance(candidate, RewindCandidate):
+            route.notice = "Message not found."
+            host.refresh_view()
+            return False
+        if mode == "nevermind":
+            host.dismiss_current()
+            return False
+        if mode == "summarize":
             self.query_one(SecondaryOverlayHost).close_all(cancelled=False)
-            await self._launch_compaction(direction=direction, pivot_message_id=candidate.message_id)
-            return
-        if mode in {"both", "code"}:
-            try:
-                preview = self.runtime.rewind_preview(checkpoint_id)
-            except Exception as exc:
-                await self._add_system(f"rewind failed: {_safe_error(exc)}")
-                return
+            await self._launch_compaction(direction="from", pivot_message_id=candidate.message_id)
+            return False
+        error = await self._run_rewind(checkpoint_id, mode)
+        if error:
+            route.notice = error
+            host.refresh_view()
+            return False
+        return True
 
-            def reviewed(_: str) -> None:
-                self._open_command_panel(
-                    "Apply rewind",
-                    [
-                        CommandPanelItem("Apply", value=f"{checkpoint_id}|{mode}", detail="workspace CAS will be checked again"),
-                        CommandPanelItem("Cancel", value="cancel"),
-                    ],
-                    self._confirm_rewind,
-                )
-
-            self._open_inline_overlay(
-                OverlayRoute(
-                    "diff",
-                    "Rewind code diff",
-                    callback=reviewed,
-                    data={"diff": InlineDiff(preview, title="Rewind code diff", continue_label="continue")},
-                )
-            )
-            return
-        await self._run_rewind(checkpoint_id, mode)
-
-    async def _confirm_rewind(self, value: str) -> None:
-        if value == "cancel":
-            return
-        checkpoint_id, _, mode = value.partition("|")
-        await self._run_rewind(checkpoint_id, mode)
-
-    async def _run_rewind(self, target: str, mode: str) -> None:
+    async def _run_rewind(self, target: str, mode: str) -> str | None:
         if self._rewind_in_progress:
-            return
+            return "Rewind is already in progress."
         self._rewind_in_progress = True
         try:
             result = await self.runtime.rewind(target, mode=mode)
         except Exception as exc:
-            await self._add_system(f"rewind failed: {_safe_error(exc)}")
+            return f"Failed to restore: {_safe_error(exc)}"
         else:
             if mode in {"both", "conversation"}:
-                await self._reset_session_projection()
-            suffix = f" transaction={result['transaction_id']}" if result.get("transaction_id") else ""
-            await self._add_system(f"rewound {result['checkpoint_id']} mode={mode}{suffix}")
+                await self._reset_session_projection(announce_restore=False)
+                replay_input = result.get("replay_input")
+                if isinstance(replay_input, str):
+                    editor = self.query_one(PromptEditor)
+                    editor.load_text(replay_input)
+                    editor.focus()
+            return None
         finally:
             self._rewind_in_progress = False
 
