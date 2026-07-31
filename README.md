@@ -153,7 +153,7 @@ TUI 内的基本交互：
 
 | 工具 | 作用 |
 |---|---|
-| `Read(file_path, offset?, limit?, pages?)` / `Glob(pattern, path?)` / `Grep(pattern, path?, glob?, type?, output_mode?)` | Claude Code 风格的绝对路径文件读取、递归文件名发现和内容搜索；Read 默认读 2000 行并显示行号，目录的即时列举仍使用 Bash `ls` / `ls -la` |
+| `Read(file_path, offset?, limit?, pages?)` / `Glob(pattern, path?)` / `Grep(pattern, path?, glob?, type?, output_mode?)` | Claude Code 风格的绝对路径文件读取、递归文件名发现和内容搜索；Read 默认读 2000 行并显示行号，目录的即时列举仍使用 Bash `ls` / `ls -la`。文件或目录不存在时返回 Claude Code 风格纠错（cwd 提示 + `Did you mean ...?` 相似文件/路径建议），帮助模型下次读对文件；Glob 由 ripgrep 驱动，支持 `**/*.{js,ts}` 花括号展开和绝对路径 pattern，默认 newest-first |
 | `Edit(file_path, old_string, new_string, replace_all?)` / `Write(file_path, content)` / `NotebookEdit(notebook_path, cell_id, new_source)` | 绝对路径编辑、完整写入和 Jupyter cell 修改；统一进入 transaction/rewind |
 | `edit_file(file_path, old_string, new_string, replace_all=false)` | 基于完整读取凭证做精确文本替换 |
 | `write_file(file_path, content)` | 创建文件，或基于完整读取凭证覆盖已有文件 |
@@ -161,8 +161,8 @@ TUI 内的基本交互：
 | `Bash(command, timeout?, description?, run_in_background?)` | 在 macOS Seatbelt 中执行 Bash 兼容命令；默认 timeout 为 120000 ms，前台超时后转后台，workspace 变化生成 transaction |
 | `ShellJobRead(job_id, offset?, limit?)` / `ShellJobStop(job_id)` | 增量读取后台命令状态与完整输出，或终止整个进程组 |
 | `web_search` / `web_fetch` | 公网搜索与只读抓取；当前资料、官方文档和竞品调研优先走这条通道 |
-| `Agent` / `SendMessage` / `apply_agent_candidate` | 派发子代理、与后台子代理通信、审核并采纳子代理的沙盒改动 |
-| `mcp_list_servers` / `mcp_list_tools` / `mcp_call_tool` | 发现与调用 MCP 工具 |
+| `Agent` / `SendMessage` | 派发子代理、与后台子代理通信；`apply_agent_candidate` 是 sandbox 审阅流程内部调用的工具，不会出现在模型可见的工具列表里 |
+| `mcp_list_servers` / `mcp_list_tools` / `mcp_call_tool` | 发现与调用 MCP 工具；仅在至少配置了一个 MCP server 时对模型可见 |
 | `ask_user_question` | 在需要人工决策时向用户提问 |
 | `EnterPlanMode` / `ExitPlanMode` | 进入/退出 Plan 模式 |
 | `TaskCreate` / `TaskGet` / `TaskUpdate` / `TaskList` | 结构化任务列表的增删查改 |

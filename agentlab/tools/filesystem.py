@@ -168,10 +168,105 @@ class ReadArgs(BaseModel):
 
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
-    file_path: str
-    offset: int = Field(default=1, ge=1)
-    limit: int = Field(default=MAX_READ_LINES, ge=1, le=MAX_READ_LINES)
-    pages: str | None = None
+    file_path: str = Field(
+        description=(
+            "The absolute path to the file to read. Prefer a path returned by "
+            "Glob or Grep over guessing; the file must exist before Read can return content."
+        )
+    )
+    offset: int = Field(default=1, ge=1, description="1-indexed line to start reading from; use the previous result's next_offset to continue.")
+    limit: int = Field(default=MAX_READ_LINES, ge=1, le=MAX_READ_LINES, description="Maximum lines to return in one call.")
+    pages: str | None = Field(default=None, description="PDF page range to read, e.g. '1-3' or '2,4'.")
+
+
+def _find_similar_filename(path: Path) -> str | None:
+    """Return a sibling file sharing this basename but a different extension.
+
+    Mirrors Claude Code's findSimilarFile: when the model guesses a path that
+    does not exist, point it at an existing file with the same stem so the next
+    Read lands on real content instead of flailing.
+    """
+    try:
+        entries = list(path.parent.iterdir())
+    except OSError:
+        return None
+    base = path.stem
+    for entry in entries:
+        try:
+            if entry.is_file() and entry.stem == base and entry != path:
+                return entry.name
+        except OSError:
+            continue
+    return None
+
+
+def _suggest_path_under_cwd(requested: Path, cwd: Path) -> Path | None:
+    """Detect the "dropped repo folder" pattern and return a corrected path.
+
+    Mirrors Claude Code's suggestPathUnderCwd. When the requested absolute path
+    sits under cwd's parent but not under cwd itself, and re-rooting the same
+    relative path under cwd exists, suggest that corrected path. This catches
+    the common failure where the model builds an absolute path that is missing
+    the repository directory component.
+    """
+    cwd = cwd.resolve()
+    requested = requested.resolve(strict=False)
+    if requested == cwd:
+        return None
+    try:
+        requested.relative_to(cwd)
+        return None
+    except ValueError:
+        pass
+    try:
+        relative = requested.relative_to(cwd.parent)
+    except ValueError:
+        return None
+    corrected = cwd / relative
+    if corrected.exists():
+        return corrected
+    return None
+
+
+def _missing_file_message(display: str, absolute: Path, cwd: Path) -> str:
+    """Claude Code style file-not-found message with a corrective suggestion."""
+    message = f"File not found: {display}. Note: your current working directory is {cwd}."
+    suggestion = _suggest_path_under_cwd(absolute, cwd)
+    if suggestion is None:
+        similar = _find_similar_filename(absolute)
+        if similar is not None:
+            suggestion = similar
+    if suggestion is not None:
+        message += f" Did you mean {suggestion}?"
+    return message
+
+
+def _missing_dir_message(display: str, absolute: Path, cwd: Path) -> str:
+    """Claude Code style directory-not-found message with a corrective suggestion."""
+    message = f"Directory not found: {display}. Note: your current working directory is {cwd}."
+    suggestion = _suggest_path_under_cwd(absolute, cwd)
+    if suggestion is not None:
+        message += f" Did you mean {suggestion}?"
+    return message
+
+
+def _split_absolute_glob(pattern: str) -> tuple[str, str]:
+    """Split an absolute glob pattern into a search directory and relative pattern.
+
+    Ports Claude Code's extractGlobBaseDirectory: everything before the first
+    glob special character (* ? [ {) is the static base; the remainder is the
+    relative pattern ripgrep's --glob flag can consume.
+    """
+    import re
+
+    match = re.search(r"[*?[{]", pattern)
+    if match is None:
+        return os.path.dirname(pattern), os.path.basename(pattern)
+    static = pattern[: match.start()]
+    last_sep = static.rfind("/")
+    if last_sep == -1:
+        return "", pattern
+    return static[:last_sep], pattern[last_sep + 1 :]
 
 
 def _target_or_error(
@@ -236,7 +331,11 @@ class ReadTool(WorkspaceTool):
             return error
         assert target is not None
         if not target.absolute_path.exists():
-            return ToolResult(ToolStatus.ERROR, f"File not found: {target.absolute_path}", {"error_type": "path_kind", "retryable": False, "path": str(target.absolute_path)})
+            return ToolResult(
+                ToolStatus.ERROR,
+                _missing_file_message(str(target.absolute_path), target.absolute_path, self.effective_cwd(ctx)),
+                {"error_type": "path_kind", "retryable": False, "path": str(target.absolute_path)},
+            )
         if target.absolute_path.is_dir():
             return ToolResult(ToolStatus.ERROR, f"Read requires a file, not a directory: {target.absolute_path}", {"error_type": "path_kind", "retryable": False, "recommended_next_action": "Use Bash with ls for directory contents, or Glob for recursive discovery."})
         suffix = target.absolute_path.suffix.lower()
@@ -248,7 +347,11 @@ class ReadTool(WorkspaceTool):
             return self._read_pdf(target, args.pages, ctx)
         snapshot = _snapshot_target(target)
         if not snapshot.version.exists:
-            return ToolResult(ToolStatus.ERROR, f"File not found: {target.absolute_path}", {"error_type": "path_kind", "retryable": False})
+            return ToolResult(
+                ToolStatus.ERROR,
+                _missing_file_message(str(target.absolute_path), target.absolute_path, self.effective_cwd(ctx)),
+                {"error_type": "path_kind", "retryable": False},
+            )
         binary = _binary_file_error(target.absolute_path, str(target.absolute_path))
         if binary is not None:
             binary.metadata["recommended_next_action"] = "Use Read for a supported image or PDF, or choose a text file."
@@ -1257,8 +1360,18 @@ class GlobFilesTool(WorkspaceTool):
 class GlobArgs(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    pattern: str = Field(min_length=1)
-    path: str | None = None
+    pattern: str = Field(
+        min_length=1,
+        description=(
+            "The glob pattern to match files against. Supports ** recursion and "
+            "brace expansion such as **/*.{js,ts}. May be an absolute pattern "
+            "such as /workspace/src/**/*.py."
+        ),
+    )
+    path: str | None = Field(
+        default=None,
+        description="The directory to search in. Omit to search the current working directory. Must be an absolute path when provided.",
+    )
 
 
 class GlobTool(WorkspaceTool):
@@ -1277,12 +1390,59 @@ class GlobTool(WorkspaceTool):
         assert target is not None
         root = target.absolute_path
         if not root.exists() or not root.is_dir():
-            return ToolResult(ToolStatus.ERROR, f"Glob path is not a directory: {root}", {"error_type": "path_kind", "retryable": False})
-        try:
-            matches = [item.resolve() for item in root.glob(args.pattern) if item.is_file() and not _glob_sensitive(item, self.effective_cwd(ctx))]
-        except (OSError, ValueError) as exc:
-            return ToolResult(ToolStatus.ERROR, f"Invalid glob: {exc}", {"error_type": "glob_invalid", "retryable": True})
-        matches.sort(key=lambda item: item.stat().st_mtime, reverse=True)
+            return ToolResult(
+                ToolStatus.ERROR,
+                _missing_dir_message(str(root), root, self.effective_cwd(ctx)),
+                {"error_type": "path_kind", "retryable": False},
+            )
+        search_root = root
+        search_pattern = args.pattern
+        if os.path.isabs(args.pattern):
+            base, relative = _split_absolute_glob(args.pattern)
+            if base:
+                base_path = Path(base)
+                if not base_path.exists() or not base_path.is_dir():
+                    return ToolResult(
+                        ToolStatus.ERROR,
+                        _missing_dir_message(base, base_path, self.effective_cwd(ctx)),
+                        {"error_type": "path_kind", "retryable": False},
+                    )
+                search_root = base_path
+            search_pattern = relative
+        if not search_pattern:
+            return ToolResult(ToolStatus.ERROR, f"Invalid glob pattern: {args.pattern}", {"error_type": "glob_invalid", "retryable": True})
+        # ripgrep backs Glob (like Claude Code) so brace expansion such as
+        # **/*.{js,ts} and absolute patterns work; --sort=modified keeps the
+        # newest-first contract cheap instead of stat-ing every file in Python.
+        command = [
+            "rg",
+            "--files",
+            "--color",
+            "never",
+            "--no-require-git",
+            "--glob",
+            search_pattern,
+            "--sort=modified",
+            "--no-ignore",
+            "--hidden",
+            str(search_root),
+        ]
+        process = await asyncio.create_subprocess_exec(*command, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+        stdout, stderr = await process.communicate()
+        if process.returncode not in {0, 1, 2}:
+            return ToolResult(ToolStatus.ERROR, stderr.decode("utf-8", errors="replace"), {"error_type": "glob_error", "retryable": False})
+        matches: list[Path] = []
+        for raw in stdout.decode("utf-8", errors="replace").splitlines():
+            if not raw:
+                continue
+            candidate = Path(raw)
+            if not candidate.is_absolute():
+                candidate = search_root / candidate
+            resolved = candidate.resolve()
+            if resolved.is_file() and not _glob_sensitive(resolved, self.effective_cwd(ctx)):
+                matches.append(resolved)
+        # rg --sort=modified lists oldest first; flip to newest first.
+        matches.reverse()
         truncated = len(matches) > 100
         selected = matches[:100]
         values = [str(item) for item in selected]
@@ -1300,13 +1460,20 @@ def _glob_sensitive(path: Path, workspace: Path) -> bool:
 class GrepArgs(BaseModel):
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
-    pattern: str = Field(min_length=1)
-    path: str | None = None
-    glob: str | None = None
-    type: str | None = None
-    output_mode: str = Field(default="files_with_matches", validation_alias=AliasChoices("output_mode", "outputMode"))
-    case_insensitive: bool = Field(default=False, validation_alias=AliasChoices("case_insensitive", "caseInsensitive"))
-    context: int = Field(default=0, ge=0, le=20)
+    pattern: str = Field(min_length=1, description="The ripgrep regex pattern to search for, e.g. 'log.*Error' or 'function\\s+\\w+'.")
+    path: str | None = Field(
+        default=None,
+        description="The directory or file to search. Omit to search the current working directory. Must be an absolute path when provided.",
+    )
+    glob: str | None = Field(default=None, description="Filter files with a glob such as '*.js' or '**/*.tsx'.")
+    type: str | None = Field(default=None, description="Filter by file type, e.g. 'js', 'py', 'rust'.")
+    output_mode: str = Field(
+        default="files_with_matches",
+        validation_alias=AliasChoices("output_mode", "outputMode"),
+        description="files_with_matches returns only file paths (default), content returns matching lines, count returns per-file match counts.",
+    )
+    case_insensitive: bool = Field(default=False, validation_alias=AliasChoices("case_insensitive", "caseInsensitive"), description="Search case-insensitively.")
+    context: int = Field(default=0, ge=0, le=20, description="Lines of context around each match when output_mode is content.")
 
 
 class GrepTool(WorkspaceTool):
@@ -1326,7 +1493,11 @@ class GrepTool(WorkspaceTool):
             return error
         assert target is not None
         if not target.absolute_path.exists():
-            return ToolResult(ToolStatus.ERROR, f"Grep path not found: {target.absolute_path}", {"error_type": "path_kind", "retryable": False})
+            return ToolResult(
+                ToolStatus.ERROR,
+                _missing_file_message(str(target.absolute_path), target.absolute_path, self.effective_cwd(ctx)),
+                {"error_type": "path_kind", "retryable": False},
+            )
         command = ["rg", "--color", "never", "--no-require-git"]
         if args.case_insensitive:
             command.append("--ignore-case")

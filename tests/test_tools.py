@@ -26,9 +26,6 @@ PLAN_SCHEMA_NAMES = {
     "web_fetch",
     "Bash",
     "ShellJobRead",
-    "mcp_list_servers",
-    "mcp_list_tools",
-    "mcp_call_tool",
     "ask_user_question",
     "ExitPlanMode",
     "TaskList",
@@ -258,6 +255,81 @@ async def test_glob_files_respects_gitignore_by_default(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_read_missing_file_suggests_similar_filename(tmp_path: Path) -> None:
+    registry = create_default_registry(tmp_path)
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "Result.java").write_text("class Result {}", encoding="utf-8")
+
+    result = await registry.run_validated("Read", {"file_path": str(tmp_path / "src" / "Result.md")})
+
+    assert result.status == ToolStatus.ERROR
+    assert result.metadata["error_type"] == "path_kind"
+    assert "File not found" in result.content
+    assert "current working directory is" in result.content
+    assert "Did you mean Result.java?" in result.content
+
+
+@pytest.mark.asyncio
+async def test_read_missing_file_suggests_path_under_cwd(tmp_path: Path) -> None:
+    registry = create_default_registry(tmp_path)
+    (tmp_path / "cli.py").write_text("", encoding="utf-8")
+
+    # Model constructs an absolute path missing the repo directory component:
+    # it points at <parent>/cli.py while the real file lives at <cwd>/cli.py.
+    guessed = tmp_path.parent / "cli.py"
+    if guessed.exists():
+        pytest.skip("parent dir already contains cli.py")
+    result = await registry.run_validated("Read", {"file_path": str(guessed)})
+
+    assert result.status == ToolStatus.ERROR
+    assert f"Did you mean {tmp_path / 'cli.py'}?" in result.content
+
+
+@pytest.mark.asyncio
+async def test_glob_supports_brace_expansion_and_absolute_patterns(tmp_path: Path) -> None:
+    registry = create_default_registry(tmp_path)
+    (tmp_path / "src").mkdir()
+    (tmp_path / "a.js").write_text("x", encoding="utf-8")
+    (tmp_path / "b.ts").write_text("x", encoding="utf-8")
+    (tmp_path / "c.py").write_text("x", encoding="utf-8")
+    (tmp_path / "src" / "d.py").write_text("x", encoding="utf-8")
+
+    brace = await registry.run_validated("Glob", {"pattern": "**/*.{js,ts}"})
+    assert brace.status == ToolStatus.OK
+    assert {Path(item).name for item in brace.metadata["matches"]} == {"a.js", "b.ts"}
+
+    absolute = await registry.run_validated("Glob", {"pattern": f"{tmp_path / 'src' / '**' / '*.py'}"})
+    assert absolute.status == ToolStatus.OK
+    assert absolute.metadata["matches"] == [str(tmp_path / "src" / "d.py")]
+
+
+@pytest.mark.asyncio
+async def test_glob_includes_hidden_and_ignored_files_by_default(tmp_path: Path) -> None:
+    registry = create_default_registry(tmp_path)
+    (tmp_path / ".gitignore").write_text("ignored/\n", encoding="utf-8")
+    (tmp_path / "ignored").mkdir()
+    (tmp_path / "ignored" / "h.py").write_text("", encoding="utf-8")
+    (tmp_path / ".hidden.py").write_text("", encoding="utf-8")
+
+    result = await registry.run_validated("Glob", {"pattern": "**/*.py"})
+
+    assert result.status == ToolStatus.OK
+    names = {Path(item).name for item in result.metadata["matches"]}
+    assert names == {"h.py", ".hidden.py"}
+
+
+@pytest.mark.asyncio
+async def test_glob_missing_dir_reports_cwd_note(tmp_path: Path) -> None:
+    registry = create_default_registry(tmp_path)
+
+    result = await registry.run_validated("Glob", {"path": str(tmp_path / "nope"), "pattern": "*.py"})
+
+    assert result.status == ToolStatus.ERROR
+    assert "Directory not found" in result.content
+    assert "current working directory is" in result.content
+
+
+@pytest.mark.asyncio
 async def test_read_tool_result_reads_session_spill_and_rejects_escape(tmp_path: Path) -> None:
     from agentlab.session_runtime import SessionRuntime
 
@@ -464,6 +536,35 @@ async def test_plan_mode_schemas_include_plan_artifact_writers(tmp_path: Path) -
     registry = create_default_registry(tmp_path)
     names = {schema["function"]["name"] for schema in registry.schemas(PermissionMode.PLAN)}
     assert names == PLAN_SCHEMA_NAMES
+
+
+@pytest.mark.asyncio
+async def test_generic_mcp_tools_follow_manager_availability(tmp_path: Path) -> None:
+    from agentlab.mcp.manager import McpToolInfo
+    from agentlab.permissions import PermissionMode
+
+    bare = create_default_registry(tmp_path)
+    names = {schema["function"]["name"] for schema in bare.schemas(PermissionMode.DEFAULT)}
+    assert "apply_agent_candidate" not in names
+    assert not {"mcp_call_tool", "mcp_list_servers", "mcp_list_tools"} & names
+
+    manager = FakeMcpManager(
+        [
+            McpToolInfo(
+                server="custom",
+                name="list_issues",
+                direct_name="mcp__custom__list_issues",
+                description="list issues",
+                input_schema={"type": "object", "properties": {}},
+                read_only=True,
+                plan_safe=True,
+            )
+        ]
+    )
+    configured = create_default_registry(tmp_path, mcp_manager=manager)
+    names = {schema["function"]["name"] for schema in configured.schemas(PermissionMode.DEFAULT)}
+    assert {"mcp_call_tool", "mcp_list_servers", "mcp_list_tools"} <= names
+    assert "mcp__custom__list_issues" in names
 
 
 @pytest.mark.asyncio

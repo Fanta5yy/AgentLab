@@ -72,10 +72,18 @@ class ToolRegistry:
         else:
             tools = [tool for tool in tools if not getattr(tool, "plan_only", False)]
         legacy = {"read_file", "list_dir", "search_text", "glob_files", "edit_file", "write_file"}
+        # apply_agent_candidate is invoked by the parent loop's sandbox-review
+        # flow, never offered to the model; the generic mcp_* tools only help
+        # when at least one MCP server is actually configured.
+        internal = {"apply_agent_candidate"}
+        generic_mcp = {"mcp_call_tool", "mcp_list_servers", "mcp_list_tools"}
+        mcp_configured = _manager_has_mcp(self.mcp_manager)
         schemas = [
             tool.schema()
             for tool in tools
             if tool.name not in legacy
+            if tool.name not in internal
+            if not (tool.name in generic_mcp and not mcp_configured)
             if not _schema_denied(tool.name, run_config)
             and _schema_allowed_by_workflow(tool.name, tool.tool_annotations, run_config)
             and not (tool.name == "web_search" and hasattr(tool, "available") and not tool.available())
@@ -194,6 +202,27 @@ class _McpDirectTool(Tool):
     def tool_annotations(self):
         tool = self.manager.cached_tool_by_direct_name(self.name) if self.manager is not None else None
         return mcp_tool_annotations(tool)
+
+
+def _manager_has_mcp(manager) -> bool:
+    """Whether a real or duck-typed MCP manager reports configured servers.
+
+    Real managers expose configured(); fakes used in tests expose cached_tools()
+    or a tools list. Treat either as configured, so the generic mcp_* tools are
+    only hidden when there is genuinely nothing to call.
+    """
+    if manager is None:
+        return False
+    configured = getattr(manager, "configured", None)
+    if callable(configured):
+        try:
+            return bool(configured())
+        except Exception:
+            return False
+    try:
+        return bool(manager.cached_tools())
+    except Exception:
+        return bool(getattr(manager, "tools", None))
 
 
 def _schema_visible_in_read_path(tool: Tool, *, mode: PermissionMode) -> bool:
