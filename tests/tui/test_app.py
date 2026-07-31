@@ -14,6 +14,7 @@ from textual.containers import VerticalScroll
 from textual.widgets import Static
 
 from agentlab.core.diff import build_diff_set, build_file_diff
+from agentlab.core.models import AgentEvent
 from agentlab.shell_analysis import ShellParserDiagnostic
 from agentlab.session_runtime import RewindCandidate, SessionEvent, SessionRuntime
 from agentlab.storage import PromptHistoryStore, StoragePaths
@@ -1457,6 +1458,67 @@ async def test_rewind_overlay_restores_a_draft_without_a_duplicate_or_automatic_
 
         assert provider.requests
         assert any(message["content"] == "retry @config.py" for message in app.store.messages())
+
+
+@pytest.mark.asyncio
+async def test_rewind_with_run_started_discards_ghost_header_and_busy_footer(tmp_path: Path) -> None:
+    """A real run parents the user message to its run_started header. Rewinding
+    past that message must drop the whole run from the active lineage so the
+    restore does not replay a ghost user row or a stuck busy footer."""
+    provider = FakeProvider([FakeTurn(content="retried")])
+    app = AgentLabApp(cwd=tmp_path, provider=provider)
+    async with app.run_test() as pilot:
+        app.store.append_runtime_event(
+            AgentEvent(event="run_started", run_id="run-1", payload={"user_text": "make change", "model": "test-model"})
+        )
+        message = app.store.append_message({"role": "user", "content": "make change"})
+        checkpoint = app.store.create_checkpoint(message, permission_mode="default")
+        app.store.append_message({"role": "assistant", "content": "old result"})
+        app.store.append_runtime_event(
+            AgentEvent(
+                event="run_finished",
+                run_id="run-1",
+                payload={"final_text": "old result", "tool_steps": 0, "model_calls": 1, "verifications": 0, "stop_reason": "success", "usage": {}},
+            )
+        )
+        app.store.finalize_checkpoint(checkpoint.checkpoint_id)
+        await app._reset_session_projection(announce_restore=False)
+        assert any(
+            entry.kind == TranscriptKind.USER and entry.content == "make change"
+            for entry in app.state.transcript.entries.values()
+        )
+
+        await app._open_rewind_candidates()
+        await pilot.pause()
+        await pilot.press("up")
+        await pilot.press("enter")
+        await pilot.pause()
+        overlay = app.query_one(SecondaryOverlayHost)
+        assert overlay.current is not None and overlay.current.kind == "rewind_confirm"
+        await pilot.press("enter")
+        await pilot.pause()
+
+        editor = app.query_one(PromptEditor)
+        assert not overlay.active
+        assert editor.text == "make change"
+        assert editor.has_focus
+        assert app.current_task is None
+        assert not app.state.live.visible
+        assert not app.state.footer.busy
+        assert not app.store.messages()
+        assert not any(
+            event.type == "runtime_event" and event.payload.get("event") == "run_started"
+            for event in app.store.load()
+        )
+        entries = list(app.state.transcript.entries.values())
+        assert not any(entry.kind == TranscriptKind.USER and entry.content == "make change" for entry in entries)
+
+        await pilot.press("enter")
+        for _ in range(20):
+            await pilot.pause(0.05)
+            if app.current_task is None:
+                break
+        assert provider.requests
 
 
 @pytest.mark.asyncio

@@ -553,11 +553,16 @@ class SessionRuntime:
             diffs.append(build_file_diff(path=path, before=before.text, after=after_text, before_exists=before.version.exists, after_exists=target.exists))
         return build_diff_set(source="tool_preview", files=diffs).to_payload()
 
-    def _rewind_message_entry(self, checkpoint: Checkpoint):
-        """Return the durable user message that owns a rewind checkpoint."""
+    def _rewind_message_entry(self, checkpoint: Checkpoint) -> tuple[TranscriptEntry, dict[str, TranscriptEntry]]:
+        """Return the durable user message that owns a rewind checkpoint.
 
+        Also returns an entry_id -> entry map so the caller can resolve the
+        conversation branch point without a second transcript read.
+        """
+
+        all_entries = self.reader.read_all(repair=True)
         entry = next(
-            (item for item in self.reader.read_all(repair=True) if item.entry_id == checkpoint.entry_id),
+            (item for item in all_entries if item.entry_id == checkpoint.entry_id),
             None,
         )
         if entry is None:
@@ -566,7 +571,29 @@ class SessionRuntime:
             raise FileMutationError("Checkpoint does not reference a user message", error_type="rewind_conflict")
         if not entry.parent_id:
             raise FileMutationError("Checkpoint message has no rewind parent", error_type="rewind_conflict")
-        return entry
+        return entry, {item.entry_id: item for item in all_entries}
+
+    @staticmethod
+    def _rewind_branch_parent(message_entry: TranscriptEntry, by_id: dict[str, TranscriptEntry]) -> str:
+        """Return the parent that a conversation rewind branch should attach to.
+
+        The live run path parents a user message directly to its own
+        ``run_started`` runtime event. Rewinding to that message must also
+        discard the run header, otherwise the orphaned run_started stays on the
+        active lineage and replays as a ghost user row (with a busy footer that
+        never clears) on restore.
+        """
+
+        parent = by_id.get(message_entry.parent_id)
+        if (
+            parent is not None
+            and parent.type == "session_metadata"
+            and str(parent.payload.get("kind") or "") == "runtime_event"
+            and str(parent.payload.get("event") or "") == "run_started"
+            and parent.parent_id
+        ):
+            return parent.parent_id
+        return message_entry.parent_id
 
     @staticmethod
     def _replay_input(message: dict[str, Any]) -> str:
@@ -583,7 +610,7 @@ class SessionRuntime:
         checkpoint = self.checkpoints.get(checkpoint_id)
         if checkpoint is None:
             raise FileMutationError("Checkpoint not found", error_type="rewind_conflict")
-        message_entry = self._rewind_message_entry(checkpoint) if restore_conversation else None
+        message_entry, message_by_id = self._rewind_message_entry(checkpoint) if restore_conversation else (None, {})
         head: dict[str, CheckpointFile] = {}
         if restore_code:
             self.rewind_preview(checkpoint_id)
@@ -638,8 +665,10 @@ class SessionRuntime:
                     "external_effects_preserved": True,
                 },
                 # The selected message itself is retried from the composer, so
-                # the new logical branch must begin immediately before it.
-                parent_id=message_entry.parent_id,
+                # the new logical branch must begin immediately before it. When
+                # the message was parented to its own run_started header, that
+                # header goes into the discarded branch too.
+                parent_id=self._rewind_branch_parent(message_entry, message_by_id),
                 force_fsync=True,
             )
             logical_entry_id = entry.entry_id
@@ -986,9 +1015,27 @@ class SessionRuntime:
         return SessionEvent("compact_restore", data, entry.timestamp, entry.entry_id)
 
     def load(self) -> list[SessionEvent]:
+        active = self.reader.active_entries(repair=True)
+        # Pre-fix rewinds anchored the new branch at the selected user message's
+        # parent. Because a live user message parents to its own run_started
+        # header, that orphaned run_started stayed on the active lineage and
+        # replayed as a ghost user row. Skip any run_started that is the direct
+        # parent of a durable rewind_event.
+        orphaned_run_headers = {
+            entry.parent_id
+            for entry in active
+            if entry.type == "rewind_event" and entry.parent_id
+        }
         projected: list[SessionEvent] = []
-        for entry in self.reader.active_entries(repair=True):
+        for entry in active:
             if entry.type == "session_start":
+                continue
+            if (
+                entry.type == "session_metadata"
+                and str(entry.payload.get("kind") or "") == "runtime_event"
+                and str(entry.payload.get("event") or "") == "run_started"
+                and entry.entry_id in orphaned_run_headers
+            ):
                 continue
             event_type = entry.type
             payload = dict(entry.payload)

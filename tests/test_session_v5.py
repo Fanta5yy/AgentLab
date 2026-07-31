@@ -189,3 +189,59 @@ def test_legacy_transcript_is_viewable_but_writer_refuses_resume(tmp_path: Path,
     assert TranscriptReader(path, "legacy").messages() == [message["payload"]]
     with pytest.raises(TranscriptIntegrityError, match="legacy read-only"):
         TranscriptWriter(path, "legacy", create=False)
+
+
+def test_load_skips_orphaned_run_started_after_legacy_rewind(tmp_path: Path) -> None:
+    """A pre-fix rewind that branched at the run_started header must not
+    replay that orphaned header as a ghost user row on load()."""
+    from agentlab.core.models import AgentEvent
+
+    session = runtime(tmp_path)
+    started = session.append_runtime_event(
+        AgentEvent(event="run_started", run_id="run-1", payload={"user_text": "make change", "model": "test-model"})
+    )
+    message = session.append_message({"role": "user", "content": "make change"})
+    checkpoint = session.create_checkpoint(message, permission_mode="default")
+    session.append_message({"role": "assistant", "content": "old result"})
+    session.append_runtime_event(
+        AgentEvent(
+            event="run_finished",
+            run_id="run-1",
+            payload={"final_text": "old result", "tool_steps": 0, "model_calls": 1, "verifications": 0, "stop_reason": "success", "usage": {}},
+        )
+    )
+    session.finalize_checkpoint(checkpoint.checkpoint_id)
+    # Simulate the pre-fix branch point: rewind_event.parent == run_started.
+    session.writer.append(
+        "rewind_event",
+        {
+            "checkpoint_id": checkpoint.checkpoint_id,
+            "message_id": checkpoint.message_id,
+            "restore_code": False,
+            "restore_conversation": True,
+            "transaction_id": "",
+            "permission_mode": "default",
+            "external_effects_preserved": True,
+        },
+        parent_id=started.entry_id,
+        force_fsync=True,
+    )
+    assert [event.type for event in session.load()] == ["rewind_event"]
+    session.close()
+
+
+def test_load_keeps_legitimate_run_started(tmp_path: Path) -> None:
+    """A normal run_started header is not a rewind_event parent, so load()
+    must keep it (guard against over-filtering)."""
+    from agentlab.core.models import AgentEvent
+
+    session = runtime(tmp_path)
+    session.append_runtime_event(
+        AgentEvent(event="run_started", run_id="run-1", payload={"user_text": "make change"})
+    )
+    session.append_message({"role": "user", "content": "make change"})
+    assert any(
+        event.type == "runtime_event" and event.payload.get("event") == "run_started"
+        for event in session.load()
+    )
+    session.close()

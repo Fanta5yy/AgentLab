@@ -8,6 +8,7 @@ messages for the app.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
 
@@ -677,7 +678,9 @@ class SecondaryOverlayHost(Vertical):
         description = str(route.data.get("description") or "")
         description_widget = self.query_one("#secondary-overlay-description", Static)
         description_widget.display = bool(description)
-        description_widget.update(Text(description, style=colors.text_dim))
+        description_widget.update(
+            Text(description, style=colors.text if route.kind in {"rewind", "rewind_confirm"} else colors.text_dim)
+        )
         filter_row = self.query_one("#secondary-overlay-filter-row", Horizontal)
         filter_row.display = route.kind in {"selector", "resume", "history"} and bool(route.filter_text)
         filter_field = self.query_one("#secondary-overlay-filter", Input)
@@ -687,7 +690,13 @@ class SecondaryOverlayHost(Vertical):
         question_field.display = route.kind == "btw"
         self.query_one("#secondary-overlay-body", Static).update(body)
         message = route.notice or footer
-        self.query_one("#secondary-overlay-footer", Static).update(Text(message, style=colors.warning if route.notice else colors.text_dim))
+        if route.notice:
+            footer_style = colors.warning
+        elif route.kind in {"rewind", "rewind_confirm"}:
+            footer_style = f"italic {colors.text_dim}"
+        else:
+            footer_style = colors.text_dim
+        self.query_one("#secondary-overlay-footer", Static).update(Text(message, style=footer_style))
         self._scroll_selected()
 
     def _render_route(self, route: OverlayRoute, width: int) -> tuple[Text, Any, str]:
@@ -765,16 +774,16 @@ class SecondaryOverlayHost(Vertical):
             self._row_offsets.append((body.plain.count("\n"), index))
             selected = index == route.selected
             if not candidate.checkpoint_id:
-                body.append("› " if selected else "  ", style=colors.accent if selected else colors.text_dim)
-                body.append("(current)", style=f"italic {colors.accent}" if selected else f"italic {colors.text_dim}")
+                body.append("❯ " if selected else "  ", style=f"bold {colors.accent}" if selected else colors.text_dim)
+                body.append("(current)", style=f"italic {colors.primary}" if selected else f"italic {colors.text_dim}")
                 if index != end - 1:
                     body.append("\n")
                 continue
             prompt = " ".join(candidate.prompt.split()) or "((empty message))"
             if len(prompt) > max(20, width - 6):
                 prompt = prompt[: max(17, width - 9)].rstrip() + "..."
-            body.append("› " if selected else "  ", style=colors.accent if selected else colors.text_dim)
-            body.append(prompt, style=f"bold {colors.accent}" if selected else colors.text)
+            body.append("❯ " if selected else "  ", style=f"bold {colors.accent}" if selected else colors.text_dim)
+            body.append(prompt, style=f"bold {colors.primary}" if selected else colors.text)
             detail = f"{candidate.changed_files} files changed  +{candidate.additions} -{candidate.deletions}"
             if not candidate.has_code_changes:
                 detail = "No code changes"
@@ -797,23 +806,34 @@ class SecondaryOverlayHost(Vertical):
             body.append("the conversation ", style=colors.text)
         body.append("to the point before you sent this message:\n", style=colors.text)
         prompt = " ".join(candidate.prompt.split()) or "((empty message))"
-        body.append("│ ", style=colors.text_dim)
-        body.append(_truncate(prompt, max(16, width - 4)), style=colors.text)
+        lines = _rewind_prompt_lines(prompt, max(16, width - 6), max_lines=3)
+        for index, line in enumerate(lines):
+            body.append("│ ", style=colors.text_dim)
+            body.append(line, style=colors.text)
+            if index != len(lines) - 1:
+                body.append("\n", style=colors.text)
         if candidate.created_at:
-            body.append(f"\n  ({candidate.created_at[:19].replace('T', ' ')})", style=colors.text_dim)
-        body.append("\n\n")
+            body.append("\n", style=colors.text)
+            body.append("│ ", style=colors.text_dim)
+            body.append(f"({_relative_time(candidate.created_at)})", style=colors.text_dim)
+        body.append("\n")
         self._row_offsets = []
         for index, item in enumerate(route.items):
             if index:
                 body.append("\n")
             self._row_offsets.append((body.plain.count("\n"), index))
             selected = index == route.selected
-            body.append("› " if selected else "  ", style=colors.accent if selected else colors.text_dim)
+            body.append("❯ " if selected else "  ", style=f"bold {colors.accent}" if selected else colors.text_dim)
             body.append(item.label, style=f"bold {colors.accent}" if selected else colors.text)
         selected_item = self._selected_item(route)
         if selected_item is not None:
+            # A single description line keeps the pane inside the overlay's
+            # visible height so the message box is not scrolled away.
             body.append("\n\n", style=colors.text)
-            body.append(_rewind_option_description(selected_item.value, candidate), style=colors.text_dim)
+            body.append(" ".join(_rewind_option_description(selected_item.value, candidate).splitlines()), style=colors.text_dim)
+        if candidate.has_code_changes:
+            body.append("\n", style=colors.text)
+            body.append("⚠ Rewinding does not affect files edited manually or via bash.", style=colors.warning)
         if route.notice:
             body.append("\n\n", style=colors.text)
             body.append(route.notice, style=colors.error)
@@ -943,6 +963,57 @@ def _prompt_preview(value: str) -> str:
 
 def _truncate(value: str, width: int) -> str:
     return value if len(value) <= width else value[: max(1, width - 3)].rstrip() + "..."
+
+
+def _relative_time(iso: str, *, now: datetime | None = None) -> str:
+    """Format an ISO timestamp as Claude Code-style relative time."""
+    try:
+        parsed = datetime.fromisoformat(str(iso).replace("Z", "+00:00"))
+    except ValueError:
+        return str(iso)[:19].replace("T", " ")
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    reference = now or datetime.now(timezone.utc)
+    seconds = int((reference - parsed).total_seconds())
+    if seconds < 60:
+        return "just now"
+    minutes = seconds // 60
+    if minutes < 60:
+        return f"{minutes} minute{'s' if minutes != 1 else ''} ago"
+    hours = minutes // 60
+    if hours < 24:
+        return f"{hours} hour{'s' if hours != 1 else ''} ago"
+    days = hours // 24
+    if days < 7:
+        return f"{days} day{'s' if days != 1 else ''} ago"
+    return str(parsed.date())
+
+
+def _rewind_prompt_lines(prompt: str, width: int, *, max_lines: int = 3) -> list[str]:
+    """Wrap a rewind prompt into at most ``max_lines`` left-bordered box lines."""
+    words = prompt.split()
+    if not words:
+        return ["((empty message))"]
+    lines: list[str] = []
+    current = ""
+    for word in words:
+        fragment = f"{current} {word}".strip()
+        if len(fragment) <= width:
+            current = fragment
+            continue
+        if current:
+            lines.append(current)
+            current = word
+        else:  # a single word wider than the box
+            lines.append(_truncate(word, width))
+            current = ""
+        if len(lines) >= max_lines:
+            break
+    if current and len(lines) < max_lines:
+        lines.append(current)
+    if len(lines) == max_lines and lines and len(lines[-1]) > width - 3:
+        lines[-1] = _truncate(lines[-1], width)
+    return lines or [_truncate(prompt, width)]
 
 
 def _rewind_option_description(option: str, candidate: RewindCandidate) -> str:

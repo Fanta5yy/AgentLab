@@ -13,7 +13,7 @@ from agentlab.tui.app import AgentLabApp
 from agentlab.tui.components import ActivityPane, ComposerSlot, PromptEditor, TranscriptView, WorkspacePane
 from agentlab.tui.decisions import DecisionKind, DecisionRequest
 from agentlab.tui.events import Region
-from agentlab.tui.overlays import InlineDiff, OverlayRoute, SecondaryOverlayHost
+from agentlab.tui.overlays import CommandPanelItem, InlineDiff, OverlayRoute, SecondaryOverlayHost
 from agentlab.tui.screens import SubagentScreen
 from agentlab.tui.state import (
     AgentViewState,
@@ -53,6 +53,7 @@ SNAPSHOT_CASES = [
     ("inline-diff-narrow-dark-40x16", (40, 16), "agentlab-absolutely", "inline_diff"),
     ("theme-picker-dark-120x40", (120, 40), "agentlab-absolutely", "theme_picker"),
     ("rewind-pane-dark-120x40", (120, 40), "agentlab-absolutely", "rewind_pane"),
+    ("rewind-confirm-dark-120x40", (120, 40), "agentlab-absolutely", "rewind_confirm"),
     ("btw-pane-dark-120x40", (120, 40), "agentlab-absolutely", "btw_pane"),
 ]
 
@@ -85,6 +86,9 @@ async def test_tui_svg_snapshot(
     # must describe a stable base command catalog; ordering itself is
     # covered by command-registry tests.
     app.tui_config.recent_commands = []
+    # Rewind relative timestamps depend on wall-clock time; pin them so the
+    # confirm-page snapshot is deterministic.
+    monkeypatch.setattr("agentlab.tui.overlays._relative_time", lambda iso: "(2 minutes ago)")
     async with app.run_test(size=size) as pilot:
         app.theme = theme
         app.state.theme.name = ThemeName.CLAUDE
@@ -348,6 +352,27 @@ async def _populate(app: AgentLabApp, scenario: str) -> None:
                     RewindCandidate("checkpoint-new", "message-new", "event-new", "Refine the inline pane styling", "2026-07-29T10:30:00Z", 2, 14, 5, 0, True),
                     RewindCandidate("checkpoint-old", "message-old", "event-old", "Inspect session recovery", "2026-07-29T09:15:00Z", 0, 0, 0, 0, False),
                 ],
+            )
+        )
+        return
+    if scenario == "rewind_confirm":
+        app._open_inline_overlay(
+            OverlayRoute(
+                "rewind_confirm",
+                "Rewind",
+                items=[
+                    CommandPanelItem("Restore code and conversation", value="both"),
+                    CommandPanelItem("Restore conversation", value="conversation"),
+                    CommandPanelItem("Restore code", value="code"),
+                    CommandPanelItem("Summarize from here", value="summarize"),
+                    CommandPanelItem("Never mind", value="nevermind"),
+                ],
+                data={
+                    "candidate": RewindCandidate(
+                        "checkpoint-new", "message-new", "event-new", "Refine the inline pane styling", "2026-07-29T10:30:00Z", 2, 14, 5, 0, True
+                    ),
+                    "checkpoint_id": "checkpoint-new",
+                },
             )
         )
         return

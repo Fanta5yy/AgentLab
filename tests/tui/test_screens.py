@@ -215,3 +215,29 @@ def test_subagent_detail_includes_provider_attempts() -> None:
     assert "Provider attempts" in rendered
     assert "tavily: web_provider_quota" in rendered
     assert "exa: succeeded" in rendered
+
+
+def test_relative_time_formats_iso_stamps() -> None:
+    from datetime import datetime, timezone
+
+    from agentlab.tui.overlays import _relative_time
+
+    now = datetime(2026, 7, 31, 12, 0, 0, tzinfo=timezone.utc)
+    assert _relative_time("2026-07-31T11:59:30Z", now=now) == "just now"
+    assert _relative_time("2026-07-31T11:55:00Z", now=now) == "5 minutes ago"
+    assert _relative_time("2026-07-31T10:00:00Z", now=now) == "2 hours ago"
+    assert _relative_time("2026-07-28T12:00:00Z", now=now) == "3 days ago"
+    assert _relative_time("2026-07-01T00:00:00Z", now=now) == "2026-07-01"
+    assert _relative_time("not-a-date") == "not-a-date"
+
+
+def test_rewind_prompt_lines_wraps_and_truncates() -> None:
+    from agentlab.tui.overlays import _rewind_prompt_lines
+
+    assert _rewind_prompt_lines("", 30) == ["((empty message))"]
+    lines = _rewind_prompt_lines("a b c d e f g h i j k", 5, max_lines=3)
+    assert len(lines) <= 3
+    assert lines and all(len(line) <= 5 for line in lines)
+    assert _rewind_prompt_lines("supercalifragilisticexpialidocious", 8, max_lines=1) == ["super..."]
+    # A single over-wide word truncates in place rather than spanning rows.
+    assert _rewind_prompt_lines("x" * 200, 20, max_lines=3) == ["xxxxxxxxxxxxxxxxx..."]
