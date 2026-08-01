@@ -256,3 +256,24 @@ def test_recovery_conflict_can_only_safely_keep_current_workspace(tmp_path: Path
     assert target.read_text(encoding="utf-8") == "external"
     assert not session.recovery_required_transactions()
     session.close()
+
+
+def test_read_receipt_carries_offset_limit_and_epoch() -> None:
+    from agentlab.core.file_mutations import FileVersion, ReadReceipt
+
+    cache = ReadStateCache()
+    version = FileVersion("a.py", True, "abc")
+    cache.register(ReadReceipt(version, True, "t1", 10, 20))
+
+    receipt = cache.get("a.py")
+    assert receipt is not None
+    assert receipt.offset == 10
+    assert receipt.limit == 20
+    assert receipt.epoch == cache.epoch == 0
+
+    # Stamping rewrites the epoch to the cache's current generation.
+    cache.bump_epoch()
+    cache.register(ReadReceipt(version, False, "t2"))
+    re_stamped = cache.get("a.py")
+    assert re_stamped is not None
+    assert re_stamped.epoch == 1

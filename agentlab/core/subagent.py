@@ -831,6 +831,9 @@ class SubagentRunner:
                     usage=summary_usage,
                 )
                 self.session.append_compaction({"run_id": self.sub_run_id, **compacted.payload})
+                # Same epoch gate as the parent loop: compaction drops Read
+                # results from context, so dedup stubs must be invalidated.
+                self.read_state.bump_epoch()
                 messages = self.context.build_messages()
             model_calls += 1
             self._model_calls = model_calls

@@ -6,7 +6,7 @@ import hashlib
 import os
 import stat
 from collections import OrderedDict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Iterable
 from uuid import uuid4
@@ -66,6 +66,13 @@ class ReadReceipt:
     version: FileVersion
     complete: bool
     created_for_tool_call: str = ""
+    # Read range the receipt covers. offset is None for receipts written by
+    # Edit/Write (which never participate in Read dedup), a line number for
+    # paged reads from Read. epoch is the compact generation that stamped this
+    # receipt; dedup is only valid within the same epoch.
+    offset: int | None = None
+    limit: int | None = None
+    epoch: int = 0
 
 
 class ReadStateCache:
@@ -74,13 +81,23 @@ class ReadStateCache:
     def __init__(self, capacity: int = 100) -> None:
         self.capacity = max(1, capacity)
         self._receipts: OrderedDict[str, ReadReceipt] = OrderedDict()
+        self.epoch = 0
 
     def register(self, receipt: ReadReceipt) -> None:
         key = receipt.version.path
         self._receipts.pop(key, None)
-        self._receipts[key] = receipt
+        self._receipts[key] = replace(receipt, epoch=self.epoch)
         while len(self._receipts) > self.capacity:
             self._receipts.popitem(last=False)
+
+    def bump_epoch(self) -> None:
+        """Invalidate Read dedup after a compaction boundary.
+
+        Compacted tool results are no longer in model context, so a dedup stub
+        would point the model at content it can no longer see. Bumping the epoch
+        forces the next Read of the same range to return real content again.
+        """
+        self.epoch += 1
 
     def get(self, path: str) -> ReadReceipt | None:
         receipt = self._receipts.get(path)

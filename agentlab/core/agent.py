@@ -2220,6 +2220,9 @@ class CodingAgent:
         )
 
     async def _record_compaction(self, run_id: str, run_state: RunState, compacted: CompactedContext) -> SessionEvent:
+        # Compacted tool results are no longer in context; invalidate Read dedup
+        # so a stub never points the model at content it can no longer see.
+        self.executor.read_state.bump_epoch()
         payload = {"run_id": run_id, **compacted.payload}
         event = self.session.append_compaction(payload)
         payload = dict(event.payload)

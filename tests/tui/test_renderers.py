@@ -273,6 +273,23 @@ def test_grep_result_summary_respects_output_mode(
     assert expected in presentation.body
 
 
+def test_grep_result_summary_with_applied_limit() -> None:
+    # head_limit paging narrows match_count to the page size; the summary must
+    # still render (applied_limit is metadata the summary does not consume).
+    matches = [f"f{i}.py" for i in range(10)]
+    entry = _entry(
+        "Grep",
+        arguments={"pattern": "hit", "path": "src", "output_mode": "files_with_matches", "head_limit": 10},
+        content="\n".join(matches),
+        metadata={"matches": matches, "match_count": 10, "applied_limit": 250, "output_mode": "files_with_matches"},
+        expanded=True,
+    )
+
+    presentation = render_read(entry)
+
+    assert presentation.result_summary == "Found 10 files"
+
+
 def test_legacy_search_fallback_ignores_no_matches_sentinel() -> None:
     entry = _entry("Grep", arguments={"pattern": "missing"}, content="[no matches]", expanded=True)
 

@@ -153,7 +153,7 @@ TUI 内的基本交互：
 
 | 工具 | 作用 |
 |---|---|
-| `Read(file_path, offset?, limit?, pages?)` / `Glob(pattern, path?)` / `Grep(pattern, path?, glob?, type?, output_mode?)` | Claude Code 风格的绝对路径文件读取、递归文件名发现和内容搜索；Read 默认读 2000 行并显示行号，目录的即时列举仍使用 Bash `ls` / `ls -la`。文件或目录不存在时返回 Claude Code 风格纠错（cwd 提示 + `Did you mean ...?` 相似文件/路径建议），帮助模型下次读对文件；Glob 由 ripgrep 驱动，支持 `**/*.{js,ts}` 花括号展开和绝对路径 pattern，默认 newest-first |
+| `Read(file_path, offset?, limit?, pages?)` / `Glob(pattern, path?)` / `Grep(pattern, path?, glob?, type?, output_mode?, head_limit?, offset?)` | Claude Code 风格的绝对路径文件读取、递归文件名发现和内容搜索；Read 默认读 2000 行并显示行号，>32MiB 文件用显式 offset/limit 流式分页、同一 range 未变时返回去重 stub、空文件/offset 越界给 system-reminder 提示、拦截 `/dev/zero` 等设备文件；Grep 基于 ripgrep，默认返回前 250 条并用 offset 翻页、`--hidden` 扫描隐藏文件（排除 VCS 与 `.agentlab` 目录）、dash 开头的 pattern 自动加 `-e`、`--max-columns 500` 防长行刷屏。文件或目录不存在时返回 Claude Code 风格纠错（cwd 提示 + `Did you mean ...?` 相似文件/路径建议）；Glob 由 ripgrep 驱动，支持 `**/*.{js,ts}` 花括号展开和绝对路径 pattern，默认 newest-first |
 | `Edit(file_path, old_string, new_string, replace_all?)` / `Write(file_path, content)` / `NotebookEdit(notebook_path, cell_id, new_source)` | 绝对路径编辑、完整写入和 Jupyter cell 修改；统一进入 transaction/rewind |
 | `edit_file(file_path, old_string, new_string, replace_all=false)` | 基于完整读取凭证做精确文本替换 |
 | `write_file(file_path, content)` | 创建文件，或基于完整读取凭证覆盖已有文件 |

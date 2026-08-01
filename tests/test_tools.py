@@ -966,3 +966,235 @@ async def test_removed_task_fields_are_rejected(tmp_path: Path) -> None:
         result = await registry.run_validated("TaskCreate", {"subject": "Legacy", field: value}, ctx)
         assert result.status == ToolStatus.ERROR
         assert "Invalid arguments" in result.content
+
+
+# --- Read / Grep alignment with Claude Code (paging, dedup, device block, hidden) ---
+
+
+def _write_lines(path: Path, lines: list[str]) -> None:
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def _write_large_file(path: Path, n_lines: int = 420_000) -> None:
+    """Write a text file comfortably above MAX_EDIT_BYTES (32MiB)."""
+    line = b"A" * 80 + b"\n"
+    block = line * 512
+    with path.open("wb") as fh:
+        for _ in range(n_lines // 512):
+            fh.write(block)
+        fh.write(line * (n_lines % 512))
+
+
+@pytest.mark.asyncio
+async def test_read_large_file_full_read_returns_friendly_error(tmp_path: Path, workspace_tool_context: ToolExecutionContext) -> None:
+    registry = create_default_registry(tmp_path)
+    big = tmp_path / "big.txt"
+    _write_large_file(big)
+
+    result = await registry.run_validated("Read", {"file_path": str(big)}, workspace_tool_context)
+
+    assert result.status == ToolStatus.ERROR
+    assert result.metadata["error_type"] == "file_too_large"
+    assert result.metadata["retryable"] is True
+    assert "offset" in result.content and "limit" in result.content
+
+
+@pytest.mark.asyncio
+async def test_read_large_file_pages_with_explicit_offset_limit(tmp_path: Path, workspace_tool_context: ToolExecutionContext) -> None:
+    registry = create_default_registry(tmp_path)
+    big = tmp_path / "big.txt"
+    _write_large_file(big)
+
+    result = await registry.run_validated("Read", {"file_path": str(big), "offset": 2, "limit": 5}, workspace_tool_context)
+
+    assert result.status == ToolStatus.OK
+    assert result.metadata["total_lines"] == 420_000
+    assert result.metadata["next_offset"] == 7
+    assert result.metadata["complete_read"] is False
+    assert result.content.startswith("     2→")
+
+
+@pytest.mark.asyncio
+async def test_read_large_file_page_does_not_authorize_edit(tmp_path: Path, workspace_tool_context: ToolExecutionContext) -> None:
+    registry = create_default_registry(tmp_path)
+    big = tmp_path / "big.txt"
+    _write_large_file(big)
+
+    await registry.run_validated("Read", {"file_path": str(big), "offset": 1, "limit": 5}, workspace_tool_context)
+    edited = await registry.run_validated("Edit", {"file_path": str(big), "old_string": "AAAAA", "new_string": "BBBBB"}, workspace_tool_context)
+
+    # The edit is rejected before the read-receipt check: files beyond the edit
+    # byte cap are never editable, so the paged read cannot authorize one.
+    assert edited.status == ToolStatus.ERROR
+    assert edited.metadata["error_type"] == "file_too_large"
+
+
+@pytest.mark.skipif(not Path("/dev/zero").exists(), reason="requires /dev/zero")
+@pytest.mark.asyncio
+async def test_read_blocks_device_paths(workspace_tool_context: ToolExecutionContext) -> None:
+    registry = create_default_registry(workspace_tool_context.cwd)
+
+    result = await registry.run_validated("Read", {"file_path": "/dev/zero"}, workspace_tool_context)
+
+    assert result.status == ToolStatus.ERROR
+    assert result.metadata["error_type"] == "device_file"
+    assert result.metadata["retryable"] is False
+
+
+@pytest.mark.asyncio
+async def test_read_empty_file_warning_and_complete(tmp_path: Path, workspace_tool_context: ToolExecutionContext) -> None:
+    registry = create_default_registry(tmp_path)
+    empty = tmp_path / "empty.txt"
+    empty.touch()
+
+    result = await registry.run_validated("Read", {"file_path": str(empty)}, workspace_tool_context)
+
+    assert result.status == ToolStatus.OK
+    assert "contents are empty" in result.content
+    assert result.metadata["complete_read"] is True
+    # Empty read still authorizes an overwrite of the empty file.
+    written = await registry.run_validated("write_file", {"file_path": "empty.txt", "content": "hello"}, workspace_tool_context)
+    assert written.status == ToolStatus.OK
+
+
+@pytest.mark.asyncio
+async def test_read_offset_out_of_bounds_warns_and_denies_edit(tmp_path: Path, workspace_tool_context: ToolExecutionContext) -> None:
+    registry = create_default_registry(tmp_path)
+    small = tmp_path / "small.txt"
+    _write_lines(small, ["a", "b", "c"])
+
+    result = await registry.run_validated("Read", {"file_path": str(small), "offset": 5}, workspace_tool_context)
+
+    assert result.status == ToolStatus.OK
+    assert "shorter than the provided offset" in result.content
+    assert result.metadata["complete_read"] is False
+
+    edited = await registry.run_validated("Edit", {"file_path": str(small), "old_string": "a", "new_string": "z"}, workspace_tool_context)
+    assert edited.status == ToolStatus.ERROR
+    assert edited.metadata["error_type"] == "partial_read"
+
+
+@pytest.mark.asyncio
+async def test_read_dedup_stub_on_same_range(tmp_path: Path, workspace_tool_context: ToolExecutionContext) -> None:
+    registry = create_default_registry(tmp_path)
+    doc = tmp_path / "doc.txt"
+    _write_lines(doc, ["one", "two", "three"])
+
+    first = await registry.run_validated("Read", {"file_path": str(doc), "offset": 1, "limit": 5}, workspace_tool_context)
+    assert first.status == ToolStatus.OK
+    assert first.metadata.get("deduplicated") is not True
+
+    second = await registry.run_validated("Read", {"file_path": str(doc), "offset": 1, "limit": 5}, workspace_tool_context)
+    assert second.status == ToolStatus.OK
+    assert second.metadata.get("deduplicated") is True
+    assert "unchanged since last read" in second.content
+
+
+@pytest.mark.asyncio
+async def test_read_dedup_does_not_fire_after_write(tmp_path: Path, workspace_tool_context: ToolExecutionContext) -> None:
+    registry = create_default_registry(tmp_path)
+    doc = tmp_path / "doc.txt"
+    _write_lines(doc, ["one", "two"])
+
+    await registry.run_validated("Read", {"file_path": str(doc), "offset": 1, "limit": 5}, workspace_tool_context)
+    await registry.run_validated("Write", {"file_path": str(doc), "content": "changed\n"}, workspace_tool_context)
+    again = await registry.run_validated("Read", {"file_path": str(doc), "offset": 1, "limit": 5}, workspace_tool_context)
+
+    assert again.metadata.get("deduplicated") is not True
+    assert "changed" in again.content
+
+
+@pytest.mark.asyncio
+async def test_read_dedup_does_not_fire_after_compaction(tmp_path: Path, workspace_tool_context: ToolExecutionContext) -> None:
+    from agentlab.core.file_mutations import ReadStateCache
+
+    registry = create_default_registry(tmp_path)
+    doc = tmp_path / "doc.txt"
+    _write_lines(doc, ["one", "two", "three"])
+
+    await registry.run_validated("Read", {"file_path": str(doc), "offset": 1, "limit": 5}, workspace_tool_context)
+    assert isinstance(workspace_tool_context.read_state, ReadStateCache)
+    workspace_tool_context.read_state.bump_epoch()
+    again = await registry.run_validated("Read", {"file_path": str(doc), "offset": 1, "limit": 5}, workspace_tool_context)
+
+    assert again.metadata.get("deduplicated") is not True
+
+
+@pytest.mark.asyncio
+async def test_read_full_read_is_not_stubbed(tmp_path: Path, workspace_tool_context: ToolExecutionContext) -> None:
+    registry = create_default_registry(tmp_path)
+    doc = tmp_path / "doc.txt"
+    _write_lines(doc, ["one", "two", "three"])
+
+    first = await registry.run_validated("Read", {"file_path": str(doc)}, workspace_tool_context)
+    second = await registry.run_validated("Read", {"file_path": str(doc)}, workspace_tool_context)
+
+    assert first.status == ToolStatus.OK and second.status == ToolStatus.OK
+    assert second.metadata.get("deduplicated") is not True
+    assert "one" in second.content
+
+
+@pytest.mark.asyncio
+async def test_grep_head_limit_and_offset_page_results(tmp_path: Path, workspace_tool_context: ToolExecutionContext) -> None:
+    registry = create_default_registry(tmp_path)
+    d = tmp_path / "src"
+    d.mkdir()
+    for i in range(300):
+        (d / f"f{i:03d}.py").write_text("hit\n", encoding="utf-8")
+
+    first = await registry.run_validated("Grep", {"pattern": "hit", "path": str(d), "output_mode": "files_with_matches", "head_limit": 10}, workspace_tool_context)
+    assert first.status == ToolStatus.OK
+    assert first.metadata["match_count"] == 10
+    assert first.metadata["applied_limit"] == 10
+    assert first.metadata["truncated"] is True
+
+    second = await registry.run_validated("Grep", {"pattern": "hit", "path": str(d), "output_mode": "files_with_matches", "head_limit": 10, "offset": 10}, workspace_tool_context)
+    assert second.metadata["match_count"] == 10
+    assert second.metadata["applied_offset"] == 10
+    assert set(second.metadata["matches"]).isdisjoint(set(first.metadata["matches"]))
+
+
+@pytest.mark.asyncio
+async def test_grep_dash_pattern_does_not_error(tmp_path: Path, workspace_tool_context: ToolExecutionContext) -> None:
+    registry = create_default_registry(tmp_path)
+    d = tmp_path / "src"
+    d.mkdir()
+    (d / "f.py").write_text("use -w flag\n", encoding="utf-8")
+
+    result = await registry.run_validated("Grep", {"pattern": "-w", "path": str(d), "output_mode": "files_with_matches"}, workspace_tool_context)
+
+    assert result.status == ToolStatus.OK
+    assert result.metadata["match_count"] >= 1
+
+
+@pytest.mark.asyncio
+async def test_grep_hidden_finds_hidden_files(tmp_path: Path, workspace_tool_context: ToolExecutionContext) -> None:
+    registry = create_default_registry(tmp_path)
+    d = tmp_path / "src"
+    d.mkdir()
+    (d / ".hidden.py").write_text("secret = 1\n", encoding="utf-8")
+    (d / "visible.py").write_text("secret = 2\n", encoding="utf-8")
+
+    result = await registry.run_validated("Grep", {"pattern": "secret", "path": str(d), "output_mode": "files_with_matches"}, workspace_tool_context)
+
+    assert result.status == ToolStatus.OK
+    names = {Path(item).name for item in result.metadata["matches"]}
+    assert ".hidden.py" in names
+    assert "visible.py" in names
+
+
+@pytest.mark.asyncio
+async def test_grep_excludes_vcs_directories(tmp_path: Path, workspace_tool_context: ToolExecutionContext) -> None:
+    registry = create_default_registry(tmp_path)
+    d = tmp_path / "repo"
+    d.mkdir()
+    (d / ".git").mkdir()
+    (d / ".git" / "config").write_text("secret = 1\n", encoding="utf-8")
+    (d / "app.py").write_text("secret = 2\n", encoding="utf-8")
+
+    result = await registry.run_validated("Grep", {"pattern": "secret", "path": str(d), "output_mode": "files_with_matches"}, workspace_tool_context)
+
+    assert result.status == ToolStatus.OK
+    names = {Path(item).name for item in result.metadata["matches"]}
+    assert "app.py" in names
+    assert all(".git" not in item for item in result.metadata["matches"])

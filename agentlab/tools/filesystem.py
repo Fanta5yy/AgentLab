@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import json
 import os
 import signal
+import stat
 from contextlib import suppress
 from dataclasses import replace
 from pathlib import Path
@@ -42,6 +44,41 @@ MAX_READ_BYTES = 80_000
 MAX_READ_LINES = 2000
 MAX_LINE_CHARS = 2000
 MAX_OUTPUT_BYTES = 80_000
+
+# Claude Code's dedup stub: return it when the same range was already read and
+# the file is unchanged, so the model refers to the earlier tool_result instead
+# of paying for a duplicate read.
+FILE_UNCHANGED_STUB = "File unchanged since last read. The content from the earlier Read tool_result in this conversation is still current — refer to that instead of re-reading."
+
+_EMPTY_FILE_WARNING = "<system-reminder>Warning: the file exists but the contents are empty.</system-reminder>"
+_SHORTER_THAN_OFFSET_WARNING = "<system-reminder>Warning: the file exists but is shorter than the provided offset ({offset}). The file has {total} lines.</system-reminder>"
+
+# Default cap on Grep results when head_limit is unspecified. Unbounded
+# content-mode greps can blow up the context; 250 is generous for exploratory
+# searches while keeping large result sets pageable via offset. Mirrors Claude
+# Code's DEFAULT_HEAD_LIMIT.
+DEFAULT_GREP_HEAD_LIMIT = 250
+
+# Device files that would hang the process (infinite output or blocking input)
+# if read as a text file. Checked by path only; safe devices like /dev/null are
+# intentionally omitted. Mirrors Claude Code's BLOCKED_DEVICE_PATHS (no /proc
+# aliases on macOS).
+BLOCKED_DEVICE_PATHS = frozenset(
+    {
+        "/dev/zero",
+        "/dev/random",
+        "/dev/urandom",
+        "/dev/full",
+        "/dev/stdin",
+        "/dev/tty",
+        "/dev/console",
+        "/dev/stdout",
+        "/dev/stderr",
+        "/dev/fd/0",
+        "/dev/fd/1",
+        "/dev/fd/2",
+    }
+)
 
 
 class WorkspaceTool(Tool):
@@ -119,6 +156,9 @@ class ReadFileTool(WorkspaceTool):
         if error is not None:
             return error
         assert target is not None
+        blocked = _blocked_device_error(target)
+        if blocked is not None:
+            return blocked
         try:
             snapshot = _snapshot_target(target, allow_binary=False)
         except FileMutationError as exc:
@@ -345,7 +385,28 @@ class ReadTool(WorkspaceTool):
             return self._read_media(target, ctx, "image")
         if suffix == ".pdf":
             return self._read_pdf(target, args.pages, ctx)
-        snapshot = _snapshot_target(target)
+        blocked = _blocked_device_error(target)
+        if blocked is not None:
+            return blocked
+        cache = ctx.read_state if isinstance(ctx.read_state, ReadStateCache) else ReadStateCache()
+        ctx.read_state = cache
+        explicit_offset = "offset" in args.model_fields_set
+        try:
+            snapshot = _snapshot_target(target, allow_binary=False)
+        except FileMutationError as exc:
+            if exc.error_type == "file_too_large":
+                if not explicit_offset:
+                    return ToolResult(
+                        ToolStatus.ERROR,
+                        f"{exc} Use offset and limit to page through this file instead of reading it whole.",
+                        {
+                            "error_type": "file_too_large",
+                            "retryable": True,
+                            "recommended_next_action": "Read with an explicit offset and limit to page through the large file.",
+                        },
+                    )
+                return self._read_large_text_page(target, args, ctx, cache)
+            return _mutation_error_result(exc)
         if not snapshot.version.exists:
             return ToolResult(
                 ToolStatus.ERROR,
@@ -358,33 +419,46 @@ class ReadTool(WorkspaceTool):
             return binary
         lines = snapshot.text.splitlines()
         start = args.offset - 1
-        selected = lines[start : start + args.limit]
-        rendered = "\n".join(f"{start + index + 1:6d}→{line[:MAX_LINE_CHARS]}" for index, line in enumerate(selected))
-        next_offset = args.offset + len(selected) if start + len(selected) < len(lines) else None
-        clipped = len(rendered) > ctx.output_limit
-        if clipped:
-            rendered = rendered[: ctx.output_limit].rstrip() + "\n[truncated_for_model]"
-        if next_offset is not None:
-            rendered += f"\n[truncated: use offset={next_offset}]"
-        cache = ctx.read_state if isinstance(ctx.read_state, ReadStateCache) else ReadStateCache()
-        ctx.read_state = cache
-        cache.register(ReadReceipt(snapshot.version, next_offset is None and not clipped, ctx.tool_call_id))
-        return ToolResult(
-            ToolStatus.OK,
-            rendered,
-            {
-                "files_read": [str(target.absolute_path)],
-                "path": str(target.absolute_path),
-                "resource_id": target.resource_id,
-                "offset": args.offset,
-                "limit": args.limit,
-                "next_offset": next_offset,
-                "total_lines": len(lines),
-                "truncated": next_offset is not None or clipped,
-                "complete_read": next_offset is None and not clipped,
-                "version": snapshot.version.summary(),
-                "content_version": snapshot.version.sha256,
-            },
+        page = lines[start : start + args.limit]
+        display_path = str(target.absolute_path)
+        version_path = target.relative_path or display_path
+        return _text_read_result(
+            cache,
+            snapshot.version,
+            page,
+            len(lines),
+            args,
+            ctx,
+            display_path=display_path,
+            resource_id=target.resource_id,
+            explicit_offset=explicit_offset,
+        )
+
+    def _read_large_text_page(
+        self,
+        target: FileTarget,
+        args: ReadArgs,
+        ctx: ToolExecutionContext,
+        cache: ReadStateCache,
+    ) -> ToolResult:
+        display_path = str(target.absolute_path)
+        version_path = target.relative_path or display_path
+        version, page, total = _stream_text_page(
+            target.absolute_path,
+            offset=args.offset,
+            limit=args.limit,
+            version_path=version_path,
+        )
+        return _text_read_result(
+            cache,
+            version,
+            page,
+            total,
+            args,
+            ctx,
+            display_path=display_path,
+            resource_id=target.resource_id,
+            explicit_offset=True,
         )
 
     def _read_notebook(self, target: FileTarget, ctx: ToolExecutionContext) -> ToolResult:
@@ -463,35 +537,216 @@ def _binary_file_error(path: Path, display_path: str) -> ToolResult | None:
     return None
 
 
-def _read_file_page(path: Path, *, offset_line: int, limit_lines: int, max_line_chars: int, show_line_numbers: bool = False) -> tuple[str, dict]:
+def _blocked_device_error(target: FileTarget) -> ToolResult | None:
+    """Reject device paths that would hang the process if read as text.
+
+    Path-only check (no I/O), mirroring Claude Code. Devices outside this
+    blocklist (e.g. /dev/disk0) fall through to the regular-file guard in
+    snapshot_file, which rejects them as path_kind.
+    """
+    if str(target.absolute_path) in BLOCKED_DEVICE_PATHS:
+        return ToolResult(
+            ToolStatus.ERROR,
+            f"Cannot read device file: {target.absolute_path}",
+            {"error_type": "device_file", "retryable": False},
+        )
+    return None
+
+
+def _same_read_version(expected: FileVersion, actual: FileVersion) -> bool:
+    """Version equality for Read dedup.
+
+    Unlike same_version (which only compares sha256), this also handles weak
+    versions from the large-file streaming path, where hashing the whole file
+    would cost a second full read. Weak versions carry an empty sha256 and fall
+    back to (size, mtime_ns, inode).
+    """
+    if expected.sha256 and actual.sha256:
+        return expected.sha256 == actual.sha256
+    return (expected.size, expected.mtime_ns, expected.inode) == (
+        actual.size,
+        actual.mtime_ns,
+        actual.inode,
+    )
+
+
+def _stream_text_page(
+    path: Path,
+    *,
+    offset: int,
+    limit: int,
+    version_path: str,
+) -> tuple[FileVersion, list[str], int]:
+    """Stream one line page from a large file without buffering the whole file.
+
+    Only reached when explicit offset/limit paging is requested for a file beyond
+    the buffered-read byte cap. Returns a weak FileVersion (empty sha256 — hashing
+    would cost a second full read) plus the selected lines and total line count.
+
+    utf-16 is deliberately unsupported here: its 2-byte newlines fragment line
+    splitting, so such files fail closed with a friendly error. Binary is
+    detected inline (NUL probe on each line, zero extra I/O).
+    """
+    try:
+        info = path.stat()
+    except OSError as exc:
+        raise FileMutationError(f"Cannot stat file: {path}", error_type="path_kind", path=str(path)) from exc
+    if not stat.S_ISREG(info.st_mode):
+        raise FileMutationError(f"Path is not a regular file: {path}", error_type="path_kind", path=str(path))
+    try:
+        raw_prefix = path.open("rb").read(4)
+    except OSError as exc:
+        raise FileMutationError(f"Cannot read file: {path}", error_type="path_kind", path=str(path)) from exc
+    encoding = "utf-8"
+    if raw_prefix.startswith(b"\xef\xbb\xbf"):
+        encoding = "utf-8-sig"
+    elif raw_prefix.startswith(b"\xff\xfe") or raw_prefix.startswith(b"\xfe\xff"):
+        raise FileMutationError(
+            f"UTF-16 files larger than the read limit cannot be paged: {path}",
+            error_type="unsupported_encoding",
+            path=str(path),
+        )
     selected: list[str] = []
-    total_lines = 0
-    line_truncated = False
-    with path.open("r", encoding="utf-8") as handle:
-        for total_lines, raw_line in enumerate(handle, start=1):
-            if total_lines < offset_line:
-                continue
-            if len(selected) >= limit_lines:
-                continue
-            line = raw_line.rstrip("\n\r")
-            if len(line) > max_line_chars:
-                line = line[:max_line_chars] + " [line truncated]"
-                line_truncated = True
-            if show_line_numbers:
-                line = f"{total_lines}: {line}"
-            selected.append(line)
-    next_offset_line = offset_line + len(selected) if offset_line + len(selected) <= total_lines else None
-    truncated = next_offset_line is not None or line_truncated
-    suffix = f"\n[truncated: next_offset_line={next_offset_line}]" if next_offset_line is not None else ""
-    return "\n".join(selected) + suffix, {
-        "truncated": truncated,
-        "line_truncated": line_truncated,
-        "offset_line": offset_line,
-        "limit_lines": limit_lines,
-        "max_line_chars": max_line_chars,
-        "next_offset_line": next_offset_line,
-        "total_lines": total_lines,
-    }
+    total = 0
+    line_ending = "\n"
+    try:
+        with io.open(path, "r", encoding=encoding, newline="") as handle:
+            for raw_line in handle:
+                total += 1
+                if total == 1 and "\r\n" in raw_line:
+                    line_ending = "\r\n"
+                if total < offset:
+                    continue
+                if len(selected) >= limit:
+                    continue
+                line = raw_line.rstrip("\n\r")
+                if "\x00" in line:
+                    raise FileMutationError(f"Cannot read binary file as text: {path}", error_type="binary_file", path=str(path))
+                selected.append(line)
+    except FileMutationError:
+        raise
+    except (OSError, UnicodeDecodeError) as exc:
+        raise FileMutationError(f"Cannot read file: {path}", error_type="path_kind", path=str(path)) from exc
+    version = FileVersion(version_path, True, "", info.st_size, info.st_mtime_ns, info.st_ino, encoding, line_ending)
+    return version, selected, total
+
+
+def _text_read_result(
+    cache: ReadStateCache,
+    version: FileVersion,
+    page_lines: list[str],
+    total_lines: int,
+    args: ReadArgs,
+    ctx: ToolExecutionContext,
+    *,
+    display_path: str,
+    resource_id: str,
+    explicit_offset: bool,
+) -> ToolResult:
+    """Render one text read result and stamp the read receipt.
+
+    Shared by the buffered path (<=32MiB) and the streaming large-file path.
+    Centralizes the empty-file / out-of-bounds warnings, the dedup stub, and the
+    complete_read semantics so both paths behave identically.
+    """
+    # Empty file: the whole (empty) content was seen; still a complete read so
+    # a subsequent Write that overwrites the empty file stays authorized.
+    if total_lines == 0:
+        cache.register(ReadReceipt(version, True, ctx.tool_call_id, args.offset, args.limit))
+        return ToolResult(
+            ToolStatus.OK,
+            _EMPTY_FILE_WARNING,
+            {
+                "files_read": [display_path],
+                "path": display_path,
+                "resource_id": resource_id,
+                "offset": args.offset,
+                "limit": args.limit,
+                "next_offset": None,
+                "total_lines": 0,
+                "truncated": False,
+                "complete_read": True,
+                "version": version.summary(),
+                "content_version": version.sha256,
+            },
+        )
+    # Explicit offset past EOF: nothing was read, so this is NOT a complete read
+    # and must not authorize an edit.
+    if explicit_offset and args.offset > total_lines:
+        cache.register(ReadReceipt(version, False, ctx.tool_call_id, args.offset, args.limit))
+        return ToolResult(
+            ToolStatus.OK,
+            _SHORTER_THAN_OFFSET_WARNING.format(offset=args.offset, total=total_lines),
+            {
+                "files_read": [display_path],
+                "path": display_path,
+                "resource_id": resource_id,
+                "offset": args.offset,
+                "limit": args.limit,
+                "next_offset": None,
+                "total_lines": total_lines,
+                "truncated": False,
+                "complete_read": False,
+                "version": version.summary(),
+                "content_version": version.sha256,
+            },
+        )
+    # Dedup: same explicit range, same epoch, file unchanged -> point the model
+    # at the earlier tool_result instead of paying for a duplicate read. Only
+    # paged reads participate (prior.offset is None for Edit/Write receipts).
+    prior = cache.get(version.path)
+    if (
+        explicit_offset
+        and prior is not None
+        and prior.offset is not None
+        and prior.offset == args.offset
+        and prior.limit == args.limit
+        and prior.epoch == cache.epoch
+        and _same_read_version(prior.version, version)
+    ):
+        cache.register(ReadReceipt(version, prior.complete, ctx.tool_call_id, args.offset, args.limit))
+        return ToolResult(
+            ToolStatus.OK,
+            FILE_UNCHANGED_STUB,
+            {
+                "files_read": [display_path],
+                "path": display_path,
+                "resource_id": resource_id,
+                "deduplicated": True,
+                "complete_read": prior.complete,
+                "total_lines": total_lines,
+                "truncated": False,
+                "version": version.summary(),
+                "content_version": version.sha256,
+            },
+        )
+    start = args.offset - 1
+    rendered = "\n".join(f"{start + index + 1:6d}→{line[:MAX_LINE_CHARS]}" for index, line in enumerate(page_lines))
+    next_offset = args.offset + len(page_lines) if start + len(page_lines) < total_lines else None
+    clipped = len(rendered) > ctx.output_limit
+    if clipped:
+        rendered = rendered[: ctx.output_limit].rstrip() + "\n[truncated_for_model]"
+    if next_offset is not None:
+        rendered += f"\n[truncated: use offset={next_offset}]"
+    complete = next_offset is None and not clipped
+    cache.register(ReadReceipt(version, complete, ctx.tool_call_id, args.offset, args.limit))
+    return ToolResult(
+        ToolStatus.OK,
+        rendered,
+        {
+            "files_read": [display_path],
+            "path": display_path,
+            "resource_id": resource_id,
+            "offset": args.offset,
+            "limit": args.limit,
+            "next_offset": next_offset,
+            "total_lines": total_lines,
+            "truncated": next_offset is not None or clipped,
+            "complete_read": complete,
+            "version": version.summary(),
+            "content_version": version.sha256,
+        },
+    )
 
 
 class ReadToolResultArgs(BaseModel):
@@ -1474,6 +1729,14 @@ class GrepArgs(BaseModel):
     )
     case_insensitive: bool = Field(default=False, validation_alias=AliasChoices("case_insensitive", "caseInsensitive"), description="Search case-insensitively.")
     context: int = Field(default=0, ge=0, le=20, description="Lines of context around each match when output_mode is content.")
+    head_limit: int | None = Field(
+        default=None,
+        ge=0,
+        le=1000,
+        validation_alias=AliasChoices("head_limit", "headLimit"),
+        description="Limit results to the first N lines/entries, equivalent to '| head -N'. Works across all output modes. Defaults to 250 when unspecified. Pass 0 for unlimited.",
+    )
+    offset: int = Field(default=0, ge=0, description="Skip the first N results before applying head_limit, equivalent to '| tail -n +N | head -N'. Works across all output modes.")
 
 
 class GrepTool(WorkspaceTool):
@@ -1498,7 +1761,11 @@ class GrepTool(WorkspaceTool):
                 _missing_file_message(str(target.absolute_path), target.absolute_path, self.effective_cwd(ctx)),
                 {"error_type": "path_kind", "retryable": False},
             )
-        command = ["rg", "--color", "never", "--no-require-git"]
+        command = ["rg", "--color", "never", "--no-require-git", "--hidden", "--max-columns", "500"]
+        # --hidden would surface VCS metadata and the AgentLab control directory
+        # as noise; exclude them explicitly (ripgrep's --glob ! negation).
+        for ignored_dir in (".git", ".svn", ".hg", ".bzr", ".jj", ".sl", ".agentlab"):
+            command.extend(["--glob", f"!{ignored_dir}"])
         if args.case_insensitive:
             command.append("--ignore-case")
         if args.glob:
@@ -1513,7 +1780,9 @@ class GrepTool(WorkspaceTool):
             command.extend(["--line-number", "--with-filename"])
             if args.context:
                 command.extend(["--context", str(args.context)])
-        command.extend([args.pattern, str(target.absolute_path)])
+        # -e forces the pattern to be treated as a pattern even when it starts
+        # with a dash (e.g. "-w"), instead of rg misreading it as a flag.
+        command.extend(["-e", args.pattern, str(target.absolute_path)])
         process = await asyncio.create_subprocess_exec(*command, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
         stdout, stderr = await process.communicate()
         if process.returncode not in {0, 1}:
@@ -1521,9 +1790,29 @@ class GrepTool(WorkspaceTool):
         values = [line for line in stdout.decode("utf-8", errors="replace").splitlines() if line]
         if args.output_mode == "files_with_matches":
             values = [str(Path(item).resolve()) for item in values]
-        content = "\n".join(values)
+        effective_limit = args.head_limit if args.head_limit is not None else DEFAULT_GREP_HEAD_LIMIT
+        if effective_limit > 0:
+            paged = values[args.offset : args.offset + effective_limit]
+            was_truncated = len(values) - args.offset > effective_limit
+            applied_limit = effective_limit if was_truncated else None
+        else:
+            paged = values[args.offset :]
+            applied_limit = None
+        content = "\n".join(paged)
         clipped = len(content) > ctx.output_limit
-        return ToolResult(ToolStatus.OK, content[: ctx.output_limit] or "[no matches]", {"path": str(target.absolute_path), "matches": values[:1000], "match_count": len(values), "output_mode": args.output_mode, "truncated": clipped, "resource_id": target.resource_id})
+        metadata = {
+            "path": str(target.absolute_path),
+            "matches": paged[:1000],
+            "match_count": len(paged),
+            "output_mode": args.output_mode,
+            "truncated": clipped or applied_limit is not None,
+            "resource_id": target.resource_id,
+        }
+        if applied_limit is not None:
+            metadata["applied_limit"] = applied_limit
+        if args.offset > 0:
+            metadata["applied_offset"] = args.offset
+        return ToolResult(ToolStatus.OK, content[: ctx.output_limit] or "[no matches]", metadata)
 
 
 class AgentToolArgs(BaseModel):
