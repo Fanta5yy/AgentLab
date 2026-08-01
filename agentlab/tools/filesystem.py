@@ -2077,6 +2077,68 @@ class SendMessageTool(WorkspaceTool):
         return ToolResult(ToolStatus.OK, _agent_status_content(record), {"source": "agent", "agent_id": args.agent_id, "status": record.status.value, "result_ref": record.result_ref, "transcript_ref": record.transcript_ref})
 
 
+class TaskStopArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+    task_id: str = Field(min_length=1, validation_alias=AliasChoices("task_id", "taskId"))
+
+
+# Terminal worker states where there is no run left to cancel.
+_TASK_STOP_TERMINAL = frozenset({"completed", "failed", "cancelled", "dismissed", "interrupted", "blocked"})
+
+
+class TaskStopTool(WorkspaceTool):
+    name = "TaskStop"
+    description = "Stop a running background subagent by its agent id (agent-xxxx) or task id, cancelling the run at the next safe boundary."
+    prompt_guidance = "Use when a background subagent is no longer needed, has diverged, or is stuck. The worker keeps its transcript for review; only the run is cancelled."
+    args_model = TaskStopArgs
+    annotations = ToolAnnotations(
+        read_only=False,
+        side_effects=True,
+        capabilities=(ToolCapability.SUBAGENT, ToolCapability.SESSION_MUTATION),
+        session_mutation=True,
+    )
+
+    async def run(self, args: TaskStopArgs, ctx: ToolExecutionContext) -> ToolResult:
+        session = ctx.session
+        if session is None:
+            return ToolResult(ToolStatus.ERROR, "TaskStop requires an active session.", {"error_type": "tool_error", "retryable": False})
+        record = session.get_agent(args.task_id)
+        if record is None:
+            for candidate in session.latest_agents():
+                if candidate.task_id and candidate.task_id == args.task_id:
+                    record = candidate
+                    break
+        if record is None:
+            running = [candidate for candidate in session.latest_agents() if candidate.status.value not in _TASK_STOP_TERMINAL]
+            return ToolResult(
+                ToolStatus.ERROR,
+                f"No background subagent found for id: {args.task_id}. Running subagents: {', '.join(c.agent_id for c in running[:8]) or 'none'}",
+                {"error_type": "agent_not_found", "task_id": args.task_id, "running": [c.agent_id for c in running]},
+            )
+        if record.status.value in _TASK_STOP_TERMINAL:
+            return ToolResult(
+                ToolStatus.OK,
+                f"Subagent {record.agent_id} is already {record.status.value}; nothing to stop.",
+                {"source": "agent", "task_id": args.task_id, "agent_id": record.agent_id, "status": record.status.value},
+            )
+        supervisor = ctx.agent_supervisor or ctx.subagent_supervisor
+        stop = getattr(supervisor, "stop", None) if supervisor is not None else None
+        stopped = await stop(record.agent_id) if stop is not None else False
+        record = session.get_agent(record.agent_id) or record
+        if not stopped:
+            return ToolResult(
+                ToolStatus.OK,
+                f"Subagent {record.agent_id} is no longer running; nothing to stop.",
+                {"source": "agent", "task_id": args.task_id, "agent_id": record.agent_id, "status": record.status.value},
+            )
+        return ToolResult(
+            ToolStatus.OK,
+            f"Stopped background subagent {record.agent_id} [{record.status.value}] {record.agent_name}: {record.task}",
+            {"source": "agent", "task_id": args.task_id, "agent_id": record.agent_id, "status": record.status.value, "result_ref": record.result_ref, "transcript_ref": record.transcript_ref},
+        )
+
+
 class ApplyAgentCandidateTool(WorkspaceTool):
     """Apply a finished child worktree only through the parent review flow."""
 

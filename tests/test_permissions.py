@@ -352,7 +352,7 @@ def test_plan_exit_tool_denied_outside_plan_but_question_is_general(tmp_path: Pa
     assert (
         decide_tool_permission(
             mode=PermissionMode.DEFAULT,
-            tool_name="ask_user_question",
+            tool_name="AskUserQuestion",
             tool_annotations=ToolAnnotations(read_only=True, side_effects=False),
             arguments={"question": "Which path?", "options": ["A", "B"]},
             cwd=tmp_path,

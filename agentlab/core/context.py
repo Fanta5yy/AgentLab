@@ -359,7 +359,7 @@ class ContextManager:
                 [
                     "- Plan mode is active: investigate with read-only tools and do not modify ordinary workspace files.",
                     "- Write the complete implementation plan only to the exact active plan path shown in session state.",
-                    "- Resolve material ambiguity with ask_user_question, then call ExitPlanMode for approval. Do not substitute a normal final answer for plan approval.",
+                    "- Resolve material ambiguity with AskUserQuestion, then call ExitPlanMode for approval. Do not substitute a normal final answer for plan approval.",
                 ]
             )
         return "\n".join(lines)

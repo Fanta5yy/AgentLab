@@ -32,11 +32,15 @@ class ScriptedDecisionDriver:
         return ApprovalDecision.approve()
 
     async def request_user_input(self, payload: dict) -> dict:
-        answer = self.config.user_answer
-        options = [str(item) for item in payload.get("options", [])]
-        if not answer and options:
-            answer = options[0]
-        return {"answer": answer, "selected": answer if answer in options else ""}
+        answers = []
+        for question in payload.get("questions") or []:
+            options = [str(item.get("label") if isinstance(item, dict) else item) for item in question.get("options", [])]
+            answer = self.config.user_answer
+            if not answer and options:
+                answer = options[0]
+            selected = answer if answer in options else ""
+            answers.append({"question": question.get("question", ""), "selected": [selected] if selected else [], "answer": answer})
+        return {"questions": answers}
 
     async def review_plan(self, _: dict) -> PlanReviewResult:
         return PlanReviewResult(decision=PlanDecision(self.config.plan))

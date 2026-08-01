@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from math import exp
 from dataclasses import replace
 from time import monotonic
@@ -1156,6 +1157,11 @@ class DecisionPanel(Vertical):
         self.state = state
         self.request: DecisionRequest | None = None
         self._actions: list[tuple[str, str]] = []
+        # Multi-question AskUserQuestion state: which question is shown and the
+        # per-question selections gathered so far.
+        self._questions: list[dict[str, Any]] = []
+        self._q_index: int = 0
+        self._selections: dict[int, list[str]] = {}
 
     def compose(self) -> ComposeResult:
         yield Static("", id="decision-title")
@@ -1174,7 +1180,13 @@ class DecisionPanel(Vertical):
             self.state.composer.decision_index = 0
             self.state.composer.decision_feedback = False
             self.query_one("#decision-editor", TextArea).load_text("")
-        title, body, self._actions = _decision_content(request)
+            self._questions = _question_payloads(request.payload) if request.kind == DecisionKind.QUESTION else []
+            self._q_index = 0
+            self._selections = {}
+        if request.kind == DecisionKind.QUESTION:
+            title, body, self._actions = self._question_view(request)
+        else:
+            title, body, self._actions = _decision_content(request)
         # Short terminals retain the established four-action approval layout;
         # persistent scope choices remain available once there is room to show
         # their intent without pushing the composer off-screen.
@@ -1254,10 +1266,109 @@ class DecisionPanel(Vertical):
             self._sync_options()
             self.call_after_refresh(editor.focus)
             return
+        if self.request.kind == DecisionKind.QUESTION:
+            self._question_choose(label, action, editor.text.strip())
+            return
         value = editor.text.strip()
-        if self.request.kind == DecisionKind.QUESTION and action == "submit" and not value:
-            value = label
         self.post_message(self.Resolved(self.request.id, "submit" if action == "submit_custom" else action, value))
+
+    def _question_choose(self, label: str, action: str, value: str) -> None:
+        """Handle an AskUserQuestion interaction inside the panel.
+
+        Single-select options advance to the next question (or finish the last);
+        multi-select options toggle in-place and need an explicit confirm. Only
+        the final submission posts a Resolved message, carrying a JSON payload
+        of per-question answers.
+        """
+        assert self.request is not None
+        if action == "cancel":
+            self.post_message(self.Resolved(self.request.id, "cancel", ""))
+            return
+        if action == "back":
+            self._q_index = max(0, self._q_index - 1)
+            self._reload_question()
+            return
+        if action in {"pick", "toggle"}:
+            clean = label[2:] if label.startswith("✓ ") else label
+            question = self._questions[self._q_index] if self._questions else {}
+            if question.get("multiSelect"):
+                current = set(self._selections.get(self._q_index, []))
+                if clean in current:
+                    current.discard(clean)
+                else:
+                    current.add(clean)
+                self._selections[self._q_index] = sorted(current)
+                self._reload_question()
+            else:
+                self._selections[self._q_index] = [clean]
+                self._advance_question()
+            return
+        if action in {"confirm", "next"}:
+            self._advance_question()
+            return
+        if action == "finish":
+            self._finish_question()
+            return
+        if action == "submit_custom":
+            self._finish_question(custom=value or "")
+            return
+
+    def _question_view(self, request: DecisionRequest) -> tuple[str, str, list[tuple[str, str]]]:
+        questions = self._questions
+        if not questions:
+            return ("Question", "No questions.", [("Cancel", "cancel")])
+        index = min(self._q_index, len(questions) - 1)
+        question = questions[index]
+        options = [str(item.get("label") if isinstance(item, dict) else item) for item in question.get("options", [])]
+        multi = bool(question.get("multiSelect"))
+        selected = set(self._selections.get(index, []))
+        actions: list[tuple[str, str]] = []
+        if index > 0:
+            actions.append(("← Previous question", "back"))
+        for option in options:
+            if multi:
+                actions.append((("✓ " if option in selected else "") + option, "toggle"))
+            else:
+                actions.append((option, "pick"))
+        if multi:
+            actions.append(("Confirm selection", "confirm"))
+        actions.append(("Type another answer", "submit_custom"))
+        actions.append(("Cancel", "cancel"))
+        header = str(question.get("header") or "")
+        body = f"[{header}] {question.get('question', '')}" if header else str(question.get("question", ""))
+        return (f"Question {index + 1}/{len(questions)}", body, actions)
+
+    def _reload_question(self) -> None:
+        if self.request is None or not self.is_mounted:
+            return
+        title, body, self._actions = self._question_view(self.request)
+        colors = palette_for(self.state)
+        self.query_one("#decision-title", Static).update(Text(f"▶ {title}", style=f"bold {colors.warning}"))
+        self.query_one("#decision-body", Static).update(Text(body, style=colors.text))
+        self.state.composer.decision_index = 0
+        self.state.composer.decision_feedback = False
+        self._sync_options()
+
+    def _advance_question(self) -> None:
+        if self._q_index + 1 >= len(self._questions):
+            self._finish_question()
+            return
+        self._q_index += 1
+        self._reload_question()
+
+    def _finish_question(self, custom: str = "") -> None:
+        if self.request is None:
+            return
+        answers: list[dict[str, Any]] = []
+        for index, question in enumerate(self._questions):
+            if custom and index == self._q_index:
+                selected: list[str] = []
+                answer = custom
+            else:
+                selected = self._selections.get(index, [])
+                answer = ", ".join(selected)
+            answers.append({"question": str(question.get("question", "")), "selected": selected, "answer": answer})
+        self.post_message(self.Resolved(self.request.id, "submit", json.dumps({"questions": answers}, ensure_ascii=False)))
 
     def _needs_feedback(self, action: str) -> bool:
         return action in {"guidance", "continue_planning", "submit_custom"} or self._always_needs_text(action)
@@ -1378,6 +1489,23 @@ class TwoLineFooter(Vertical):
         self.query_one("#footer-secondary", Static).update(second)
 
 
+def _question_payloads(payload: dict[str, Any]) -> list[dict[str, Any]]:
+    """Extract the questions array from an AskUserQuestion decision payload.
+
+    The tool now sends a Claude Code style `questions` array. A legacy flat
+    {question, options: [...]} payload is wrapped into a single question so
+    direct callers and old transcripts keep rendering.
+    """
+    questions = payload.get("questions")
+    if isinstance(questions, list) and questions:
+        return questions
+    question = payload.get("question")
+    options = payload.get("options")
+    if question and isinstance(options, list) and len(options) >= 2:
+        return [{"question": str(question), "header": "", "options": [{"label": str(item)} for item in options], "multiSelect": False}]
+    return []
+
+
 def _decision_content(request: DecisionRequest) -> tuple[str, str, list[tuple[str, str]]]:
     payload = request.payload
     if request.kind == DecisionKind.APPROVAL:
@@ -1410,11 +1538,17 @@ def _decision_content(request: DecisionRequest) -> tuple[str, str, list[tuple[st
             ],
         )
     if request.kind == DecisionKind.QUESTION:
-        options = [str(item) for item in payload.get("options", [])]
+        # The interactive DecisionPanel renders AskUserQuestion via
+        # _question_view(); this flat branch only backs the legacy single
+        # question payload for callers that bypass the panel.
+        question = _question_payloads(payload)
+        if not question:
+            return ("Question", "", [("Cancel", "cancel")])
+        options = [str(item.get("label") if isinstance(item, dict) else item) for item in question[0].get("options", [])]
         actions = [(option, "submit") for option in options]
         actions.append(("Type another answer", "submit_custom"))
         actions.append(("Cancel", "cancel"))
-        return ("Question", str(payload.get("question") or ""), actions)
+        return ("Question", str(question[0].get("question") or ""), actions)
     if request.kind == DecisionKind.PLAN_REVIEW:
         return (
             "Ready to build with this plan?",

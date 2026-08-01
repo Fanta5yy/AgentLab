@@ -1015,6 +1015,52 @@ async def test_decision_replaces_composer_and_restores_draft_focus(tmp_path: Pat
 
 
 @pytest.mark.asyncio
+async def test_question_panel_renders_questions_array(tmp_path: Path) -> None:
+    from agentlab.tui.components import DecisionPanel, _question_payloads
+    from agentlab.tui.decisions import DecisionRequest
+
+    payload = {
+        "questions": [
+            {"question": "Stack?", "header": "Stack", "options": [{"label": "Rust"}, {"label": "Go"}]},
+            {"question": "Features?", "options": [{"label": "Auth"}, {"label": "Cache"}, {"label": "Logging"}], "multiSelect": True},
+        ]
+    }
+    request = DecisionRequest(id="q1", kind=DecisionKind.QUESTION, payload=payload)
+    assert len(_question_payloads(payload)) == 2
+
+    app = AgentLabApp(cwd=tmp_path, provider=FakeProvider([]))
+    async with app.run_test() as pilot:
+        del pilot
+        panel = app.query_one(DecisionPanel)
+        panel._questions = _question_payloads(payload)
+
+        # First question is single-select: options are pick actions, no back.
+        panel._q_index = 0
+        panel._selections = {}
+        title, body, actions = panel._question_view(request)
+        assert title == "Question 1/2"
+        assert "[Stack]" in body
+        labels = [label for label, _ in actions]
+        assert "Rust" in labels and "Go" in labels
+        assert ("Rust", "pick") in actions
+        assert not any(action == "toggle" for _, action in actions)
+        assert not any(label == "← Previous question" for label, _ in actions)
+
+        # Second question is multi-select: toggle actions, confirm, and back.
+        panel._q_index = 1
+        title, body, actions = panel._question_view(request)
+        assert title == "Question 2/2"
+        assert any(action == "toggle" for _, action in actions)
+        assert ("Confirm selection", "confirm") in actions
+        assert any(label == "← Previous question" for label, _ in actions)
+
+        # Selections are reflected as toggle markers.
+        panel._selections = {1: ["Auth"]}
+        _, _, actions = panel._question_view(request)
+        assert any(label == "✓ Auth" for label, _ in actions)
+
+
+@pytest.mark.asyncio
 async def test_external_editor_updates_draft_on_success(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     app = AgentLabApp(cwd=tmp_path, provider=FakeProvider([]))
     async with app.run_test() as pilot:

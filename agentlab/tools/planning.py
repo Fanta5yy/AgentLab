@@ -4,26 +4,90 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator
 
 from agentlab.core.models import PlanDecision
 from agentlab.permissions import ToolCapability
 from agentlab.tools.base import Tool, ToolAnnotations, ToolExecutionContext, ToolResult, ToolStatus
 
 
-class AskUserQuestionArgs(BaseModel):
-    question: str = Field(min_length=1)
-    options: list[str] = Field(min_length=2, max_length=4)
-    allow_free_text: bool = True
+class AskQuestionOption(BaseModel):
+    """A single selectable choice, Claude Code compatible."""
 
-    @field_validator("options")
+    model_config = ConfigDict(extra="forbid")
+
+    label: str = Field(min_length=1, description="Short display text (1-5 words).")
+    description: str = Field(default="", description="What this option means or what happens if chosen.")
+    preview: str | None = Field(default=None, description="Optional mockup/snippet shown when the option is focused.")
+
+
+class AskQuestion(BaseModel):
+    """One question in the AskUserQuestion payload, Claude Code compatible."""
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+    question: str = Field(min_length=1)
+    header: str = Field(default="", description="Very short chip/tag label, e.g. 'Auth method'.")
+    options: list[AskQuestionOption] = Field(min_length=2, max_length=4)
+    multi_select: bool = Field(default=False, validation_alias=AliasChoices("multiSelect", "multi_select"))
+
+
+class AskUserQuestionArgs(BaseModel):
+    """Ask one or more multi-choice questions; each question has 2-4 options."""
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+    questions: list[AskQuestion] = Field(min_length=1, max_length=4)
+
+    @field_validator("questions")
     @classmethod
-    def options_must_not_be_empty(cls, value: list[str]) -> list[str]:
-        cleaned = [item.strip() for item in value if item.strip()]
-        if len(cleaned) < 2:
-            raise ValueError("at least two non-empty options are required")
-        return cleaned
+    def questions_must_be_unique(cls, value: list[AskQuestion]) -> list[AskQuestion]:
+        texts = [q.question.strip() for q in value]
+        if len(texts) != len(set(texts)):
+            raise ValueError("question texts must be unique")
+        for q in value:
+            labels = [o.label.strip() for o in q.options]
+            if len(labels) != len(set(labels)):
+                raise ValueError(f"option labels must be unique within each question: {q.question!r}")
+        return value
+
+
+def _normalize_question_answers(response: dict[str, Any], questions: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Normalize a QUESTION decision response into per-question answers.
+
+    Accepts the structured shape produced by the TUI ({questions: [...]}) and
+    the legacy single-question shape ({answer, selected}) used by evals drivers
+    and early tests that predate the questions array. A cancelled response
+    yields an empty answers list so the model sees no selection was made.
+    """
+    if response.get("cancelled"):
+        return []
+    raw = response.get("questions")
+    if isinstance(raw, list) and raw:
+        answers = []
+        for entry in raw:
+            question = str(entry.get("question") or "")
+            selected = entry.get("selected")
+            if isinstance(selected, str):
+                selected = [selected] if selected else []
+            elif not isinstance(selected, list):
+                selected = []
+            selected = [str(item) for item in selected if str(item).strip()]
+            answer = str(entry.get("answer") or ", ".join(selected))
+            answers.append({"question": question, "selected": selected, "answer": answer})
+        return answers
+    first = questions[0] if questions else {"question": ""}
+    answer = str(response.get("answer") or "")
+    selected = str(response.get("selected") or "")
+    return [
+        {
+            "question": first.get("question", ""),
+            "selected": [selected] if selected else [],
+            "answer": answer,
+        }
+    ]
 
 
 class EnterPlanModeArgs(BaseModel):
@@ -53,18 +117,24 @@ class PlanOnlyTool(PlanningInteractionTool):
 
 
 class AskUserQuestionTool(PlanningInteractionTool):
-    name = "ask_user_question"
-    description = "Ask the user a clarifying question with 2-4 concrete options when planning or execution needs input."
-    prompt_guidance = "Use only for a material ambiguity or blocker. In plan mode, clarify requirements before requesting plan approval."
+    name = "AskUserQuestion"
+    description = "Ask the user 1-4 multi-choice questions, each with 2-4 options, when planning or execution needs input. Each question supports multiSelect."
+    prompt_guidance = "Use only for a material ambiguity or blocker. In plan mode, clarify requirements before requesting plan approval. Ask several dimensions in one call instead of one question per round."
     args_model = AskUserQuestionArgs
 
     async def run(self, args: AskUserQuestionArgs, ctx: ToolExecutionContext) -> ToolResult:
-        response = await ctx.request_user_input(
-            {"run_id": ctx.run_id, "question": args.question, "options": args.options, "allow_free_text": args.allow_free_text}
-        )
-        answer = str(response.get("answer") or response.get("feedback") or "").strip()
-        selected = str(response.get("selected") or "").strip()
-        payload = {"question": args.question, "selected": selected, "answer": answer, "event": "plan_question_answered"}
+        questions = [
+            {
+                "question": q.question,
+                "header": q.header,
+                "options": [{"label": o.label, "description": o.description, "preview": o.preview} for o in q.options],
+                "multiSelect": q.multi_select,
+            }
+            for q in args.questions
+        ]
+        response = await ctx.request_user_input({"run_id": ctx.run_id, "questions": questions})
+        answers = _normalize_question_answers(response, questions)
+        payload = {"questions": answers, "event": "plan_question_answered"}
         return ToolResult(ToolStatus.OK, json.dumps(payload, ensure_ascii=False), payload)
 
 

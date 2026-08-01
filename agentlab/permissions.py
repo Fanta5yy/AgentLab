@@ -1189,7 +1189,7 @@ def _is_builtin_readonly_agent(arguments: dict) -> bool:
         "web_fetch",
         "TaskList",
         "TaskGet",
-        "ask_user_question",
+        "AskUserQuestion",
         "ExitPlanMode",
         "mcp_list_servers",
         "mcp_list_tools",

@@ -44,7 +44,7 @@ DIRECTORY_LIST_TOOLS = {
 }
 WEB_SEARCH_TOOLS = {"web_search"}
 WEB_FETCH_TOOLS = {"web_fetch"}
-AGENT_TOOLS = {"Agent", "SendMessage"}
+AGENT_TOOLS = {"Agent", "SendMessage", "TaskStop"}
 FINISHED_RUN_EVENTS = {"run_finished", "run_failed", "run_cancelled", "run_paused"}
 
 

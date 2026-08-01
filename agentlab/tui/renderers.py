@@ -55,6 +55,7 @@ DISPLAY_NAMES = {
     "task_replan": "Task",
     "Agent": "Agent",
     "SendMessage": "Send Message",
+    "TaskStop": "Stop Agent",
     "mcp_list_servers": "MCP",
     "mcp_list_tools": "MCP",
     "mcp_call_tool": "MCP",
@@ -114,7 +115,7 @@ def default_tool_renderers() -> ToolRendererRegistry:
     registry.register({"Bash", "ShellJobRead", "ShellJobStop"}, render_shell)
     registry.register({"Write", "Edit", "NotebookEdit", "write_file", "edit_file", "apply_patch", "sandbox_apply"}, render_write)
     registry.register({"TaskCreate", "TaskUpdate", "TaskList", "TaskGet", "task_replan"}, render_task)
-    registry.register({"Agent", "SendMessage"}, render_agent)
+    registry.register({"Agent", "SendMessage", "TaskStop"}, render_agent)
     registry.register({"mcp_list_servers", "mcp_list_tools", "mcp_call_tool"}, render_mcp)
     return registry
 
@@ -352,6 +353,7 @@ def tool_activity_summary(entry: TranscriptEntry, state: AppState | None = None)
         "task_replan": "Replanning tasks",
         "Agent": "Starting agent",
         "SendMessage": "Sending message",
+        "TaskStop": "Stopping agent",
         "mcp_list_servers": "Listing MCP servers",
         "mcp_list_tools": "Listing MCP tools",
         "mcp_call_tool": "Calling MCP tool",
@@ -447,6 +449,8 @@ def _read_input_summary(entry: TranscriptEntry) -> str:
 
 
 def _agent_input_summary(entry: TranscriptEntry, task: str) -> str:
+    if entry.tool_name == "TaskStop":
+        return _named_value("task", _first_argument(entry, "task_id", "taskId"))
     if entry.tool_name == "SendMessage":
         return " · ".join(
             field
@@ -482,6 +486,8 @@ def _activity_target(entry: TranscriptEntry) -> str:
         return _first_argument(entry, "command")
     if entry.tool_name in {"Agent", "SendMessage"}:
         return _first_argument(entry, "task", "description", "agent_id")
+    if entry.tool_name == "TaskStop":
+        return _first_argument(entry, "task_id", "taskId")
     if entry.tool_name.startswith("mcp_"):
         server = _first_argument(entry, "server") or str(entry.metadata.get("mcp_server") or "")
         return f"MCP/{server}" if server else ""
@@ -635,6 +641,9 @@ def _semantic_argument_lines(entry: TranscriptEntry) -> list[str]:
     if entry.tool_name in {"Agent", "SendMessage"}:
         task = _first_argument(entry, "task", "description")
         return [f"Task: {task}"] if task else []
+    if entry.tool_name == "TaskStop":
+        target = _first_argument(entry, "task_id", "taskId")
+        return [f"Target: {target}"] if target else []
     return []
 
 
@@ -675,7 +684,7 @@ def _semantic_result_lines(entry: TranscriptEntry, result: str) -> list[str]:
         if not tasks:
             return []
         return [f"{task.get('subject') or task.get('id') or 'Task'} · {task.get('status') or 'pending'}" for task in tasks[:DETAIL_RESULT_LINES]]
-    if entry.tool_name in {"Agent", "SendMessage"}:
+    if entry.tool_name in {"Agent", "SendMessage", "TaskStop"}:
         if not output:
             return []
         lines = ["Update:"]

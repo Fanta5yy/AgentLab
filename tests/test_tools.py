@@ -26,7 +26,7 @@ PLAN_SCHEMA_NAMES = {
     "web_fetch",
     "Bash",
     "ShellJobRead",
-    "ask_user_question",
+    "AskUserQuestion",
     "ExitPlanMode",
     "TaskList",
     "TaskGet",
@@ -651,6 +651,56 @@ async def test_agent_background_writes_result_and_send_message_joins(tmp_path: P
     assert "done" in joined.content
 
 
+@pytest.mark.asyncio
+async def test_task_stop_cancels_background_subagent(tmp_path: Path) -> None:
+    from agentlab.core.subagent import AgentWorkerSupervisor
+
+    registry = create_default_registry(tmp_path)
+    session = SessionRuntime(tmp_path)
+    supervisor = AgentWorkerSupervisor(session)
+
+    result = await registry.run_validated(
+        "Agent",
+        {"task": "hang forever", "background": True},
+        ToolExecutionContext(
+            session=session,
+            provider=HangingProvider([]),
+            model="fake-model",
+            agent_supervisor=supervisor,
+        ),
+    )
+    agent_id = result.metadata["agent_id"]
+    record = session.get_agent(agent_id)
+    assert record is not None and record.status.value == "running"
+
+    stopped = await registry.run_validated(
+        "TaskStop",
+        {"task_id": agent_id},
+        ToolExecutionContext(session=session, agent_supervisor=supervisor),
+    )
+    assert stopped.status == ToolStatus.OK
+    assert stopped.metadata["agent_id"] == agent_id
+    record = session.get_agent(agent_id)
+    assert record is not None
+    assert record.status.value == "cancelled"
+
+    again = await registry.run_validated(
+        "TaskStop",
+        {"task_id": agent_id},
+        ToolExecutionContext(session=session, agent_supervisor=supervisor),
+    )
+    assert again.status == ToolStatus.OK
+    assert "already cancelled" in again.content or "no longer running" in again.content
+
+    missing = await registry.run_validated(
+        "TaskStop",
+        {"task_id": "agent-nope"},
+        ToolExecutionContext(session=session, agent_supervisor=supervisor),
+    )
+    assert missing.status == ToolStatus.ERROR
+    assert missing.metadata["error_type"] == "agent_not_found"
+
+
 def test_agent_definition_registry_loads_builtin_and_custom_profiles(tmp_path: Path) -> None:
     from agentlab.core.subagent import load_subagent_registry
 
@@ -777,15 +827,22 @@ async def test_plan_tools_use_callbacks(tmp_path: Path) -> None:
     session = SessionRuntime(tmp_path)
 
     async def answer(payload: dict) -> dict:
-        return {"answer": payload["options"][0], "selected": payload["options"][0]}
+        first = payload["questions"][0]
+        label = first["options"][0]["label"]
+        return {"questions": [{"question": first["question"], "selected": [label], "answer": label}]}
 
     async def review(payload: dict) -> dict:
         return {"decision": "continue_planning", "feedback": "tighten scope"}
 
     ctx = ToolExecutionContext(run_id="run-1", session=session, request_user_input=answer, review_plan=review)
-    question = await registry.run_validated("ask_user_question", {"question": "Choose?", "options": ["A", "B"]}, ctx)
+    question = await registry.run_validated(
+        "AskUserQuestion",
+        {"questions": [{"question": "Choose?", "options": [{"label": "A"}, {"label": "B"}]}]},
+        ctx,
+    )
     assert question.status == ToolStatus.OK
-    assert question.metadata["answer"] == "A"
+    assert question.metadata["questions"][0]["answer"] == "A"
+    assert question.metadata["questions"][0]["selected"] == ["A"]
 
     entered = await registry.run_validated("EnterPlanMode", {}, ctx)
     session.plans.write(entered.metadata["slug"], "# Plan\n\nDo it")
@@ -793,6 +850,54 @@ async def test_plan_tools_use_callbacks(tmp_path: Path) -> None:
     assert reviewed.status == ToolStatus.OK
     assert reviewed.metadata["status"] == "rejected"
     assert reviewed.metadata["feedback"] == "tighten scope"
+
+
+@pytest.mark.asyncio
+async def test_ask_user_question_multiple_and_multi_select(tmp_path: Path) -> None:
+    registry = create_default_registry(tmp_path)
+    session = SessionRuntime(tmp_path)
+
+    async def answer(payload: dict) -> dict:
+        questions = payload["questions"]
+        return {
+            "questions": [
+                {"question": q["question"], "selected": q["options"][0]["label"].split("/"), "answer": "/".join(o["label"] for o in q["options"])}
+                for q in questions
+            ]
+        }
+
+    ctx = ToolExecutionContext(run_id="run-1", session=session, request_user_input=answer)
+    question = await registry.run_validated(
+        "AskUserQuestion",
+        {
+            "questions": [
+                {"question": "Which stack?", "header": "Stack", "options": [{"label": "Rust"}, {"label": "Go"}]},
+                {"question": "Which features?", "options": [{"label": "Auth"}, {"label": "Cache"}, {"label": "Logging"}], "multiSelect": True},
+            ]
+        },
+        ctx,
+    )
+    assert question.status == ToolStatus.OK
+    answers = question.metadata["questions"]
+    assert len(answers) == 2
+    assert answers[0]["question"] == "Which stack?"
+    assert answers[0]["selected"] == ["Rust"]
+    assert answers[1]["question"] == "Which features?"
+    assert answers[1]["selected"] == ["Auth"]
+    assert question.metadata["questions"][1]["answer"] == "Auth/Cache/Logging"
+
+    # Duplicate question texts and duplicate option labels are rejected.
+    invalid = await registry.run_validated(
+        "AskUserQuestion",
+        {
+            "questions": [
+                {"question": "Same?", "options": [{"label": "A"}, {"label": "A"}]},
+            ]
+        },
+        ctx,
+    )
+    assert invalid.status == ToolStatus.ERROR
+    assert invalid.metadata["error_type"] == "validation_error"
 
 
 @pytest.mark.asyncio

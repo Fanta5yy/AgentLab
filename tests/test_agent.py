@@ -37,7 +37,7 @@ PLAN_SCHEMA_NAMES = {
     "mcp_list_servers",
     "mcp_list_tools",
     "mcp_call_tool",
-    "ask_user_question",
+    "AskUserQuestion",
     "ExitPlanMode",
     "TaskList",
     "TaskGet",
@@ -860,14 +860,16 @@ async def test_plan_mode_exposes_only_read_tools_and_blocks_write(tmp_path: Path
 @pytest.mark.asyncio
 async def test_plan_mode_question_result_is_returned_to_model(tmp_path: Path) -> None:
     async def answer(payload: dict) -> dict:
-        return {"answer": payload["options"][1], "selected": payload["options"][1]}
+        first = payload["questions"][0]
+        label = first["options"][1]["label"]
+        return {"questions": [{"question": first["question"], "selected": [label], "answer": label}]}
 
     async def review(_: dict) -> PlanReviewResult:
         return PlanReviewResult(decision=PlanDecision.APPROVE_DEFAULT)
 
     provider = FakeProvider(
         [
-            FakeTurn(tool_calls=[ToolCall("ask-1", "ask_user_question", {"question": "Which path?", "options": ["A", "B"]})]),
+            FakeTurn(tool_calls=[ToolCall("ask-1", "AskUserQuestion", {"questions": [{"question": "Which path?", "options": [{"label": "A"}, {"label": "B"}]}]})]),
             FakeTurn(tool_calls=[ToolCall("plan-1", "ExitPlanMode", {})]),
         ]
     )
@@ -1026,18 +1028,20 @@ def test_user_direct_shell_snapshot_over_budget_still_requires_review(
 
 
 @pytest.mark.asyncio
-async def test_execution_mode_can_ask_user_question_during_active_plan(tmp_path: Path) -> None:
+async def test_execution_mode_can_AskUserQuestion_during_active_plan(tmp_path: Path) -> None:
     session = SessionRuntime(tmp_path)
     plan = session.enter_plan_mode()
     session.plans.write(plan.slug, "## Goal\nChoose path\n## Validation\nUse the selected path\n## Done When\nThe selected path is reported")
     session.review_plan(approved=True)
 
     async def answer(payload: dict) -> dict:
-        return {"answer": payload["options"][1], "selected": payload["options"][1]}
+        first = payload["questions"][0]
+        label = first["options"][1]["label"]
+        return {"questions": [{"question": first["question"], "selected": [label], "answer": label}]}
 
     provider = FakeProvider(
         [
-            FakeTurn(tool_calls=[ToolCall("ask-1", "ask_user_question", {"question": "Which path?", "options": ["A", "B"]})]),
+            FakeTurn(tool_calls=[ToolCall("ask-1", "AskUserQuestion", {"questions": [{"question": "Which path?", "options": [{"label": "A"}, {"label": "B"}]}]})]),
             FakeTurn(content="Using B."),
         ],
         verification_turns=[FakeTurn(content='{"status":"complete","reason":"approved plan satisfied","final_text":"Using B.","next_action":""}')],
@@ -1046,7 +1050,7 @@ async def test_execution_mode_can_ask_user_question_during_active_plan(tmp_path:
     result = await make_agent(tmp_path, provider, session=session, request_user_input=answer).run("continue")
 
     exposed = {schema["function"]["name"] for schema in provider.requests[0]["tools"]}
-    assert "ask_user_question" in exposed
+    assert "AskUserQuestion" in exposed
     assert "ExitPlanMode" not in exposed
     assert result.final_text == "Using B."
     assert any("B" in str(message.get("content", "")) for message in provider.requests[1]["messages"])

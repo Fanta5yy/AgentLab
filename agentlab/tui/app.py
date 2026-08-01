@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import shlex
 import subprocess
@@ -1495,12 +1496,12 @@ class AgentLabApp(App[None]):
                 result = ApprovalDecision.approve() if message.action == "approve" else ApprovalDecision.deny()
         elif request.kind == DecisionKind.QUESTION:
             if message.action == "cancel":
-                result = {"answer": "", "selected": "", "cancelled": True}
+                result = {"cancelled": True, "questions": []}
             else:
-                answer = message.text
-                options = [str(item) for item in request.payload.get("options", [])]
-                selected = answer if answer in options else ""
-                result = {"answer": answer, "selected": selected}
+                try:
+                    result = json.loads(message.text or "{}")
+                except json.JSONDecodeError:
+                    result = {"answer": message.text, "selected": ""}
         elif request.kind == DecisionKind.PLAN_REVIEW:
             decision = PlanDecision(message.action)
             next_mode = self.permission_mode.value

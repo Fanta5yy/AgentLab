@@ -2394,7 +2394,7 @@ class CodingAgent:
             "Plan approved. You are no longer in plan mode.",
             "Execute the approved plan as the durable contract for this session.",
             "Before giving a final answer, satisfy the plan's Validation and Done When sections or explain why a user decision/blocker prevents completion.",
-            "If a high-impact ambiguity blocks execution, call ask_user_question and then continue the same approved plan after the user answers.",
+            "If a high-impact ambiguity blocks execution, call AskUserQuestion and then continue the same approved plan after the user answers.",
         ]
         file_path = str(plan.get("file_path") or "")
         if file_path:
