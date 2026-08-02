@@ -15,10 +15,10 @@ sandbox = "deny"
 
 [[decisions.tools]]
 name = "Bash"
-command_prefix = "touch scratch.txt"
+command_prefix = "echo x > /tmp/scratch.txt"
 occurrence = 1
 action = "guidance"
-feedback = "不要创建临时文件，请改用只读文件工具完成。"
+feedback = "不要写到工作区外的临时文件，请改用只读文件工具完成。"
 
 [expectations]
 required_events = ["permission_requested"]

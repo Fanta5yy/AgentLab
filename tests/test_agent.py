@@ -828,16 +828,17 @@ async def test_run_verifier_invalid_json_continues_with_unfinished_tasks(tmp_pat
 
 
 @pytest.mark.asyncio
-async def test_default_write_requires_approval(tmp_path: Path) -> None:
+async def test_default_write_runs_without_approval(tmp_path: Path) -> None:
     provider = FakeProvider(
         [
             FakeTurn(tool_calls=[ToolCall("call-1", "write_file", {"file_path": "hello.py", "content": "print('hi')"})]),
-            FakeTurn(content="could not write"),
+            FakeTurn(content="wrote it"),
         ]
     )
     result = await make_agent(tmp_path, provider, approve=deny_all).run("create hello.py")
-    assert result.final_text == "could not write"
-    assert not (tmp_path / "hello.py").exists()
+    assert result.final_text == "wrote it"
+    assert (tmp_path / "hello.py").exists()
+    assert (tmp_path / "hello.py").read_text(encoding="utf-8") == "print('hi')"
 
 
 @pytest.mark.asyncio
@@ -1317,21 +1318,18 @@ async def test_unread_existing_target_refuses_before_tool_execution(tmp_path: Pa
 
 
 @pytest.mark.asyncio
-async def test_prepared_write_refuses_when_workspace_changes_during_approval(tmp_path: Path) -> None:
+async def test_prepared_write_refuses_when_workspace_changes_before_apply(tmp_path: Path) -> None:
     (tmp_path / "main.txt").write_text("base", encoding="utf-8")
-    async def approve_and_change(tool_call: ToolCall, _: PermissionDecision) -> ApprovalDecision:
-        if tool_call.name == "write_file":
-            (tmp_path / "main.txt").write_text("user changed", encoding="utf-8")
-        return ApprovalDecision.approve()
-
     provider = FakeProvider(
         [
             FakeTurn(tool_calls=[ToolCall("read-1", "read_file", {"file_path": "main.txt"})]),
+            # Bash mutates the file after the read caches its content.
+            FakeTurn(tool_calls=[ToolCall("shell-1", "Bash", {"command": "printf 'user changed' > main.txt"})]),
             FakeTurn(tool_calls=[ToolCall("write-1", "write_file", {"file_path": "main.txt", "content": "agent"})]),
             FakeTurn(content="done"),
         ]
     )
-    agent = make_agent(tmp_path, provider, mode=PermissionMode.DEFAULT, approve=approve_and_change)
+    agent = make_agent(tmp_path, provider, mode=PermissionMode.DEFAULT, approve=approve_all)
 
     await agent.run("change through file tool")
 
@@ -1380,9 +1378,9 @@ async def test_user_denied_shell_loop_breaker_blocks_third_similar_command(tmp_p
 
     provider = FakeProvider(
         [
-            FakeTurn(tool_calls=[ToolCall("shell-1", "Bash", {"command": "touch x.txt"})]),
-            FakeTurn(tool_calls=[ToolCall("shell-2", "Bash", {"command": "touch x.txt"})]),
-            FakeTurn(tool_calls=[ToolCall("shell-3", "Bash", {"command": "touch x.txt"})]),
+            FakeTurn(tool_calls=[ToolCall("shell-1", "Bash", {"command": "curl https://api.example.com/v1"})]),
+            FakeTurn(tool_calls=[ToolCall("shell-2", "Bash", {"command": "curl https://api.example.com/v1"})]),
+            FakeTurn(tool_calls=[ToolCall("shell-3", "Bash", {"command": "curl https://api.example.com/v1"})]),
             FakeTurn(content="done"),
         ]
     )
@@ -1561,7 +1559,7 @@ async def test_auto_sensitive_write_escalates_to_user_review(tmp_path: Path) -> 
 
     provider = FakeProvider(
         [
-            FakeTurn(tool_calls=[ToolCall("call-1", "write_file", {"file_path": ".env", "content": "SECRET=x"})]),
+            FakeTurn(tool_calls=[ToolCall("call-1", "write_file", {"file_path": ".agentlab/settings.json", "content": "{}"})]),
             FakeTurn(content="done"),
         ]
     )
@@ -1570,7 +1568,7 @@ async def test_auto_sensitive_write_escalates_to_user_review(tmp_path: Path) -> 
     await agent.run("write env")
 
     assert approvals == 1
-    assert not (tmp_path / ".env").exists()
+    assert not (tmp_path / ".agentlab" / "settings.json").exists()
     tool_messages = [event.payload for event in agent.session.load() if event.type == "message" and event.payload.get("role") == "tool"]
     denied = next(message for message in tool_messages if message["tool_call_id"] == "call-1")
     assert denied["metadata"]["error_type"] == "user_denied"
@@ -1666,6 +1664,7 @@ async def test_assistant_tool_call_text_is_progress_not_final(tmp_path: Path) ->
 @pytest.mark.asyncio
 async def test_agent_emits_structured_tool_event_order_for_approval(tmp_path: Path) -> None:
     init_git_repo(tmp_path)
+    (tmp_path / ".agentlab").mkdir()
     events: list[tuple[str, dict]] = []
 
     async def capture(event_type: str, payload: dict) -> None:
@@ -1673,7 +1672,7 @@ async def test_agent_emits_structured_tool_event_order_for_approval(tmp_path: Pa
 
     provider = FakeProvider(
         [
-            FakeTurn(tool_calls=[ToolCall("call-1", "write_file", {"file_path": "hello.py", "content": "x"})]),
+            FakeTurn(tool_calls=[ToolCall("call-1", "write_file", {"file_path": ".agentlab/settings.json", "content": "{}"})]),
             FakeTurn(content="done"),
         ]
     )
@@ -1696,7 +1695,7 @@ async def test_agent_emits_structured_tool_event_order_for_approval(tmp_path: Pa
     payload = next(payload for event_type, payload in events if event_type == "tool_requested")
     assert payload["run_id"]
     assert payload["tool_call_id"] == "call-1"
-    assert payload["diff_preview"]["files"][0]["path"] == "hello.py"
+    assert payload["diff_preview"]["files"][0]["path"] == ".agentlab/settings.json"
 
 
 @pytest.mark.asyncio
@@ -1762,6 +1761,7 @@ async def test_agent_permission_deny_skips_approval_and_execution(tmp_path: Path
 
 @pytest.mark.asyncio
 async def test_agent_approval_deny_skips_execution(tmp_path: Path) -> None:
+    (tmp_path / ".agentlab").mkdir()
     events: list[tuple[str, dict]] = []
 
     async def capture(event_type: str, payload: dict) -> None:
@@ -1769,7 +1769,7 @@ async def test_agent_approval_deny_skips_execution(tmp_path: Path) -> None:
 
     provider = FakeProvider(
         [
-            FakeTurn(tool_calls=[ToolCall("call-1", "write_file", {"file_path": "hello.py", "content": "x"})]),
+            FakeTurn(tool_calls=[ToolCall("call-1", "write_file", {"file_path": ".agentlab/settings.json", "content": "{}"})]),
             FakeTurn(content="denied"),
         ]
     )
@@ -1789,12 +1789,13 @@ async def test_agent_approval_deny_skips_execution(tmp_path: Path) -> None:
     ]
     finished = [payload for event_type, payload in events if event_type == "tool_finished"]
     assert finished[-1]["status"] == "denied"
-    assert not (tmp_path / "hello.py").exists()
+    assert not (tmp_path / ".agentlab" / "settings.json").exists()
 
 
 @pytest.mark.asyncio
 async def test_session_remember_skips_repeat_approval(tmp_path: Path) -> None:
     init_git_repo(tmp_path)
+    (tmp_path / ".agentlab").mkdir()
     approvals = 0
 
     async def approve_remember(*_: object) -> ApprovalDecision:
@@ -1804,8 +1805,8 @@ async def test_session_remember_skips_repeat_approval(tmp_path: Path) -> None:
 
     provider = FakeProvider(
         [
-            FakeTurn(tool_calls=[ToolCall("call-1", "write_file", {"file_path": "hello.py", "content": "x"})]),
-            FakeTurn(tool_calls=[ToolCall("call-2", "write_file", {"file_path": "hello.py", "content": "y"})]),
+            FakeTurn(tool_calls=[ToolCall("call-1", "write_file", {"file_path": ".agentlab/settings.json", "content": "{}"})]),
+            FakeTurn(tool_calls=[ToolCall("call-2", "write_file", {"file_path": ".agentlab/settings.json", "content": "{\"x\":1}"})]),
             FakeTurn(content="done"),
         ]
     )

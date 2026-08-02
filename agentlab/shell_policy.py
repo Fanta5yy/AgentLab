@@ -285,8 +285,12 @@ def _outcome_for(
         return _outcome(PermissionAction.ALLOW, "sandboxed network command uses approved hostname capability", plan)
     if sandboxed and plan.read_only and not plan.unknown:
         return _outcome(PermissionAction.ALLOW, "sandbox-contained read-only Bash command", plan)
-    if sandboxed and effective_policy.workspace_write and not plan.unknown:
-        return _outcome(PermissionAction.ALLOW, f"sandbox-contained Bash command is allowed in {mode.value}", plan)
+    # default 模式对齐 Codex 的 workspace-write 默认档：沙箱内、无网络、无外部写、
+    # AST 可证明安全的 workspace 写直接放行。external_path_write / git 写 /
+    # dependency_install / migration / 网络都在上方分支优先拦截。network+write
+    # 组合（如 curl -o file <host>）故意不在此放行，落到 review。
+    if sandboxed and plan.workspace_write and not plan.network and not plan.external_path_write and not plan.unknown:
+        return _outcome(PermissionAction.ALLOW, f"sandbox-contained workspace write is allowed in {mode.value}", plan)
     return _review_or_block(effective_policy, f"{plan.risk} Bash command requires review", plan)
 
 

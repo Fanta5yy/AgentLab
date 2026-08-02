@@ -432,17 +432,15 @@ WRITE_TOOL_DEFAULTS = {"edit_file", "write_file", "apply_patch"}
 WRITE_TOOL_DEFAULTS |= {"Edit", "Write", "NotebookEdit"}
 SHELL_TOOLS = {"Bash"}
 
-_SENSITIVE_COMPONENTS = {".agentlab", ".ssh", ".aws", ".gnupg", ".azure", ".kube"}
-_SENSITIVE_FILENAMES = {
-    ".mcp.json",
-    ".netrc",
-    ".npmrc",
-    ".pypirc",
-    ".git-credentials",
-    "id_rsa",
-    "id_ed25519",
-}
-_ENV_TEMPLATE_SUFFIXES = (".example", ".sample", ".template")
+# Read-side sensitivity is intentionally narrow: only AgentLab control data and
+# MCP config are denied to file tools. Credential files (.env, ~/.ssh, key
+# material, browser stores) are readable like any workspace file; exfiltration
+# is gated by the network sandbox + hostname approval, and writes are protected
+# by is_protected_write_path / the Seatbelt workspace boundary. This mirrors
+# Claude Code, which has no credential read-deny (only .mcp.json / .claude.json
+# in DANGEROUS_FILES) and relies on network gating plus prompt discipline.
+_SENSITIVE_COMPONENTS = {".agentlab"}
+_SENSITIVE_FILENAMES = {".mcp.json"}
 
 
 def _outcome(
@@ -484,7 +482,16 @@ def resolve_workspace_path(cwd: Path, value: str | Path) -> Path:
 
 
 def sensitive_path_reason(path: Path, cwd: Path | None = None) -> str:
-    """Return the hard read-deny reason shared by file tools and Shell."""
+    """Return the hard read-deny reason shared by file tools and Shell.
+
+    Read-side denial covers only AgentLab control data: the ``.agentlab``
+    directory, workspace ``.mcp.json``, and Git control files (hooks/config).
+    Real credentials (``.env``, ``~/.ssh``, key material, browser stores) are
+    intentionally readable — like Claude Code, the exfiltration boundary is the
+    network sandbox + hostname approval, not a credential read-deny. Writes of
+    control paths remain protected by :func:`is_protected_write_path` and the
+    Seatbelt workspace boundary.
+    """
 
     resolved = path.expanduser().resolve(strict=False)
     workspace = cwd.expanduser().resolve(strict=False) if cwd is not None else None
@@ -498,13 +505,24 @@ def sensitive_path_reason(path: Path, cwd: Path | None = None) -> str:
     lowered = tuple(part.lower() for part in inspected_parts)
     name = resolved.name.lower()
     if any(part in _SENSITIVE_COMPONENTS for part in lowered):
-        return "credential or AgentLab control directory"
+        return "AgentLab control directory"
     if name in _SENSITIVE_FILENAMES:
-        return "credential or tool control file"
-    if name.startswith(".env") and not name.endswith(_ENV_TEMPLATE_SUFFIXES):
-        return "environment secret file"
-    if name.endswith((".pem", ".key", ".p12", ".pfx")):
-        return "private key material"
+        return "AgentLab control file"
+    # Git internal control files are never read by tools; the Seatbelt write
+    # boundary already blocks their modification.
+    if relative_to_workspace is not None:
+        relative_lowered = tuple(part.lower() for part in relative_to_workspace.parts)
+        if any(part in {".git"} for part in relative_lowered) and name in {
+            "hooks",
+            "config",
+            "config.worktree",
+            "config.local",
+            "index",
+            "HEAD",
+            "objects",
+            "refs",
+        }:
+            return "Git internal control path"
 
     roots = sensitive_path_roots(cwd)
     if relative_to_workspace is not None and workspace is not None:
@@ -513,30 +531,23 @@ def sensitive_path_reason(path: Path, cwd: Path | None = None) -> str:
         root = root.resolve(strict=False)
         try:
             resolved.relative_to(root)
-            return "credential store or browser profile"
+            return "AgentLab control data"
         except ValueError:
             continue
     return ""
 
 
 def sensitive_path_roots(cwd: Path | None = None) -> tuple[Path, ...]:
+    """Read-side sensitive roots — AgentLab control data only.
+
+    Credential stores under HOME are deliberately absent: reading them is
+    allowed (network egress is gated), and writing them is already impossible
+    because the Seatbelt profile only grants writes inside the workspace and
+    the exact approved external roots.
+    """
+
     home = Path.home().expanduser().resolve(strict=False)
-    roots = [
-        home / ".agentlab",
-        home / ".ssh",
-        home / ".aws",
-        home / ".gnupg",
-        home / ".azure",
-        home / ".kube",
-        home / ".config" / "gcloud",
-        home / ".config" / "gh",
-        home / ".docker" / "config.json",
-        home / "Library" / "Keychains",
-        home / "Library" / "Application Support" / "Google" / "Chrome",
-        home / "Library" / "Application Support" / "Chromium",
-        home / "Library" / "Application Support" / "Firefox",
-        home / ".mozilla",
-    ]
+    roots = [home / ".agentlab"]
     if cwd is not None:
         workspace = cwd.expanduser().resolve(strict=False)
         roots.extend((workspace / ".agentlab", workspace / ".mcp.json"))
@@ -555,7 +566,7 @@ def is_protected_write_path(path: Path, cwd: Path) -> bool:
         relative_parts = tuple(part.lower() for part in resolved.relative_to(cwd.resolve()).parts)
     except ValueError:
         return False
-    return any(part in {".git", ".claude"} for part in relative_parts)
+    return any(part in {".git", ".agentlab"} for part in relative_parts)
 
 
 def classify_shell_command(command: str) -> PermissionDecision:
@@ -899,7 +910,10 @@ def _decide_tool_permission_outcome(
         )
 
     if ToolCapability.WRITE_WORKSPACE in descriptor.capabilities:
-        if policy.workspace_write:
+        # default 模式对齐 Codex 的 workspace-write 默认档：非破坏性、workspace 内、
+        # 可 rewind 的普通文件写直接放行；破坏性操作（apply_patch delete/move）仍 review。
+        # protected 路径（.git/.agentlab）已在 _requires_protected_path_review 拦截。
+        if policy.workspace_write or not descriptor.destructive:
             return _outcome(
                 PermissionAction.ALLOW,
                 f"{tool_name} writes a normal workspace file in {mode.value} mode",

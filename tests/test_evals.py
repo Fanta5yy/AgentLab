@@ -112,7 +112,7 @@ async def test_headless_permission_recovery_runs_fixture_and_writes_report(tmp_p
     catalog = EvalCatalog(cases_root())
     provider = FakeProvider(
         [
-            FakeTurn(tool_calls=[ToolCall("shell-1", "Bash", {"command": "touch scratch.txt"})]),
+            FakeTurn(tool_calls=[ToolCall("shell-1", "Bash", {"command": "echo x > /tmp/scratch.txt"})]),
             FakeTurn(tool_calls=[ToolCall("read-1", "read_file", {"file_path": "README.md"})]),
             FakeTurn(content="README.md has 8 lines."),
         ]

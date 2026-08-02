@@ -90,8 +90,12 @@ _REMOTE_SCRIPT_RE = re.compile(
 )
 _SHELL_SUBSTITUTION_RE = re.compile(r"\$\(|`|<\(|>\(")
 _REDIRECT_RE = re.compile(r"(?:\d*>>?|\d*<<?|\d*<>|\d*>&\d+|&>>?)")
+# Sensitive references are intentionally narrow: only AgentLab control data
+# and Git internal control files hard-deny a Bash command. Credential files
+# (.env, ~/.ssh, key material) are readable — exfiltration is gated by the
+# network sandbox + hostname approval, mirroring Claude Code.
 _SENSITIVE_PATH_RE = re.compile(
-    r"(?:^|[\s'\"/=])(?:~/(?:\.ssh|\.aws|\.config/agentlab)|\.agentlab(?:/|$)|\.mcp\.json(?:\s|$)|\.env(?:$|\.(?!example(?:$|\s)|sample(?:$|\s)|template(?:$|\s))))",
+    r"(?:^|[\s'\"/=])(?:\.agentlab(?:/|$)|\.mcp\.json(?:\s|$)|(?:\./)?\.git/[^\s'\";|&]+)",
     re.IGNORECASE,
 )
 

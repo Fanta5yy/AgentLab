@@ -34,9 +34,12 @@ def test_profile_grants_metadata_for_every_workspace_ancestor_but_never_write_ac
 def test_profile_sensitive_denies_override_workspace_write_root(tmp_path: Path) -> None:
     profile = compile_seatbelt_profile(_policy(tmp_path))
 
-    assert "(deny file-read-data" in profile
+    # Control paths are denied for both read and write; .env / key material are
+    # no longer read-denied (network egress is gated).
+    assert "(deny file-read*" in profile
     assert "(deny file-write*" in profile
     assert ".agentlab" in profile
+    assert ".env" not in profile
 
 
 def test_sandbox_violation_detection_reports_masked_filesystem_failure_and_blocked_host() -> None:

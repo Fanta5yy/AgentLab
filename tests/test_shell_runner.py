@@ -189,7 +189,7 @@ async def test_background_prompt_is_stopped_as_awaiting_input(tmp_path: Path) ->
 
 
 @pytest.mark.asyncio
-async def test_seatbelt_blocks_sensitive_file_reads_and_git_controls(tmp_path: Path) -> None:
+async def test_seatbelt_allows_env_reads_but_blocks_git_control_writes(tmp_path: Path) -> None:
     (tmp_path / ".env").write_text("SECRET=1\n", encoding="utf-8")
     (tmp_path / ".git" / "hooks").mkdir(parents=True)
     session = _session(tmp_path)
@@ -199,15 +199,17 @@ async def test_seatbelt_blocks_sensitive_file_reads_and_git_controls(tmp_path: P
     secret = await registry.run_validated("Bash", {"command": "cat .env"}, _context(session, config))
     hook = await registry.run_validated("Bash", {"command": "touch .git/hooks/pre-commit"}, _context(session, config))
 
-    assert secret.status == ToolStatus.DENIED
-    assert "SECRET=1" not in secret.content
+    # .env is readable like any workspace file (network egress gates exfiltration).
+    assert secret.status == ToolStatus.OK, secret.content
+    assert "SECRET=1" in secret.content
+    # Git internal control paths remain hard-denied.
     assert hook.status == ToolStatus.DENIED
     await session.shell_jobs.stop_all()
     session.close()
 
 
 @pytest.mark.asyncio
-async def test_seatbelt_allows_sensitive_workspace_metadata_but_denies_content_and_writes(tmp_path: Path) -> None:
+async def test_seatbelt_blocks_control_path_reads_writes_but_allows_env_writes(tmp_path: Path) -> None:
     (tmp_path / ".env").write_text("SECRET=1\n", encoding="utf-8")
     agentlab_dir = tmp_path / ".agentlab"
     agentlab_dir.mkdir()
@@ -226,13 +228,15 @@ async def test_seatbelt_allows_sensitive_workspace_metadata_but_denies_content_a
     assert listing.metadata["return_code"] == 0
     assert ".agentlab" in listing.content
     assert ".env" in listing.content
+    # AgentLab control data stays hard-denied for both read and write.
     assert secret.status == ToolStatus.DENIED
     assert "private history" not in secret.content
     assert secret.metadata["shell_sensitive_path_reference"] is True
     assert write.status == ToolStatus.DENIED
     assert not (agentlab_dir / "blocked.txt").exists()
-    assert dynamic_env_write.status == ToolStatus.DENIED
-    assert not (tmp_path / ".env.generated").exists()
+    # .env is a normal workspace file now — writable and rewindable.
+    assert dynamic_env_write.status == ToolStatus.OK, dynamic_env_write.content
+    assert (tmp_path / ".env.generated").exists()
     await session.shell_jobs.stop_all()
     session.close()
 

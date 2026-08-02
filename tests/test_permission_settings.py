@@ -276,17 +276,19 @@ def test_project_trust_expires_when_git_identity_changes(tmp_path: Path) -> None
 
 
 def test_dangerous_bypass_is_a_modifier_and_keeps_protected_paths_blocked(tmp_path: Path) -> None:
+    (tmp_path / ".agentlab").mkdir()
     unauthorized = AgentRunConfig(
         permission_context=PermissionContext(mode=PermissionMode.DEFAULT),
     )
-    denied = decide_tool_permission_outcome(
+    # default 模式对齐 Codex workspace-write：非破坏性 workspace 写直接放行。
+    allowed = decide_tool_permission_outcome(
         mode=PermissionMode.DEFAULT,
         tool_name="write_file",
         arguments={"file_path": "normal.py", "content": "x"},
         cwd=tmp_path,
         run_config=unauthorized,
     )
-    assert denied.action == PermissionAction.REVIEW_REQUIRED
+    assert allowed.action == PermissionAction.ALLOW
 
     authorized = AgentRunConfig(
         permission_context=PermissionContext(mode=PermissionMode.DEFAULT, dangerous_bypass=True),
@@ -301,10 +303,12 @@ def test_dangerous_bypass_is_a_modifier_and_keeps_protected_paths_blocked(tmp_pa
         )
         == PermissionDecision.ALLOW
     )
+    # Control paths stay protected even under dangerous bypass: the review is
+    # suppressed to blocked_by_mode because bypass forces approval_policy=never.
     protected = decide_tool_permission_outcome(
         mode=PermissionMode.DEFAULT,
         tool_name="write_file",
-        arguments={"file_path": ".env", "content": "SECRET=x"},
+        arguments={"file_path": ".agentlab/settings.json", "content": "{}"},
         cwd=tmp_path,
         run_config=authorized,
     )

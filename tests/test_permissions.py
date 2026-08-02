@@ -70,15 +70,21 @@ def test_default_write_asks_but_read_allows(tmp_path: Path) -> None:
     )
 
 
-def test_broad_reads_keep_secrets_protected_and_env_templates_available(tmp_path: Path) -> None:
+def test_broad_reads_allow_env_but_control_paths_stay_denied(tmp_path: Path) -> None:
     outside = tmp_path.parent / "other-source.py"
     outside.write_text("print('source')\n", encoding="utf-8")
     (tmp_path / ".env").write_text("TOKEN=secret\n", encoding="utf-8")
     (tmp_path / ".env.example").write_text("TOKEN=replace-me\n", encoding="utf-8")
+    (tmp_path / ".agentlab").mkdir()
+    (tmp_path / ".agentlab" / "settings.json").write_text("{}", encoding="utf-8")
 
     assert decide_tool_permission(mode=PermissionMode.DEFAULT, tool_name="read_file", arguments={"file_path": str(outside)}, cwd=tmp_path) == PermissionDecision.ALLOW
-    assert decide_tool_permission(mode=PermissionMode.DEFAULT, tool_name="read_file", arguments={"file_path": ".env"}, cwd=tmp_path) == PermissionDecision.DENY
+    # .env is readable like any workspace file; exfiltration is gated by the
+    # network sandbox + hostname approval (aligned with Claude Code).
+    assert decide_tool_permission(mode=PermissionMode.DEFAULT, tool_name="read_file", arguments={"file_path": ".env"}, cwd=tmp_path) == PermissionDecision.ALLOW
     assert decide_tool_permission(mode=PermissionMode.DEFAULT, tool_name="read_file", arguments={"file_path": ".env.example"}, cwd=tmp_path) == PermissionDecision.ALLOW
+    # AgentLab control data stays hard-denied on read.
+    assert decide_tool_permission(mode=PermissionMode.DEFAULT, tool_name="read_file", arguments={"file_path": ".agentlab/settings.json"}, cwd=tmp_path) == PermissionDecision.DENY
 
 
 def test_external_write_grant_is_exact_and_call_scoped(tmp_path: Path) -> None:
@@ -224,7 +230,7 @@ async def test_successful_search_issues_exact_run_scoped_fetch_grant(tmp_path: P
             arguments={"file_path": "hello.py"},
             cwd=tmp_path,
         )
-        == PermissionDecision.ASK
+        == PermissionDecision.ALLOW
     )
 
 
@@ -265,8 +271,12 @@ def test_apply_patch_permission_checks_all_paths_and_modes(tmp_path: Path) -> No
     patch = "*** Begin Patch\n*** Add File: src/a.py\n+x\n*** Add File: tests/test_a.py\n+x\n*** End Patch"
     annotations = ToolAnnotations(read_only=False, side_effects=True, capabilities=("write_workspace",), permission_subject="Edit")
 
-    assert decide_tool_permission(mode=PermissionMode.DEFAULT, tool_name="apply_patch", tool_annotations=annotations, arguments={"patch": patch}, cwd=tmp_path) == PermissionDecision.ASK
+    # Non-destructive workspace writes are auto-allowed in default mode (Codex-style workspace-write).
+    assert decide_tool_permission(mode=PermissionMode.DEFAULT, tool_name="apply_patch", tool_annotations=annotations, arguments={"patch": patch}, cwd=tmp_path) == PermissionDecision.ALLOW
     assert decide_tool_permission(mode=PermissionMode.PLAN, tool_name="apply_patch", tool_annotations=annotations, arguments={"patch": patch}, cwd=tmp_path) == PermissionDecision.DENY
+
+    destructive = "*** Begin Patch\n*** Delete File: src/legacy.py\n*** End Patch"
+    assert decide_tool_permission(mode=PermissionMode.DEFAULT, tool_name="apply_patch", tool_annotations=annotations, arguments={"patch": destructive}, cwd=tmp_path) == PermissionDecision.ASK
 
     allowed = decide_tool_permission_outcome(
         mode=PermissionMode.DEFAULT,
@@ -286,7 +296,12 @@ def test_apply_patch_permission_checks_all_paths_and_modes(tmp_path: Path) -> No
     )
 
     assert allowed.action == PermissionAction.ALLOW
-    assert partial.action == PermissionAction.REVIEW_REQUIRED
+    assert "matched_rule" in allowed.metadata
+    # Edit(src/**) does not cover tests/test_a.py, so the rule must NOT match
+    # the full patch; default mode still auto-allows the non-destructive write,
+    # but without a matched rule.
+    assert partial.action == PermissionAction.ALLOW
+    assert "matched_rule" not in partial.metadata
 
 
 def test_readonly_builtin_agent_is_auto_allowed(tmp_path: Path) -> None:
@@ -437,7 +452,8 @@ def test_verification_shell_commands_are_narrow_and_sandboxed(tmp_path: Path) ->
     assert report.risk == "workspace_write"
     assert report.workspace_write is True
     assert report.workspace_write is True
-    assert report.permission_decision == PermissionDecision.ASK
+    # Sandbox-contained workspace writes are auto-allowed in default mode.
+    assert report.permission_decision == PermissionDecision.ALLOW
 
     assert shell_policy_report(command="pytest -q > result.txt", mode=PermissionMode.DEFAULT, cwd=tmp_path).workspace_write
     assert shell_policy_report(command="pytest -q | tee result.txt", mode=PermissionMode.DEFAULT, cwd=tmp_path).workspace_write
@@ -651,15 +667,14 @@ def test_shell_policy_structured_outcomes(tmp_path: Path) -> None:
 
 
 def test_write_outcome_requires_review_for_protected_paths(tmp_path: Path) -> None:
-    outcome = decide_tool_permission_outcome(
+    # .env is a normal workspace write now (not a protected path).
+    env_write = decide_tool_permission_outcome(
         mode=PermissionMode.AUTO,
         tool_name="write_file",
         arguments={"file_path": ".env", "content": "SECRET=1"},
         cwd=tmp_path,
     )
-    assert outcome.action == PermissionAction.REVIEW_REQUIRED
-    assert "protected" in outcome.reason
-    assert outcome.metadata["protected_path"] is True
+    assert env_write.action == PermissionAction.ALLOW
 
     normal = decide_tool_permission_outcome(
         mode=PermissionMode.AUTO,
@@ -668,6 +683,17 @@ def test_write_outcome_requires_review_for_protected_paths(tmp_path: Path) -> No
         cwd=tmp_path,
     )
     assert normal.action == PermissionAction.ALLOW
+
+    # Control paths (.agentlab / .git) stay protected on write.
+    protected = decide_tool_permission_outcome(
+        mode=PermissionMode.AUTO,
+        tool_name="write_file",
+        arguments={"file_path": ".agentlab/settings.json", "content": "{}"},
+        cwd=tmp_path,
+    )
+    assert protected.action == PermissionAction.REVIEW_REQUIRED
+    assert "protected" in protected.reason
+    assert protected.metadata["protected_path"] is True
 
 
 def test_plan_mode_allows_only_plan_artifact_writes(tmp_path: Path) -> None:
@@ -704,7 +730,9 @@ def test_plan_mode_allows_only_plan_artifact_writes(tmp_path: Path) -> None:
 def test_legacy_shell_toml_does_not_participate_in_runtime_policy(tmp_path: Path) -> None:
     (tmp_path / "agentlab.toml").write_text('[shell]\ndeny=["pytest"]\n', encoding="utf-8")
     report = shell_policy_report(command="pytest", mode=PermissionMode.DEFAULT, cwd=tmp_path)
-    assert report.permission_decision == (PermissionDecision.ASK if report.sandbox_available else PermissionDecision.DENY)
+    # Legacy toml deny rules never participate; pytest is a sandbox-contained
+    # workspace write and auto-allowed when the backend is available.
+    assert report.permission_decision == (PermissionDecision.ALLOW if report.sandbox_available else PermissionDecision.DENY)
     assert shell_policy_report(command="rg secret .", mode=PermissionMode.DEFAULT, cwd=tmp_path).permission_decision == PermissionDecision.ALLOW
     assert shell_policy_report(command="npm run lint", mode=PermissionMode.DEFAULT, cwd=tmp_path).permission_decision == PermissionDecision.ASK
 
@@ -806,10 +834,12 @@ def test_bash_rules_match_every_compound_subcommand_and_strip_only_safe_prefixes
         cwd=tmp_path,
         run_config=config,
     ).action == PermissionAction.ALLOW
+    # `Bash(rg *)` must not match the second subcommand; curl needs network
+    # approval, so the compound stays review-required even though rg is covered.
     assert decide_tool_permission_outcome(
         mode=PermissionMode.DEFAULT,
         tool_name="Bash",
-        arguments={"command": "rg hello . && touch changed"},
+        arguments={"command": "rg hello . && curl https://api.example.com/v1"},
         cwd=tmp_path,
         run_config=config,
     ).action == PermissionAction.REVIEW_REQUIRED

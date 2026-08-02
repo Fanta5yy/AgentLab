@@ -258,20 +258,21 @@ def compile_seatbelt_profile(policy: EffectiveSandboxPolicy) -> str:
 
 
 def _sensitive_denies(workspace: Path, policy: EffectiveSandboxPolicy) -> list[str]:
-    home = Path.home().resolve()
-    credential_files = [home / ".netrc", home / ".npmrc", home / ".pypirc", home / ".git-credentials"]
+    lines: list[str] = []
+    # Credential files (.env, ~/.ssh, key material, browser stores) are
+    # intentionally readable: exfiltration is gated by the loopback network
+    # proxy + hostname approval, mirroring Claude Code. Only AgentLab control
+    # data stays denied at the OS boundary. Writes of credentials are already
+    # impossible because the profile only grants writes inside the workspace
+    # and the exact approved external roots.
     workspace_sensitive = {
         (workspace / ".agentlab").resolve(strict=False),
         (workspace / ".mcp.json").resolve(strict=False),
     }
-    lines = [
-        _deny_secret_env_paths("file-read-data"),
-        _deny_secret_env_paths("file-write*"),
-        _deny_key_files("file-read-data"),
-        _deny_key_files("file-write*"),
-    ]
-    for path in (*sensitive_path_roots(workspace), *credential_files):
+    for path in sensitive_path_roots(workspace):
         resolved = path.resolve(strict=False)
+        # Workspace control paths stay listable (metadata) but deny content
+        # reads; HOME control data is denied wholesale.
         read_operation = "file-read-data" if resolved in workspace_sensitive else "file-read*"
         lines.append(_deny_path(read_operation, resolved))
         lines.append(_deny_path("file-write*", resolved))
@@ -305,20 +306,6 @@ def _deny_path(operation: str, path: Path, *, literal: bool = False) -> str:
     return f'(deny {operation} ({form} "{_escape_sb(path.resolve(strict=False))}"))'
 
 
-def _deny_secret_env_paths(operation: str) -> str:
-    non_example = r"e($|[^x/][^/]*|x($|[^a/][^/]*|a($|[^m/][^/]*|m($|[^p/][^/]*|p($|[^l/][^/]*|l($|[^e/][^/]*|e[^/]+)))))))"
-    non_sample = r"s($|[^a/][^/]*|a($|[^m/][^/]*|m($|[^p/][^/]*|p($|[^l/][^/]*|l($|[^e/][^/]*|e[^/]+)))))"
-    non_template = r"t($|[^e/][^/]*|e($|[^m/][^/]*|m($|[^p/][^/]*|p($|[^l/][^/]*|l($|[^a/][^/]*|a($|[^t/][^/]*|t($|[^e/][^/]*|e[^/]+))))))))"
-    protected_suffix = rf"[^est/][^/]*|{non_example}|{non_sample}|{non_template}"
-    pattern = rf"(^|/)\.env($|\.({protected_suffix}))"
-    return f'(deny {operation} (regex #"{_escape_sb_regex(pattern)}"))'
-
-
-def _deny_key_files(operation: str) -> str:
-    pattern = r"\.(pem|key|p12|pfx)$"
-    return f'(deny {operation} (regex #"{_escape_sb_regex(pattern)}"))'
-
-
 def _resolve_setting_path(workspace: Path, value: str) -> Path:
     path = Path(value).expanduser()
     return path.resolve(strict=False) if path.is_absolute() else (workspace / path).resolve(strict=False)
@@ -326,7 +313,3 @@ def _resolve_setting_path(workspace: Path, value: str) -> Path:
 
 def _escape_sb(path: Path) -> str:
     return str(path).replace("\\", "\\\\").replace('"', '\\"')
-
-
-def _escape_sb_regex(pattern: str) -> str:
-    return pattern.replace('"', '\\"')
