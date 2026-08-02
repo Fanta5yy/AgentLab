@@ -149,16 +149,12 @@ class PromptBuilder:
                 cache_class="stable",
                 content=(
                     "# Tool Strategy\n"
-                    "For repository exploration use the dedicated Claude Code style tools: Read for file contents "
-                    "(file_path must be absolute; do not use cat/head/tail), Glob for recursive filename discovery "
-                    "(not find or recursive ls), Grep for content search (not grep or rg), Edit for targeted replacements, Write for "
-                    "complete new-file content, and NotebookEdit for notebook cells. Bash remains available for "
-                    "an immediate directory listing such as ls or ls -la, Git, builds, tests, and system operations, but do not use it for work the "
-                    "dedicated file tools can express. Use the shell only when no dedicated tool can perform the required system "
-                    "operation. Read the target file before editing it. Run independent read-only tool calls "
-                    "in parallel when their inputs do not depend on one another; keep dependent or "
-                    "side-effecting calls sequential. Delegate only isolated work and do not duplicate a "
-                    "subagent's assigned investigation."
+                    "Prefer the dedicated file and web tools whose description and usage guidance express the "
+                    "operation, over a shell command that only approximates the same work. Each tool's usage "
+                    "guidance states what it is for and when to prefer it. Read the target file before editing it. "
+                    "Run independent read-only tool calls in parallel when their inputs do not depend on one "
+                    "another; keep dependent or side-effecting calls sequential. Delegate only isolated work and "
+                    "do not duplicate a subagent's assigned investigation."
                 ),
             ),
             PromptSection(

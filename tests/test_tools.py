@@ -83,7 +83,19 @@ def test_core_tool_schemas_include_usage_guidance(tmp_path: Path) -> None:
     assert "Usage guidance:" in read_description
     assert "before editing" in read_description
     assert "old text" in edit_description
+
+    # Bash carries a Claude Code-style usage manual: dedicated-tool preference,
+    # command composition, background handling, git protocol, and sandbox rules.
+    assert "Usage guidance:" in shell_description
     assert "dedicated file tool" in shell_description
+    assert "Read for file contents" in shell_description
+    assert "NOT cat" in shell_description
+    assert "run_in_background" in shell_description
+    assert "&&" in shell_description
+    assert "## Git" in shell_description
+    assert "## Sandbox" in shell_description
+    # AgentLab has no model-visible sandbox bypass: the manual must never teach one.
+    assert "dangerouslyDisableSandbox" not in shell_description
 
 
 @pytest.mark.asyncio
