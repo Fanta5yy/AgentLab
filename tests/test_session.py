@@ -48,6 +48,24 @@ def test_runtime_resume_and_catalog_use_v9_transcript(tmp_path: Path) -> None:
     assert summaries[0].event_count == 4
 
 
+def test_model_selection_is_stored_as_session_metadata_and_projects_on_resume(tmp_path: Path) -> None:
+    session = runtime(tmp_path)
+    session.append("model_selection", {"provider": "deepseek", "model": "deepseek-v4-pro", "effort": "high"})
+    session_id = session.session_id
+    session.close()
+
+    entries = TranscriptReader(session.transcript_path, session_id).read_all()
+    assert entries[-1].type == "session_metadata"
+    assert entries[-1].payload == {
+        "kind": "model_selection",
+        "provider": "deepseek",
+        "model": "deepseek-v4-pro",
+        "effort": "high",
+    }
+    restored = runtime(tmp_path, session_id)
+    assert restored.load()[-1].type == "model_selection"
+
+
 def test_runtime_rejects_invalid_transcript_data(tmp_path: Path) -> None:
     workspace = tmp_path / "workspace"
     workspace.mkdir()

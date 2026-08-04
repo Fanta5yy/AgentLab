@@ -286,8 +286,15 @@ class SessionRuntime:
 
     def append(self, event_type: str, payload: dict[str, Any], *, force_fsync: bool = False) -> SessionEvent:
         data = dict(payload)
+        # Model selection is session metadata, not a new transcript record
+        # family. Normalize callers from the early implementation so one bad
+        # slash command cannot poison the transcript writer.
+        if event_type == "model_selection":
+            event_type = "session_metadata"
+            data = {"kind": "model_selection", **data}
         entry = self.writer.append(event_type, data, force_fsync=force_fsync)
-        return SessionEvent(event_type, data, entry.timestamp, entry.entry_id)
+        projected_type = str(data.get("kind") or event_type)
+        return SessionEvent(projected_type, data, entry.timestamp, entry.entry_id)
 
     def append_message(self, payload: dict[str, Any], *, force_fsync: bool = False) -> SessionEvent:
         message = dict(payload)
@@ -785,8 +792,8 @@ class SessionRuntime:
             state[steer_id] = dict(event.payload)
         return [state[item] for item in order if state[item].get("status") == "queued"]
 
-    def append_session_meta(self, payload: dict[str, Any]) -> SessionEvent:
-        return self.append("session_metadata", payload)
+    def append_session_meta(self, payload: dict[str, Any], *, force_fsync: bool = False) -> SessionEvent:
+        return self.append("session_metadata", payload, force_fsync=force_fsync)
 
     def set_title(self, title: str) -> SessionEvent:
         title = " ".join(title.split()).strip()
@@ -901,24 +908,6 @@ class SessionRuntime:
         self.append_task_reminder(reason="compact")
         return SessionEvent("compact_boundary", data, entry.timestamp, entry.entry_id)
 
-    def append_microcompaction(self, payload: dict[str, Any]) -> SessionEvent:
-        """Persist a cheap tool-result cleanup without changing the message projection."""
-
-        self.writer.flush()
-        data = dict(payload)
-        data.setdefault("compaction_id", f"microcompact-{uuid4().hex[:10]}")
-        data.setdefault("trigger", "auto")
-        phase = str(data.get("phase") or "pre_model")
-        data["phase"] = phase if phase in {"pre_model", "post_tool", "on_context_overflow"} else "pre_model"
-        data.setdefault("pre_tokens", 0)
-        data.setdefault("post_tokens", 0)
-        data.setdefault("summary_tokens", 0)
-        data.setdefault("messages_summarized", 0)
-        data.setdefault("source_message_ids", [])
-        data.setdefault("quality_warnings", [])
-        entry = self.writer.append("microcompact_boundary", data, force_fsync=True)
-        return SessionEvent("microcompact_boundary", data, entry.timestamp, entry.entry_id)
-
     def append_context_injection(self, payload: dict[str, Any]) -> SessionEvent:
         """Persist hook-owned context without fabricating a conversation turn."""
 
@@ -936,19 +925,6 @@ class SessionRuntime:
         }
         entry = self.writer.append("context_injection", data, force_fsync=True)
         return SessionEvent("context_injection", data, entry.timestamp, entry.entry_id)
-
-    def active_microcompact_ids(self) -> set[str]:
-        """Return tool/message ids cleared after the latest full compact."""
-
-        entries = self.reader.logical_entries(repair=True)
-        boundary_seq = max((entry.seq for entry in entries if entry.type == "compact_boundary"), default=-1)
-        result: set[str] = set()
-        for entry in entries:
-            if entry.type != "microcompact_boundary" or entry.seq <= boundary_seq:
-                continue
-            result.update(str(item) for item in entry.payload.get("cleared_message_ids", []) if item)
-            result.update(str(item) for item in entry.payload.get("cleared_tool_call_ids", []) if item)
-        return result
 
     def messages(self) -> list[dict[str, Any]]:
         return self.reader.messages(repair=True)

@@ -404,11 +404,11 @@ class TranscriptEntryWidget(Static):
 
         metadata = entry.metadata
         direction = str(metadata.get("direction") or "full")
-        micro = entry.title == "Microcompacted"
-        label = "Microcompacted old tool results" if micro else "Compacted"
-        if not micro and direction == "from":
+        legacy_microcompact = entry.title == "Legacy microcompact (audit)"
+        label = "Legacy microcompact (audit only)" if legacy_microcompact else "Compacted"
+        if not legacy_microcompact and direction == "from":
             label += " from here"
-        elif not micro and direction == "up_to":
+        elif not legacy_microcompact and direction == "up_to":
             label += " up to here"
         heading = _render_compaction_complete_divider(label, metadata, width=width, colors=colors)
         if not entry.expanded:

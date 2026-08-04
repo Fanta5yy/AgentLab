@@ -372,10 +372,13 @@ async def test_read_tool_result_requires_exact_content_addressed_ref(tmp_path: P
     path = session.write_tool_result_artifact(tool_call_id="call-1", tool_name="web_search", content=large)["tool_result_path"]
 
     result = await registry.run_validated("read_tool_result", {"path": path, "max_bytes": 20}, ToolExecutionContext(session=session))
+    short = await registry.run_validated("read_tool_result", {"path": path[:26]}, ToolExecutionContext(session=session))
 
     assert result.status == ToolStatus.OK
     assert result.metadata["tool_result_path"] == path
     assert result.content.startswith("status=ok")
+    assert short.status == ToolStatus.ERROR
+    assert short.metadata["error_type"] == "artifact_path_invalid"
 
 
 @pytest.mark.asyncio

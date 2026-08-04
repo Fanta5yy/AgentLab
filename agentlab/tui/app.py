@@ -23,6 +23,8 @@ from textual.widgets import TextArea
 
 from agentlab import __version__
 from agentlab.config import DEFAULT_MODEL
+from agentlab.model_config import all_models, resolve_model
+from agentlab.model_config import persist_api_key
 from agentlab.core.agent import AgentRunResult, ApprovalCallback, PlanReviewCallback, SandboxReviewCallback, UserInputCallback
 from agentlab.core.models import (
     AgentRunConfig,
@@ -441,7 +443,7 @@ class AgentLabApp(App[None]):
         self,
         *,
         cwd: Path,
-        model: str = DEFAULT_MODEL,
+        model: str | None = None,
         permission_mode: PermissionMode = PermissionMode.DEFAULT,
         resume_session: str | None = None,
         debug: bool = False,
@@ -469,7 +471,7 @@ class AgentLabApp(App[None]):
         self.state.theme.syntax_highlighting = self.tui_config.syntax_highlighting
         self.state.footer = FooterState(
             mode=PermissionMode.normalize(permission_mode).value,
-            model=model,
+            model=model or DEFAULT_MODEL,
             cwd=str(cwd.resolve()),
             git_branch=_git_branch(cwd.resolve()),
         )
@@ -662,6 +664,19 @@ class AgentLabApp(App[None]):
         host.begin_btw(message.question)
         self._btw_task = asyncio.create_task(self._run_btw_question(message.question, previous))
 
+    async def on_secondary_overlay_host_secret_submitted(self, message: SecondaryOverlayHost.SecretSubmitted) -> None:
+        try:
+            persist_api_key("deepseek", message.value)
+            self.runtime.provider = None
+            self.runtime.set_model(self.runtime.model)
+            route = self.query_one(SecondaryOverlayHost).current
+            if route is not None:
+                route.notice = "API key saved"
+                self.query_one(SecondaryOverlayHost).dismiss_current()
+        except Exception as exc:
+            message.route.notice = str(exc)
+            self.query_one(SecondaryOverlayHost).refresh_view()
+
     async def on_secondary_overlay_host_btw_cancelled(self, _: SecondaryOverlayHost.BtwCancelled) -> None:
         self._cancel_btw()
         self.query_one(SecondaryOverlayHost).finish_btw(error="Cancelled")
@@ -772,8 +787,8 @@ class AgentLabApp(App[None]):
             self.state.footer.context_window = int(payload.get("context_window_tokens") or 0)
             self.state.footer.context_remaining = int(payload.get("remaining_tokens") or 0)
             self.state.footer.context_auto_threshold = int(payload.get("compact_trigger_tokens") or 0)
-        if event_type in {"context_compacted", "microcompact_end", "microcompaction_finished"}:
-            self.state.footer.context_last_compact = "micro" if event_type != "context_compacted" else "full"
+        if event_type == "context_compacted":
+            self.state.footer.context_last_compact = "full"
         if event_type in {"run_auto_continued", "run_paused", "run_finished"}:
             usage = dict(payload.get("usage") or {})
             self.state.footer.main_model_calls = int(usage.get("main_model_calls") or payload.get("main_model_calls") or payload.get("model_calls") or 0)
@@ -2014,10 +2029,8 @@ class AgentLabApp(App[None]):
         editor.focus()
 
     async def _select_model(self, value: str) -> None:
-        if value == "__custom__":
-            editor = self.query_one(PromptEditor)
-            editor.load_text("/model ")
-            editor.focus()
+        if value == "__configure__":
+            self.query_one(SecondaryOverlayHost).open(OverlayRoute("secret", "Configure DeepSeek API key"))
             return
         await self._cmd_model(value)
 
@@ -2083,6 +2096,7 @@ class AgentLabApp(App[None]):
         register("exit", "Exit AgentLab", self._cmd_exit, category="Session")
         register("config", "Open configuration controls", self._cmd_config, aliases=("settings",), category="Configuration", kind=CommandKind.PANEL)
         register("model", "Show or set the session model", self._cmd_model, argument_hint="[NAME]", category="Configuration", kind=CommandKind.PANEL)
+        register("effort", "Choose the current model's reasoning level", self._cmd_effort, argument_hint="[off|low|high|xhigh|max|auto]", category="Configuration", kind=CommandKind.PANEL)
         register("theme", "Choose a visual color theme", self._cmd_theme, argument_hint="[claude|codex|opencode|dracula|kimi]", category="Configuration", kind=CommandKind.PANEL)
         register("permissions", "Manage permission mode and rules", self._cmd_permissions, aliases=("allowed-tools",), category="Configuration", kind=CommandKind.PANEL)
         register("mcp", "Inspect MCP servers and tools", self._cmd_mcp, argument_hint="[refresh|tools]", category="Configuration", kind=CommandKind.PANEL)
@@ -2175,19 +2189,50 @@ class AgentLabApp(App[None]):
 
     async def _cmd_model(self, rest: str) -> None:
         if rest:
-            self.runtime.set_model(rest)
+            try:
+                self.runtime.set_model(rest)
+            except (ValueError, RuntimeError) as exc:
+                await self._add_system(str(exc))
+                return
             self.state.footer.model = self.runtime.model
             await self._add_system(f"model {self.runtime.model}")
+            if self.runtime.credential_source == "missing":
+                self.query_one(SecondaryOverlayHost).open(OverlayRoute("secret", "Configure DeepSeek API key"))
             return
         self._open_command_panel(
             "Model",
             [
-                CommandPanelItem(DEFAULT_MODEL, value=DEFAULT_MODEL, detail="default"),
-                CommandPanelItem(self.runtime.model, value=self.runtime.model, detail="current"),
-                CommandPanelItem("Custom model…", value="__custom__", detail="enter a provider model name"),
-            ],
+                CommandPanelItem(
+                    f"{spec.label} ({spec.model_id})",
+                    value=spec.model_id,
+                    detail=("current · " if spec.model_id == self.runtime.model else "") + f"API key: {self.runtime.credential_source}",
+                )
+                for spec in all_models()
+            ] + [CommandPanelItem("Configure / reconfigure DeepSeek API key", value="__configure__", detail=f"current source: {self.runtime.credential_source}")],
             self._select_model,
         )
+
+    async def _cmd_effort(self, rest: str) -> None:
+        value = rest.strip().lower()
+        if value == "auto":
+            value = ""
+        if value:
+            try:
+                selection = self.runtime.set_effort(value)
+            except (ValueError, RuntimeError) as exc:
+                await self._add_system(str(exc))
+                return
+            await self._add_system(f"effort {selection.effort or 'auto'}")
+            return
+        spec = resolve_model(self.runtime.model)
+        self._open_command_panel(
+            f"Effort · {spec.label}",
+            [CommandPanelItem(option.label, value=option.id, detail=f"{option.detail} · effective: {option.effective_label}") for option in spec.effort_options],
+            self._select_effort,
+        )
+
+    async def _select_effort(self, value: str) -> None:
+        await self._cmd_effort(value)
 
     async def _cmd_resume(self, rest: str) -> None:
         session_id = rest.strip()
@@ -2341,7 +2386,7 @@ class AgentLabApp(App[None]):
     async def _cmd_status(self, _: str) -> None:
         active, window = self.runtime.context_usage()
         await self._add_system(
-            f"cwd {self.cwd}\nmodel {self.model}\nmode {self.permission_mode.value}\n"
+            f"cwd {self.cwd}\nmodel {self.model}\neffort {self.runtime.effort}\ncredential {self.runtime.credential_source}\nmode {self.permission_mode.value}\n"
             f"session {self.store.session_id}\ncontext {active:,}/{window:,}\n"
             f"queue {len(self.state.queue.items)}\ntasks {len(self.state.workspace.tasks)}\nagents {len(self.state.workspace.agents)}"
         )
@@ -2579,7 +2624,7 @@ class AgentLabApp(App[None]):
             records = self.store.list_compactions()
             micro = self.store.list_microcompactions()
             lines = [f"- {item.compaction_id} {item.strategy} {item.before_tokens}->{item.after_tokens}" for item in records]
-            lines.extend(f"- {item.get('compaction_id', 'microcompact')} microcompact freed={item.get('tokens_freed', 0)}" for item in micro)
+            lines.extend(f"- {item.get('compaction_id', 'microcompact')} legacy microcompact (audit) freed={item.get('tokens_freed', 0)}" for item in micro)
             await self._add_system("Compactions:\n" + "\n".join(lines))
             return
         if rest.startswith("show"):
@@ -2854,7 +2899,7 @@ class AgentLabApp(App[None]):
             await self._add_system(f"MCP failed: {_safe_error(exc)}")
 
     async def _cmd_doctor(self, _: str) -> None:
-        key = "set" if os.getenv("DEEPSEEK_API_KEY") else "missing"
+        key = self.runtime.credential_source
         parser = shell_parser_diagnostic()
         shell = shell_config_from_run_config(self.runtime.run_config)
         sandbox = shell_sandbox_backend(shell).status()
@@ -2871,7 +2916,7 @@ class AgentLabApp(App[None]):
             else f"unavailable ({parser.error_code or 'tree_sitter_failure'}); run uv sync"
         )
         await self._add_system(
-            f"Doctor:\n- workspace: {self.cwd}\n- DEEPSEEK_API_KEY: {key}\n"
+            f"Doctor:\n- workspace: {self.cwd}\n- model: {self.runtime.model}\n- effort: {self.runtime.effort}\n- DEEPSEEK_API_KEY source: {key}\n"
             f"- shell AST parser: {parser_status}\n- session schema: {self.store.schema_version}\n"
             f"- sandbox: {sandbox.backend} {'available' if sandbox.available else 'unavailable'} ({sandbox.reason})\n"
             f"- sandbox profile: {sandbox.profile_compilation}; capabilities: {', '.join(sandbox.capabilities) or 'none'}\n"

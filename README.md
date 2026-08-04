@@ -40,7 +40,7 @@ Agent Loop、工具系统、权限模型、Session 持久化、上下文压缩�
 - **Session v9 持久化**：对话、Task、Plan、Artifact、Transaction、Checkpoint、Subagent 和 Shell Job 分层落盘；transcript 物理追加但允许逻辑分支，支持 `--resume` / `--continue`、`/undo` 和消息级 `/rewind`。v4-v8 会话标记为 legacy，只允许查看、审计和导出，不再继续写入。
 - **Claude Code 风格 Bash 运行时**：独立的 sandbox runtime 统一编译有效策略；Tree-sitter 解析复合命令，macOS Seatbelt 限制文件和 socket，带 DNS pinning 的 loopback 代理做 hostname 审批，支持安全 Shell 环境、session cwd、后台 job、违规审计、超时转后台和完整输出 artifact。
 - **Claude Code 风格编辑闭环**：主代理直接编辑真实工作区；已有文件必须先完整读取，审批与提交共享一份 mutation plan，并通过内容哈希 CAS、原子替换和可恢复 transaction 防止覆盖外部改动。
-- **Claude Code 风格上下文管理**：每次请求前先做 microcompact，清理旧工具结果为带 hash/artifact 引用的索引卡；仍超预算时调用无工具模型生成接管式 handoff summary。v9 的 full compact 用摘要替换全部 active 历史，不保留 recent tail；`from` / `up_to` 只保留局部摘要另一侧的完整 API round。boundary fsync 后按来源重注入 Plan、Task、MCP、工具和 agent 状态。摘要失败不使用本地兜底，连续三次自动失败会打开 circuit breaker。
+- **Claude Code 风格上下文管理**：普通会话保留完整工具结果，只有达到有效窗口预算或 provider 报 context overflow 时才调用无工具模型生成接管式 handoff summary。v9 的 full compact 用摘要替换全部 active 历史，不保留 recent tail；`from` / `up_to` 只保留局部摘要另一侧的完整 API round。boundary fsync 后按来源重注入 Plan、Task、MCP、工具和 agent 状态。摘要失败不使用本地兜底，连续三次自动失败会打开 circuit breaker。大输出 artifact spill 和未来 provider 原生 context edit 是独立机制，不由 core 模拟删除。
 - **Skills**：用一份 Markdown（`SKILL.md`）就能定义项目级或用户级的自定义斜杠工作流。
 
 ---
@@ -58,14 +58,13 @@ cd AgentLab
 uv sync --extra dev
 
 # 配置 API Key
-cp .env.example .env
-# 编辑 .env，填入你的 DEEPSEEK_API_KEY
+首次启动不需要编辑 `.env`：在 TUI 中执行 `/model`，选择 Flash 或 Pro，按提示输入 DeepSeek API key。key 会保存到 `~/.agentlab/credentials.json`（0600），不会写入 session transcript。
 
 # 启动
 uv run agentlab
 ```
 
-`.env` 支持放在工作区根目录、AgentLab 源码根目录或 `~/.agentlab/.env`，按此顺序查找，不会覆盖你已经在 shell 里导出的同名环境变量。
+`.env` 仍支持放在工作区根目录、AgentLab 源码根目录或 `~/.agentlab/.env`，但只作为 CI/旧脚本 fallback；交互式配置优先使用用户级凭据库。
 
 ---
 
@@ -74,7 +73,7 @@ uv run agentlab
 ```bash
 uv run agentlab                              # 在当前目录启动
 uv run agentlab --cwd /path/to/project       # 指定工作目录
-uv run agentlab --model deepseek-v4-flash    # 指定模型
+uv run agentlab --model deepseek-v4-flash    # 本次启动临时覆盖模型
 uv run agentlab --permission-mode plan       # 以 Plan 模式启动
 uv run agentlab --resume <SESSION_ID>        # 恢复指定会话
 uv run agentlab --continue                   # 恢复当前工作区最近一次会话
@@ -121,7 +120,8 @@ TUI 内的基本交互：
 | `/steer MESSAGE` | 向正在运行的 Agent 显式发送 steer |
 | `/vim [on\|off]` | 查看或切换 Composer 的 Vim 编辑模式 |
 | `/config`（`/settings`） | 打开配置面板；支持 `/config syntax on\|off` 控制 diff 语法高亮 |
-| `/model [NAME]` | 查看或切换模型 |
+| `/model [NAME]` | 查看或切换 DeepSeek Flash/Pro，缺 key 时打开隐藏输入 |
+| `/effort [off\|low\|high\|xhigh\|max\|auto]` | 按当前模型选择推理档位，`auto` 恢复默认 |
 | `/theme [absolutely\|gippity\|sesame\|dracula\|moonlit]` | 打开主题选择器或直接切换主题（选择会保存到 `~/.agentlab/tui.toml`） |
 | `/permissions`（`/allowed-tools`） | 查看/设置权限模式与规则 |
 | `/mcp [refresh\|tools]` | 管理 MCP 连接 |
@@ -142,8 +142,8 @@ TUI 内的基本交互：
 | `/parallel research ...` | 派发并行调研子代理 |
 | `/exit` | 退出 |
 
-`/compact` 的默认流程是 `microcompact -> budget check -> tool-free model handoff summary -> v9 boundary fsync -> source restore`。它在前台以后台 task 执行，不会占住终端事件循环：压缩期间在 transcript 末尾显示一条居中的全宽进度分割线，而不是占用左下 activity 区。轨道的 primary 色段按本地单调时钟估算填满；模型完成后会在 320ms 内补间到 100%，保留 160ms，再原地变为 `Compacted` 分割线，因此不会出现两条状态行。完成行显示压缩前后 token 占有效上下文窗口的比例，颜色跟随 `/theme`；点击该行或 `Ctrl+O` 可查看渲染后的 Markdown 摘要、耗时、释放 token、媒体降级和 restore 统计，而不是倾倒被替换的原始历史。百分比不是 provider 返回的真实完成比例，也不会写入逐帧 transcript。
-`/compact list` 同时列出 full compact 和 microcompact；`/compact show latest` 显示方向、摘要、projection、token 统计和 restore warning。DeepSeek 的 prefix cache hit/miss 会写入 usage telemetry，但 AgentLab 不实现 Anthropic 专属 cache-edit。
+`/compact` 的默认流程是 `budget check -> tool-free model handoff summary -> v9 boundary fsync -> source restore`。它在前台以后台 task 执行，不会占住终端事件循环：压缩期间在 transcript 末尾显示一条居中的全宽进度分割线，而不是占用左下 activity 区。轨道的 primary 色段按本地单调时钟估算填满；模型完成后会在 320ms 内补间到 100%，保留 160ms，再原地变为 `Compacted` 分割线，因此不会出现两条状态行。完成行显示压缩前后 token 占有效上下文窗口的比例，颜色跟随 `/theme`；点击该行或 `Ctrl+O` 可查看渲染后的 Markdown 摘要、耗时、释放 token、媒体降级和 restore 统计，而不是倾倒被替换的原始历史。百分比不是 provider 返回的真实完成比例，也不会写入逐帧 transcript。
+`/compact list` 列出 full compact，并把旧 session 的 microcompact boundary 标为仅审计的 legacy 记录；`/compact show latest` 显示方向、摘要、projection、token 统计和 restore warning。DeepSeek 的 prefix cache hit/miss 会写入 usage telemetry，但 AgentLab 不实现 Anthropic 专属 cache-edit。
 
 ---
 
@@ -255,7 +255,7 @@ user-invocable: true                       # 可选，false 则不注册为斜�
 - 会话记录默认存放在用户目录 `~/.agentlab/`，与项目工作区里的 `.agentlab/`（仅存配置）是分开的两套体系。
 - 每个「工作区 + 会话」对应一份 append-only 的 JSONL transcript，配合独立的 artifact、transaction、subagent、plan、task 存储分层落盘，即使中途崩溃也能从 transcript 确定性地重建状态，不依赖某个聚合快照。
 - Session v9 的 `seq` 表示物理追加顺序，`parent_id` 表示当前逻辑分支。rewind 不删历史，而是从选中用户消息之前接出新分支（该消息所属 run 的 `run_started` 头会随分支一起丢弃，避免恢复时出现幽灵用户行），并把该输入回放到 Composer；废弃分支仍可审计。
-- v9 使用 `compact_boundary`、`microcompact_boundary`、`context_injection`、`shell_cwd_changed`、`shell_job_*`、`shell_domain_decision`、`shell_sandbox_retry` 和 `tool_selection` 事件。`shell_sandbox_retry` 只保存两次执行的结构化结果、升级原因、审批来源和一次性 grant，不重复保存完整输出。恢复时会还原 session cwd、域名授权、文件版本和 job 历史；崩溃前仍为 running 的 job 标记为 interrupted，不尝试根据旧 PID 重连。
+- v9 使用 `compact_boundary`、`context_injection`、`shell_cwd_changed`、`shell_job_*`、`shell_domain_decision`、`shell_sandbox_retry` 和 `tool_selection` 事件。历史 `microcompact_boundary` 仍可读取、导出和在 TUI 中以 legacy/audit 行展示，但不再参与恢复后的 active context 投影。`shell_sandbox_retry` 只保存两次执行的结构化结果、升级原因、审批来源和一次性 grant，不重复保存完整输出。恢复时会还原 session cwd、域名授权、文件版本和 job 历史；崩溃前仍为 running 的 job 标记为 interrupted，不尝试根据旧 PID 重连。
 - 每次模型响应完成还会写入 `model_completed` runtime event，持久化该次 provider 调用耗时；TUI 恢复后据此显示稳定的思考时长。早期 session 缺少该事件时不猜测时长，仍可按旧事件投影工具详情。
 - v9 boundary 保存 `direction`、`initiation`、`cause`、source、前/后保留消息、composable `active_projection`、summary message、token/cache/media telemetry 与 restore warnings。full projection 只有 summary node，绝不隐式保留 tail。
 - v4-v8 transcript 只进入 legacy viewer。writer、`--resume` 和 `--continue` 都不会把旧会话当成可执行 session，也不做双写或自动转换。
@@ -266,7 +266,7 @@ user-invocable: true                       # 可选，false 则不注册为斜�
 - Transaction 保存 before/after artifact、digest、diff、run/tool/checkpoint 关联。`/undo` 只撤销单次 transaction；`/diff` 将当前工作区的 `git diff HEAD` 与本会话各 run 的实际 transaction 分开审阅。Git 读能力（`status`、`diff`、`show`、`log`、`branch`、`rev-parse`、`ls-files`）可直接执行；`add` 和普通 `commit -m` 仍要审查并在 Seatbelt 中运行，重置、清理、切换分支、合并、变基、推送和配置修改必须人工处理或拒绝。
 - journal 无法确认外部混合状态时会阻止后续写入；`/recovery` 只提供“保留当前 workspace”的安全解锁，不会静默覆盖文件。
 - 工具调用会先持久化「即将执行」再真正执行；如果进程在执行途中崩溃，恢复时会把这类调用标记为 interrupted，不会自动重跑一遍。
-- 上下文接近预算上限时先运行 microcompact；仍超阈值时执行无工具模型摘要 full compact。压缩会追加 boundary，不改写或删除原始历史，`/compact` 可异步手动触发、列出 full/micro 记录或查看完整 boundary metadata。
+- 上下文接近预算上限时直接执行无工具模型摘要 full compact；provider 报 overflow 时同样只 full compact 后重试一次。压缩会追加 boundary，不改写或删除原始历史，`/compact` 可异步手动触发、列出 full 记录或查看完整 boundary metadata。工具输出在产生时已 spill 到 `artifacts/<64 位 SHA-256>` 才能用 `read_artifact`/`read_tool_result` 读回；普通文件 `Read` 被截断时应按 `next_offset` 分页或重新读取，不能假定存在 artifact。
 - 可以用 `--resume <SESSION_ID>` 恢复指定会话，或用 `--continue` 恢复当前工作区最近一次更新的会话。
 
 ### 提示词组装

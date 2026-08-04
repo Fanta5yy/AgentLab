@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from agentlab.core.models import UsageInfo
@@ -28,6 +28,7 @@ class ProviderResponse:
     raw: Any | None = None
     usage: UsageInfo | None = None
     protocol_error: str = ""
+    native_assistant_fields: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(slots=True)
@@ -45,6 +46,7 @@ class ProviderEvent:
     tool_name: str = ""
     arguments_delta: str = ""
     protocol_error: str = ""
+    native_assistant_fields: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(slots=True)
@@ -102,7 +104,7 @@ class LLMProvider(ABC):
         which emits any content as one delta and then a final message event.
         """
 
-        response = await self.complete(messages=messages, tools=tools, model=model)
+        response = await self.complete_with_config(messages=messages, tools=tools, model=model, run_config=run_config)
         if response.content:
             yield ProviderEvent("content_delta", content=response.content, raw=response.raw)
         yield ProviderEvent(
@@ -112,6 +114,7 @@ class LLMProvider(ABC):
             usage=response.usage,
             raw=response.raw,
             protocol_error=response.protocol_error,
+            native_assistant_fields=response.native_assistant_fields,
         )
 
     def context_management_request(self, run_config: Any | None = None) -> dict[str, Any]:
@@ -180,7 +183,23 @@ class LLMProvider(ABC):
         thinking or native context-management fields.
         """
 
-        return await self.complete(messages=messages, tools=[], model=model)
+        return await self.complete_with_config(messages=messages, tools=[], model=model, run_config=run_config)
+
+    async def complete_with_config(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]],
+        model: str,
+        run_config: Any | None = None,
+    ) -> ProviderResponse:
+        """Complete one request while preserving provider-neutral runtime options.
+
+        Existing providers only need to implement ``complete``. Providers with
+        model-specific request controls override this hook instead of leaking
+        their protocol fields into the agent loop.
+        """
+
+        return await self.complete(messages=messages, tools=tools, model=model)
 
     @abstractmethod
     async def complete(

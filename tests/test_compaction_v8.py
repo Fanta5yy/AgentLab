@@ -1,13 +1,12 @@
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
 
 from agentlab.core.agent import CodingAgent
 from agentlab.core.compaction.budget import CompactionBudget
-from agentlab.core.compaction.micro import MicroCompactor
+from agentlab.core.context import ContextManager
 from agentlab.core.models import AgentRunConfig
 from agentlab.hooks import HookResult
 from agentlab.permissions import PermissionMode
@@ -68,68 +67,11 @@ def test_budget_ratio_override_is_explicit() -> None:
     assert budget.auto_compact_tokens == 40_000
 
 
-def test_microcompact_keeps_recent_results_and_preserves_tool_call_link() -> None:
-    messages = [
-        {
-            "id": "assistant-1",
-            "role": "assistant",
-            "content": "",
-            "tool_calls": [{"id": "call-1", "function": {"name": "read_file", "arguments": "{}"}}],
-        },
-        {
-            "id": "tool-1",
-            "role": "tool",
-            "name": "read_file",
-            "tool_call_id": "call-1",
-            "content": "first result\n" + "x" * 400,
-            "metadata": {"artifact_ref": "artifacts/first"},
-        },
-        {
-            "id": "tool-2",
-            "role": "tool",
-            "name": "read_file",
-            "tool_call_id": "call-2",
-            "content": "recent result",
-        },
-    ]
-
-    result = MicroCompactor(AgentRunConfig(microcompact_keep_recent=1)).select(messages)
-
-    assert result.cleared_message_ids == ["tool-1"]
-    assert result.cleared_tool_call_ids == ["call-1"]
-    assert result.tokens_freed > 0
-    card = MicroCompactor.index_card(messages[1])
-    assert '"tool_call_id": "call-1"' in card
-    assert '"artifact_ref": "artifacts/first"' in card
-
-
-def test_microcompact_whitelist_and_time_gate() -> None:
-    now = datetime.now(timezone.utc)
-    messages = [
-        {"id": "a", "role": "assistant", "content": "old", "created_at": (now - timedelta(minutes=61)).isoformat()},
-        {"id": "t1", "role": "tool", "name": "read_file", "tool_call_id": "c1", "content": "one"},
-        {"id": "t2", "role": "tool", "name": "read_file", "tool_call_id": "c2", "content": "two"},
-        {"id": "t3", "role": "tool", "name": "unrelated", "tool_call_id": "c3", "content": "three"},
-    ]
-    disabled = MicroCompactor(AgentRunConfig(microcompact_keep_recent=1)).select(messages, now=now)
-    enabled = MicroCompactor(
-        AgentRunConfig(microcompact_keep_recent=1, time_based_microcompact_enabled=True)
-    ).select(messages, now=now)
-    fresh = MicroCompactor(
-        AgentRunConfig(microcompact_keep_recent=1, time_based_microcompact_enabled=True)
-    ).select(messages, now=now - timedelta(minutes=60))
-
-    assert disabled.cleared_message_ids == ["t1"]
-    assert enabled.reason == "time"
-    assert enabled.cleared_message_ids == ["t1"]
-    assert fresh.cleared_message_ids == []
-
-
 @pytest.mark.asyncio
-async def test_pre_model_microcompact_persists_index_cards_without_full_compact(tmp_path: Path) -> None:
+async def test_low_context_batch_reads_preserve_tool_results_without_microcompact(tmp_path: Path) -> None:
     provider = FakeProvider([FakeTurn(content="done")])
     session = SessionRuntime(tmp_path)
-    config = AgentRunConfig(microcompact_keep_recent=5, context_window_chars=400_000)
+    config = AgentRunConfig(context_window_chars=400_000)
     agent = make_agent(tmp_path, provider, session=session, run_config=config)
     for index in range(7):
         session.append_message(
@@ -145,12 +87,47 @@ async def test_pre_model_microcompact_persists_index_cards_without_full_compact(
 
     assert result.final_text == "done"
     assert session.latest_compaction() is None
-    micro = session.list_microcompactions()
-    assert len(micro) == 1
-    assert len(micro[0]["cleared_message_ids"]) == 2
+    assert session.list_microcompactions() == []
     tools = [item for item in provider.requests[0]["messages"] if item.get("role") == "tool"]
-    assert sum(str(item["content"]).startswith("context_cleared_tool_result=") for item in tools) == 2
-    assert "status=ok 6" in str(tools[-1]["content"])
+    assert len(tools) == 7
+    assert all("context_cleared_tool_result=" not in str(item["content"]) for item in tools)
+    assert all(f"status=ok {index}" in str(tools[index]["content"]) for index in range(7))
+
+
+def test_legacy_microcompact_boundary_is_audit_only_when_resuming(tmp_path: Path) -> None:
+    session = SessionRuntime(tmp_path)
+    session.append_message(
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [{"id": "call-1", "type": "function", "function": {"name": "Read", "arguments": "{}"}}],
+        }
+    )
+    session.append_message(
+        {
+            "role": "tool",
+            "name": "Read",
+            "tool_call_id": "call-1",
+            "content": "important evidence\n" + "x" * 800,
+        }
+    )
+    session.writer.append(
+        "microcompact_boundary",
+        {
+            "compaction_id": "microcompact-legacy",
+            "cleared_message_ids": ["call-1"],
+            "cleared_tool_call_ids": ["call-1"],
+            "tokens_freed": 200,
+        },
+        force_fsync=True,
+    )
+
+    messages = ContextManager(tmp_path, session).build_messages()
+    tool = next(item for item in messages if item.get("role") == "tool")
+
+    assert tool["content"].startswith("important evidence")
+    assert "context_cleared_tool_result=" not in tool["content"]
+    assert session.list_microcompactions()[0]["compaction_id"] == "microcompact-legacy"
 
 
 @pytest.mark.asyncio

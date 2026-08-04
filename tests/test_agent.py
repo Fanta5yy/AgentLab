@@ -2161,9 +2161,9 @@ async def test_agent_retries_one_provider_protocol_error_without_persisting_raw_
 
 
 @pytest.mark.asyncio
-async def test_tool_result_clearing_keeps_recent_tool_result_full(tmp_path: Path) -> None:
+async def test_tool_results_remain_full_below_full_compaction_threshold(tmp_path: Path) -> None:
     provider = FakeProvider([FakeTurn(content="done")])
-    config = AgentRunConfig(context_window_chars=10_000, recent_tool_results_to_keep=1, microcompact_keep_recent=1)
+    config = AgentRunConfig(context_window_chars=400_000)
     agent = make_agent(tmp_path, provider, run_config=config)
     agent.session.append_message({"role": "tool", "tool_call_id": "old", "name": "read_file", "content": "status=ok\n" + "x" * 5000})
     agent.session.append_message({"role": "tool", "tool_call_id": "recent", "name": "read_file", "content": "status=ok\nsmall"})
@@ -2171,22 +2171,23 @@ async def test_tool_result_clearing_keeps_recent_tool_result_full(tmp_path: Path
     await agent.run("continue")
 
     tool_contents = [message["content"] for message in provider.requests[0]["messages"] if message.get("role") == "tool"]
-    assert any(content.startswith("context_cleared_tool_result=") for content in tool_contents)
+    assert "status=ok\n" + "x" * 5000 in tool_contents
     assert "status=ok\nsmall" in tool_contents
+    assert agent.session.list_microcompactions() == []
 
 
 @pytest.mark.asyncio
-async def test_tool_result_clearing_recomputes_token_estimate(tmp_path: Path) -> None:
+async def test_tool_result_token_estimate_uses_full_active_content(tmp_path: Path) -> None:
     provider = FakeProvider([FakeTurn(content="done")])
-    config = AgentRunConfig(context_window_chars=10_000, recent_tool_results_to_keep=0, microcompact_keep_recent=0, tool_result_token_limit=10, auto_compact_enabled=False)
+    config = AgentRunConfig(context_window_chars=400_000, auto_compact_enabled=False)
     agent = make_agent(tmp_path, provider, run_config=config)
     agent.session.append_message({"role": "tool", "tool_call_id": "old", "name": "read_file", "content": "x" * 20_000})
 
     await agent.run("continue")
 
     tool_message = next(message for message in provider.requests[0]["messages"] if message.get("role") == "tool")
-    assert tool_message["content"].startswith("context_cleared_tool_result=")
-    assert tool_message["estimated_tokens"] < 200
+    assert tool_message["content"] == "x" * 20_000
+    assert tool_message["estimated_tokens"] >= 5_000
 
 
 @pytest.mark.asyncio
@@ -2289,7 +2290,7 @@ async def test_repeated_compaction_anchors_previous_summary(tmp_path: Path) -> N
 async def test_post_tool_budget_gate_compacts_before_next_turn(tmp_path: Path) -> None:
     provider = FakeProvider(
         [
-            FakeTurn(tool_calls=[ToolCall("call-1", "read_file", {"file_path": "large.txt", "max_bytes": 80_000})]),
+            FakeTurn(tool_calls=[ToolCall("call-1", "read_file", {"file_path": "large.txt"})]),
             FakeTurn(content="done"),
         ]
     )
@@ -2299,10 +2300,12 @@ async def test_post_tool_budget_gate_compacts_before_next_turn(tmp_path: Path) -
 
     await agent.run("read large")
 
-    # The only active user/tool turn must stay intact. Large tool content is
-    # cleared in the model projection, so an empty compact boundary is invalid.
+    # The only active user/tool turn stays intact until a real full compact.
     assert agent.session.latest_compaction() is None
     assert len(provider.requests) == 2
+    tool_result = next(message for message in provider.requests[1]["messages"] if message.get("role") == "tool")
+    assert "context_cleared_tool_result=" not in tool_result["content"]
+    assert "x" * 20_000 in tool_result["content"]
 
 
 @pytest.mark.asyncio
@@ -2321,6 +2324,8 @@ async def test_context_overflow_compacts_and_retries_once(tmp_path: Path) -> Non
     assert compaction is not None
     assert compaction.initiation == "auto"
     assert compaction.cause == "overflow"
+    assert len(agent.session.list_compactions()) == 1
+    assert agent.session.list_microcompactions() == []
 
 
 @pytest.mark.asyncio

@@ -5,7 +5,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from agentlab.core.compaction.budget import CompactionBudget
-from agentlab.core.compaction.micro import MicroCompactionResult, MicroCompactor
 from agentlab.core.models import AgentRunConfig
 
 
@@ -19,6 +18,3 @@ class CompactionCoordinator:
             self.run_config,
             model_max_output_tokens=model_max_output_tokens,
         )
-
-    def microcompact(self, messages: list[dict], *, already_cleared: set[str] | None = None) -> MicroCompactionResult:
-        return MicroCompactor(self.run_config).select(messages, already_cleared=already_cleared)

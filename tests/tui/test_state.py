@@ -37,6 +37,26 @@ def test_live_and_replayed_events_use_stable_entry_ids() -> None:
     assert not first.transcript.entries["run-1:model:1:assistant"].streaming
 
 
+def test_legacy_microcompact_boundary_replays_as_audit_not_recent_compaction() -> None:
+    state = AppState()
+    replayed = adapt_session_event(
+        SessionEvent(
+            "microcompact_boundary",
+            {"run_id": "old-run", "compaction_id": "microcompact-legacy", "tokens_freed": 123},
+            "2026-08-04T00:00:00+00:00",
+        )
+    )
+
+    assert replayed is not None
+    assert replayed.type == "legacy_microcompact"
+    reduce_event(state, replayed)
+
+    entry = state.transcript.entries["compaction:microcompact-legacy"]
+    assert entry.title == "Legacy microcompact (audit)"
+    assert not state.live.visible
+    assert state.footer.context_last_compact == "none"
+
+
 def test_completed_thinking_tracks_live_duration_without_changing_replay_projection(monkeypatch) -> None:
     live = AppState()
     timestamps = iter((10.0, 10.5, 11.2))

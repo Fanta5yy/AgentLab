@@ -853,10 +853,11 @@ class SubagentRunner:
             self._update_run_record(AgentWorkerStatus.RUNNING, last_event=f"model call {model_calls}", waiting_for="")
             await self._emit_progress("agent_model_started", {"model_call": model_calls, "model": self.model})
             async with asyncio.timeout(max(1, self.run_config.subagent_model_timeout_seconds)):
-                response = await self.provider.complete(
+                response = await self.provider.complete_with_config(
                     messages=messages,
                     tools=schemas,
                     model=self.model,
+                    run_config=self.run_config,
                 )
             self.usage.merge(response.usage)
             if response.protocol_error:
@@ -1037,7 +1038,7 @@ class SubagentRunner:
         ]
         if self.provider is None:
             raise RuntimeError("Subagent provider is unavailable for compact summary")
-        response = await self.provider.complete(messages=request, tools=[], model=self.model)
+        response = await self.provider.complete_with_config(messages=request, tools=[], model=self.model, run_config=self.run_config)
         summary = response.content.strip()
         if not summary:
             raise RuntimeError("subagent compact summary provider returned empty content")

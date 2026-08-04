@@ -168,7 +168,7 @@ class RunVerifier:
             },
             {"role": "user", "content": self._prompt(objective, candidate_final, model_calls, max_model_calls, tool_steps, max_tool_steps, projection=projection, evidence=evidence)},
         ]
-        response = await self.provider.complete(messages=messages, tools=[], model=self.model)
+        response = await self.provider.complete_with_config(messages=messages, tools=[], model=self.model, run_config=getattr(self, "run_config", None))
         decision = self._parse_decision(response.content)
         self.session.writer.append(
             "verification",

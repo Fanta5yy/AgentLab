@@ -7,7 +7,6 @@ from typing import Optional
 
 import typer
 
-from agentlab.config import DEFAULT_MODEL
 from agentlab.permissions import PermissionMode
 from agentlab.shell_config import ShellSandboxBackend
 
@@ -68,7 +67,7 @@ def main(
         file_okay=False,
         dir_okay=True,
     ),
-    model: str = typer.Option(DEFAULT_MODEL, "--model", "-m", help="DeepSeek model name."),
+    model: str | None = typer.Option(None, "--model", "-m", help="DeepSeek catalog model override for this launch."),
     permission_mode: PermissionMode = typer.Option(
         PermissionMode.DEFAULT,
         "--permission-mode",
@@ -129,7 +128,7 @@ def main(
             shell_sandbox_backend=shell_sandbox_backend,
             dangerously_skip_permissions=dangerously_skip_permissions,
         ).run()
-    except FileNotFoundError as exc:
+    except (FileNotFoundError, ValueError) as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(2) from exc
 

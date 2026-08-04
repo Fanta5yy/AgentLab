@@ -126,10 +126,11 @@ class ProviderAutoReviewer:
         )
         try:
             async with asyncio.timeout(self.timeout_seconds):
-                response = await self.provider.complete(
+                response = await self.provider.complete_with_config(
                     messages=[{"role": "system", "content": _CLASSIFIER_SYSTEM_PROMPT}, {"role": "user", "content": prompt}],
                     tools=[],
                     model=self.model,
+                    run_config=getattr(self, "run_config", None),
                 )
             decision, risk, reason, grant = _parse_classifier_response(str(response.content or ""))
         except (TimeoutError, asyncio.TimeoutError):

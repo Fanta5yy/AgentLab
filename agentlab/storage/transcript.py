@@ -47,6 +47,10 @@ ENTRY_TYPES = {
     "shell_sandbox_retry",
     "sandbox_violation",
     "tool_selection",
+    # Kept readable for the early model-switch implementation. New writes use
+    # session_metadata(kind=model_selection), but existing sessions may contain
+    # this record as a direct entry and must remain resumable.
+    "model_selection",
     "security_event",
 }
 

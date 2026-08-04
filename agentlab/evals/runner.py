@@ -17,6 +17,7 @@ from typing import Callable
 from uuid import uuid4
 
 from agentlab.config import DEFAULT_MODEL
+from agentlab.model_config import create_provider, selection_for_model
 from agentlab.core.agent import AgentRunResult, CodingAgent
 from agentlab.core.models import AgentRunConfig, StopReason, UsageInfo
 from agentlab.evals.catalog import EvalCase, EvalCatalog
@@ -91,7 +92,7 @@ class EvalRunner:
     ) -> None:
         self.project_root = (project_root or Path(__file__).resolve().parents[2]).resolve()
         self.catalog = catalog or EvalCatalog(self.project_root / "evals" / "cases")
-        self.provider_factory = provider_factory or DeepSeekProvider
+        self.provider_factory = provider_factory or (lambda: create_provider(selection_for_model(DEFAULT_MODEL), cwd=self.project_root))
         self.runs_root = self.project_root / ".agentlab" / "evals" / "runs"
 
     def new_run_id(self) -> str:

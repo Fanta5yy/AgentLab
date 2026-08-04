@@ -11,6 +11,16 @@ from pathlib import Path
 from typing import Any
 
 from agentlab.config import DEFAULT_MODEL
+from agentlab.model_config import (
+    ModelSelection,
+    create_provider,
+    credential_status,
+    persist_default_selection,
+    persist_effort,
+    resolve_api_key,
+    resolve_model,
+    selection_from_preferences,
+)
 from agentlab.core.agent import (
     AgentRunResult,
     ApprovalCallback,
@@ -76,7 +86,7 @@ class AgentLabRuntime:
         self,
         *,
         cwd: Path,
-        model: str = DEFAULT_MODEL,
+        model: str | None = None,
         permission_mode: PermissionMode = PermissionMode.DEFAULT,
         resume_session: str | None = None,
         debug: bool = False,
@@ -93,7 +103,16 @@ class AgentLabRuntime:
     ) -> None:
         self.cwd = cwd.resolve()
         load_agentlab_env(self.cwd)
-        self.model = model
+        explicit_model = model is not None
+        try:
+            self.model_selection = selection_from_preferences(model_override=model, home=None)
+        except ValueError:
+            if provider is None:
+                raise
+            # Test and injected providers may intentionally use a synthetic model
+            # outside the built-in catalog; interactive /model still validates.
+            self.model_selection = ModelSelection("deepseek", str(model), None)
+        self.model = self.model_selection.model_id
         self.permission_mode = PermissionMode.normalize(permission_mode)
         self.dangerously_skip_permissions = dangerously_skip_permissions
         self.debug = debug
@@ -107,6 +126,7 @@ class AgentLabRuntime:
         self.run_config = run_config or self._load_run_config(
             shell_sandbox_backend,
         )
+        self.run_config.model_selection = self.model_selection
         context = self.run_config.permission_context
         if isinstance(context, PermissionContext):
             configured_mode = context.mode if self.permission_mode == PermissionMode.DEFAULT else self.permission_mode
@@ -122,7 +142,21 @@ class AgentLabRuntime:
             )
         provider_name = type(provider).__name__ if provider is not None else "DeepSeekProvider"
         self.store = SessionRuntime(self.cwd, resume_session, provider=provider_name, model=self.model)
-        for event in self.store.load():
+        loaded_events = self.store.load()
+        if resume_session and not explicit_model:
+            for event in loaded_events:
+                if event.type != "model_selection":
+                    continue
+                try:
+                    from agentlab.model_config import ModelSelection as _ModelSelection
+                    candidate = _ModelSelection(str(event.payload.get("provider") or "deepseek"), str(event.payload.get("model") or ""), event.payload.get("effort") or None)
+                    resolve_model(candidate.model_id, candidate.provider_id).effort(candidate.effort)
+                    self.model_selection = candidate
+                except (ValueError, TypeError):
+                    continue
+            self.model = self.model_selection.model_id
+        self.run_config.model_selection = self.model_selection
+        for event in loaded_events:
             if event.type == "shell_domain_decision" and event.payload.get("decision") == "session_allow":
                 host = str(event.payload.get("host") or "").strip().lower().rstrip(".")
                 if host:
@@ -198,7 +232,16 @@ class AgentLabRuntime:
         if self._closed:
             raise RuntimeError("AgentLab runtime is closed.")
         if self.agent is None:
-            self.provider = self.provider or DeepSeekProvider()
+            if self.provider is None:
+                credential = resolve_api_key(self.model_selection.provider_id, cwd=self.cwd)
+                if not credential.api_key:
+                    raise RuntimeError("Provider is not configured. Use /model to configure the DeepSeek API key.")
+                # Keep the provider class injectable for tests while passing the
+                # resolved secret explicitly; the provider never reads .env.
+                try:
+                    self.provider = DeepSeekProvider(api_key=credential.api_key)
+                except Exception as exc:
+                    raise RuntimeError(f"Provider is not configured (DEEPSEEK_API_KEY): {exc}") from exc
             self.agent = CodingAgent(
                 cwd=self.cwd,
                 model=self.model,
@@ -308,9 +351,51 @@ class AgentLabRuntime:
             self.agent.request_cancel()
 
     def set_model(self, model: str) -> None:
-        self.model = model.strip()
+        if self.busy:
+            raise RuntimeBusyError("Cannot change model while a run is active.")
+        selection = selection_from_preferences(model_override=model)
+        self.model_selection = selection
+        self.model = selection.model_id
+        self.run_config.model_selection = selection
+        persist_default_selection(selection)
+        if self.provider is None and resolve_api_key(selection.provider_id, cwd=self.cwd).api_key:
+            self.provider = create_provider(selection, cwd=self.cwd)
         if self.agent is not None:
+            self.agent.provider = self.provider
             self.agent.set_model(self.model)
+            self.agent.run_config.model_selection = selection
+            self.agent.context.run_config.model_selection = selection
+            self.agent.context.model_max_output_tokens = resolve_model(self.model).max_output_tokens
+        self.store.append_session_meta(
+            {"kind": "model_selection", "provider": selection.provider_id, "model": selection.model_id, "effort": selection.effort},
+            force_fsync=True,
+        )
+
+    def set_effort(self, effort: str | None) -> ModelSelection:
+        if self.busy:
+            raise RuntimeBusyError("Cannot change effort while a run is active.")
+        selected = persist_effort(self.model_selection, effort)
+        self.model_selection = ModelSelection(selected.provider_id, selected.model_id, effort)
+        self.run_config.model_selection = self.model_selection
+        if self.agent is not None:
+            self.agent.run_config.model_selection = self.model_selection
+            self.agent.context.run_config.model_selection = self.model_selection
+        self.store.append_session_meta(
+            {"kind": "model_selection", "provider": selected.provider_id, "model": selected.model_id, "effort": effort},
+            force_fsync=True,
+        )
+        return self.model_selection
+
+    @property
+    def effort(self) -> str:
+        try:
+            return resolve_model(self.model).effort(self.model_selection.effort).id
+        except ValueError:
+            return self.model_selection.effort or "auto"
+
+    @property
+    def credential_source(self) -> str:
+        return credential_status(self.model_selection.provider_id, cwd=self.cwd)
 
     def set_permission_mode(self, mode: PermissionMode | str) -> PermissionMode:
         if isinstance(mode, str) and mode not in {item.value for item in PermissionMode}:
@@ -349,7 +434,8 @@ class AgentLabRuntime:
         if self.busy:
             raise RuntimeBusyError("Cannot reload configuration while a run is active.")
         current_mode = self.permission_mode
-        self.run_config = self._load_run_config(None, None, None)
+        self.run_config = self._load_run_config(None)
+        self.run_config.model_selection = self.model_selection
         context = self.run_config.permission_context
         if isinstance(context, PermissionContext):
             self.run_config.permission_context = replace(
@@ -725,7 +811,6 @@ class AgentLabRuntime:
         agent = self.ensure_agent()
         status = agent.context.window_status()
         latest = self.store.latest_compaction()
-        micro = self.store.list_microcompactions()
         diagnostics = agent.context.prompt_diagnostics()
         until_auto_percent = max(0, round((status.trigger_tokens - status.active_tokens) / max(1, status.context_window_tokens) * 100))
         return {
@@ -735,8 +820,8 @@ class AgentLabRuntime:
             "auto_compact_threshold": status.trigger_tokens,
             "warning_threshold": agent.context.compaction_budget().warning_tokens,
             "blocking_threshold": agent.context.compaction_budget().blocking_tokens,
-            "last_compact_type": "full" if latest is not None else ("micro" if micro else "none"),
-            "last_compaction_id": latest.compaction_id if latest is not None else (str(micro[-1].get("compaction_id") or "") if micro else ""),
+            "last_compact_type": "full" if latest is not None else "none",
+            "last_compaction_id": latest.compaction_id if latest is not None else "",
             "until_auto_percent": until_auto_percent,
             "prompt_diagnostics": diagnostics,
             "media_degraded": list(latest.media_degraded) if latest is not None else [],

@@ -266,7 +266,7 @@ async def _summarize_fetch(ctx: ToolExecutionContext, url: str, prompt: str, con
         {"role": "user", "content": f"Question: {prompt}\nSource URL: {url}\n\n<untrusted_web_page>\n{content[:SUMMARY_INPUT_CHARS]}\n</untrusted_web_page>"},
     ]
     try:
-        response = await ctx.provider.complete(messages=messages, tools=[], model=ctx.model)
+        response = await ctx.provider.complete_with_config(messages=messages, tools=[], model=ctx.model, run_config=ctx.run_config)
     except Exception:
         return "", None
     text = response.content.strip()[:SUMMARY_OUTPUT_CHARS]

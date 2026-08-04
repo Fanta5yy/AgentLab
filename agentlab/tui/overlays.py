@@ -370,6 +370,12 @@ class SecondaryOverlayHost(Vertical):
     class BtwCancelled(Message):
         pass
 
+    class SecretSubmitted(Message):
+        def __init__(self, route: OverlayRoute, value: str) -> None:
+            super().__init__()
+            self.route = route
+            self.value = value
+
     class ThemeFocused(Message):
         def __init__(self, name: ThemeName) -> None:
             super().__init__()
@@ -398,7 +404,7 @@ class SecondaryOverlayHost(Vertical):
             yield Input(placeholder="", id="secondary-overlay-filter")
         with VerticalScroll(id="secondary-overlay-scroll"):
             yield Static("", id="secondary-overlay-body")
-        yield Input(placeholder="Ask a side question", id="secondary-overlay-question")
+        yield Input(placeholder="Ask a side question", password=False, id="secondary-overlay-question")
         yield Static("", id="secondary-overlay-footer")
 
     @property
@@ -527,8 +533,13 @@ class SecondaryOverlayHost(Vertical):
         if key in self._keys("overlay_accept", ("enter",)):
             if route.kind == "history":
                 self._select_history(execute=True)
-            elif route.kind == "btw":
-                self._submit_btw()
+            elif route.kind in {"btw", "secret"}:
+                if route.kind == "secret":
+                    value = self.query_one("#secondary-overlay-question", Input).value.strip()
+                    if value:
+                        self.post_message(self.SecretSubmitted(route, value))
+                else:
+                    self._submit_btw()
             elif route.kind == "theme":
                 item = self._selected_item(route)
                 if item is not None:
@@ -687,7 +698,9 @@ class SecondaryOverlayHost(Vertical):
         if filter_field.value != route.filter_text:
             filter_field.value = route.filter_text
         question_field = self.query_one("#secondary-overlay-question", Input)
-        question_field.display = route.kind == "btw"
+        question_field.display = route.kind in {"btw", "secret"}
+        question_field.password = route.kind == "secret"
+        question_field.placeholder = "DeepSeek API key" if route.kind == "secret" else "Ask a side question"
         self.query_one("#secondary-overlay-body", Static).update(body)
         message = route.notice or footer
         if route.notice:
@@ -716,6 +729,8 @@ class SecondaryOverlayHost(Vertical):
             return title, self._render_help(route), "Esc close"
         if route.kind == "btw":
             return title, self._render_btw(route), "Enter ask · Esc close · Ctrl+C cancel request"
+        if route.kind == "secret":
+            return title, Text("API key is hidden and will be stored locally with restricted permissions."), "Enter save · Esc cancel"
         return title, Text("Unknown overlay", style=colors.error), "Esc close"
 
     def _render_items(self, route: OverlayRoute, width: int) -> Any:

@@ -490,10 +490,16 @@ class CodingAgent:
                 assistant_content = provider_event.content
                 has_tool_calls = bool(provider_event.tool_calls)
                 assistant_message = {"role": "assistant", "content": assistant_content}
+                if provider_event.native_assistant_fields:
+                    assistant_message["metadata"] = {
+                        "native_assistant_fields": provider_event.native_assistant_fields,
+                        "native_provider": getattr(self.run_config.model_selection, "provider_id", ""),
+                        "native_model": getattr(self.run_config.model_selection, "model_id", self.model),
+                    }
                 if provider_event.thinking and self.run_config.thinking_enabled:
                     # Keep thinking attached to its assistant API round so a
                     # partial compact cannot move it away from tool calls.
-                    assistant_message["metadata"] = {"thinking": provider_event.thinking}
+                    assistant_message.setdefault("metadata", {})["thinking"] = provider_event.thinking
                 if has_tool_calls:
                     assistant_message["tool_calls"] = [
                         {
@@ -1709,6 +1715,7 @@ class CodingAgent:
                         raw=event.raw,
                         thinking=event.thinking or "".join(thinking_parts),
                         protocol_error=event.protocol_error,
+                        native_assistant_fields=event.native_assistant_fields,
                     )
         except Exception as exc:
             if self._is_context_overflow(exc):
@@ -1716,7 +1723,7 @@ class CodingAgent:
             if emitted:
                 raise
             self._raise_if_cancelled()
-            response = await self.provider.complete(messages=messages, tools=tools, model=self.model)
+            response = await self.provider.complete_with_config(messages=messages, tools=tools, model=self.model, run_config=self.run_config)
             if response.content:
                 self._active_stream_content = response.content
                 await self._emit_event(
@@ -1731,6 +1738,7 @@ class CodingAgent:
                 usage=response.usage,
                 raw=response.raw,
                 protocol_error=response.protocol_error,
+                native_assistant_fields=response.native_assistant_fields,
             )
         self._active_stream_content = "".join(content_parts)
         return ProviderEvent(
@@ -1739,6 +1747,7 @@ class CodingAgent:
             thinking="".join(thinking_parts),
             tool_calls=tool_calls,
             usage=usage,
+            native_assistant_fields={},
         )
 
     async def _consume_with_context_retry(
@@ -1761,7 +1770,6 @@ class CodingAgent:
             if not self._is_context_overflow(exc):
                 raise
             self._raise_if_cancelled()
-            await self._run_microcompaction(run_id, run_state, initiation="auto", phase="on_context_overflow")
             compacted = await self._compact_context(
                 focus="context overflow retry",
                 messages=messages,
@@ -1812,7 +1820,6 @@ class CodingAgent:
         cause: str,
         phase: str,
     ) -> list[dict]:
-        await self._run_microcompaction(run_id, run_state, initiation=initiation, phase=phase)
         messages = self.context.build_messages()
         status = self._request_context_status(messages)
         usage.merge(status.usage())
@@ -1876,42 +1883,6 @@ class CodingAgent:
             "effective_context_window_tokens": effective_context_window_tokens,
             "error": error,
         }
-
-    async def _run_microcompaction(
-        self,
-        run_id: str,
-        run_state: RunState,
-        *,
-        initiation: str,
-        phase: str,
-    ) -> None:
-        compaction_id = f"microcompact-{uuid4().hex[:10]}"
-        before_tokens = self._request_context_status(self.context.build_messages()).active_tokens
-        base = self._compaction_event_payload(
-            compaction_id=compaction_id,
-            initiation=initiation,
-            cause="proactive",
-            phase=phase,
-            before_tokens=before_tokens,
-        )
-        await self._emit_event("microcompact_start", run_state, base)
-        result = self.context.microcompact()
-        if result.changed:
-            await self._record_microcompaction(
-                run_id,
-                run_state,
-                result,
-                compaction_id=compaction_id,
-                initiation=initiation,
-                phase=phase,
-                before_tokens=before_tokens,
-            )
-            return
-        await self._emit_event(
-            "microcompact_end",
-            run_state,
-            {**base, "after_tokens": before_tokens},
-        )
 
     async def _compact_context(
         self,
@@ -2177,47 +2148,6 @@ class CodingAgent:
                     copy["content"] = (str(copy.get("content") or "") + "\n" + marker).strip()
                 markers.append(f"{marker}:{field}")
         return copy, markers
-
-    async def _record_microcompaction(
-        self,
-        run_id: str,
-        run_state: RunState,
-        result,
-        *,
-        compaction_id: str,
-        initiation: str,
-        phase: str,
-        before_tokens: int,
-    ) -> None:
-        payload = {
-            "run_id": run_id,
-            **result.payload(),
-            "compaction_id": compaction_id,
-            "initiation": initiation,
-            "phase": phase,
-            "pre_tokens": before_tokens,
-            "post_tokens": max(0, before_tokens - int(result.tokens_freed)),
-            "summary_tokens": 0,
-            "messages_summarized": 0,
-            "source_message_ids": list(result.cleared_message_ids),
-        }
-        event = self.session.append_microcompaction(payload)
-        payload = dict(event.payload)
-        after_tokens = self._request_context_status(self.context.build_messages()).active_tokens
-        await self._emit_event(
-            "microcompact_end",
-            run_state,
-            self._compaction_event_payload(
-                compaction_id=str(payload.get("compaction_id") or event.entry_id),
-                initiation=str(payload.get("initiation") or initiation),
-                cause="proactive",
-                phase=str(payload.get("phase") or phase),
-                before_tokens=before_tokens,
-                after_tokens=after_tokens,
-                tokens_freed=int(result.tokens_freed),
-                cleared_tool_results=list(result.cleared_tool_call_ids),
-            ),
-        )
 
     async def _record_compaction(self, run_id: str, run_state: RunState, compacted: CompactedContext) -> SessionEvent:
         # Compacted tool results are no longer in context; invalidate Read dedup

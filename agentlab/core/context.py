@@ -13,7 +13,6 @@ from agentlab.config import AUTO_COMPACT_THRESHOLD, MODEL_CONTEXT_WINDOW_TOKENS
 from agentlab.core.models import AgentRunConfig, UsageInfo
 from agentlab.core.compaction.budget import CompactionBudget
 from agentlab.core.compaction.coordinator import CompactionCoordinator
-from agentlab.core.compaction.micro import MicroCompactionResult, MicroCompactor
 from agentlab.core.prompting import MAX_PROJECT_INSTRUCTION_BYTES, PROMPT_SCHEMA_VERSION, PromptBuildContext, PromptBuilder, PromptSection
 from agentlab.permissions import PermissionMode
 from agentlab.session_runtime import SessionRuntime, estimate_tokens
@@ -89,12 +88,6 @@ class ContextManager:
         messages.extend(self._prepare_active_messages(active_messages))
         return messages
 
-    def microcompact(self) -> MicroCompactionResult:
-        return CompactionCoordinator(self.run_config).microcompact(
-            self.session.active_messages_after_compaction(),
-            already_cleared=self.session.active_microcompact_ids(),
-        )
-
     def needs_compaction(self) -> bool:
         if self.run_config.compaction_strategy == "off" or not self.run_config.auto_compact_enabled:
             return False
@@ -130,7 +123,6 @@ class ContextManager:
         summary = summary_override.strip()
         if not summary:
             raise RuntimeError("full compact requires a non-empty model-generated summary")
-        cleared_tool_results = self._cleared_tool_result_ids(source)
         before_window = self.build_messages(include_project_files=True)
         before_tokens = self.estimate_tokens(before_window)
         summary_message_id = f"compact-summary-{uuid4().hex[:12]}"
@@ -153,7 +145,10 @@ class ContextManager:
             "preserved_prefix_message_ids": [str(message.get("id", "")) for message in prefix if message.get("id")],
             "preserved_suffix_message_ids": [str(message.get("id", "")) for message in suffix if message.get("id")],
             "active_projection": active_projection,
-            "cleared_tool_results": cleared_tool_results,
+            # Tool results are removed by the full summary projection as part
+            # of the source round.  The old microcompact cleanup list is kept
+            # as an empty audit field for the v9 boundary schema.
+            "cleared_tool_results": [],
             "before_chars": self.estimate_chars(before_window),
             "before_tokens": before_tokens,
             "active_tokens_before": before_tokens,
@@ -524,16 +519,8 @@ class ContextManager:
 
     def _prepare_active_messages(self, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
         prepared: list[dict[str, Any]] = []
-        tool_seen = 0
-        microcompact_ids = self.session.active_microcompact_ids()
         for message in reversed(messages):
-            if message.get("role") == "tool":
-                tool_seen += 1
-            copy = self._prepare_message(
-                message,
-                recent_tool_index=tool_seen,
-                microcompact_ids=microcompact_ids,
-            )
+            copy = self._prepare_message(message)
             prepared.append(copy)
         prepared.reverse()
         return prepared
@@ -549,7 +536,19 @@ class ContextManager:
                 for call in message.get("tool_calls") or []:
                     if isinstance(call, dict) and call.get("id"):
                         assistant_tool_calls.add(str(call["id"]))
-                projected.append(message)
+                copy = dict(message)
+                metadata = dict(copy.get("metadata") or {})
+                native = metadata.get("native_assistant_fields")
+                selection = self.run_config.model_selection
+                compatible = (
+                    isinstance(native, dict)
+                    and selection is not None
+                    and getattr(selection, "provider_id", "") == str(metadata.get("native_provider") or "")
+                    and getattr(selection, "model_id", "") == str(metadata.get("native_model") or "")
+                )
+                if compatible and native.get("reasoning_content"):
+                    copy["reasoning_content"] = native["reasoning_content"]
+                projected.append(copy)
                 continue
             if role == "tool":
                 tool_call_id = str(message.get("tool_call_id") or "")
@@ -571,30 +570,18 @@ class ContextManager:
                         }
                     )
                     continue
-            projected.append(message)
+            copy = dict(message)
+            projected.append(copy)
         return projected
 
     def _prepare_message(
         self,
         message: dict[str, Any],
-        *,
-        recent_tool_index: int,
-        microcompact_ids: set[str] | None = None,
     ) -> dict[str, Any]:
         copy = dict(message)
         metadata = dict(copy.get("metadata") or {})
         content = str(copy.get("content", ""))
-        if copy.get("role") == "tool":
-            # Tool-result clearing is a durable pre-request phase.  Do not
-            # repeat the old size/count heuristic while merely rebuilding the
-            # provider prompt: doing so made the prompt projection mutate on
-            # every call and could split the compact decision from its record.
-            should_clear = str(copy.get("id") or copy.get("tool_call_id") or "") in (microcompact_ids or set())
-            if should_clear:
-                content = self._cleared_tool_content(copy)
-                copy["content"] = content
-                metadata["context_cleared"] = True
-        elif estimate_tokens(content) > self.run_config.single_item_token_limit:
+        if copy.get("role") != "tool" and estimate_tokens(content) > self.run_config.single_item_token_limit:
             content = self._truncate_content(content, self.run_config.single_item_token_limit)
             copy["content"] = content
             metadata["context_truncated"] = True
@@ -602,19 +589,6 @@ class ContextManager:
         copy["char_count"] = len(str(copy.get("content", "")))
         copy["estimated_tokens"] = estimate_tokens(str(copy.get("content", "")))
         return copy
-
-    def _cleared_tool_result_ids(self, messages: list[dict[str, Any]]) -> list[str]:
-        cleared: list[str] = []
-        for message in self._prepare_active_messages(messages):
-            metadata = dict(message.get("metadata") or {})
-            if message.get("role") == "tool" and metadata.get("context_cleared"):
-                identifier = str(message.get("tool_call_id") or message.get("id") or "")
-                if identifier:
-                    cleared.append(identifier)
-        return cleared
-
-    def _cleared_tool_content(self, message: dict[str, Any]) -> str:
-        return MicroCompactor.index_card(message)
 
     def _truncate_content(self, content: str, max_tokens: int) -> str:
         max_chars = max(0, max_tokens * 4)

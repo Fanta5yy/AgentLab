@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 import xml.etree.ElementTree as ElementTree
 from collections.abc import AsyncIterator
 from typing import Any
@@ -12,7 +11,7 @@ from openai import AsyncOpenAI
 
 from agentlab.config import DEFAULT_BASE_URL
 from agentlab.core.models import AgentRunConfig, UsageInfo
-from agentlab.env import load_agentlab_env
+from agentlab.model_config import DEEPSEEK_PROVIDER_ID, resolve_model
 from agentlab.providers.base import LLMProvider, ModelContextProfile, ProviderCacheCapabilities, ProviderCompactionCapabilities, ProviderEvent, ProviderResponse, ToolCall
 
 
@@ -27,13 +26,12 @@ class DeepSeekProvider(LLMProvider):
 
     def __init__(
         self,
-        api_key: str | None = None,
+        api_key: str,
         base_url: str = DEFAULT_BASE_URL,
     ) -> None:
-        load_agentlab_env()
-        key = api_key or os.getenv("DEEPSEEK_API_KEY")
+        key = api_key.strip()
         if not key:
-            raise RuntimeError("DEEPSEEK_API_KEY is required to use the DeepSeek provider.")
+            raise RuntimeError("DeepSeek API key is required.")
         self._client = AsyncOpenAI(api_key=key, base_url=base_url)
 
     def model_context_profile(self, model: str, run_config: AgentRunConfig | None = None) -> ModelContextProfile:
@@ -59,9 +57,16 @@ class DeepSeekProvider(LLMProvider):
         # The OpenAI-compatible DeepSeek surface has neither Anthropic
         # context-management edits nor portable image/document replay.  The
         # core therefore sends visible markers and records the downgrade.
+        selection = getattr(run_config, "model_selection", None)
+        preserve_thinking = False
+        if selection is not None:
+            try:
+                preserve_thinking = resolve_model(model, DEEPSEEK_PROVIDER_ID).effort(getattr(selection, "effort", None)).thinking_enabled
+            except ValueError:
+                preserve_thinking = False
         return ProviderCompactionCapabilities(
             context_management=False,
-            preserve_thinking=bool(getattr(run_config, "thinking_enabled", False)),
+            preserve_thinking=preserve_thinking,
             media_policy="placeholder",
             token_counting=False,
         )
@@ -72,11 +77,21 @@ class DeepSeekProvider(LLMProvider):
         tools: list[dict[str, Any]],
         model: str,
     ) -> ProviderResponse:
+        return await self.complete_with_config(messages, tools, model)
+
+    async def complete_with_config(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]],
+        model: str,
+        run_config: AgentRunConfig | None = None,
+    ) -> ProviderResponse:
         request: dict[str, Any] = {
             "model": model,
             "messages": messages,
         }
         request.update(self.context_management_request())
+        request.update(self._model_request_options(model, run_config))
         if tools:
             request["tools"] = tools
             request["tool_choice"] = "auto"
@@ -100,6 +115,7 @@ class DeepSeekProvider(LLMProvider):
             raw=response,
             usage=_usage_from_response(response),
             protocol_error=protocol_error,
+            native_assistant_fields=_native_reasoning_fields(message),
         )
 
     async def stream(
@@ -118,6 +134,7 @@ class DeepSeekProvider(LLMProvider):
             "stream_options": {"include_usage": True},
         }
         request.update(self.context_management_request(run_config))
+        request.update(self._model_request_options(model, run_config))
         if tools:
             request["tools"] = tools
             request["tool_choice"] = "auto"
@@ -204,11 +221,12 @@ class DeepSeekProvider(LLMProvider):
                 tool_calls=tool_calls,
                 usage=stream_usage if has_stream_usage else None,
                 protocol_error=protocol_error,
+                native_assistant_fields=_native_reasoning_fields_from_text("".join(thinking_parts)),
             )
         except Exception:
             if emitted:
                 raise
-            response = await self.complete(messages=messages, tools=tools, model=model)
+            response = await self.complete_with_config(messages=messages, tools=tools, model=model, run_config=run_config)
             if response.content:
                 yield ProviderEvent("content_delta", content=response.content, raw=response.raw)
             yield ProviderEvent(
@@ -218,7 +236,26 @@ class DeepSeekProvider(LLMProvider):
                 usage=response.usage,
                 raw=response.raw,
                 protocol_error=response.protocol_error,
+                native_assistant_fields=response.native_assistant_fields,
             )
+
+    @staticmethod
+    def _model_request_options(model: str, run_config: AgentRunConfig | None) -> dict[str, Any]:
+        """Encode catalog-selected reasoning controls for the Chat API."""
+
+        selection = getattr(run_config, "model_selection", None)
+        if selection is None:
+            return {}
+        if getattr(selection, "provider_id", "") != DEEPSEEK_PROVIDER_ID or getattr(selection, "model_id", "") != model:
+            return {}
+        spec = resolve_model(model, DEEPSEEK_PROVIDER_ID)
+        option = spec.effort(getattr(selection, "effort", None))
+        if not option.thinking_enabled:
+            return {"extra_body": {"thinking": {"type": "disabled"}}}
+        return {
+            "reasoning_effort": option.request_effort,
+            "extra_body": {"thinking": {"type": "enabled"}},
+        }
 
 
 def _normalize_native_tool_calls(calls: list[Any]) -> list[ToolCall]:
@@ -231,6 +268,22 @@ def _normalize_native_tool_calls(calls: list[Any]) -> list[ToolCall]:
             args = {"_invalid_json": raw_args}
         normalized.append(ToolCall(id=call.id, name=call.function.name, arguments=args))
     return normalized
+
+
+def _native_reasoning_fields(message: Any) -> dict[str, Any]:
+    """Keep provider-native continuation state out of visible assistant text."""
+
+    value = getattr(message, "reasoning_content", None)
+    if value is None and hasattr(message, "model_dump"):
+        try:
+            value = message.model_dump().get("reasoning_content")
+        except Exception:
+            value = None
+    return {"reasoning_content": str(value)} if value else {}
+
+
+def _native_reasoning_fields_from_text(text: str) -> dict[str, Any]:
+    return {"reasoning_content": text} if text else {}
 
 
 def _normalize_stream_tool_calls(tool_buffers: dict[int, dict[str, Any]]) -> list[ToolCall]:
