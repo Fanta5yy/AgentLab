@@ -495,6 +495,7 @@ class CodingAgent:
                         "native_assistant_fields": provider_event.native_assistant_fields,
                         "native_provider": getattr(self.run_config.model_selection, "provider_id", ""),
                         "native_model": getattr(self.run_config.model_selection, "model_id", self.model),
+                        "native_connection_id": getattr(self.run_config.model_selection, "native_connection_id", ""),
                     }
                 if provider_event.thinking and self.run_config.thinking_enabled:
                     # Keep thinking attached to its assistant API round so a

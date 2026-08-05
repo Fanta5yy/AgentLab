@@ -40,6 +40,8 @@ class CommandPanelItem:
     value: str = ""
     detail: str = ""
     disabled: bool = False
+    group: str = ""
+    source_label: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -421,11 +423,11 @@ class SecondaryOverlayHost(Vertical):
 
     def open(self, route: OverlayRoute) -> None:
         self.routes.append(route)
-        if route.kind in {"selector", "resume", "theme"}:
+        if route.kind in {"selector", "resume", "theme", "model_picker"}:
             self._skip_disabled(route, 1)
         self.display = True
         self._sync()
-        self.call_after_refresh(self.focus)
+        self.call_after_refresh(self._focus_active_route)
 
     def close_all(self, *, cancelled: bool) -> None:
         if not self.routes:
@@ -443,6 +445,17 @@ class SecondaryOverlayHost(Vertical):
             return
         self.routes.pop()
         self._sync()
+        self.call_after_refresh(self._focus_active_route)
+
+    def _focus_active_route(self) -> None:
+        route = self.current
+        if route is not None and route.kind in {"btw", "secret", "model_picker"}:
+            if route.kind == "model_picker":
+                self.query_one("#secondary-overlay-filter", Input).focus()
+            else:
+                self.query_one("#secondary-overlay-question", Input).focus()
+        else:
+            self.focus()
 
     def cancel_current_request(self) -> bool:
         """Consume Ctrl+C only for overlays that have a local cancellation."""
@@ -498,6 +511,11 @@ class SecondaryOverlayHost(Vertical):
             return True
         if route.kind == "theme" and key == "ctrl+t":
             self.post_message(self.ThemeSyntaxToggle())
+            return True
+        if route.kind == "model_picker" and key == "alt+f":
+            item = self._selected_item(route)
+            if item is not None and not item.disabled:
+                self.post_message(self.Selected(route, f"__toggle_favorite__:{item.value}"))
             return True
         if route.kind == "diff":
             diff = self._diff(route)
@@ -562,7 +580,7 @@ class SecondaryOverlayHost(Vertical):
         if event.input.id == "secondary-overlay-filter":
             route.filter_text = event.value
             route.selected = 0
-            if route.kind in {"selector", "resume", "theme"}:
+            if route.kind in {"selector", "resume", "theme", "model_picker"}:
                 self._skip_disabled(route, 1)
             self._sync()
 
@@ -588,7 +606,7 @@ class SecondaryOverlayHost(Vertical):
         if not count:
             return
         route.selected = (route.selected + delta) % count
-        if route.kind in {"selector", "resume", "theme"}:
+        if route.kind in {"selector", "resume", "theme", "model_picker"}:
             self._skip_disabled(route, delta)
         if route.kind == "theme":
             item = self._selected_item(route)
@@ -693,14 +711,15 @@ class SecondaryOverlayHost(Vertical):
             Text(description, style=colors.text if route.kind in {"rewind", "rewind_confirm"} else colors.text_dim)
         )
         filter_row = self.query_one("#secondary-overlay-filter-row", Horizontal)
-        filter_row.display = route.kind in {"selector", "resume", "history"} and bool(route.filter_text)
+        filter_row.display = route.kind == "model_picker" or (route.kind in {"selector", "resume", "history"} and bool(route.filter_text))
         filter_field = self.query_one("#secondary-overlay-filter", Input)
+        filter_field.placeholder = str(route.data.get("filter_placeholder") or "")
         if filter_field.value != route.filter_text:
             filter_field.value = route.filter_text
         question_field = self.query_one("#secondary-overlay-question", Input)
         question_field.display = route.kind in {"btw", "secret"}
-        question_field.password = route.kind == "secret"
-        question_field.placeholder = "DeepSeek API key" if route.kind == "secret" else "Ask a side question"
+        question_field.password = False
+        question_field.placeholder = str(route.data.get("placeholder") or f"{str(route.data.get('provider_id') or 'API').title()} API key") if route.kind == "secret" else "Ask a side question"
         self.query_one("#secondary-overlay-body", Static).update(body)
         message = route.notice or footer
         if route.notice:
@@ -717,8 +736,9 @@ class SecondaryOverlayHost(Vertical):
         if route.kind == "diff":
             return self._diff(route).render(self.app, width)  # type: ignore[arg-type]
         title = Text(route.title, style=f"bold {colors.primary}")
-        if route.kind in {"selector", "resume", "theme"}:
-            return title, self._render_items(route, width), route.footer or "Type to filter · Enter select · Esc close"
+        if route.kind in {"selector", "resume", "theme", "model_picker"}:
+            footer = "Alt+F favorite · Up/Down select · Enter select · Esc close" if route.kind == "model_picker" else route.footer or "Type to filter · Enter select · Esc close"
+            return title, self._render_items(route, width), footer
         if route.kind == "history":
             return title, self._render_history(route, width), "Ctrl+R next · Tab/Esc load · Enter run · Ctrl+C cancel"
         if route.kind == "rewind":
@@ -730,7 +750,9 @@ class SecondaryOverlayHost(Vertical):
         if route.kind == "btw":
             return title, self._render_btw(route), "Enter ask · Esc close · Ctrl+C cancel request"
         if route.kind == "secret":
-            return title, Text("API key is hidden and will be stored locally with restricted permissions."), "Enter save · Esc cancel"
+            field = str(route.data.get("field") or "api_key")
+            body = "API key is shown while you type and stored locally with restricted permissions." if field == "api_key" else "Enter the provider value exactly as supplied."
+            return title, Text(body), "Enter save · Esc cancel"
         return title, Text("Unknown overlay", style=colors.error), "Esc close"
 
     def _render_items(self, route: OverlayRoute, width: int) -> Any:
@@ -738,14 +760,21 @@ class SecondaryOverlayHost(Vertical):
         body = Text()
         self._row_offsets = []
         items = self._filtered_items(route)
+        last_group = ""
         for index, item in enumerate(items):
-            if index:
+            show_group = bool(item.group) and not (route.kind == "model_picker" and route.filter_text)
+            if index or (show_group and body.plain):
                 body.append("\n")
+            if show_group and item.group != last_group:
+                body.append(item.group, style=f"bold {colors.primary}")
+                body.append("\n")
+                last_group = item.group
             self._row_offsets.append((body.plain.count("\n"), index))
             selected = index == route.selected
             marker = "› " if selected and not item.disabled else "  "
             label_style = colors.text_dim if item.disabled else (f"bold {colors.accent}" if selected else colors.text)
-            body.append(marker + item.label, style=label_style)
+            label = _display_item_label(item, available=max(1, width - len(marker) - 2))
+            body.append(marker + label, style=label_style)
             if item.detail and route.kind == "theme":
                 detail = item.detail if width >= 86 else _truncate(item.detail, max(12, width - len(item.label) - 8))
                 body.append(" · " + detail, style=colors.text_dim)
@@ -906,9 +935,22 @@ class SecondaryOverlayHost(Vertical):
 
     def _filtered_items(self, route: OverlayRoute) -> list[CommandPanelItem]:
         query = route.filter_text.casefold().strip()
+        if route.kind == "model_picker" and not query:
+            raw_empty = route.data.get("empty_items")
+            return list(raw_empty) if isinstance(raw_empty, list) else []
         if not query:
             return route.items
-        return [item for item in route.items if query in f"{item.label} {item.value} {item.detail}".casefold()]
+        items = [item for item in route.items if query in f"{item.label} {item.value} {item.detail}".casefold()]
+        if route.kind == "model_picker":
+            return sorted(
+                items,
+                key=lambda item: (
+                    0 if item.label.casefold().startswith(query) else 1,
+                    0 if query in item.label.casefold() else 1,
+                    item.label.casefold(),
+                ),
+            )
+        return items
 
     def _filtered_entries(self, route: OverlayRoute) -> list[Any]:
         query = route.filter_text.casefold()
@@ -976,8 +1018,25 @@ def _prompt_preview(value: str) -> str:
     return normalized if len(normalized) <= 56 else normalized[:53].rstrip() + "..."
 
 
+def _display_item_label(item: CommandPanelItem, *, available: int) -> str:
+    """Keep a model connection source visible even in a narrow terminal."""
+
+    if not item.source_label or len(item.label) <= available:
+        return _truncate(item.label, available)
+    separator = " · "
+    source_budget = min(len(item.source_label), max(8, available // 2))
+    source = _truncate(item.source_label, source_budget)
+    model_budget = max(1, available - len(separator) - len(source))
+    model = _truncate(item.label.split(separator, 1)[0], model_budget)
+    return f"{model}{separator}{source}"
+
+
 def _truncate(value: str, width: int) -> str:
-    return value if len(value) <= width else value[: max(1, width - 3)].rstrip() + "..."
+    if len(value) <= width:
+        return value
+    if width <= 3:
+        return value[: max(0, width)]
+    return value[: width - 3].rstrip() + "..."
 
 
 def _relative_time(iso: str, *, now: datetime | None = None) -> str:

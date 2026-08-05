@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
-DEFAULT_MODEL = "deepseek-v4-flash"
+DEFAULT_PROVIDER = "openai"
+DEFAULT_MODEL = "gpt-5.6-terra"
 DEFAULT_BASE_URL = "https://api.deepseek.com"
+OPENAI_BASE_URL = "https://api.openai.com/v1"
 MAX_MODEL_CALLS = 120
 MAX_TOOL_STEPS = 240
 MAX_PARALLEL_READ_TOOLS = 4

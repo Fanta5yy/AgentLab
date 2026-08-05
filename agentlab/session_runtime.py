@@ -191,6 +191,7 @@ class SessionRuntime:
         parent_session_id: str = "",
         provider: str = "",
         model: str = "",
+        model_connection_id: str = "",
     ) -> None:
         self.cwd = cwd.resolve()
         self.paths = StoragePaths(self.cwd, home=storage_home)
@@ -200,6 +201,7 @@ class SessionRuntime:
         self.parent_session_id = parent_session_id
         self.provider_name = provider
         self.model_name = model
+        self.model_connection_id = model_connection_id
         self.transcript_path = transcript_path or self.paths.transcript_path(self.session_id)
         existing_transcript = self.transcript_path.exists()
         if session_id and transcript_path is None and not self.transcript_path.exists():
@@ -211,6 +213,7 @@ class SessionRuntime:
             task_list_id=self.task_list_id,
             provider=provider,
             model=model,
+            model_connection_id=model_connection_id,
             create=True,
         )
         self.reader = TranscriptReader(self.transcript_path, self.session_id)
@@ -225,6 +228,7 @@ class SessionRuntime:
         self.task_list_id = str(header.payload.get("task_list_id") or self.task_list_id)
         self.provider_name = str(header.payload.get("provider") or self.provider_name)
         self.model_name = str(header.payload.get("model") or self.model_name)
+        self.model_connection_id = str(header.payload.get("model_connection_id") or self.model_connection_id)
         self.path = self.transcript_path
         self.session_dir = self.paths.session_root(parent_session_id or self.session_id)
         self.session_dir.mkdir(parents=True, exist_ok=True, mode=0o700)

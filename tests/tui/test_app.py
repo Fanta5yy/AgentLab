@@ -11,10 +11,11 @@ import pytest
 from rich.cells import cell_len
 from rich.console import Console
 from textual.containers import VerticalScroll
-from textual.widgets import Static
+from textual.widgets import Input, Static
 
 from agentlab.core.diff import build_diff_set, build_file_diff
 from agentlab.core.models import AgentEvent
+from agentlab.model_config import CredentialResolution, OPENAI_PROVIDER_ID
 from agentlab.shell_analysis import ShellParserDiagnostic
 from agentlab.session_runtime import RewindCandidate, SessionEvent, SessionRuntime
 from agentlab.storage import PromptHistoryStore, StoragePaths
@@ -53,18 +54,44 @@ async def test_app_mounts_kimi_ordered_shell_and_submits_prompt(tmp_path: Path) 
 
 @pytest.mark.asyncio
 async def test_missing_provider_key_is_reported_inside_tui(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    class MissingProvider:
-        def __init__(self) -> None:
-            raise RuntimeError("DEEPSEEK_API_KEY is required to use the DeepSeek provider.")
-
-    monkeypatch.setattr("agentlab.tui.runtime.DeepSeekProvider", MissingProvider)
+    monkeypatch.setattr(
+        "agentlab.tui.runtime.resolve_api_key",
+        lambda *_args, **_kwargs: CredentialResolution(None, "missing"),
+    )
     app = AgentLabApp(cwd=tmp_path)
 
     async with app.run_test(size=(80, 24)) as pilot:
         await pilot.pause()
         messages = [entry.content for entry in app.state.transcript.entries.values()]
         assert any("Provider is not configured" in message for message in messages)
-        assert "DEEPSEEK_API_KEY" in app._provider_startup_error
+        assert app.query_one(SecondaryOverlayHost).current is not None
+        assert app.query_one(SecondaryOverlayHost).current.title == "Providers"
+
+
+@pytest.mark.asyncio
+async def test_model_picker_uses_global_search_and_plaintext_key_input(tmp_path: Path) -> None:
+    app = AgentLabApp(cwd=tmp_path, provider=FakeProvider([]))
+
+    async with app.run_test(size=(80, 24)) as pilot:
+        app._open_model_picker()
+        host = app.query_one(SecondaryOverlayHost)
+        assert host.current is not None
+        assert host.current.kind == "model_picker"
+        assert any("Official OpenAI" in item.label for item in host.current.items)
+        await pilot.pause()
+        search = app.query_one("#secondary-overlay-filter", Input)
+        assert search.has_focus
+        await pilot.press("g", "p", "t")
+        assert host.current.filter_text == "gpt"
+
+        app._open_secret(OPENAI_PROVIDER_ID)
+        await pilot.pause()
+        assert host.current is not None
+        assert host.current.title == "Configure OpenAI API key"
+        key_input = app.query_one("#secondary-overlay-question", Input)
+        assert key_input.password is False
+        await pilot.press("a")
+        assert key_input.value == "a"
 
 
 @pytest.mark.asyncio

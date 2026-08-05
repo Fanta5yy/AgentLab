@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from agentlab.core.models import AgentRunConfig, AgentRunRecord, ApprovalDecision, UsageInfo
+from agentlab.model_config import CredentialResolution, ModelSelection
 from agentlab.permissions import PermissionContext, PermissionMode
 from agentlab.providers import ProviderResponse
 from agentlab.session_runtime import SessionRuntime
@@ -51,6 +52,58 @@ async def test_runtime_runs_prompt_and_direct_shell_through_one_event_boundary(t
     assert not [message for message in runtime.store.messages() if message.get("role") == "tool" and str(message.get("tool_call_id") or "").startswith("shell-call-")]
     assert not [message for message in runtime.provider.requests[-1]["messages"] if message.get("role") == "tool"]
     await runtime.close()
+
+
+def test_runtime_rechecks_credentials_after_provider_switch(tmp_path: Path, monkeypatch) -> None:
+    """An existing agent must not hide a missing key after a provider switch."""
+
+    runtime = AgentLabRuntime(cwd=tmp_path, model="openai/gpt-5.6-terra", provider=FakeProvider([]))
+    try:
+        runtime.ensure_agent()
+        runtime._provider_injected = False
+        monkeypatch.setattr(
+            "agentlab.tui.runtime.selection_from_preferences",
+            lambda **_kwargs: ModelSelection("deepseek", "deepseek-v4-flash"),
+        )
+        monkeypatch.setattr("agentlab.tui.runtime.persist_default_selection", lambda _selection: None)
+        monkeypatch.setattr(
+            "agentlab.tui.runtime.resolve_api_key",
+            lambda *_args, **_kwargs: CredentialResolution(None, "missing"),
+        )
+
+        runtime.set_model("deepseek/deepseek-v4-flash")
+
+        assert runtime.provider is None
+        assert runtime.agent is None
+        with pytest.raises(RuntimeError, match="Provider is not configured"):
+            runtime.ensure_agent()
+    finally:
+        runtime.store.close()
+
+
+def test_runtime_rebuilds_provider_when_custom_connection_changes(tmp_path: Path, monkeypatch) -> None:
+    """The model ID alone is not enough to safely reuse a Custom provider."""
+
+    first = FakeProvider([])
+    second = FakeProvider([])
+    runtime = AgentLabRuntime(cwd=tmp_path, model="openai/gpt-5.6-terra", provider=first)
+    try:
+        runtime._provider_injected = False
+        runtime.model_selection = ModelSelection("custom", "shared-model", custom_profile_id="custom-a")
+        runtime.provider = first
+        target = ModelSelection("custom", "shared-model", custom_profile_id="custom-b")
+        monkeypatch.setattr("agentlab.tui.runtime.persist_default_selection", lambda _selection: None)
+        monkeypatch.setattr("agentlab.tui.runtime.persist_recent_selection", lambda _selection: None)
+        monkeypatch.setattr("agentlab.tui.runtime.resolve_api_key", lambda *_args, **_kwargs: CredentialResolution("key", "stored"))
+        monkeypatch.setattr("agentlab.tui.runtime.create_provider", lambda *_args, **_kwargs: second)
+
+        runtime.set_model(target)
+
+        assert runtime.provider is second
+        event = next(event for event in reversed(runtime.store.load()) if event.type == "model_selection")
+        assert event.payload["profile"] == "custom-b"
+    finally:
+        runtime.store.close()
 
 
 @pytest.mark.asyncio

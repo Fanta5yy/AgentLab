@@ -58,7 +58,7 @@ cd AgentLab
 uv sync --extra dev
 
 # 配置 API Key
-首次启动不需要编辑 `.env`：在 TUI 中执行 `/model`，选择 Flash 或 Pro，按提示输入 DeepSeek API key。key 会保存到 `~/.agentlab/credentials.json`（0600），不会写入 session transcript。
+首次启动不需要编辑 `.env`：`/model` 会打开带搜索框的全局模型选择器，空搜索显示当前、收藏和最近使用的模型；输入时同时匹配模型 ID、官方 provider 与自定义连接名称。每项都会显示来源，例如 `Official OpenAI` 或 `Custom OpenRouter`。`/providers` 管理 OpenAI、DeepSeek 和多个自定义 Responses 连接；每个连接独立保存名称、Base URL、API key 和模型目录。API key 输入框会明文显示，方便粘贴和核对；保存后仍只写入 `~/.agentlab/credentials.json`（0600），不会写入 session transcript、日志或 session metadata。OpenAI 使用 Platform API key，不读取 Codex/ChatGPT 登录态；默认模型是 `gpt-5.6-terra`。
 
 # 启动
 uv run agentlab
@@ -73,7 +73,8 @@ uv run agentlab
 ```bash
 uv run agentlab                              # 在当前目录启动
 uv run agentlab --cwd /path/to/project       # 指定工作目录
-uv run agentlab --model deepseek-v4-flash    # 本次启动临时覆盖模型
+uv run agentlab --model openai/gpt-5.6-terra # 本次启动临时选择 OpenAI 模型
+uv run agentlab --model deepseek-v4-flash    # 本次启动临时选择 DeepSeek 模型
 uv run agentlab --permission-mode plan       # 以 Plan 模式启动
 uv run agentlab --resume <SESSION_ID>        # 恢复指定会话
 uv run agentlab --continue                   # 恢复当前工作区最近一次会话
@@ -120,8 +121,9 @@ TUI 内的基本交互：
 | `/steer MESSAGE` | 向正在运行的 Agent 显式发送 steer |
 | `/vim [on\|off]` | 查看或切换 Composer 的 Vim 编辑模式 |
 | `/config`（`/settings`） | 打开配置面板；支持 `/config syntax on\|off` 控制 diff 语法高亮 |
-| `/model [NAME]` | 查看或切换 DeepSeek Flash/Pro，缺 key 时打开隐藏输入 |
-| `/effort [off\|low\|high\|xhigh\|max\|auto]` | 按当前模型选择推理档位，`auto` 恢复默认 |
+| `/model [NAME\|refresh]` | 打开全局模型搜索器；空搜索显示当前、收藏和最近模型，搜索结果标明官方 provider 或自定义连接。`Alt+F` 收藏当前项；`refresh` 只刷新当前 provider/连接 |
+| `/providers` | 管理官方 provider 与多个自定义 Responses 连接：创建、重命名、更新 Base URL/API key、刷新目录、手动添加模型和删除 |
+| `/effort [off\|minimal\|low\|medium\|high\|xhigh\|max\|auto]` | 按当前模型能力选择推理档位，`auto` 恢复模型默认值 |
 | `/theme [absolutely\|gippity\|sesame\|dracula\|moonlit]` | 打开主题选择器或直接切换主题（选择会保存到 `~/.agentlab/tui.toml`） |
 | `/permissions`（`/allowed-tools`） | 查看/设置权限模式与规则 |
 | `/mcp [refresh\|tools]` | 管理 MCP 连接 |
@@ -332,7 +334,7 @@ agentlab/
   core/                    # Agent Loop、compaction 子系统、工具执行、Subagent、Sandbox
     compaction/            # budget、micro/full compact、restore、coordinator
   storage/                 # Session v9：transcript、task、plan、artifact、transaction、checkpoint
-  providers/               # LLM Provider 抽象与实现（当前：DeepSeek）
+  providers/               # LLM Provider 抽象与实现（OpenAI/Custom Responses、DeepSeek）
   tools/                   # 内置工具与 ToolRegistry
   tui/                     # Textual 全屏界面：state / reducer / widgets / commands
   mcp/                     # MCP 配置与连接管理
@@ -351,7 +353,10 @@ notes/                     # 中文设计笔记（本地保留，默认不提交
 
 | 环境变量 | 说明 |
 |---|---|
-| `DEEPSEEK_API_KEY` | DeepSeek API Key，必填 |
+| `OPENAI_API_KEY` | OpenAI Platform API Key；交互式配置优先存入用户级凭据库 |
+| `DEEPSEEK_API_KEY` | DeepSeek API Key；交互式配置优先存入用户级凭据库 |
+| `AGENTLAB_CUSTOM_API_KEY` | 旧单 Custom 配置迁移或 CI 的 API Key fallback；新建命名连接通过 `/providers` 保存独立 key |
+| `AGENTLAB_CUSTOM_BASE_URL` | 旧单 Custom 配置迁移或 CI 的 Base URL fallback；新建命名连接通过 `/providers` 保存独立 URL |
 
 其余运行时行为（默认模型、上下文窗口、权限规则、Shell Sandbox 策略等）通过 CLI 参数和 `.agentlab/settings.json` 配置，详见 `--help` 输出与[权限模型](#权限模型)一节。
 

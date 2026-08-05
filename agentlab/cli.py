@@ -67,7 +67,7 @@ def main(
         file_okay=False,
         dir_okay=True,
     ),
-    model: str | None = typer.Option(None, "--model", "-m", help="DeepSeek catalog model override for this launch."),
+    model: str | None = typer.Option(None, "--model", "-m", help="Provider-qualified or unique catalog model override for this launch."),
     permission_mode: PermissionMode = typer.Option(
         PermissionMode.DEFAULT,
         "--permission-mode",

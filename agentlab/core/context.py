@@ -545,6 +545,7 @@ class ContextManager:
                     and selection is not None
                     and getattr(selection, "provider_id", "") == str(metadata.get("native_provider") or "")
                     and getattr(selection, "model_id", "") == str(metadata.get("native_model") or "")
+                    and getattr(selection, "native_connection_id", "") == str(metadata.get("native_connection_id") or "")
                 )
                 if compatible and native.get("reasoning_content"):
                     copy["reasoning_content"] = native["reasoning_content"]

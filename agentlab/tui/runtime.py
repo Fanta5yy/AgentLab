@@ -10,15 +10,24 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from pathlib import Path
 from typing import Any
 
-from agentlab.config import DEFAULT_MODEL
+from agentlab.config import DEFAULT_MODEL, DEFAULT_PROVIDER
 from agentlab.model_config import (
+    CUSTOM_PROVIDER_ID,
     ModelSelection,
+    OPENAI_PROVIDER_ID,
+    all_models,
     create_provider,
     credential_status,
+    model_catalog_updated_at,
+    persist_model_catalog,
+    persist_manual_model,
+    persist_recent_selection,
     persist_default_selection,
     persist_effort,
     resolve_api_key,
+    resolve_custom_base_url,
     resolve_model,
+    selection_for_model,
     selection_from_preferences,
 )
 from agentlab.core.agent import (
@@ -36,7 +45,7 @@ from agentlab.env import load_agentlab_env
 from agentlab.mcp import McpManager
 from agentlab.permission_settings import load_permission_settings, trust_project_settings
 from agentlab.permissions import PermissionContext, PermissionMode, effective_permission_policy
-from agentlab.providers import DeepSeekProvider, LLMProvider
+from agentlab.providers import CustomResponsesProvider, LLMProvider, OpenAIProvider
 from agentlab.session_runtime import RewindCandidate, SESSION_SCHEMA_VERSION, SessionEvent, SessionRuntime, SessionSummary
 from agentlab.shell_config import (
     ShellSandboxBackend,
@@ -111,12 +120,25 @@ class AgentLabRuntime:
                 raise
             # Test and injected providers may intentionally use a synthetic model
             # outside the built-in catalog; interactive /model still validates.
-            self.model_selection = ModelSelection("deepseek", str(model), None)
+            self.model_selection = ModelSelection(DEFAULT_PROVIDER, str(model), None)
+        if not explicit_model and not self._selection_is_deleted() and not resolve_api_key(
+            self.model_selection.provider_id,
+            custom_profile_id=self.model_selection.custom_profile_id,
+            cwd=self.cwd,
+        ).api_key:
+            for fallback in (
+                ModelSelection(OPENAI_PROVIDER_ID, "gpt-5.6-terra"),
+                ModelSelection("deepseek", "deepseek-v4-flash"),
+            ):
+                if resolve_api_key(fallback.provider_id, cwd=self.cwd).api_key:
+                    self.model_selection = fallback
+                    break
         self.model = self.model_selection.model_id
         self.permission_mode = PermissionMode.normalize(permission_mode)
         self.dangerously_skip_permissions = dangerously_skip_permissions
         self.debug = debug
         self.provider = provider
+        self._provider_injected = provider is not None
         self.mcp_manager = mcp_manager or McpManager(self.cwd)
         self.event_sink = event_sink or _noop_event
         self.approve_callback = approve_callback or _deny_approval
@@ -140,8 +162,14 @@ class AgentLabRuntime:
                 mode=configured_mode,
                 dangerous_bypass=dangerously_skip_permissions,
             )
-        provider_name = type(provider).__name__ if provider is not None else "DeepSeekProvider"
-        self.store = SessionRuntime(self.cwd, resume_session, provider=provider_name, model=self.model)
+        provider_name = type(provider).__name__ if provider is not None else f"{self.model_selection.provider_id.title()}Provider"
+        self.store = SessionRuntime(
+            self.cwd,
+            resume_session,
+            provider=provider_name,
+            model=self.model,
+            model_connection_id=self.model_selection.native_connection_id,
+        )
         loaded_events = self.store.load()
         if resume_session and not explicit_model:
             for event in loaded_events:
@@ -149,8 +177,23 @@ class AgentLabRuntime:
                     continue
                 try:
                     from agentlab.model_config import ModelSelection as _ModelSelection
-                    candidate = _ModelSelection(str(event.payload.get("provider") or "deepseek"), str(event.payload.get("model") or ""), event.payload.get("effort") or None)
-                    resolve_model(candidate.model_id, candidate.provider_id).effort(candidate.effort)
+                    candidate = _ModelSelection(
+                        str(event.payload.get("provider") or DEFAULT_PROVIDER),
+                        str(event.payload.get("model") or ""),
+                        event.payload.get("effort") or None,
+                        str(event.payload.get("profile") or "") or None,
+                    )
+                    if candidate.provider_id == CUSTOM_PROVIDER_ID and candidate.custom_profile_id is None:
+                        candidate = selection_for_model(candidate.model_id, provider_id=CUSTOM_PROVIDER_ID)
+                    try:
+                        resolve_model(
+                            candidate.model_id,
+                            candidate.provider_id,
+                            custom_profile_id=candidate.custom_profile_id,
+                        ).effort(candidate.effort)
+                    except ValueError:
+                        if candidate.provider_id != OPENAI_PROVIDER_ID:
+                            raise
                     self.model_selection = candidate
                 except (ValueError, TypeError):
                     continue
@@ -231,17 +274,23 @@ class AgentLabRuntime:
     def ensure_agent(self) -> CodingAgent:
         if self._closed:
             raise RuntimeError("AgentLab runtime is closed.")
+        if self.provider is None:
+            if self._selection_is_deleted():
+                raise RuntimeError("Selected custom connection was deleted. Use /model to choose an available model.")
+            credential = resolve_api_key(
+                self.model_selection.provider_id,
+                custom_profile_id=self.model_selection.custom_profile_id,
+                cwd=self.cwd,
+            )
+            if not credential.api_key:
+                raise RuntimeError(f"Provider is not configured. Use /providers to configure the {self.model_selection.provider_id.title()} API key.")
+            # Keep the provider class injectable for tests while passing the
+            # resolved secret explicitly; the provider never reads .env.
+            try:
+                self.provider = create_provider(self.model_selection, cwd=self.cwd)
+            except Exception as exc:
+                raise RuntimeError(f"Provider is not configured ({self.model_selection.provider_id}): {exc}") from exc
         if self.agent is None:
-            if self.provider is None:
-                credential = resolve_api_key(self.model_selection.provider_id, cwd=self.cwd)
-                if not credential.api_key:
-                    raise RuntimeError("Provider is not configured. Use /model to configure the DeepSeek API key.")
-                # Keep the provider class injectable for tests while passing the
-                # resolved secret explicitly; the provider never reads .env.
-                try:
-                    self.provider = DeepSeekProvider(api_key=credential.api_key)
-                except Exception as exc:
-                    raise RuntimeError(f"Provider is not configured (DEEPSEEK_API_KEY): {exc}") from exc
             self.agent = CodingAgent(
                 cwd=self.cwd,
                 model=self.model,
@@ -350,38 +399,77 @@ class AgentLabRuntime:
         if self.agent is not None:
             self.agent.request_cancel()
 
-    def set_model(self, model: str) -> None:
+    def set_model(self, model: str | ModelSelection) -> None:
         if self.busy:
             raise RuntimeBusyError("Cannot change model while a run is active.")
-        selection = selection_from_preferences(model_override=model)
+        selection = model if isinstance(model, ModelSelection) else selection_from_preferences(model_override=model)
+        if isinstance(model, str) and selection.provider_id == CUSTOM_PROVIDER_ID:
+            selection = ModelSelection(
+                persist_manual_model(selection.model_id, custom_profile_id=selection.custom_profile_id).provider_id,
+                selection.model_id,
+                selection.effort,
+                selection.custom_profile_id,
+            )
+        previous_provider_id = self.model_selection.provider_id
+        previous_connection_id = self.model_selection.custom_profile_id
         self.model_selection = selection
         self.model = selection.model_id
         self.run_config.model_selection = selection
         persist_default_selection(selection)
-        if self.provider is None and resolve_api_key(selection.provider_id, cwd=self.cwd).api_key:
+        if not self._provider_injected and (
+            previous_provider_id != selection.provider_id or previous_connection_id != selection.custom_profile_id
+        ):
+            self.provider = None
+        if self.provider is None and resolve_api_key(
+            selection.provider_id,
+            custom_profile_id=selection.custom_profile_id,
+            cwd=self.cwd,
+        ).api_key:
             self.provider = create_provider(selection, cwd=self.cwd)
-        if self.agent is not None:
+        if self.agent is not None and self.provider is not None:
             self.agent.provider = self.provider
             self.agent.set_model(self.model)
             self.agent.run_config.model_selection = selection
             self.agent.context.run_config.model_selection = selection
-            self.agent.context.model_max_output_tokens = resolve_model(self.model).max_output_tokens
+            self.agent.context.model_max_output_tokens = resolve_model(
+                self.model,
+                selection.provider_id,
+                custom_profile_id=selection.custom_profile_id,
+            ).max_output_tokens
+        elif self.provider is None:
+            # Selecting a provider before entering its key is valid. The
+            # previous agent is tied to the old provider, so recreate it only
+            # after a credential can produce the selected provider.
+            self.agent = None
         self.store.append_session_meta(
-            {"kind": "model_selection", "provider": selection.provider_id, "model": selection.model_id, "effort": selection.effort},
+            {
+                "kind": "model_selection",
+                "provider": selection.provider_id,
+                "model": selection.model_id,
+                "profile": selection.custom_profile_id or "",
+                "effort": selection.effort,
+            },
             force_fsync=True,
         )
+        persist_recent_selection(selection)
 
     def set_effort(self, effort: str | None) -> ModelSelection:
         if self.busy:
             raise RuntimeBusyError("Cannot change effort while a run is active.")
         selected = persist_effort(self.model_selection, effort)
-        self.model_selection = ModelSelection(selected.provider_id, selected.model_id, effort)
+        self.model_selection = ModelSelection(selected.provider_id, selected.model_id, effort, selected.custom_profile_id)
         self.run_config.model_selection = self.model_selection
         if self.agent is not None:
             self.agent.run_config.model_selection = self.model_selection
             self.agent.context.run_config.model_selection = self.model_selection
         self.store.append_session_meta(
-            {"kind": "model_selection", "provider": selected.provider_id, "model": selected.model_id, "effort": effort},
+            {
+                "kind": "model_selection",
+                "provider": selected.provider_id,
+                "model": selected.model_id,
+                "profile": selected.custom_profile_id or "",
+                "effort": effort,
+            },
             force_fsync=True,
         )
         return self.model_selection
@@ -389,13 +477,81 @@ class AgentLabRuntime:
     @property
     def effort(self) -> str:
         try:
-            return resolve_model(self.model).effort(self.model_selection.effort).id
+            return resolve_model(
+                self.model,
+                self.model_selection.provider_id,
+                custom_profile_id=self.model_selection.custom_profile_id,
+            ).effort(self.model_selection.effort).id
         except ValueError:
             return self.model_selection.effort or "auto"
 
     @property
     def credential_source(self) -> str:
-        return credential_status(self.model_selection.provider_id, cwd=self.cwd)
+        return credential_status(
+            self.model_selection.provider_id,
+            custom_profile_id=self.model_selection.custom_profile_id,
+            cwd=self.cwd,
+        )
+
+    async def refresh_models(
+        self,
+        provider_id: str | None = None,
+        *,
+        custom_profile_id: str | None = None,
+    ) -> tuple[tuple[object, ...], str]:
+        """Refresh a Responses provider model cache, preserving stale data on error."""
+
+        selected_provider = provider_id or self.model_selection.provider_id
+        selected_profile = custom_profile_id
+        if selected_provider == CUSTOM_PROVIDER_ID and selected_profile is None:
+            selected_profile = self.model_selection.custom_profile_id
+        if selected_provider not in {OPENAI_PROVIDER_ID, CUSTOM_PROVIDER_ID}:
+            return all_models(provider_id=selected_provider), ""
+        credential = resolve_api_key(selected_provider, custom_profile_id=selected_profile, cwd=self.cwd)
+        if not credential.api_key:
+            return all_models(provider_id=selected_provider, custom_profile_id=selected_profile), f"{selected_provider.title()} API key is missing"
+        base_url = resolve_custom_base_url(custom_profile_id=selected_profile, cwd=self.cwd) if selected_provider == CUSTOM_PROVIDER_ID else ""
+        if selected_provider == CUSTOM_PROVIDER_ID and not base_url:
+            return all_models(provider_id=selected_provider, custom_profile_id=selected_profile), "Custom base URL is missing"
+        try:
+            provider = (
+                CustomResponsesProvider(api_key=credential.api_key, base_url=base_url, connection_id=selected_profile or "")
+                if selected_provider == CUSTOM_PROVIDER_ID
+                else OpenAIProvider(api_key=credential.api_key)
+            )
+            models = await asyncio.wait_for(provider.list_models(), timeout=5)
+            persist_model_catalog(selected_provider, models, custom_profile_id=selected_profile)
+            return all_models(provider_id=selected_provider, custom_profile_id=selected_profile), ""
+        except Exception as exc:
+            cached = all_models(provider_id=selected_provider, custom_profile_id=selected_profile)
+            cached_at = model_catalog_updated_at(selected_provider, custom_profile_id=selected_profile)
+            detail = f"Model refresh failed; showing cached models from {cached_at or 'an unknown time'} ({exc.__class__.__name__})" if cached else f"Model refresh failed ({exc.__class__.__name__})"
+            return all_models(provider_id=selected_provider, custom_profile_id=selected_profile), detail
+
+    def invalidate_deleted_custom_profile(self, profile_id: str) -> bool:
+        """Leave a deleted active selection visibly invalid instead of switching it."""
+
+        if self.model_selection.provider_id != CUSTOM_PROVIDER_ID or self.model_selection.custom_profile_id != profile_id:
+            return False
+        if self.busy:
+            raise RuntimeBusyError("Cannot delete the active connection while a run is active.")
+        if not self._provider_injected:
+            self.provider = None
+        self.agent = None
+        return True
+
+    def _selection_is_deleted(self) -> bool:
+        if self.model_selection.provider_id != CUSTOM_PROVIDER_ID or not self.model_selection.custom_profile_id:
+            return False
+        try:
+            resolve_model(
+                self.model_selection.model_id,
+                self.model_selection.provider_id,
+                custom_profile_id=self.model_selection.custom_profile_id,
+            )
+        except ValueError:
+            return True
+        return False
 
     def set_permission_mode(self, mode: PermissionMode | str) -> PermissionMode:
         if isinstance(mode, str) and mode not in {item.value for item in PermissionMode}:
@@ -494,7 +650,14 @@ class AgentLabRuntime:
             raise RuntimeBusyError("Cannot switch sessions while a run is active.")
         if session_id == self.store.session_id:
             return self.store.load()
-        store = SessionRuntime(self.cwd, session_id, provider=type(self.provider).__name__ if self.provider is not None else "DeepSeekProvider", model=self.model)
+        provider_name = type(self.provider).__name__ if self.provider is not None else f"{self.model_selection.provider_id.title()}Provider"
+        store = SessionRuntime(
+            self.cwd,
+            session_id,
+            provider=provider_name,
+            model=self.model,
+            model_connection_id=self.model_selection.native_connection_id,
+        )
         try:
             if self.agent is not None:
                 await self.agent.subagent_supervisor.pause_all()
@@ -515,8 +678,9 @@ class AgentLabRuntime:
             raise RuntimeBusyError("Cannot start a new session while a run is active.")
         store = SessionRuntime(
             self.cwd,
-            provider=type(self.provider).__name__ if self.provider is not None else "DeepSeekProvider",
+            provider=type(self.provider).__name__ if self.provider is not None else f"{self.model_selection.provider_id.title()}Provider",
             model=self.model,
+            model_connection_id=self.model_selection.native_connection_id,
         )
         try:
             if self.agent is not None:

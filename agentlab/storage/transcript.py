@@ -383,6 +383,7 @@ class TranscriptWriter:
         task_list_id: str | None = None,
         provider: str = "",
         model: str = "",
+        model_connection_id: str = "",
         create: bool = True,
         queue_size: int = 256,
     ) -> None:
@@ -392,6 +393,7 @@ class TranscriptWriter:
         self.task_list_id = task_list_id or session_id
         self.provider = provider
         self.model = model
+        self.model_connection_id = model_connection_id
         self.lock_path = path.parent / f".{path.name}.lock"
         self.reader = TranscriptReader(path, session_id)
         self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -428,6 +430,7 @@ class TranscriptWriter:
                         "task_list_id": self.task_list_id,
                         "provider": provider,
                         "model": model,
+                        "model_connection_id": model_connection_id,
                         "created_by_version": __version__,
                         "title": "",
                     },
