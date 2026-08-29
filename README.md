@@ -268,7 +268,7 @@ user-invocable: true                       # 可选，false 则不注册为斜�
 - Transaction 保存 before/after artifact、digest、diff、run/tool/checkpoint 关联。`/undo` 只撤销单次 transaction；`/diff` 将当前工作区的 `git diff HEAD` 与本会话各 run 的实际 transaction 分开审阅。Git 读能力（`status`、`diff`、`show`、`log`、`branch`、`rev-parse`、`ls-files`）可直接执行；`add` 和普通 `commit -m` 仍要审查并在 Seatbelt 中运行，重置、清理、切换分支、合并、变基、推送和配置修改必须人工处理或拒绝。
 - journal 无法确认外部混合状态时会阻止后续写入；`/recovery` 只提供“保留当前 workspace”的安全解锁，不会静默覆盖文件。
 - 工具调用会先持久化「即将执行」再真正执行；如果进程在执行途中崩溃，恢复时会把这类调用标记为 interrupted，不会自动重跑一遍。
-- 上下文接近预算上限时直接执行无工具模型摘要 full compact；provider 报 overflow 时同样只 full compact 后重试一次。压缩会追加 boundary，不改写或删除原始历史，`/compact` 可异步手动触发、列出 full 记录或查看完整 boundary metadata。工具输出在产生时已 spill 到 `artifacts/<64 位 SHA-256>` 才能用 `read_artifact`/`read_tool_result` 读回；普通文件 `Read` 被截断时应按 `next_offset` 分页或重新读取，不能假定存在 artifact。
+- 上下文接近预算上限时直接执行无工具模型摘要 full compact；provider 报 overflow 时，先执行一次 full compact，再重试原请求一次。摘要请求自身最多尝试三轮：依次去除媒体内容、按完整 provider round 裁剪历史；三轮都失败才进入失败/熔断路径。压缩会追加 boundary，不改写或删除原始历史，`/compact` 可异步手动触发、列出 full 记录或查看完整 boundary metadata。工具输出在产生时已 spill 到 `artifacts/<64 位 SHA-256>` 才能用 `read_artifact`/`read_tool_result` 读回；普通文件 `Read` 被截断时应按 `next_offset` 分页或重新读取，不能假定存在 artifact。
 - 可以用 `--resume <SESSION_ID>` 恢复指定会话，或用 `--continue` 恢复当前工作区最近一次更新的会话。
 
 ### 提示词组装
@@ -329,7 +329,7 @@ agentlab/
   permissions.py         # 集中式权限判定
   permission_settings.py # settings.json 加载与合并
   skills.py               # Skill 发现、校验、渲染
-  hooks.py                # Hooks 扩展占位
+  hooks.py                # Hook 协议与已接入的压缩生命周期回调
   shell_*.py              # AST、权限报告、环境、Seatbelt、域名代理和后台 Job
   core/                    # Agent Loop、compaction 子系统、工具执行、Subagent、Sandbox
     compaction/            # budget、micro/full compact、restore、coordinator
