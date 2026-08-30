@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from copy import deepcopy
 import json
+import os
 from dataclasses import dataclass, replace
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from pathlib import Path
@@ -38,7 +39,8 @@ from agentlab.core.agent import (
     SandboxReviewCallback,
     UserInputCallback,
 )
-from agentlab.core.models import AgentEvent, AgentRunConfig, AgentWorkerMode, ApprovalDecision, RunState
+from agentlab.core.goal import GoalEvaluator, GoalStatus, GoalVerdict
+from agentlab.core.models import AgentEvent, AgentRunConfig, AgentWorkerMode, ApprovalDecision, RunState, StopReason
 from agentlab.core.shell_service import DirectShellResult, DirectShellService
 from agentlab.core.subagent import SubagentRunner, effective_subagent_permission, load_subagent_registry
 from agentlab.env import load_agentlab_env
@@ -319,12 +321,63 @@ class AgentLabRuntime:
         if self.busy:
             raise RuntimeBusyError("AgentLab is already running.")
         async with self._run_lock:
-            return await self.ensure_agent().run(
+            agent = self.ensure_agent()
+            result = await agent.run(
                 model_text if model_text is not None else display_text,
                 display_text=display_text,
                 message_metadata=message_metadata,
                 tool_allowlist=tool_allowlist,
             )
+            return await self._continue_active_goal(agent, result)
+
+    async def _continue_active_goal(self, agent: CodingAgent, result: AgentRunResult) -> AgentRunResult:
+        """Evaluate a goal only after a normal turn and continue when needed."""
+        goal = self.store.current_goal()
+        if goal is None or not goal.active or self._active_background_workers():
+            return result
+        if result.stop_reason == StopReason.ERROR:
+            self.store.clear_goal(error=True, reason="unrecoverable agent/provider error")
+            return result
+        evaluator = GoalEvaluator(self.provider, model=self.model)
+        continuations = 0
+        while goal.active and continuations <= self.run_config.max_goal_continuations:
+            try:
+                verdict, reason, tokens = await evaluator.evaluate(goal.condition, self.store.messages())
+            except Exception as exc:
+                self.store.append("goal_evaluation", {"goal_id": goal.goal_id, "verdict": "not_yet", "reason": f"evaluator unavailable: {exc}"}, force_fsync=True)
+                return result
+            goal.evaluated_turns += 1
+            goal.token_spend += tokens
+            goal.last_verdict = verdict
+            goal.last_reason = reason
+            from agentlab.session_runtime import now_iso
+            goal.last_evaluated_at = now_iso()
+            if verdict == GoalVerdict.MET:
+                goal.status = GoalStatus.ACHIEVED
+            elif verdict == GoalVerdict.IMPOSSIBLE:
+                goal.status = GoalStatus.IMPOSSIBLE
+            self.store.record_goal_evaluation(goal, verdict, reason)
+            if verdict != GoalVerdict.NOT_YET:
+                return result
+            continuations += 1
+            if continuations > self.run_config.max_goal_continuations:
+                return result
+            directive = (
+                "Continue working toward the active Goal using only durable progress and transcript evidence.\n"
+                f"Goal: {goal.condition}\nEvaluator reason: {reason}"
+            )
+            self.store.append_message({"role": "system", "content": directive, "metadata": {"synthetic": True, "source": "goal_continuation"}}, force_fsync=True)
+            result = await agent.run(directive, display_text="Goal continuation", message_metadata={"synthetic": True, "source": "goal_continuation"})
+            if self._active_background_workers():
+                return result
+            goal = self.store.current_goal()
+            if goal is None:
+                return result
+        return result
+
+    def _active_background_workers(self) -> bool:
+        supervisor = getattr(self.agent, "agent_supervisor", None) if self.agent is not None else None
+        return bool(supervisor is not None and supervisor.active_ids())
 
     async def run_background_notification(self, notification: dict[str, Any]) -> AgentRunResult:
         """Process completed background workers without inventing user input."""
@@ -332,10 +385,12 @@ class AgentLabRuntime:
         if self.busy:
             raise RuntimeBusyError("AgentLab is already running.")
         async with self._run_lock:
-            return await self.ensure_agent().run(
+            agent = self.ensure_agent()
+            result = await agent.run(
                 "Process the completed background subagent notifications.",
                 background_notification=notification,
             )
+            return await self._continue_active_goal(agent, result)
 
     async def run_shell(self, command: str) -> DirectShellResult:
         if self.busy:
@@ -1034,6 +1089,7 @@ class AgentLabRuntime:
             ),
             auto_review_model=loaded.auto_review_model,
             web_config=load_web_config(self.cwd),
+            teams_enabled=os.getenv("AGENTLAB_ENABLE_TEAMS", "").strip().lower() in {"1", "true", "yes", "on"},
             web_fetch_allowed_domains=loaded.web_fetch_allowed_domains,
             web_fetch_denied_domains=loaded.web_fetch_denied_domains,
         )

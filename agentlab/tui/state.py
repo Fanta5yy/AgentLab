@@ -362,6 +362,9 @@ class AgentViewState:
     id: str
     name: str = "agent"
     task: str = ""
+    task_id: str = ""
+    model: str = ""
+    effort: str = ""
     parent_tool_call_id: str = ""
     step_key: str = ""
     phase: str = "queued"
@@ -409,6 +412,9 @@ class AgentViewState:
             id=agent_id,
             name=str(payload.get("agent_name") or payload.get("agent") or "agent"),
             task=str(payload.get("task") or payload.get("description") or ""),
+            task_id=str(payload.get("task_id") or payload.get("taskId") or ""),
+            model=str(payload.get("model") or ""),
+            effort=str(payload.get("effort") or ""),
             parent_tool_call_id=str(payload.get("parent_tool_call_id") or ""),
             phase=str(payload.get("status") or payload.get("phase") or "queued"),
             outcome=str((result.get("status") if isinstance(result, dict) else "") or ""),

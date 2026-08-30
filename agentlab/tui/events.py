@@ -1433,6 +1433,9 @@ def _reduce_agent(state: AppState, event: UiEvent, event_type: str, payload: dic
         state.workspace.agents[agent_id] = current
     current.name = str(payload.get("agent_name") or payload.get("agent") or current.name)
     current.task = str(payload.get("task") or payload.get("description") or current.task)
+    current.task_id = str(payload.get("task_id") or payload.get("taskId") or current.task_id)
+    current.model = str(payload.get("model") or current.model)
+    current.effort = str(payload.get("effort") or current.effort)
     current.parent_tool_call_id = str(payload.get("parent_tool_call_id") or current.parent_tool_call_id)
     current.step_key = current.step_key or event.step_key
     current.background = bool(payload.get("background", current.background))

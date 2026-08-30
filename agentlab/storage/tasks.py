@@ -61,6 +61,17 @@ class Task:
         )
 
 
+@dataclass(frozen=True, slots=True)
+class TaskClaim:
+    """Result of an atomic task claim attempt."""
+
+    success: bool
+    reason: str = ""
+    task: Task | None = None
+    blocked_by: tuple[str, ...] = ()
+    busy_with: tuple[str, ...] = ()
+
+
 class TaskStore:
     def __init__(self, paths: StoragePaths, task_list_id: str) -> None:
         self.paths = paths
@@ -103,7 +114,7 @@ class TaskStore:
             raise RuntimeError(f"Invalid task schema: {path}")
         return task
 
-    def list(self) -> list[Task]:
+    def _list_all(self) -> list[Task]:
         tasks: list[Task] = []
         for path in self.root.glob("[0-9]*.json"):
             if not path.stem.isdigit():
@@ -112,6 +123,16 @@ class TaskStore:
             if task is not None:
                 tasks.append(task)
         return sorted(tasks, key=lambda item: int(item.id) if item.id.isdigit() else item.id)
+
+    def list(self) -> list[Task]:
+        tasks = {task.id: task for task in self._list_all()}
+        visible: list[Task] = []
+        for task in tasks.values():
+            if task.metadata.get("_internal"):
+                continue
+            task.blocked_by = [dep for dep in task.blocked_by if tasks.get(dep) is None or tasks[dep].status != "completed"]
+            visible.append(task)
+        return sorted(visible, key=lambda item: int(item.id) if item.id.isdigit() else item.id)
 
     def get(self, task_id: str) -> Task | None:
         return self._read(str(task_id))
@@ -223,7 +244,7 @@ class TaskStore:
         metadata: dict[str, Any] | None = None,
     ) -> Task:
         with exclusive_lock(self.lock_path):
-            tasks = {task.id: task for task in self.list()}
+            tasks = {task.id: task for task in self._list_all()}
             current = tasks.get(str(task_id))
             if current is None:
                 raise KeyError(f"Task not found: {task_id}")
@@ -242,7 +263,13 @@ class TaskStore:
                     raise ValueError(f"Invalid task status: {status}")
                 current.status = status
             if metadata is not None:
-                current.metadata = dict(metadata)
+                merged = dict(current.metadata)
+                for key, value in metadata.items():
+                    if value is None:
+                        merged.pop(key, None)
+                    else:
+                        merged[key] = value
+                current.metadata = merged
             for target_id in add_blocks or []:
                 if target_id not in tasks:
                     raise ValueError(f"Task dependency does not exist: {target_id}")
@@ -265,6 +292,53 @@ class TaskStore:
             values = {self.paths.task_path(self.task_list_id, task.id): task.to_dict() for task in tasks.values()}
             self._write_many_locked(values)
             return tasks[current.id]
+
+    def delete(self, task_id: str) -> bool:
+        """Delete a task and clean reverse dependency references."""
+
+        task_id = self._validate_task_id(str(task_id))
+        with exclusive_lock(self.lock_path):
+            tasks = {task.id: task for task in self._list_all()}
+            if task_id not in tasks:
+                return False
+            del tasks[task_id]
+            for task in tasks.values():
+                task.blocks = [item for item in task.blocks if item != task_id]
+                task.blocked_by = [item for item in task.blocked_by if item != task_id]
+            durable_unlink(self.paths.task_path(self.task_list_id, task_id))
+            if tasks:
+                self._write_many_locked({self.paths.task_path(self.task_list_id, task.id): task.to_dict() for task in tasks.values()})
+            return True
+
+    def claim(self, task_id: str, agent_id: str, *, check_agent_busy: bool = False) -> TaskClaim:
+        """Atomically claim an executable task for an agent."""
+
+        task_id = self._validate_task_id(str(task_id))
+        agent_id = agent_id.strip()
+        if not agent_id:
+            raise ValueError("Agent id cannot be empty")
+        with exclusive_lock(self.lock_path):
+            tasks = {task.id: task for task in self._list_all()}
+            task = tasks.get(task_id)
+            if task is None:
+                return TaskClaim(False, "task_not_found")
+            if task.status == "completed":
+                return TaskClaim(False, "already_resolved", task)
+            # ``main``/``leader`` are legacy leader placeholders used when a
+            # task is created before delegation. They are not a worker claim;
+            # concrete teammate owners remain exclusive.
+            if task.owner and task.owner != agent_id and task.owner not in {"main", "leader"}:
+                return TaskClaim(False, "already_claimed", task)
+            blocked = tuple(dep for dep in task.blocked_by if tasks[dep].status != "completed")
+            if blocked:
+                return TaskClaim(False, "blocked", task, blocked_by=blocked)
+            busy = tuple(item.id for item in tasks.values() if item.id != task_id and item.owner == agent_id and item.status != "completed")
+            if check_agent_busy and busy:
+                return TaskClaim(False, "agent_busy", task, busy_with=busy)
+            task.owner = agent_id
+            task.status = "in_progress"
+            self._write_many_locked({self.paths.task_path(self.task_list_id, item.id): item.to_dict() for item in tasks.values()})
+            return TaskClaim(True, task=task)
 
     def reminder(self) -> list[dict[str, Any]]:
         return [

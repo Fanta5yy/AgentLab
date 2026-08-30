@@ -2430,6 +2430,7 @@ class AgentLabApp(App[None]):
         register("mcp", "Inspect MCP servers and tools", self._cmd_mcp, argument_hint="[refresh|tools]", category="Configuration", kind=CommandKind.PANEL)
         register("doctor", "Run local configuration checks", self._cmd_doctor, category="Configuration")
         register("plan", "Enter plan mode or inspect the current plan", self._cmd_plan, argument_hint="[show|open]", category="Context")
+        register("goal", "Set, inspect, or clear the active session goal", self._cmd_goal, argument_hint="[CONDITION|clear]", category="Context")
         register("context", "Inspect context usage and compaction", self._cmd_context, category="Context", kind=CommandKind.PANEL)
         register("compact", "Compact or inspect context", self._cmd_compact, argument_hint="[list|show|FOCUS]", category="Context")
         register("memory", "Manage project instruction files", self._cmd_memory, argument_hint="[AGENTS.md]", category="Context", kind=CommandKind.PANEL)
@@ -2508,6 +2509,34 @@ class AgentLabApp(App[None]):
             plan = self.store.latest_plan()
             await self._add_system("Plan file: none" if plan is None else str(self.store.plans.read(plan.slug).path))
             return
+
+    async def _cmd_goal(self, rest: str) -> None:
+        value = rest.strip()
+        if value == "clear":
+            goal = self.store.clear_goal(reason="cleared by user")
+            await self._add_system("Goal cleared" if goal else "No active Goal")
+            return
+        goal = self.store.current_goal()
+        if not value:
+            if goal is None:
+                await self._add_system("Goal: none")
+                return
+            await self._add_system(
+                f"Goal {goal.goal_id} [{goal.status.value}]\n{goal.condition}\n"
+                f"started {goal.started_at} · evaluations {goal.evaluated_turns} · token spend {goal.token_spend}\n"
+                f"last verdict {goal.last_verdict.value if goal.last_verdict else 'none'} · {goal.last_reason or 'none'}"
+            )
+            return
+        try:
+            goal = self.store.set_goal(value)
+        except ValueError as exc:
+            await self._add_system(str(exc))
+            return
+        await self._add_system(f"Goal set: {goal.condition}")
+        await self.submissions.submit(
+            "Begin working toward the active Goal.",
+            message_metadata={"synthetic": True, "source": "goal_set", "goal_id": goal.goal_id},
+        )
         self.runtime.set_permission_mode(PermissionMode.PLAN)
         self.state.footer.mode = PermissionMode.PLAN.value
         if rest:

@@ -14,7 +14,9 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+from agentlab.core.goal import GoalState, GoalStatus, GoalVerdict
 from agentlab.core.models import AgentEvent, AgentRunRecord, AgentWorkerStatus
+from agentlab.core.state import RuntimeStateSnapshot, TeamState
 from agentlab.storage import (
     ArtifactStore,
     Checkpoint,
@@ -343,6 +345,7 @@ class SessionRuntime:
             permission_mode=permission_mode,
             task_state=[task.to_dict() for task in self.tasks.list()],
             plan_state=plan_state,
+            goal_state=self.current_goal().to_dict() if self.current_goal() else {},
         )
         self.active_checkpoint_id = checkpoint.checkpoint_id
         self.writer.append(
@@ -1137,6 +1140,129 @@ class SessionRuntime:
         entry = self.writer.append("task_reminder", {"reason": reason, "tasks": tasks}, force_fsync=True)
         return SessionEvent("task_reminder", dict(entry.payload), entry.timestamp, entry.entry_id)
 
+    def current_goal(self) -> GoalState | None:
+        """Rebuild the current goal solely from durable goal events."""
+        state: GoalState | None = None
+        for entry in self.reader.active_entries(repair=True):
+            payload = entry.payload
+            if entry.type == "goal_set":
+                try:
+                    state = GoalState.from_dict(payload.get("goal") if isinstance(payload.get("goal"), dict) else payload)
+                except (TypeError, ValueError):
+                    continue
+            elif state is not None and str(payload.get("goal_id") or "") == state.goal_id:
+                if entry.type == "goal_evaluation":
+                    state.evaluated_turns = int(payload.get("evaluated_turns") or state.evaluated_turns)
+                    state.token_spend = int(payload.get("token_spend") or state.token_spend)
+                    state.last_verdict = GoalVerdict(str(payload.get("verdict") or state.last_verdict or GoalVerdict.NOT_YET))
+                    state.last_reason = str(payload.get("reason") or "")
+                    state.last_evaluated_at = str(payload.get("evaluated_at") or entry.timestamp)
+                elif entry.type in {"goal_achieved", "goal_impossible", "goal_cleared"}:
+                    state.status = GoalStatus(str(payload.get("status") or {
+                        "goal_achieved": GoalStatus.ACHIEVED.value,
+                        "goal_impossible": GoalStatus.IMPOSSIBLE.value,
+                        "goal_cleared": GoalStatus.CLEARED.value,
+                    }[entry.type]))
+                    state.last_reason = str(payload.get("reason") or state.last_reason)
+                elif entry.type == "goal_checkin":
+                    state.idle_checkins_since_prompt = int(payload.get("idle_checkins_since_prompt") or state.idle_checkins_since_prompt)
+                    state.checkin_interval_minutes = int(payload.get("checkin_interval_minutes") or state.checkin_interval_minutes)
+        return state
+
+    def set_goal(self, condition: str) -> GoalState:
+        from agentlab.core.goal import GoalController
+        state = GoalController().set(condition)
+        self.append("goal_set", {"goal_id": state.goal_id, "goal": state.to_dict()}, force_fsync=True)
+        return state
+
+    def clear_goal(self, *, error: bool = False, reason: str = "") -> GoalState | None:
+        state = self.current_goal()
+        if state is None:
+            return None
+        state.status = GoalStatus.ERROR_CLEARED if error else GoalStatus.CLEARED
+        state.last_reason = reason
+        self.append("goal_cleared", {"goal_id": state.goal_id, "status": state.status.value, "reason": reason}, force_fsync=True)
+        return state
+
+    def record_goal_evaluation(self, state: GoalState, verdict: GoalVerdict, reason: str = "") -> SessionEvent:
+        state.last_verdict = verdict
+        state.last_reason = reason
+        payload = {
+            "goal_id": state.goal_id,
+            "verdict": verdict.value,
+            "reason": reason,
+            "evaluated_turns": state.evaluated_turns,
+            "token_spend": state.token_spend,
+            "evaluated_at": state.last_evaluated_at or now_iso(),
+        }
+        self.append("goal_evaluation", payload, force_fsync=True)
+        terminal = {GoalVerdict.MET: "goal_achieved", GoalVerdict.IMPOSSIBLE: "goal_impossible"}.get(verdict)
+        if terminal:
+            self.append(terminal, {"goal_id": state.goal_id, "status": state.status.value, "reason": reason}, force_fsync=True)
+        return SessionEvent("goal_evaluation", payload, now_iso())
+
+    def record_goal_checkin(self, state: GoalState, reason: str = "background") -> SessionEvent:
+        payload = {"goal_id": state.goal_id, "reason": reason, "idle_checkins_since_prompt": state.idle_checkins_since_prompt, "checkin_interval_minutes": state.checkin_interval_minutes}
+        return self.append("goal_checkin", payload, force_fsync=True)
+
+    def maybe_goal_checkin(self, elapsed_minutes: float, *, reason: str = "background") -> GoalState | None:
+        state = self.current_goal()
+        if state is None or state.status != GoalStatus.ACTIVE or elapsed_minutes < state.checkin_interval_minutes or state.idle_checkins_since_prompt >= 3:
+            return None
+        state.idle_checkins_since_prompt += 1
+        state.checkin_interval_minutes *= 2
+        self.record_goal_checkin(state, reason)
+        return state
+
+    def runtime_state_snapshot(self) -> RuntimeStateSnapshot:
+        plan = self.latest_plan()
+        plan_payload = asdict(plan) if plan else None
+        team = None
+        for entry in reversed(self.reader.active_entries(repair=True)):
+            if entry.type == "team_state":
+                value = dict(entry.payload)
+                team = TeamState(
+                    str(value.get("team_id") or ""), str(value.get("leader_agent_id") or ""),
+                    str(value.get("task_list_id") or self.task_list_id), bool(value.get("enabled")),
+                    [str(item) for item in value.get("member_ids", [])],
+                )
+                break
+        verifications = [entry for entry in self.reader.active_entries(repair=True) if entry.type == "verification"]
+        handoffs = [entry.payload for entry in self.reader.active_entries(repair=True) if entry.type in {"agent_finished", "subagent_event"}][-5:]
+        return RuntimeStateSnapshot(plan_payload, self.tasks.list(), self.current_goal(), self.latest_agents(), team, dict(verifications[-1].payload) if verifications else {}, handoffs)
+
+    def current_team(self) -> TeamState | None:
+        for entry in reversed(self.reader.active_entries(repair=True)):
+            if entry.type != "team_state":
+                continue
+            value = dict(entry.payload)
+            return TeamState(
+                str(value.get("team_id") or ""), str(value.get("leader_agent_id") or ""),
+                str(value.get("task_list_id") or self.task_list_id), bool(value.get("enabled")),
+                [str(item) for item in value.get("member_ids", [])],
+            )
+        return None
+
+    def enable_team(self, leader_agent_id: str) -> TeamState:
+        """Create the single shared team boundary for this session."""
+        current = self.current_team()
+        if current is not None and current.enabled:
+            raise ValueError("A session can have only one active team")
+        team = TeamState(
+            team_id=f"team-{uuid4().hex[:12]}",
+            leader_agent_id=leader_agent_id.strip(),
+            task_list_id=self.task_list_id,
+            enabled=True,
+            member_ids=[leader_agent_id.strip()],
+        )
+        self.append("team_state", team.to_dict(), force_fsync=True)
+        return team
+
+    def update_team_members(self, team: TeamState, member_ids: list[str]) -> TeamState:
+        team.member_ids = list(dict.fromkeys([team.leader_agent_id, *member_ids]))
+        self.append("team_state", team.to_dict(), force_fsync=True)
+        return team
+
     def ensure_task_reminder(self) -> None:
         if not self.tasks.reminder():
             return
@@ -1147,13 +1273,14 @@ class SessionRuntime:
             (
                 entry.seq
                 for entry in entries
-                if entry.type == "session_metadata" and entry.payload.get("kind") == "task_event"
+                if entry.type in {"task_created", "task_updated", "task_claimed", "task_deleted"}
+                or (entry.type == "session_metadata" and entry.payload.get("kind") == "task_event")
             ),
             default=-1,
         )
         anchor = max(latest_reminder, latest_task_event)
         turns = sum(1 for entry in entries if entry.seq > anchor and entry.type == "message" and entry.payload.get("role") == "assistant")
-        if latest_reminder < 0 or latest_boundary > latest_reminder or turns >= 5:
+        if latest_reminder < 0 or latest_boundary > latest_reminder or turns >= 10:
             self.append_task_reminder(reason="resume" if latest_reminder < 0 else "periodic")
 
     def context_injections(self) -> list[dict[str, Any]]:
@@ -1221,6 +1348,21 @@ class SessionRuntime:
                 suffix = f" blockedBy={blocked}" if blocked else ""
                 lines.append(f"- [{task.get('status')}] {task.get('id')} owner={task.get('owner') or '-'}{suffix}: {task.get('subject')}")
             messages.append({"role": "system", "content": "\n".join(lines), "metadata": {"synthetic": True, "source": "task_reminder"}})
+        goal = self.current_goal()
+        if goal is not None and goal.status == GoalStatus.ACTIVE:
+            messages.append(
+                {
+                    "role": "system",
+                    "content": (
+                        "# Session State: Active Goal\n"
+                        f"Goal: {goal.condition}\n"
+                        f"Evaluations: {goal.evaluated_turns}; token spend: {goal.token_spend}\n"
+                        f"Latest verdict: {goal.last_verdict.value if goal.last_verdict else 'none'}\n"
+                        f"Latest reason: {goal.last_reason or 'not evaluated yet'}"
+                    ),
+                    "metadata": {"synthetic": True, "source": "active_goal", "goal_id": goal.goal_id},
+                }
+            )
         # PostCompact and SessionStart hooks may add ephemeral context for the
         # compacted continuation.  These are explicitly not transcript
         # messages, and a later compact supersedes the old injection set.

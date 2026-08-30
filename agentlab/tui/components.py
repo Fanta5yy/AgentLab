@@ -725,9 +725,14 @@ class WorkspacePane(Static):
             if workspace.tasks_expanded:
                 for task in _visible_tasks(tasks):
                     status = str(task.get("status") or "pending")
-                    label = str(task.get("active_form") or task.get("subject") or task.get("id") or "Task")
+                    label = str(task.get("activeForm") or task.get("active_form") or task.get("subject") or task.get("id") or "Task")
+                    owner = str(task.get("owner") or "")
+                    blocked = [str(item) for item in task.get("blockedBy", []) if item]
                     marker, style = _task_marker(status, self.state)
                     text.append(f"\n  {marker} {label}", style=style)
+                    detail = " · ".join(item for item in (owner and f"owner {owner}", blocked and f"blocked by {','.join(blocked)}") if item)
+                    if detail:
+                        text.append(f" ({detail})", style=colors.text_dim)
                 if len(tasks) > 5:
                     text.append(f"\n  … +{len(tasks) - 5} more · ctrl+t to expand", style=colors.text_dim)
         self.update(text)

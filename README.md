@@ -18,7 +18,7 @@ Agent Loop、工具系统、权限模型、Session 持久化、上下文压缩�
 - [权限模型](#权限模型)
 - [Skills：自定义斜杠工作流](#skills自定义斜杠工作流)
 - [Legacy 工作区状态清理](#legacy-工作区状态清理)
-- [Plan / Task / Subagent](#plan--task--subagent)
+- [Plan / Task / Goal / Teams](#plan--task--goal--teams)
 - [Session 与上下文压缩](#session-与上下文压缩)
 - [MCP 支持](#mcp-支持)
 - [项目结构](#项目结构)
@@ -34,7 +34,7 @@ Agent Loop、工具系统、权限模型、Session 持久化、上下文压缩�
 - **完整的工具集**：文件读写、精确编辑、原子多文件 patch、目录/正则/glob 搜索、shell 执行、Web 搜索与抓取、任务列表、MCP 工具调用等，见下方[工具列表](#工具tools)。
 - **分层权限模型**：`default` / `acceptEdits` / `plan` / `auto` 四种模式，配合广泛本地只读、凭据读放开 + 控制路径（`.agentlab`/`.git`）写保护、精确外部写入授权、Shell Sandbox 和 SSRF 防护；权限判定全部集中在一个模块里，不散落在各个工具中。
 - **Plan Mode**：先只读探索、写计划文件，经用户确认后再进入可写执行，避免代理边想边改。
-- **Task List**：结构化的任务拆分与验收跟踪，长任务不再靠一条隐形的待办清单。
+- **Task / Goal 状态层**：Task 是带依赖、owner 和 claim 竞争的执行账本；Goal 是跨 turn 的完成条件。Task 完成不会自动代表 Goal 完成，Goal 会在普通 turn 结束后由无工具 evaluator 判断并按需续跑。
 - **Subagent（子代理）**：可以派发只读或沙盒可写的子代理去并行调研/试验，主代理审核后再决定是否采纳子代理的改动。
 - **MCP 客户端**：可接入任意 MCP Server，工具会作为 `mcp__<server>__<tool>` 动态出现在工具列表里。
 - **Session v9 持久化**：对话、Task、Plan、Artifact、Transaction、Checkpoint、Subagent 和 Shell Job 分层落盘；transcript 物理追加但允许逻辑分支，支持 `--resume` / `--continue`、`/undo` 和消息级 `/rewind`。v4-v8 会话标记为 legacy，只允许查看、审计和导出，不再继续写入。
@@ -129,6 +129,7 @@ TUI 内的基本交互：
 | `/mcp [refresh\|tools]` | 管理 MCP 连接 |
 | `/doctor` | 检查本地配置是否正常 |
 | `/plan [show\|open]` | 查看或打开当前 Plan |
+| `/goal [CONDITION\|clear]` | 设置、查看或清除当前 session Goal；设置后立即开始一轮 |
 | `/context` | 查看当前上下文占用情况 |
 | `/compact [list\|show\|FOCUS]` | 触发或查看上下文压缩 |
 | `/memory [AGENTS.md]` | 查看/编辑工作区根目录项目指令文件 |
@@ -167,7 +168,7 @@ TUI 内的基本交互：
 | `mcp_list_servers` / `mcp_list_tools` / `mcp_call_tool` | 发现与调用 MCP 工具；仅在至少配置了一个 MCP server 时对模型可见 |
 | `AskUserQuestion(questions)` | 向用户提 1-4 个多选问题（每问 2-4 个选项，支持 multiSelect 与 label/description/preview），对齐 Claude Code 的 `questions` 数组参数面 |
 | `EnterPlanMode` / `ExitPlanMode` | 进入/退出 Plan 模式 |
-| `TaskCreate` / `TaskGet` / `TaskUpdate` / `TaskList` | 结构化任务列表的增删查改 |
+| `TaskCreate` / `TaskGet` / `TaskUpdate` / `TaskList` | 结构化任务列表的增删查改；支持依赖、owner、metadata merge 和删除引用清理 |
 | `read_tool_result` / `read_artifact` | 读取历史工具结果或内容寻址的 artifact |
 
 ---
@@ -242,11 +243,14 @@ user-invocable: true                       # 可选，false 则不注册为斜�
 
 ---
 
-## Plan / Task / Subagent
+## Plan / Task / Goal / Teams
 
-- **Plan Mode**：进入后代理只能只读探索，并把方案写入一个专属的 Plan 文件，你确认后再退出 Plan Mode 进入正常执行，避免代理在没有共识的情况下直接开始改代码。代理的普通终答会正常结束当前轮，但不会提交或批准 Plan；提交边界始终是 `ExitPlanMode`。用户亲自输入的 `!command` 仍按 direct-shell 策略单独判定。
-- **Task List**：把长任务拆成结构化的、带状态的子任务，代理和你都能随时用 `/tasks` 查看进度，而不是靠一条隐藏在上下文里的待办列表。
-- **Subagent**：主代理可以派发子代理去并行做只读调研，或者在隔离的 sandbox / git worktree 里做可写试验；子代理的改动需要主代理显式审核（`apply_agent_candidate`）后才会真正落到工作区。
+- **Plan Mode**：进入后代理只能只读探索，并把方案写入一个专属的 Plan 文件。用户批准后 Plan 封存为验收契约，退出 Plan Mode 后主 Agent 再根据方案显式创建 Task；Plan 不会自动生成任务或派发 worker。
+- **Task List**：把长任务拆成带依赖、owner 和状态的执行账本，支持 `pending`、`in_progress`、`completed`，以及锁内 claim。Task completed 需要主 Agent 根据 handoff、diff 和测试证据确认，不等于 Goal achieved。
+- **Goal**：通过 `/goal <CONDITION>` 设置跨 turn 的完成条件。普通 turn 结束后由无工具 evaluator 判断 `met`、`not_yet` 或 `impossible`；`not_yet` 才会触发 continuation。
+- **Subagent / Team**：主 Agent 可以显式派发前台或后台 Subagent，并通过共享 Task、owner、消息和 AgentRunRecord 协作。Team 默认关闭，不实现隐式 scheduler、nested teams 或自动合并 worker 修改。
+
+状态层设计的教材式总览见 [`notes/34-Tasks-Plan-Goal-Teams状态层设计.md`](notes/34-Tasks-Plan-Goal-Teams状态层设计.md)。Task、Plan、Goal、并行协作和 TUI 恢复的专题说明分别见 `notes/12`、`notes/14`、`notes/15`、`notes/17`、`notes/18`、`notes/20` 和 `notes/33`。
 
 主代理不再使用 Git worktree 作为编辑前提。非 Git、没有 `HEAD`、目标文件带未提交改动都可以正常编辑；安全性由读取凭证、CAS 和 transaction 保证。Git worktree 只保留给后台 coding subagent 生成候选改动，位置在用户 session 数据目录而非项目 `.agentlab/`。候选采纳时会重验启动基线，再通过主文件事务做原子提交、字节/mode 保留和失败回滚。
 

@@ -38,6 +38,7 @@ class Checkpoint:
     permission_mode: str = "default"
     task_state: list[dict[str, Any]] = field(default_factory=list)
     plan_state: dict[str, Any] = field(default_factory=dict)
+    goal_state: dict[str, Any] = field(default_factory=dict)
     manifest: dict[str, CheckpointFile] = field(default_factory=dict)
     created_at: str = ""
     end_manifest: dict[str, CheckpointFile] = field(default_factory=dict)
@@ -52,6 +53,7 @@ class Checkpoint:
             "permission_mode": self.permission_mode,
             "task_state": self.task_state,
             "plan_state": self.plan_state,
+            "goal_state": self.goal_state,
             "manifest": {key: value.to_dict() for key, value in self.manifest.items()},
             "created_at": self.created_at,
             "end_manifest": {key: value.to_dict() for key, value in self.end_manifest.items()},
@@ -68,6 +70,7 @@ class Checkpoint:
             permission_mode=str(value.get("permission_mode") or "default"),
             task_state=[dict(item) for item in value.get("task_state", []) if isinstance(item, dict)],
             plan_state=dict(value.get("plan_state") or {}),
+            goal_state=dict(value.get("goal_state") or {}),
             manifest={str(key): CheckpointFile(**dict(item)) for key, item in dict(value.get("manifest") or {}).items()},
             created_at=str(value.get("created_at") or ""),
             end_manifest={str(key): CheckpointFile(**dict(item)) for key, item in dict(value.get("end_manifest") or {}).items()},
@@ -138,21 +141,23 @@ class CheckpointStore:
         permission_mode: str,
         task_state: list[dict[str, Any]],
         plan_state: dict[str, Any],
+        goal_state: dict[str, Any] | None = None,
     ) -> Checkpoint:
         with exclusive_lock(self.lock_path):
             index = self._read_index()
             parent = str(index.get("current_checkpoint_id") or "")
             manifest = {str(key): CheckpointFile(**dict(item)) for key, item in dict(index.get("head_manifest") or {}).items()}
             checkpoint = Checkpoint(
-                f"checkpoint-{uuid4().hex[:16]}",
-                message_id,
-                entry_id,
-                parent,
-                permission_mode,
-                task_state,
-                plan_state,
-                manifest,
-                now_iso(),
+                checkpoint_id=f"checkpoint-{uuid4().hex[:16]}",
+                message_id=message_id,
+                entry_id=entry_id,
+                parent_checkpoint_id=parent,
+                permission_mode=permission_mode,
+                task_state=task_state,
+                plan_state=plan_state,
+                goal_state=dict(goal_state or {}),
+                manifest=manifest,
+                created_at=now_iso(),
             )
             atomic_write_json(self._path(checkpoint.checkpoint_id), checkpoint.to_dict())
             ids = [str(item) for item in index.get("checkpoints", [])] + [checkpoint.checkpoint_id]

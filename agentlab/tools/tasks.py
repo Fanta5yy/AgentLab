@@ -35,7 +35,7 @@ class TaskUpdateArgs(BaseModel):
     description: str | None = None
     activeForm: str | None = None
     owner: str | None = None
-    status: str | None = Field(default=None, pattern="^(pending|in_progress|completed)$")
+    status: str | None = Field(default=None, pattern="^(pending|in_progress|completed|deleted)$")
     addBlocks: list[str] = Field(default_factory=list)
     addBlockedBy: list[str] = Field(default_factory=list)
     metadata: dict[str, Any] | None = None
@@ -77,7 +77,7 @@ class TaskCreateTool(Tool):
                 active_form=args.activeForm,
                 metadata=args.metadata,
             )
-            session.append("session_metadata", {"kind": "task_event", "event": "task_created", "task_id": task.id})
+            session.append("task_created", {"task_id": task.id, "task": task.to_dict()})
         except (RuntimeError, ValueError) as exc:
             return ToolResult(ToolStatus.ERROR, str(exc), {"error_type": "task_error"})
         payload = _payload(task)
@@ -117,6 +117,12 @@ class TaskUpdateTool(Tool):
     async def run(self, args: TaskUpdateArgs, ctx: ToolExecutionContext) -> ToolResult:
         try:
             session = _session(ctx)
+            if args.status == "deleted":
+                if not session.tasks.delete(args.taskId):
+                    return ToolResult(ToolStatus.ERROR, f"Task not found: {args.taskId}", {"error_type": "task_not_found", "taskId": args.taskId})
+                session.append("task_deleted", {"task_id": args.taskId})
+                payload = {"taskId": args.taskId, "status": "deleted"}
+                return ToolResult(ToolStatus.OK, json.dumps(payload), {"event": "task_deleted", "task_id": args.taskId})
             task = session.tasks.update(
                 args.taskId,
                 subject=args.subject,
@@ -128,7 +134,7 @@ class TaskUpdateTool(Tool):
                 add_blocked_by=args.addBlockedBy,
                 metadata=args.metadata,
             )
-            session.append("session_metadata", {"kind": "task_event", "event": "task_updated", "task_id": task.id})
+            session.append("task_updated", {"task_id": task.id, "task": task.to_dict()})
         except KeyError as exc:
             return ToolResult(ToolStatus.ERROR, str(exc), {"error_type": "task_not_found", "taskId": args.taskId})
         except (RuntimeError, ValueError) as exc:

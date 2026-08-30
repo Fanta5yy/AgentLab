@@ -1856,6 +1856,7 @@ class AgentToolArgs(BaseModel):
 
     task: str = Field(min_length=1)
     agent: str = ""
+    name: str = ""
     task_id: str = Field(default="", validation_alias="taskId")
     description: str = ""
     focus: str = ""
@@ -1901,8 +1902,10 @@ class AgentTool(WorkspaceTool):
         from agentlab.permissions import PermissionMode
 
         parent_mode = PermissionMode.normalize(ctx.permission_mode)
+        if args.name.strip() and not bool(getattr(ctx.run_config, "teams_enabled", False)):
+            return ToolResult(ToolStatus.ERROR, "Named teammates require AGENTLAB_ENABLE_TEAMS=1.", {"error_type": "teams_disabled"})
         registry = load_subagent_registry(self.cwd)
-        requested_agent = (args.agent or "").strip()
+        requested_agent = (args.agent or args.name or "").strip()
         if _is_external_research_task(args.task, args.focus) and not requested_agent:
             args.agent = "research"
         try:
@@ -2088,6 +2091,11 @@ class SendMessageTool(WorkspaceTool):
                     f"Subagent is not running and cannot receive a new message: {args.agent_id}",
                     {"error_type": "agent_not_running", "agent_id": args.agent_id},
                 )
+            session.append(
+                "agent_message",
+                {"agent_id": args.agent_id, "message": args.message.strip(), "direction": "to_agent", "summary": args.message.strip()[:160]},
+                force_fsync=True,
+            )
         timeout = args.timeout_seconds or 0
         if args.wait and supervisor is not None:
             join = getattr(supervisor, "join", None)

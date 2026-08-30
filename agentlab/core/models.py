@@ -174,6 +174,8 @@ class AgentRunConfig:
     verification_mode: Literal["auto", "always", "off"] = "auto"
     max_verify_continuations: int = 8
     max_stop_guard_continuations: int = 8
+    max_goal_continuations: int = 8
+    teams_enabled: bool = False
     # Full compact is always an ordinary, tool-free model handoff summary.
     # ``local`` and provider-native values remain accepted configuration
     # aliases for old settings, but they do not select a second runtime path.
@@ -279,6 +281,11 @@ class AgentRunRecord:
     schema_version: int = 2
     description: str = ""
     task_id: str = ""
+    session_id: str = ""
+    team_id: str = ""
+    role: str = "subagent"
+    model: str = ""
+    effort: str = ""
     parent_run_id: str = ""
     parent_tool_call_id: str = ""
     parent_agent_id: str = ""
@@ -318,6 +325,11 @@ class AgentRunRecord:
             "task": self.task,
             "description": self.description,
             "task_id": self.task_id,
+            "session_id": self.session_id,
+            "team_id": self.team_id,
+            "role": self.role,
+            "model": self.model,
+            "effort": self.effort,
             "parent_run_id": self.parent_run_id,
             "parent_tool_call_id": self.parent_tool_call_id,
             "parent_agent_id": self.parent_agent_id,
@@ -375,6 +387,11 @@ class AgentRunRecord:
             task=str(payload.get("task") or ""),
             description=str(payload.get("description") or payload.get("focus") or ""),
             task_id=str(payload.get("task_id") or payload.get("taskId") or ""),
+            session_id=str(payload.get("session_id") or payload.get("sessionId") or ""),
+            team_id=str(payload.get("team_id") or payload.get("teamId") or ""),
+            role=str(payload.get("role") or "subagent"),
+            model=str(payload.get("model") or ""),
+            effort=str(payload.get("effort") or ""),
             parent_run_id=str(payload.get("parent_run_id") or payload.get("parentRunId") or ""),
             parent_tool_call_id=str(payload.get("parent_tool_call_id") or payload.get("parentToolCallId") or ""),
             parent_agent_id=str(payload.get("parent_agent_id") or payload.get("parentAgentId") or ""),

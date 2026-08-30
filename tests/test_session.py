@@ -179,7 +179,7 @@ def test_task_reminder_is_periodic_not_per_model_build(tmp_path: Path) -> None:
 
     first = session.context_injections()
     second = session.context_injections()
-    for index in range(5):
+    for index in range(10):
         session.append_message({"role": "assistant", "content": f"turn {index}"})
     third = session.context_injections()
 

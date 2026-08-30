@@ -366,6 +366,9 @@ class AgentWorkerSupervisor:
             task=task,
             description=focus,
             task_id=runner.task_id,
+            session_id=self.session.session_id,
+            model=runner.model,
+            effort=str(getattr(runner.run_config, "effort", "") or ""),
             parent_run_id=parent_run_id,
             parent_tool_call_id=runner.parent_tool_call_id,
             parent_agent_id=runner.previous_sub_run_id,
@@ -1382,6 +1385,18 @@ class SubagentRunner:
         if existing is None:
             return
         owner = self._task_owner()
+        claim = self.parent_session.tasks.claim(self.task_id, owner, check_agent_busy=True)
+        if not claim.success:
+            details = claim.reason
+            if claim.blocked_by:
+                details += f": {', '.join(claim.blocked_by)}"
+            if claim.busy_with:
+                details += f": {', '.join(claim.busy_with)}"
+            raise ValueError(f"Worker cannot claim task {self.task_id} ({details})")
+        self.parent_session.append(
+            "task_claimed",
+            {"task_id": self.task_id, "agent_id": self.sub_run_id, "owner": owner, "task": claim.task.to_dict() if claim.task else {}},
+        )
         updated = self.parent_session.tasks.update(
             self.task_id,
             status=status,
@@ -1389,7 +1404,7 @@ class SubagentRunner:
             active_form=existing.active_form or existing.subject,
         )
         payload = updated.to_dict()
-        self.parent_session.append("session_metadata", {"kind": "task_event", "event": "task_updated", "task_id": self.task_id})
+        self.parent_session.append("task_updated", {"task_id": self.task_id, "task": payload, "source": "worker"})
         await self._emit_progress("agent_task_updated", {"task": payload, "task_id": self.task_id})
 
     async def _record_parent_task_result(self, result: SubagentResult, forced_status: str | None = None) -> None:
@@ -1414,7 +1429,7 @@ class SubagentRunner:
         }
         updated = self.parent_session.tasks.update(self.task_id, status=status, owner=owner, metadata=metadata)
         payload = updated.to_dict()
-        self.parent_session.append("session_metadata", {"kind": "task_event", "event": "task_updated", "task_id": self.task_id})
+        self.parent_session.append("task_updated", {"task_id": self.task_id, "task": payload, "source": "worker_result"})
         await self._emit_progress("agent_task_updated", {"task": payload, "task_id": self.task_id})
 
     async def _emit_progress(self, event: str, payload: dict[str, Any]) -> None:
@@ -1454,6 +1469,9 @@ class SubagentRunner:
                 task=task or self.delegated_task,
                 description=focus or self.focus,
                 task_id=self.task_id,
+                session_id=self.parent_session.session_id,
+                model=self.model,
+                effort=str(getattr(self.run_config, "effort", "") or ""),
                 parent_run_id=self.parent_run_id,
                 parent_tool_call_id=self.parent_tool_call_id,
                 parent_agent_id=self.previous_sub_run_id,
