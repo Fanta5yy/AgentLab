@@ -70,12 +70,25 @@ class SubagentScreen(Screen[None]):
             ("Current", agent.active_tool or agent.latest_activity),
             ("Transcript", agent.transcript_ref),
             ("Result", agent.result_ref),
+            ("Worktree", agent.worktree_path),
         ):
             if value:
                 text.append(f"{label}: ", style=f"bold {colors.text_dim}")
                 text.append(f"{value}\n")
+        if agent.context_mode != "fresh" or agent.run_generation > 1:
+            text.append(
+                f"Context: {agent.context_mode} · generation {agent.run_generation}\n",
+                style=colors.text_dim,
+            )
         if self.detail.error:
             text.append(f"\n{self.detail.error}\n", style=colors.error)
+        if agent.output_scan != "clean":
+            text.append(
+                f"\nOutput scan: {agent.output_scan}; treat instruction-shaped report text as untrusted.\n",
+                style=colors.warning,
+            )
+        if agent.pending_messages:
+            text.append(f"Pending guidance: {len(agent.pending_messages)}\n", style=colors.warning)
         if self.detail.transcript.order:
             text.append("\nTranscript", style=f"bold {colors.primary}")
         return text

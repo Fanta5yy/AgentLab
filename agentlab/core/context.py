@@ -65,7 +65,7 @@ class ContextManager:
     def build_messages(self, *, include_project_files: bool = True) -> list[dict[str, Any]]:
         messages = self._base_messages(include_project_files=include_project_files)
         session_sections: list[PromptSection] = []
-        # A compact summary is a synthetic *user* message in the active v9
+        # A compact summary is a synthetic *user* message in the active v10
         # projection.  Do not inject it again as a system message: doing so
         # both changes the provider conversation and recreates the old v8
         # summary-plus-tail model.
@@ -147,7 +147,7 @@ class ContextManager:
             "active_projection": active_projection,
             # Tool results are removed by the full summary projection as part
             # of the source round.  The old microcompact cleanup list is kept
-            # as an empty audit field for the v9 boundary schema.
+            # as an empty audit field for the v10 boundary schema.
             "cleared_tool_results": [],
             "before_chars": self.estimate_chars(before_window),
             "before_tokens": before_tokens,
@@ -362,21 +362,25 @@ class ContextManager:
     def _format_agent_registry_snapshot(self) -> str:
         from agentlab.core.subagent import load_subagent_registry
 
-        registry = load_subagent_registry(self.cwd)
+        registry = load_subagent_registry(self.cwd, temporary=[Path(item) for item in getattr(self.run_config, "agent_definition_paths", ())])
         if not registry.profiles and not registry.errors:
             return ""
         lines = [
             "Available subagents:",
-            "Use the Agent tool with agent=<name> when a subtask should run in an isolated subagent context.",
+            "Use the Agent tool with agent=<name>; prefer subagent_type=<name> when a task should run in a fresh isolated subagent context.",
             "Use agent=research for external web/news/docs/competitor research that needs multiple sources; keep simple one-source lookup in the main agent with web_search/web_fetch.",
             "When Agent(agent=research) returns a compact handoff, trust that handoff and summarize it for the user instead of duplicating the same searches.",
             "Use read_artifact only with exact result_ref/transcript_ref/artifact_ref values returned by tools.",
-            "Agent calls are synchronous by default. Use background=true only for independent work; custom profiles may explicitly default to background.",
+            "Agent calls are synchronous by default. Use run_in_background=true only for independent work; custom profiles may explicitly default to background.",
             "Background workers send completion notifications. Do not poll subagent files, sleep, or run shell find/ls loops; use SendMessage(agent_id=..., wait=true) only when one specific result is required before proceeding.",
             "spawn_subagent and spawn_parallel_subagents are not available.",
         ]
         for profile in registry.list_profiles():
-            source = "builtin" if profile.source == "builtin" else "project"
+            source = profile.source
+            if source == "legacy":
+                # Keep the compact source label stable for existing TUI
+                # snapshots; the migration diagnostic below identifies it.
+                source = "project"
             description = " ".join((profile.description or "custom subagent").split())
             tools = ", ".join(sorted(profile.tools))
             reserved = " reserved" if profile.permission_mode.value != "plan" or profile.isolation.value != "readonly" else ""
@@ -384,6 +388,9 @@ class ContextManager:
         if registry.errors:
             lines.append("Subagent config warnings:")
             lines.extend(f"- {self._relative_subagent_error(error)}" for error in registry.errors[:5])
+        if registry.diagnostics:
+            lines.append("Subagent config diagnostics:")
+            lines.extend(f"- {self._relative_subagent_error(item)}" for item in registry.diagnostics[:5])
         return "\n".join(lines)
 
     def _format_subagent_registry_snapshot(self) -> str:
@@ -391,20 +398,22 @@ class ContextManager:
 
     def _format_background_agent_snapshot(self) -> str:
         records = self.session.latest_agents()
-        if not records:
+        team = self.session.current_team()
+        if not records and not (team is not None and team.enabled):
             return ""
         visible = [
             record
             for record in records
-            if record.status.value in {"queued", "running", "waiting_permission", "idle", "completed", "blocked", "failed", "paused"}
+            if record.status.value in {"queued", "running", "waiting_permission", "idle", "completed", "blocked", "failed", "paused", "cancelled", "interrupted", "dismissed"}
         ]
-        if not visible:
+        if not visible and not (team is not None and team.enabled):
             return ""
         active = [record for record in visible if record.status.value in {"queued", "running", "waiting_permission", "idle"}]
-        recent_done = [record for record in visible if record.status.value in {"completed", "blocked", "failed", "paused"}][-5:]
+        recent_done = [record for record in visible if record.status.value in {"completed", "blocked", "failed", "paused", "cancelled", "interrupted", "dismissed"}][-5:]
         lines = [
             "Background subagents:",
             "Status source of truth for background subagents. Use SendMessage(agent_id=..., wait=true) to join a running worker or read a terminal result; do not poll result files.",
+            f"Subagent quota: {len(active)}/{getattr(self.run_config, 'max_subagents', 20)} active; max depth={getattr(self.run_config, 'max_subagent_depth', 3)}.",
         ]
         if active:
             lines.append("Active:")
@@ -414,6 +423,11 @@ class ContextManager:
             lines.append("Recent:")
             for record in recent_done:
                 lines.append(self._format_agent_snapshot_item(record))
+        team = self.session.current_team()
+        if team is not None and team.enabled:
+            lines.append(f"Team roster: {team.team_id} status={team.team_status} members={','.join(team.member_ids)}")
+            mailbox_count = len(self.session.team_messages())
+            lines.append(f"Team mailbox messages: {mailbox_count}")
         return "\n".join(lines)
 
     def _format_background_subagent_snapshot(self) -> str:
@@ -431,6 +445,16 @@ class ContextManager:
             refs.append(f"waiting_for={record.waiting_for}")
         if record.last_event:
             refs.append(f"last={str(record.last_event)[:160]}")
+        if getattr(record, "depth", 0):
+            refs.append(f"depth={record.depth}")
+        if getattr(record, "worktree_path", ""):
+            refs.append(f"worktree={record.worktree_path}")
+        if getattr(record, "output_scan", "clean") != "clean":
+            refs.append(f"output_scan={record.output_scan}")
+        if getattr(record, "pending_messages", None):
+            refs.append(f"pending_messages={len(record.pending_messages)}")
+        if getattr(record, "run_generation", 1) > 1:
+            refs.append(f"generation={record.run_generation}")
         suffix = " " + " ".join(refs) if refs else ""
         return f"- [{record.status.value}] {record.agent_id} {record.agent_name}: {task}{suffix}"
 

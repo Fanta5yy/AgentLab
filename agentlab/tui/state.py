@@ -388,6 +388,14 @@ class AgentViewState:
     parent_agent_id: str = ""
     depth: int = 0
     attention: str = ""
+    context_mode: str = "fresh"
+    run_generation: int = 1
+    resume_count: int = 0
+    worktree_id: str = ""
+    worktree_path: str = ""
+    output_scan: str = "clean"
+    scan_markers: list[str] = field(default_factory=list)
+    pending_messages: list[str] = field(default_factory=list)
     tool_call_ids: list[str] = field(default_factory=list)
     revision: int = 0
 
@@ -432,6 +440,14 @@ class AgentViewState:
             result_ref=str(payload.get("result_ref") or payload.get("artifact_ref") or ""),
             parent_agent_id=str(payload.get("parent_agent_id") or ""),
             depth=int(payload.get("depth") or 0),
+            context_mode=str(payload.get("context_mode") or payload.get("contextMode") or "fresh"),
+            run_generation=int(payload.get("run_generation") or payload.get("runGeneration") or 1),
+            resume_count=int(payload.get("resume_count") or payload.get("resumeCount") or 0),
+            worktree_id=str(payload.get("worktree_id") or payload.get("worktreeId") or ""),
+            worktree_path=str(payload.get("worktree_path") or payload.get("worktreePath") or ""),
+            output_scan=str(payload.get("output_scan") or payload.get("outputScan") or "clean"),
+            scan_markers=[str(item) for item in (payload.get("scan_markers") or payload.get("scanMarkers") or [])],
+            pending_messages=[str(item) for item in (payload.get("pending_messages") or payload.get("pendingMessages") or [])],
         )
 
 
@@ -442,6 +458,7 @@ class WorkspaceState:
     agents: dict[str, AgentViewState] = field(default_factory=dict)
     agent_order: list[str] = field(default_factory=list)
     agent_transcripts: dict[str, TranscriptState] = field(default_factory=dict)
+    team: dict[str, Any] | None = None
     pane_visible: bool = True
     tasks_expanded: bool = True
 

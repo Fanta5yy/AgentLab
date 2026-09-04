@@ -1,4 +1,4 @@
-"""Append-only Transcript v9 implementation with composable compact summaries."""
+"""Append-only Transcript v10 implementation with composable compact summaries."""
 
 from __future__ import annotations
 
@@ -17,8 +17,8 @@ from agentlab import __version__
 from agentlab.storage._atomic import LifecycleLock, LockUnavailableError
 
 
-SCHEMA_VERSION = 9
-LEGACY_SCHEMA_VERSIONS = frozenset({4, 5, 6, 7, 8})
+SCHEMA_VERSION = 10
+LEGACY_SCHEMA_VERSIONS = frozenset({4, 5, 6, 7, 8, 9})
 ENTRY_TYPES = {
     "session_start",
     "message",
@@ -33,6 +33,8 @@ ENTRY_TYPES = {
     "task_updated",
     "task_claimed",
     "task_deleted",
+    "task_scheduler_event",
+    "session_budget",
     "goal_set",
     "goal_evaluation",
     "goal_achieved",
@@ -67,6 +69,12 @@ ENTRY_TYPES = {
     # this record as a direct entry and must remain resumable.
     "model_selection",
     "security_event",
+    "fork_event",
+    "team_event",
+    "worktree_event",
+    "agent_output_scan",
+    "run_started",
+    "run_resumed",
 }
 
 
@@ -109,7 +117,7 @@ class TranscriptEntry:
     def from_dict(cls, raw: dict[str, Any]) -> "TranscriptEntry":
         version = int(raw.get("schema_version") or 0)
         if version not in {*LEGACY_SCHEMA_VERSIONS, SCHEMA_VERSION}:
-            raise TranscriptIntegrityError("Unsupported transcript schema; only v4-v9 are readable")
+            raise TranscriptIntegrityError("Unsupported transcript schema; only v4-v10 are readable")
         payload = raw.get("payload")
         if not isinstance(payload, dict):
             raise TranscriptIntegrityError("Transcript payload must be an object")
@@ -273,7 +281,7 @@ class TranscriptReader:
     def _active_entries_with_compaction(self, entries: list[TranscriptEntry]) -> list[TranscriptEntry]:
         # Older sessions remain inspectable but no longer get an executable
         # compaction projection. This avoids carrying v8 tail semantics into
-        # the v9 runtime.
+        # the v10 runtime.
         if entries and entries[0].schema_version != SCHEMA_VERSION:
             return entries
         boundary = next((entry for entry in reversed(entries) if entry.type == "compact_boundary"), None)
@@ -292,7 +300,7 @@ class TranscriptReader:
         }
         projection = boundary.payload.get("active_projection")
         if not isinstance(projection, list):
-            raise TranscriptIntegrityError("v9 compact boundary is missing active_projection")
+            raise TranscriptIntegrityError("v10 compact boundary is missing active_projection")
 
         projected_messages: list[TranscriptEntry] = []
         for reference in projection:

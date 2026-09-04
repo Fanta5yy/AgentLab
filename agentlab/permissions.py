@@ -1169,7 +1169,7 @@ def _default_subject(tool_name: str, *, arguments: dict) -> str:
     if tool_name == "Bash":
         return f"Bash({arguments.get('command', '')})"
     if tool_name == "Agent":
-        return f"Agent({arguments.get('agent') or arguments.get('agent_name') or 'explore'})"
+        return f"Agent({arguments.get('subagent_type') or arguments.get('subagentType') or arguments.get('agent') or arguments.get('agent_name') or 'explore'})"
     if tool_name == "mcp_call_tool":
         server = str(arguments.get("server") or "*")
         tool = str(arguments.get("tool") or arguments.get("name") or "*")
@@ -1178,7 +1178,13 @@ def _default_subject(tool_name: str, *, arguments: dict) -> str:
 
 
 def _is_builtin_readonly_agent(arguments: dict) -> bool:
-    agent = str(arguments.get("agent") or arguments.get("agent_name") or "").strip()
+    agent = str(
+        arguments.get("subagent_type")
+        or arguments.get("subagentType")
+        or arguments.get("agent")
+        or arguments.get("agent_name")
+        or ""
+    ).strip()
     if not agent:
         task = f"{arguments.get('task') or ''} {arguments.get('focus') or ''}".lower()
         external_markers = ("tavily", "latest", "news", "web", "docs", "competitor", "research", "最新", "动向", "新闻", "竞品", "资料", "文档", "调研")

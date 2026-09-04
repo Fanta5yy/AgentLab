@@ -34,13 +34,13 @@ Agent Loop、工具系统、权限模型、Session 持久化、上下文压缩�
 - **完整的工具集**：文件读写、精确编辑、原子多文件 patch、目录/正则/glob 搜索、shell 执行、Web 搜索与抓取、任务列表、MCP 工具调用等，见下方[工具列表](#工具tools)。
 - **分层权限模型**：`default` / `acceptEdits` / `plan` / `auto` 四种模式，配合广泛本地只读、凭据读放开 + 控制路径（`.agentlab`/`.git`）写保护、精确外部写入授权、Shell Sandbox 和 SSRF 防护；权限判定全部集中在一个模块里，不散落在各个工具中。
 - **Plan Mode**：先只读探索、写计划文件，经用户确认后再进入可写执行，避免代理边想边改。
-- **Task / Goal 状态层**：Task 是带依赖、owner 和 claim 竞争的执行账本；Goal 是跨 turn 的完成条件。Task 完成不会自动代表 Goal 完成，Goal 会在普通 turn 结束后由无工具 evaluator 判断并按需续跑。
-- **Subagent（子代理）**：可以派发只读或沙盒可写的子代理去并行调研/试验，主代理审核后再决定是否采纳子代理的改动。
+- **Task / Goal 状态层**：Task 是带依赖、负责人、原子领取和租约的执行账本；当前会话会自动发现可以开始的任务，按依赖推进，失败后有限重试，并在 worker 崩溃或租约过期后回收。Goal 是跨多轮对话的完成条件，由无工具评估器和有界续跑驱动。会话预算会限制自动执行的总轮数、工具步数、token、费用和时间。
+- **Subagent（子代理）**：子代理就是负责一小块工作的代理，支持 `subagent_type`、`run_in_background`、`--agent`、恢复代次、嵌套/并发限制和输出安全扫描；写型 agent 在 checkpoint worktree 中运行，父侧通过 `/agents merge|discard` 显式处理改动。`/subtask` 可 fork 当前上下文；Teams 默认关闭。当前子代理仍运行在同一 Python 进程内，不是跨进程守护服务。
 - **MCP 客户端**：可接入任意 MCP Server，工具会作为 `mcp__<server>__<tool>` 动态出现在工具列表里。
-- **Session v9 持久化**：对话、Task、Plan、Artifact、Transaction、Checkpoint、Subagent 和 Shell Job 分层落盘；transcript 物理追加但允许逻辑分支，支持 `--resume` / `--continue`、`/undo` 和消息级 `/rewind`。v4-v8 会话标记为 legacy，只允许查看、审计和导出，不再继续写入。
+- **Session v10 持久化**：对话、Task、Plan、Artifact、Transaction、Checkpoint、Subagent、Fork、Team mailbox、Shell Job、任务调度事件和会话预算分层落盘；transcript 物理追加但允许逻辑分支，支持 `--resume` / `--continue`、`/undo` 和消息级 `/rewind`。v4-v9 会话标记为 legacy，只允许查看、审计和导出，不再继续写入。
 - **Claude Code 风格 Bash 运行时**：独立的 sandbox runtime 统一编译有效策略；Tree-sitter 解析复合命令，macOS Seatbelt 限制文件和 socket，带 DNS pinning 的 loopback 代理做 hostname 审批，支持安全 Shell 环境、session cwd、后台 job、违规审计、超时转后台和完整输出 artifact。
 - **Claude Code 风格编辑闭环**：主代理直接编辑真实工作区；已有文件必须先完整读取，审批与提交共享一份 mutation plan，并通过内容哈希 CAS、原子替换和可恢复 transaction 防止覆盖外部改动。
-- **Claude Code 风格上下文管理**：普通会话保留完整工具结果，只有达到有效窗口预算或 provider 报 context overflow 时才调用无工具模型生成接管式 handoff summary。v9 的 full compact 用摘要替换全部 active 历史，不保留 recent tail；`from` / `up_to` 只保留局部摘要另一侧的完整 API round。boundary fsync 后按来源重注入 Plan、Task、MCP、工具和 agent 状态。摘要失败不使用本地兜底，连续三次自动失败会打开 circuit breaker。大输出 artifact spill 和未来 provider 原生 context edit 是独立机制，不由 core 模拟删除。
+- **Claude Code 风格上下文管理**：普通会话保留完整工具结果，只有达到有效窗口预算或 provider 报 context overflow 时才调用无工具模型生成接管式摘要。v10 的 full compact 用摘要替换全部 active 历史，不保留 recent tail；`from` / `up_to` 只保留局部摘要另一侧的完整 API round。boundary fsync 后按来源重注入 Plan、Task、Goal、MCP、工具、agent 和会话预算状态。摘要失败不使用本地兜底，连续三次自动失败会打开 circuit breaker。大输出 artifact spill 和未来 provider 原生 context edit 是独立机制，不由 core 模拟删除。
 - **Skills**：用一份 Markdown（`SKILL.md`）就能定义项目级或用户级的自定义斜杠工作流。
 
 ---
@@ -75,6 +75,8 @@ uv run agentlab                              # 在当前目录启动
 uv run agentlab --cwd /path/to/project       # 指定工作目录
 uv run agentlab --model openai/gpt-5.6-terra # 本次启动临时选择 OpenAI 模型
 uv run agentlab --model deepseek-v4-flash    # 本次启动临时选择 DeepSeek 模型
+uv run agentlab --agent reviewer             # 使用指定 profile 启动整个会话
+uv run agentlab --agents .claude/agents/reviewer.md  # 本 session 临时加载 profile（可重复）
 uv run agentlab --permission-mode plan       # 以 Plan 模式启动
 uv run agentlab --resume <SESSION_ID>        # 恢复指定会话
 uv run agentlab --continue                   # 恢复当前工作区最近一次会话
@@ -86,6 +88,7 @@ TUI 内的基本交互：
 
 - 直接输入文字 → 发给代理
 - `@path/to/file` → 把文件内容注入到当前输入
+- `@agent-name PROMPT` → 通过 profile 补全并强制调用指定 `Agent`（profile 来自 `.claude/agents`、`~/.agentlab/agents` 或 `--agents`）
 - `!ls -la` → 以独立的直接 shell 权限链路执行命令；输入本身是 sandbox 内本地命令的一次性授权
 - `/` → 显示命令和 Skill；`Tab` 只接受补全，唯一或精确匹配且不需要必填参数的命令可直接按一次 `Enter` 执行
 - `Shift+Enter`、`Alt+Enter`、`Ctrl+J` 或行尾 `\` 加 `Enter` → 在输入中插入换行
@@ -137,7 +140,8 @@ TUI 内的基本交互：
 | `/init` | 创建或更新项目指令文件 |
 | `/tasks` | 查看任务列表和 Shell Jobs |
 | `/bashes` | 直接打开 Shell Jobs，可查看输出或停止进程组 |
-| `/agents [show\|stop\|run]` | 管理子代理 |
+| `/agents [show\|stop\|run\|resume\|merge\|discard]` | 查看、运行、恢复、停止和处理子代理 |
+| `/subtask PROMPT` | fork 当前 active context，后台运行独立 child transcript |
 | `/skills [reload]` | 查看/重新加载 Skills |
 | `/undo [latest\|ID]` | 撤销某次 apply |
 | `/rewind [MESSAGE_OR_CHECKPOINT] [both\|code\|conversation]` | 打开消息 rewind 菜单，或从指定 checkpoint 恢复代码、会话或两者 |
@@ -145,7 +149,7 @@ TUI 内的基本交互：
 | `/parallel research ...` | 派发并行调研子代理 |
 | `/exit` | 退出 |
 
-`/compact` 的默认流程是 `budget check -> tool-free model handoff summary -> v9 boundary fsync -> source restore`。它在前台以后台 task 执行，不会占住终端事件循环：压缩期间在 transcript 末尾显示一条居中的全宽进度分割线，而不是占用左下 activity 区。轨道的 primary 色段按本地单调时钟估算填满；模型完成后会在 320ms 内补间到 100%，保留 160ms，再原地变为 `Compacted` 分割线，因此不会出现两条状态行。完成行显示压缩前后 token 占有效上下文窗口的比例，颜色跟随 `/theme`；点击该行或 `Ctrl+O` 可查看渲染后的 Markdown 摘要、耗时、释放 token、媒体降级和 restore 统计，而不是倾倒被替换的原始历史。百分比不是 provider 返回的真实完成比例，也不会写入逐帧 transcript。
+`/compact` 的默认流程是 `budget check -> tool-free model handoff summary -> v10 boundary fsync -> source restore`。它在前台以后台 task 执行，不会占住终端事件循环：压缩期间在 transcript 末尾显示一条居中的全宽进度分割线，而不是占用左下 activity 区。轨道的 primary 色段按本地单调时钟估算填满；模型完成后会在 320ms 内补间到 100%，保留 160ms，再原地变为 `Compacted` 分割线，因此不会出现两条状态行。完成行显示压缩前后 token 占有效上下文窗口的比例，颜色跟随 `/theme`；点击该行或 `Ctrl+O` 可查看渲染后的 Markdown 摘要、耗时、释放 token、媒体降级和 restore 统计，而不是倾倒被替换的原始历史。百分比不是 provider 返回的真实完成比例，也不会写入逐帧 transcript。
 `/compact list` 列出 full compact，并把旧 session 的 microcompact boundary 标为仅审计的 legacy 记录；`/compact show latest` 显示方向、摘要、projection、token 统计和 restore warning。DeepSeek 的 prefix cache hit/miss 会写入 usage telemetry，但 AgentLab 不实现 Anthropic 专属 cache-edit。
 
 ---
@@ -164,7 +168,7 @@ TUI 内的基本交互：
 | `Bash(command, timeout?, description?, run_in_background?)` | 在 macOS Seatbelt 中执行 Bash 兼容命令；默认 timeout 为 120000 ms，前台超时后转后台，workspace 变化生成 transaction |
 | `ShellJobRead(job_id, offset?, limit?)` / `ShellJobStop(job_id)` | 增量读取后台命令状态与完整输出，或终止整个进程组 |
 | `web_search` / `web_fetch` | 公网搜索与只读抓取；当前资料、官方文档和竞品调研优先走这条通道 |
-| `Agent` / `SendMessage` / `TaskStop` | 派发子代理、与后台子代理通信、按 id 终止后台子代理；`apply_agent_candidate` 是 sandbox 审阅流程内部调用的工具，不会出现在模型可见的工具列表里 |
+| `Agent` / `SendMessage` / `TaskStop` / `TeamMessage` | 派发子代理、与后台子代理通信、按 id 终止后台子代理、向启用的 Team teammate 发严格校验 mailbox 消息；`apply_agent_candidate` 是 sandbox 审阅流程内部调用的工具，不会出现在模型可见的工具列表里 |
 | `mcp_list_servers` / `mcp_list_tools` / `mcp_call_tool` | 发现与调用 MCP 工具；仅在至少配置了一个 MCP server 时对模型可见 |
 | `AskUserQuestion(questions)` | 向用户提 1-4 个多选问题（每问 2-4 个选项，支持 multiSelect 与 label/description/preview），对齐 Claude Code 的 `questions` 数组参数面 |
 | `EnterPlanMode` / `ExitPlanMode` | 进入/退出 Plan 模式 |
@@ -246,11 +250,30 @@ user-invocable: true                       # 可选，false 则不注册为斜�
 ## Plan / Task / Goal / Teams
 
 - **Plan Mode**：进入后代理只能只读探索，并把方案写入一个专属的 Plan 文件。用户批准后 Plan 封存为验收契约，退出 Plan Mode 后主 Agent 再根据方案显式创建 Task；Plan 不会自动生成任务或派发 worker。
-- **Task List**：把长任务拆成带依赖、owner 和状态的执行账本，支持 `pending`、`in_progress`、`completed`，以及锁内 claim。Task completed 需要主 Agent 根据 handoff、diff 和测试证据确认，不等于 Goal achieved。
-- **Goal**：通过 `/goal <CONDITION>` 设置跨 turn 的完成条件。普通 turn 结束后由无工具 evaluator 判断 `met`、`not_yet` 或 `impossible`；`not_yet` 才会触发 continuation。
-- **Subagent / Team**：主 Agent 可以显式派发前台或后台 Subagent，并通过共享 Task、owner、消息和 AgentRunRecord 协作。Team 默认关闭，不实现隐式 scheduler、nested teams 或自动合并 worker 修改。
+- **Task List**：把长任务拆成带依赖、负责人和状态的执行账本。任务调度器会在当前会话中寻找没有未完成依赖的任务，领取后自动派发；任务失败会按次数和间隔有限重试，租约过期后可以重新领取。Task completed 仍需要主 Agent 根据 handoff、diff 和测试证据确认，不等于 Goal achieved。
+- **Goal**：通过 `/goal <CONDITION>` 设置跨多轮对话的完成条件。普通 turn 结束或后台任务完成后，由无工具评估器判断 `met`、`not_yet` 或 `impossible`；`not_yet` 才会触发续跑。`GoalSupervisor` 已提供检查接口，但定时后台 check-in 还没有完全接入运行循环。
+- **Subagent / Team**：主 Agent 可以显式派发前台或后台 Subagent，并通过共享 Task、负责人、消息和 AgentRunRecord 协作。设置 `AGENTLAB_ENABLE_TEAMS=1` 后，`TeamMessage` 才会启用 mailbox；当前不实现全局 `--tasks`、定时任务、跨会话调度、nested teams、跨进程 worker 或自动合并 worker 修改。
 
-状态层设计的教材式总览见 [`notes/34-Tasks-Plan-Goal-Teams状态层设计.md`](notes/34-Tasks-Plan-Goal-Teams状态层设计.md)。Task、Plan、Goal、并行协作和 TUI 恢复的专题说明分别见 `notes/12`、`notes/14`、`notes/15`、`notes/17`、`notes/18`、`notes/20` 和 `notes/33`。
+自定义 Subagent 使用 Claude Code 风格 YAML frontmatter，例如放在项目 `.claude/agents/reviewer.md`：
+
+```markdown
+---
+name: reviewer
+description: Review a change and report risks
+tools: [Read, Glob, Grep]
+permissionMode: plan
+model: inherit
+maxTurns: 4
+isolation: readonly
+---
+Return a structured handoff with evidence references.
+```
+
+profile 优先级为会话 `--agents` > 项目 `.claude/agents/**/*.md` > 用户 `~/.agentlab/agents/**/*.md`；旧 `.agentlab/agents` 只读并给出迁移诊断。Teams 默认关闭，可使用 `AGENTLAB_ENABLE_TEAMS=1` 或 `.agentlab/settings.json` 中的 `enableTeams: true` 开启。
+
+Subagent 的生命周期记录包含 `run_generation`、`context_mode`、模型/权限快照、待处理消息和 worktree 引用；API 同时提供 Claude 风格的 `working`、`needs_input`、`stopped` 标签与旧 transcript 的 `running`、`waiting_permission`、`cancelled` 兼容值。Team mailbox 消息会在 lead 和 teammate 的下一次模型上下文构建前分别注入，并明确标记为不可信协调数据。
+
+状态层设计的教材式总览见 [`notes/06-Subagent与协作/06-Tasks-Plan-Goal-Teams状态层设计.md`](notes/06-Subagent与协作/06-Tasks-Plan-Goal-Teams状态层设计.md)。Task、Plan、Goal、长任务调度、并行协作和 TUI 恢复的专题说明分别见 `notes/01-核心机制/03-Plan-Mode-设计.md`、`notes/01-核心机制/02-目标驱动运行控制.md`、`notes/06-Subagent与协作/05-Task-List-与验收机制设计.md`、`notes/06-Subagent与协作/11-长任务自动调度闭环.md`、`notes/06-Subagent与协作/02-显式并行-Subagents-设计.md` 和 `notes/06-Subagent与协作/07-In-process子代理面板与会话切换设计.md`。
 
 主代理不再使用 Git worktree 作为编辑前提。非 Git、没有 `HEAD`、目标文件带未提交改动都可以正常编辑；安全性由读取凭证、CAS 和 transaction 保证。Git worktree 只保留给后台 coding subagent 生成候选改动，位置在用户 session 数据目录而非项目 `.agentlab/`。候选采纳时会重验启动基线，再通过主文件事务做原子提交、字节/mode 保留和失败回滚。
 
@@ -260,11 +283,11 @@ user-invocable: true                       # 可选，false 则不注册为斜�
 
 - 会话记录默认存放在用户目录 `~/.agentlab/`，与项目工作区里的 `.agentlab/`（仅存配置）是分开的两套体系。
 - 每个「工作区 + 会话」对应一份 append-only 的 JSONL transcript，配合独立的 artifact、transaction、subagent、plan、task 存储分层落盘，即使中途崩溃也能从 transcript 确定性地重建状态，不依赖某个聚合快照。
-- Session v9 的 `seq` 表示物理追加顺序，`parent_id` 表示当前逻辑分支。rewind 不删历史，而是从选中用户消息之前接出新分支（该消息所属 run 的 `run_started` 头会随分支一起丢弃，避免恢复时出现幽灵用户行），并把该输入回放到 Composer；废弃分支仍可审计。
-- v9 使用 `compact_boundary`、`context_injection`、`shell_cwd_changed`、`shell_job_*`、`shell_domain_decision`、`shell_sandbox_retry` 和 `tool_selection` 事件。历史 `microcompact_boundary` 仍可读取、导出和在 TUI 中以 legacy/audit 行展示，但不再参与恢复后的 active context 投影。`shell_sandbox_retry` 只保存两次执行的结构化结果、升级原因、审批来源和一次性 grant，不重复保存完整输出。恢复时会还原 session cwd、域名授权、文件版本和 job 历史；崩溃前仍为 running 的 job 标记为 interrupted，不尝试根据旧 PID 重连。
+- Session v10 的 `seq` 表示物理追加顺序，`parent_id` 表示当前逻辑分支。rewind 不删历史，而是从选中用户消息之前接出新分支（该消息所属 run 的 `run_started` 头会随分支一起丢弃，避免恢复时出现幽灵用户行），并把该输入回放到 Composer；废弃分支仍可审计。
+- v10 使用 `compact_boundary`、`context_injection`、`task_scheduler_event`、`session_budget`、`shell_cwd_changed`、`shell_job_*`、`shell_domain_decision`、`shell_sandbox_retry`、`fork_event`、`team_event`、`worktree_event`、`agent_output_scan` 和 `tool_selection` 事件。历史 `microcompact_boundary` 仍可读取、导出和在 TUI 中以 legacy/audit 行展示，但不再参与恢复后的 active context 投影。恢复时会还原 session cwd、域名授权、文件版本、job 历史、任务租约和会话预算；崩溃前仍为 running 的 job 标记为 interrupted，不尝试根据旧 PID 重连。
 - 每次模型响应完成还会写入 `model_completed` runtime event，持久化该次 provider 调用耗时；TUI 恢复后据此显示稳定的思考时长。早期 session 缺少该事件时不猜测时长，仍可按旧事件投影工具详情。
-- v9 boundary 保存 `direction`、`initiation`、`cause`、source、前/后保留消息、composable `active_projection`、summary message、token/cache/media telemetry 与 restore warnings。full projection 只有 summary node，绝不隐式保留 tail。
-- v4-v8 transcript 只进入 legacy viewer。writer、`--resume` 和 `--continue` 都不会把旧会话当成可执行 session，也不做双写或自动转换。
+- v10 boundary 保存 `direction`、`initiation`、`cause`、source、前/后保留消息、composable `active_projection`、summary message、token/cache/media telemetry 与 restore warnings。full projection 只有 summary node，绝不隐式保留 tail。
+- v4-v9 transcript 只进入 legacy viewer。writer、`--resume` 和 `--continue` 都不会把旧会话当成可执行 session，也不做双写或自动转换。
 - 可能写 workspace 的 Bash 在执行前后快照整个 workspace，忽略 `.git`、`.agentlab`、虚拟环境、依赖目录和缓存。默认预算为 20000 个文件、单文件 16 MiB、总内容 256 MiB；超预算必须明确批准“无完整 rewind 运行”。
 - 后台 Bash 保存启动快照，完成后生成 observed diff；如果期间出现其他 AgentLab transaction，则降级为 `non_rewindable_concurrent`，只做审计，不声称全部变化都属于该 job。
 - 每条 Agent 用户消息都会创建 checkpoint；文件首次在该轮被修改前，before-state 会进入内容寻址 ArtifactStore，回合结束时冻结 end manifest。`/rewind` 仿照 Claude Code：候选页显示最近六条历史消息和虚拟的 `(current)`，并展示该回合最终净 diff；有代码差异时提供 `Restore code and conversation`、`Restore conversation`、`Restore code`，无差异时只保留会话恢复，不显示灰色代码项。真正恢复代码才校验 workspace 外部漂移。恢复会话会回到该消息发送前，把原始输入放回 Composer 供编辑或重发，不自动执行，也不留下 rewind 状态行；代码恢复不改变 Composer。
@@ -327,7 +350,7 @@ agentlab cleanup-legacy --cwd /path/to/workspace --migrate-mcp --delete --yes
 ```text
 agentlab/
   cli.py                # Typer 入口，负责启动 TUI
-  session_runtime.py     # 组合 Session v9、Transaction、Checkpoint、Shell Job，提供运行时视图
+  session_runtime.py     # 组合 Session v10、Transaction、Checkpoint、Shell Job，提供运行时视图
   env.py                 # .env 多路径加载
   config.py              # 默认模型、上下文窗口等全局常量
   permissions.py         # 集中式权限判定
@@ -337,7 +360,7 @@ agentlab/
   shell_*.py              # AST、权限报告、环境、Seatbelt、域名代理和后台 Job
   core/                    # Agent Loop、compaction 子系统、工具执行、Subagent、Sandbox
     compaction/            # budget、micro/full compact、restore、coordinator
-  storage/                 # Session v9：transcript、task、plan、artifact、transaction、checkpoint
+  storage/                 # Session v10：transcript、task、plan、artifact、transaction、checkpoint
   providers/               # LLM Provider 抽象与实现（OpenAI/Custom Responses、DeepSeek）
   tools/                   # 内置工具与 ToolRegistry
   tui/                     # Textual 全屏界面：state / reducer / widgets / commands

@@ -7,11 +7,12 @@ multi-turn run, while tasks remain the execution ledger chosen by the leader.
 from __future__ import annotations
 
 import inspect
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from enum import StrEnum
 from typing import Any, Awaitable, Callable
 from uuid import uuid4
+from datetime import timedelta
 
 
 class GoalStatus(StrEnum):
@@ -185,3 +186,46 @@ class GoalController:
         self.state.idle_checkins_since_prompt += 1
         self.state.checkin_interval_minutes *= 2
         return self.state
+
+
+@dataclass(slots=True)
+class GoalSupervisor:
+    """Event-driven wrapper for GoalController used by autonomous runtimes."""
+
+    controller: GoalController = field(default_factory=GoalController)
+    last_progress_at: datetime | None = None
+    no_progress_events: int = 0
+
+    def set_goal(self, condition: str) -> GoalState:
+        state = self.controller.set(condition)
+        self.last_progress_at = datetime.now(timezone.utc)
+        self.no_progress_events = 0
+        return state
+
+    def record_progress(self) -> None:
+        self.last_progress_at = datetime.now(timezone.utc)
+        self.no_progress_events = 0
+
+    def record_no_progress(self) -> None:
+        self.no_progress_events += 1
+
+    def checkin_due(self, *, now: datetime | None = None) -> bool:
+        state = self.controller.state
+        if state is None or not state.active:
+            return False
+        now = now or datetime.now(timezone.utc)
+        try:
+            started = datetime.fromisoformat(state.started_at)
+        except (TypeError, ValueError):
+            started = now
+        reference = self.last_progress_at or started
+        return now - reference >= timedelta(minutes=state.checkin_interval_minutes)
+
+    async def evaluate_if_due(self, evaluator: GoalEvaluator, evidence: list[dict[str, Any]], *, force: bool = False) -> tuple[GoalVerdict, GoalState] | None:
+        if self.controller.state is None or not self.controller.state.active:
+            return None
+        if not force and not self.checkin_due():
+            return None
+        result = await self.controller.evaluate(evaluator, evidence[-40:])
+        self.controller.record_checkin()
+        return result

@@ -13,6 +13,8 @@ from agentlab.config import (
     MAX_AUXILIARY_MODEL_CALLS,
     MAX_PARALLEL_READ_TOOLS,
     MAX_PARALLEL_SUBAGENTS,
+    MAX_SUBAGENT_DEPTH,
+    MAX_SUBAGENTS,
     MAX_TOOL_STEPS,
     MODEL_CONTEXT_WINDOW_TOKENS,
     MODEL_CALL_SEGMENT,
@@ -50,17 +52,34 @@ class RunStatus(StrEnum):
 
 
 class AgentWorkerStatus(StrEnum):
+    # The v10 lifecycle vocabulary uses ``working``, ``needs_input`` and
+    # ``stopped``.  The older spellings remain as enum aliases so legacy
+    # transcripts and existing integrations keep their durable values while
+    # callers can use the Claude Code terminology in new code.
     QUEUED = "queued"
     RUNNING = "running"
+    WORKING = "running"
     WAITING_PERMISSION = "waiting_permission"
+    NEEDS_INPUT = "waiting_permission"
     IDLE = "idle"
     COMPLETED = "completed"
     BLOCKED = "blocked"
     FAILED = "failed"
     CANCELLED = "cancelled"
+    STOPPED = "cancelled"
     PAUSED = "paused"
     INTERRUPTED = "interrupted"
     DISMISSED = "dismissed"
+
+    @property
+    def lifecycle_value(self) -> str:
+        """Return the v10 UI/runtime label without changing legacy storage."""
+
+        return {
+            AgentWorkerStatus.RUNNING: "working",
+            AgentWorkerStatus.WAITING_PERMISSION: "needs_input",
+            AgentWorkerStatus.CANCELLED: "stopped",
+        }.get(self, self.value)
 
 
 class AgentWorkerMode(StrEnum):
@@ -157,6 +176,8 @@ class AgentRunConfig:
     max_tool_steps: int = MAX_TOOL_STEPS
     max_parallel_read_tools: int = MAX_PARALLEL_READ_TOOLS
     max_parallel_subagents: int = MAX_PARALLEL_SUBAGENTS
+    max_subagent_depth: int = MAX_SUBAGENT_DEPTH
+    max_subagents: int = MAX_SUBAGENTS
     subagent_model_timeout_seconds: int = SUBAGENT_MODEL_TIMEOUT_SECONDS
     subagent_tool_timeout_seconds: int = SUBAGENT_TOOL_TIMEOUT_SECONDS
     tool_output_limit: int = TOOL_OUTPUT_LIMIT
@@ -187,6 +208,7 @@ class AgentRunConfig:
     compact_fallback_models: tuple[str, ...] = ()
     thinking_enabled: bool = False
     model_selection: ModelSelection | None = None
+    effort: str = ""
     auto_compact_enabled: bool = True
     manual_compact_enabled: bool = True
     verification_commands: tuple[str, ...] = ()
@@ -212,6 +234,13 @@ class AgentRunConfig:
     # A slash workflow can narrow the tools available for one run.  It never
     # replaces the normal permission rules or widens them.
     tool_allowlist: tuple[Any, ...] = ()
+    # Profile-level tool visibility is separate from permission rules.  A
+    # value of ``None`` means the normal registry; an explicit tuple limits
+    # both provider schemas and execution to that profile's tool set.
+    agent_tool_allowlist: tuple[str, ...] | None = None
+    agent_tool_disallowlist: tuple[str, ...] = ()
+    agent_mcp_servers: tuple[str, ...] | None = None
+    agent_definition_paths: tuple[str, ...] = ()
 
 
 @dataclass(slots=True)
@@ -316,6 +345,26 @@ class AgentRunRecord:
     model_calls: int = 0
     duration_ms: int = 0
     event_sequence: int = 0
+    run_generation: int = 1
+    context_mode: str = "fresh"
+    requested_model: str = ""
+    effective_model: str = ""
+    profile_snapshot: dict[str, Any] = field(default_factory=dict)
+    permission_snapshot: dict[str, Any] = field(default_factory=dict)
+    worktree_id: str = ""
+    worktree_path: str = ""
+    worktree_baseline: dict[str, dict[str, Any]] = field(default_factory=dict)
+    baseline_checkpoint: str = ""
+    last_child_checkpoint: str = ""
+    resume_count: int = 0
+    output_scan: str = "clean"
+    scan_markers: list[str] = field(default_factory=list)
+
+    @property
+    def lifecycle_status(self) -> str:
+        """Claude-style status label for API/TUI consumers."""
+
+        return self.status.lifecycle_value
 
     def to_dict(self) -> dict[str, Any]:
         payload = {
@@ -335,6 +384,7 @@ class AgentRunRecord:
             "parent_agent_id": self.parent_agent_id,
             "depth": self.depth,
             "status": self.status.value,
+            "lifecycle_status": self.lifecycle_status,
             "mode": self.mode.value,
             "permission_mode": self.permission_mode,
             "isolation": self.isolation.value,
@@ -360,12 +410,34 @@ class AgentRunRecord:
             "model_calls": self.model_calls,
             "duration_ms": self.duration_ms,
             "event_sequence": self.event_sequence,
+            "run_generation": self.run_generation,
+            "context_mode": self.context_mode,
+            "requested_model": self.requested_model,
+            "effective_model": self.effective_model or self.model,
+            "profile_snapshot": dict(self.profile_snapshot),
+            "permission_snapshot": dict(self.permission_snapshot),
+            "worktree_id": self.worktree_id,
+            "worktree_path": self.worktree_path,
+            "worktree_baseline": {str(path): dict(value) for path, value in self.worktree_baseline.items()},
+            "baseline_checkpoint": self.baseline_checkpoint,
+            "last_child_checkpoint": self.last_child_checkpoint,
+            "resume_count": self.resume_count,
+            "output_scan": self.output_scan,
+            "scan_markers": list(self.scan_markers),
         }
         return payload
 
     @classmethod
     def from_payload(cls, payload: dict[str, Any]) -> "AgentRunRecord":
-        status_value = str(payload.get("status") or AgentWorkerStatus.QUEUED.value)
+        status_value = str(payload.get("status") or payload.get("lifecycle_status") or AgentWorkerStatus.QUEUED.value)
+        # Accept the v10 labels when reading records emitted by newer clients;
+        # retain the legacy enum value in memory for compatibility with the
+        # current transcript/TUI reducers.
+        status_value = {
+            "working": AgentWorkerStatus.RUNNING.value,
+            "needs_input": AgentWorkerStatus.WAITING_PERMISSION.value,
+            "stopped": AgentWorkerStatus.CANCELLED.value,
+        }.get(status_value, status_value)
         try:
             status = AgentWorkerStatus(status_value)
         except ValueError:
@@ -422,6 +494,20 @@ class AgentRunRecord:
             model_calls=int(payload.get("model_calls") or payload.get("modelCalls") or 0),
             duration_ms=int(payload.get("duration_ms") or payload.get("durationMs") or 0),
             event_sequence=int(payload.get("event_sequence") or payload.get("eventSequence") or payload.get("sequence") or 0),
+            run_generation=int(payload.get("run_generation") or payload.get("runGeneration") or 1),
+            context_mode=str(payload.get("context_mode") or payload.get("contextMode") or "fresh"),
+            requested_model=str(payload.get("requested_model") or payload.get("requestedModel") or ""),
+            effective_model=str(payload.get("effective_model") or payload.get("effectiveModel") or payload.get("model") or ""),
+            profile_snapshot=dict(payload.get("profile_snapshot") or payload.get("profileSnapshot") or {}),
+            permission_snapshot=dict(payload.get("permission_snapshot") or payload.get("permissionSnapshot") or {}),
+            worktree_id=str(payload.get("worktree_id") or payload.get("worktreeId") or ""),
+            worktree_path=str(payload.get("worktree_path") or payload.get("worktreePath") or ""),
+            worktree_baseline={str(path): dict(value) for path, value in (payload.get("worktree_baseline") or payload.get("worktreeBaseline") or {}).items() if isinstance(value, dict)},
+            baseline_checkpoint=str(payload.get("baseline_checkpoint") or payload.get("baselineCheckpoint") or ""),
+            last_child_checkpoint=str(payload.get("last_child_checkpoint") or payload.get("lastChildCheckpoint") or ""),
+            resume_count=int(payload.get("resume_count") or payload.get("resumeCount") or 0),
+            output_scan=str(payload.get("output_scan") or payload.get("outputScan") or "clean"),
+            scan_markers=[str(item) for item in (payload.get("scan_markers") or payload.get("scanMarkers") or [])],
         )
 
     @property

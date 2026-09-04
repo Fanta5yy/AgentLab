@@ -34,6 +34,7 @@ from agentlab.tools.filesystem import (
     ShellJobStopTool,
     SearchTextTool,
     SendMessageTool,
+    TeamMessageTool,
     TaskStopTool,
     WriteFileTool,
     WriteTool,
@@ -65,6 +66,46 @@ class ToolRegistry:
             return _McpDirectTool(name, self.mcp_manager)
         return self._tools.get(name)
 
+    @staticmethod
+    def agent_tool_allowed(name: str, run_config: object | None = None) -> bool:
+        """Whether a profile-level tool allowlist exposes ``name``.
+
+        Permission rules decide *whether* an exposed tool may run.  This
+        narrower profile contract decides whether the model should see or be
+        able to invoke the tool at all.  Keeping the check here lets both
+        schema generation and the executor use identical alias/MCP semantics.
+        """
+
+        allowed = getattr(run_config, "agent_tool_allowlist", None)
+        if allowed is None and isinstance(run_config, dict):
+            allowed = run_config.get("agent_tool_allowlist")
+        denied = getattr(run_config, "agent_tool_disallowlist", ())
+        if isinstance(run_config, dict):
+            denied = run_config.get("agent_tool_disallowlist", denied)
+        if allowed is None:
+            allowed_values = None
+        else:
+            allowed_values = {str(item) for item in allowed}
+        denied_values = {str(item) for item in (denied or ())}
+        aliases = {
+            "Read": {"read_file"},
+            "Glob": {"glob_files"},
+            "Grep": {"search_text"},
+            "Edit": {"edit_file"},
+            "Write": {"write_file"},
+        }
+        if name in denied_values or any(name in aliases.get(item, set()) or item in aliases.get(name, set()) for item in denied_values):
+            return False
+        if allowed_values is None:
+            return True
+        if "*" in allowed_values or name in allowed_values:
+            return True
+        if name in aliases and aliases[name] & allowed_values:
+            return True
+        if name.startswith("mcp__"):
+            return any(item == "mcp__" or (item.endswith("*") and fnmatch(name, item)) for item in allowed_values)
+        return False
+
     def schemas(self, mode: PermissionMode, *, run_config: object | None = None) -> list[dict]:
         mode = PermissionMode.normalize(mode)
         tools = self._tools.values()
@@ -82,16 +123,26 @@ class ToolRegistry:
         schemas = [
             tool.schema()
             for tool in tools
+            if self.agent_tool_allowed(tool.name, run_config)
             if tool.name not in legacy
             if tool.name not in internal
+            if not (tool.name == "TeamMessage" and not bool(getattr(run_config, "teams_enabled", False)))
             if not (tool.name in generic_mcp and not mcp_configured)
             if not _schema_denied(tool.name, run_config)
             and _schema_allowed_by_workflow(tool.name, tool.tool_annotations, run_config)
             and not (tool.name == "web_search" and hasattr(tool, "available") and not tool.available())
         ]
         if self.mcp_manager is not None:
+            allowed_mcp_servers = getattr(run_config, "agent_mcp_servers", None)
+            if allowed_mcp_servers is None and isinstance(run_config, dict):
+                allowed_mcp_servers = run_config.get("agent_mcp_servers")
+            allowed_mcp_servers = {str(item) for item in allowed_mcp_servers} if allowed_mcp_servers is not None else None
             for tool in self.mcp_manager.cached_tools():
                 if is_internal_mcp_server(tool.server):
+                    continue
+                if allowed_mcp_servers is not None and str(tool.server) not in allowed_mcp_servers:
+                    continue
+                if not self.agent_tool_allowed(tool.direct_name, run_config):
                     continue
                 if _schema_denied(tool.direct_name, run_config):
                     continue
@@ -103,9 +154,38 @@ class ToolRegistry:
 
     async def run_validated(self, name: str, arguments: dict, ctx: ToolExecutionContext | None = None) -> ToolResult:
         context = ctx or ToolExecutionContext()
+        # Enforce the active profile boundary at the final execution layer as
+        # well as during planning/schema generation.  This prevents callers
+        # that invoke the registry directly (including dynamic MCP names)
+        # from bypassing the profile's tool allow/deny contract.
+        if not self.agent_tool_allowed(name, context.run_config):
+            return ToolResult(
+                ToolStatus.DENIED,
+                f"Tool {name} is outside the active agent profile's tool set.",
+                {"error_type": "agent_tool_not_allowed", "agent_tool_not_allowed": True, "requested_tool": name},
+            )
+        allowed_mcp_servers = getattr(context.run_config, "agent_mcp_servers", None)
+        if allowed_mcp_servers is None and isinstance(context.run_config, dict):
+            allowed_mcp_servers = context.run_config.get("agent_mcp_servers")
+        if allowed_mcp_servers is not None and name in {"mcp_call_tool", "mcp_list_tools"}:
+            requested_server = str(arguments.get("server") or "")
+            if requested_server and requested_server not in {str(item) for item in allowed_mcp_servers}:
+                return ToolResult(
+                    ToolStatus.DENIED,
+                    f"MCP server {requested_server} is outside the active agent profile's server set.",
+                    {"error_type": "agent_mcp_server_not_allowed", "agent_tool_not_allowed": True, "server": requested_server},
+                )
         if self._is_mcp_direct_name(name):
             if self.mcp_manager is None:
                 return ToolResult(ToolStatus.ERROR, "MCP manager is not configured.", {"error_type": "tool_error", "mcp": True})
+            if allowed_mcp_servers is not None:
+                server = _direct_mcp_server(name)
+                if server not in {str(item) for item in allowed_mcp_servers}:
+                    return ToolResult(
+                        ToolStatus.DENIED,
+                        f"MCP server {server} is outside the active agent profile's server set.",
+                        {"error_type": "agent_mcp_server_not_allowed", "agent_tool_not_allowed": True, "server": server},
+                    )
             direct = self.get(name)
             if direct is not None and not _workflow_allows(name, direct.tool_annotations, arguments, context):
                 return ToolResult(ToolStatus.DENIED, f"Tool {name} is outside this workflow's allowed-tools policy.", {"error_type": "workflow_tool_denied"})
@@ -162,6 +242,7 @@ def create_default_registry(cwd: Path, *, mcp_manager=None, web_config: WebConfi
             AgentTool(cwd),
             ApplyAgentCandidateTool(cwd),
             SendMessageTool(cwd),
+            TeamMessageTool(cwd),
             TaskStopTool(cwd),
             McpListServersTool(mcp_manager),
             McpListToolsTool(mcp_manager),

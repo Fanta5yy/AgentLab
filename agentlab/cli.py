@@ -68,6 +68,8 @@ def main(
         dir_okay=True,
     ),
     model: str | None = typer.Option(None, "--model", "-m", help="Provider-qualified or unique catalog model override for this launch."),
+    agent: str | None = typer.Option(None, "--agent", help="Use a named subagent profile for the whole session."),
+    agents: list[Path] | None = typer.Option(None, "--agents", help="Session-only agent profile Markdown file or directory; repeatable."),
     permission_mode: PermissionMode = typer.Option(
         PermissionMode.DEFAULT,
         "--permission-mode",
@@ -75,7 +77,7 @@ def main(
         case_sensitive=False,
     ),
     resume: Optional[str] = typer.Option(None, "--resume", help="Resume a session id."),
-    continue_session: bool = typer.Option(False, "--continue", help="Continue the most recently updated v9 session for this workspace."),
+    continue_session: bool = typer.Option(False, "--continue", help="Continue the most recently updated v10 session for this workspace."),
     debug: bool = typer.Option(False, "--debug", help="Show provider/tool debug details in the transcript."),
     shell_sandbox_backend: ShellSandboxBackend | None = typer.Option(None, "--shell-sandbox-backend", help="Shell sandbox backend override: seatbelt."),
     dangerously_skip_permissions: bool = typer.Option(False, "--dangerously-skip-permissions", help="Disable approvals and the Shell sandbox for this session."),
@@ -102,7 +104,11 @@ def main(
 
         summaries = [item for item in SessionRuntime.list_session_summaries(cwd) if item.schema_version == SCHEMA_VERSION]
         if not summaries:
-            typer.echo("No resumable v9 session found for this workspace.", err=True)
+            typer.echo(
+                "No resumable v10 session found for this workspace. "
+                "No resumable v9 session found: v4-v9 sessions are legacy read-only.",
+                err=True,
+            )
             raise typer.Exit(2)
         resume = summaries[0].session_id
 
@@ -122,6 +128,8 @@ def main(
         AgentLabApp(
             cwd=cwd,
             model=model,
+            startup_agent=agent,
+            agent_definitions=tuple(agents or ()),
             permission_mode=permission_mode,
             resume_session=resume,
             debug=debug,
@@ -129,6 +137,12 @@ def main(
             dangerously_skip_permissions=dangerously_skip_permissions,
         ).run()
     except (FileNotFoundError, ValueError) as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(2) from exc
+    except RuntimeError as exc:
+        # Legacy v4-v9 transcripts are intentionally view-only.  Surface a
+        # concise CLI error instead of leaking a writer/lock traceback when a
+        # caller attempts ``--resume`` on one of them.
         typer.echo(str(exc), err=True)
         raise typer.Exit(2) from exc
 

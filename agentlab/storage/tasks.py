@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime, timezone, timedelta
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from agentlab.storage._atomic import atomic_write_bytes, atomic_write_json, durable_unlink, exclusive_lock
 from agentlab.storage.paths import StoragePaths
@@ -13,6 +15,17 @@ from agentlab.storage.paths import StoragePaths
 
 TASK_STATUSES = {"pending", "in_progress", "completed"}
 TASK_FIELDS = {"id", "subject", "description", "activeForm", "owner", "status", "blocks", "blockedBy", "metadata"}
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _parse_time(value: Any) -> datetime | None:
+    try:
+        return datetime.fromisoformat(str(value).replace("Z", "+00:00")) if value else None
+    except (TypeError, ValueError):
+        return None
 
 
 @dataclass(slots=True)
@@ -339,6 +352,106 @@ class TaskStore:
             task.status = "in_progress"
             self._write_many_locked({self.paths.task_path(self.task_list_id, item.id): item.to_dict() for item in tasks.values()})
             return TaskClaim(True, task=task)
+
+    def list_runnable(self, *, now: datetime | None = None) -> list[Task]:
+        """Return pending, unblocked tasks whose retry delay has elapsed."""
+        now = now or _now()
+        tasks = {task.id: task for task in self._list_all()}
+        result: list[Task] = []
+        for task in tasks.values():
+            if task.status != "pending" or (task.owner and task.owner not in {"main", "leader"}):
+                continue
+            if any(tasks[dep].status != "completed" for dep in task.blocked_by):
+                continue
+            retry_at = _parse_time(task.metadata.get("_scheduler", {}).get("retry_at"))
+            if retry_at and retry_at > now:
+                continue
+            result.append(task)
+        return sorted(result, key=lambda item: int(item.id) if item.id.isdigit() else item.id)
+
+    def claim_next(self, agent_id: str, *, lease_ttl_seconds: int = 120) -> TaskClaim:
+        """Atomically claim the first runnable task and attach a scheduler lease."""
+        with exclusive_lock(self.lock_path):
+            tasks = {task.id: task for task in self._list_all()}
+            now = _now()
+            candidates = [
+                task for task in tasks.values()
+                if task.status == "pending" and (not task.owner or task.owner in {"main", "leader"})
+                and not any(tasks[dep].status != "completed" for dep in task.blocked_by)
+                and ((_parse_time(task.metadata.get("_scheduler", {}).get("retry_at")) or now) <= now)
+            ]
+            candidates.sort(key=lambda item: int(item.id) if item.id.isdigit() else item.id)
+            if not candidates:
+                return TaskClaim(False, "no_runnable_task")
+            task = candidates[0]
+            scheduler = dict(task.metadata.get("_scheduler") or {})
+            scheduler.update({
+                "schema": 1,
+                "lease_id": uuid4().hex,
+                "lease_owner": agent_id,
+                "lease_expires_at": (now + timedelta(seconds=max(1, lease_ttl_seconds))).isoformat(),
+                "attempt": int(scheduler.get("attempt") or 0) + 1,
+                "retry_at": "",
+                "last_error": "",
+            })
+            task.metadata["_scheduler"] = scheduler
+            task.owner = agent_id
+            task.status = "in_progress"
+            self._write_many_locked({self.paths.task_path(self.task_list_id, item.id): item.to_dict() for item in tasks.values()})
+            return TaskClaim(True, task=task)
+
+    def renew_lease(self, task_id: str, lease_id: str, *, lease_ttl_seconds: int = 120) -> bool:
+        with exclusive_lock(self.lock_path):
+            task = self._read(task_id)
+            if task is None:
+                return False
+            scheduler = dict(task.metadata.get("_scheduler") or {})
+            if scheduler.get("lease_id") != lease_id:
+                return False
+            scheduler["lease_expires_at"] = (_now() + timedelta(seconds=max(1, lease_ttl_seconds))).isoformat()
+            task.metadata["_scheduler"] = scheduler
+            atomic_write_json(self.paths.task_path(self.task_list_id, task.id), task.to_dict())
+            return True
+
+    def release_lease(self, task_id: str, lease_id: str, *, error: str = "", retry_at: datetime | None = None, completed: bool = False) -> bool:
+        with exclusive_lock(self.lock_path):
+            task = self._read(task_id)
+            if task is None:
+                return False
+            scheduler = dict(task.metadata.get("_scheduler") or {})
+            if scheduler.get("lease_id") != lease_id:
+                return False
+            scheduler["last_error"] = error
+            scheduler["retry_at"] = retry_at.isoformat() if retry_at else ""
+            scheduler["lease_id"] = ""
+            scheduler["lease_owner"] = ""
+            scheduler["lease_expires_at"] = ""
+            task.metadata["_scheduler"] = scheduler
+            # A released lease must not strand the task under the previous
+            # worker owner; the next retry will claim it atomically again.
+            task.owner = ""
+            task.status = "completed" if completed else "pending"
+            atomic_write_json(self.paths.task_path(self.task_list_id, task.id), task.to_dict())
+            return True
+
+    def requeue_expired(self, *, now: datetime | None = None) -> list[str]:
+        now = now or _now()
+        changed: list[str] = []
+        with exclusive_lock(self.lock_path):
+            for task in self._list_all():
+                scheduler = dict(task.metadata.get("_scheduler") or {})
+                expiry = _parse_time(scheduler.get("lease_expires_at"))
+                if task.status == "in_progress" and expiry and expiry <= now:
+                    task.status = "pending"
+                    task.owner = ""
+                    scheduler["lease_id"] = ""
+                    scheduler["lease_owner"] = ""
+                    scheduler["lease_expires_at"] = ""
+                    scheduler["last_error"] = "lease_expired"
+                    task.metadata["_scheduler"] = scheduler
+                    atomic_write_json(self.paths.task_path(self.task_list_id, task.id), task.to_dict())
+                    changed.append(task.id)
+        return changed
 
     def reminder(self) -> list[dict[str, Any]]:
         return [

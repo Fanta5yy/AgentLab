@@ -9,7 +9,7 @@ from typing import Any
 
 from agentlab.storage import PromptHistoryEntry, PromptHistoryStore
 from agentlab.tui.events import Region, UiEvent, adapt_runtime_event, reduce_event
-from agentlab.tui.mentions import expand_file_mentions
+from agentlab.tui.mentions import MentionExpansion, expand_file_mentions
 from agentlab.tui.runtime import AgentLabRuntime
 from agentlab.tui.state import AppState, PromptSubmission, QueueItem
 
@@ -207,7 +207,27 @@ class SubmissionController:
             submission = PromptSubmission(display_text=display, model_text=display, shell=True)
         else:
             expanded = expand_file_mentions(self.runtime.cwd, raw)
-            submission = PromptSubmission(display_text=expanded.display_text, model_text=expanded.model_text)
+            metadata = {}
+            # A leading @profile is an explicit delegation hint. Keep the
+            # original text visible while making the requested tool call
+            # unambiguous to the main model.
+            first, _, remainder = raw.partition(" ")
+            if first.startswith("@") and remainder.strip():
+                profile_name = first[1:]
+                profile = self.runtime.agent_profiles().get(profile_name)
+                if profile is not None:
+                    metadata = {
+                        "agent_mention": profile_name,
+                        "agent_description": profile.description,
+                        "agent_prompt": remainder.strip(),
+                    }
+                    expanded = MentionExpansion(
+                        expanded.display_text,
+                        f"Use the Agent tool with subagent_type={profile_name} for this request.\n\n{remainder.strip()}",
+                        expanded.paths,
+                        expanded.warnings,
+                    )
+            submission = PromptSubmission(display_text=expanded.display_text, model_text=expanded.model_text, message_metadata=metadata)
             if expanded.warnings:
                 self.state.footer.notice = "; ".join(expanded.warnings)
         if self.runtime.busy:

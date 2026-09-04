@@ -480,6 +480,8 @@ class AgentLabApp(App[None]):
         dangerously_skip_permissions: bool = False,
         run_config: AgentRunConfig | None = None,
         startup_prompt: str = "",
+        startup_agent: str | None = None,
+        agent_definitions: tuple[Path, ...] = (),
         approve_callback: ApprovalCallback | None = None,
         user_input_callback: UserInputCallback | None = None,
         plan_review_callback: PlanReviewCallback | None = None,
@@ -519,6 +521,8 @@ class AgentLabApp(App[None]):
             plan_review_callback=plan_review_callback or self.broker.review_plan,
             sandbox_review_callback=sandbox_review_callback or self.broker.review_sandbox,
             event_sink=self._on_runtime_event,
+            startup_agent=startup_agent,
+            agent_definitions=agent_definitions,
         )
         # Settings can select an initial mode, so the footer follows the
         # runtime's resolved permission context rather than only the CLI value.
@@ -1789,6 +1793,7 @@ class AgentLabApp(App[None]):
                 commands=self.commands,
                 recent_commands=self.tui_config.recent_commands,
                 shell_history=[entry.text for entry in history if entry.mode == "shell"],
+                agent_definitions=self.runtime.agent_definitions,
             )
             items = [item.to_dict() for item in completions]
             kind = str(items[0]["kind"]) if items else ""
@@ -2440,6 +2445,7 @@ class AgentLabApp(App[None]):
         register("bashes", "Open shell jobs", self._cmd_bashes, category="Work", kind=CommandKind.PANEL)
         register("sandbox", "Inspect Bash sandbox policy", self._cmd_sandbox, category="Configuration", kind=CommandKind.PANEL)
         register("agents", "Inspect or control subagents", self._cmd_agents, argument_hint="[show|stop|run]", category="Work", kind=CommandKind.PANEL)
+        register("subtask", "Fork the current context into a background subagent", self._cmd_subtask, argument_hint="PROMPT", argument_required=True, category="Work", source=CommandSource.AGENTLAB)
         register("skills", "Browse AgentLab Markdown workflows", self._cmd_skills, argument_hint="[reload]", category="Work", kind=CommandKind.PANEL)
         register("undo", "Undo an apply transaction", self._cmd_undo, argument_hint="[latest|ID]", category="AgentLab", source=CommandSource.AGENTLAB)
         register("rewind", "Restore a previous message checkpoint", self._cmd_rewind, argument_hint="[MESSAGE_OR_CHECKPOINT]", category="AgentLab", kind=CommandKind.PANEL, source=CommandSource.AGENTLAB)
@@ -3203,6 +3209,14 @@ class AgentLabApp(App[None]):
                 return
             await self._add_system(f"resumed subagent {record.agent_id} ({record.agent_name})")
             return
+        if parts and parts[0] == "merge" and len(parts) > 1:
+            result = await self.runtime.merge_subagent(parts[1])
+            await self._add_system(result.content)
+            return
+        if parts and parts[0] == "discard" and len(parts) > 1:
+            ok = await self.runtime.discard_subagent(parts[1])
+            await self._add_system(f"discarded subagent worktree {parts[1]}" if ok else f"unable to discard subagent worktree {parts[1]}")
+            return
         if parts and parts[0] == "run" and len(parts) > 1:
             run_parts = parts[1].split(maxsplit=1)
             if len(run_parts) != 2:
@@ -3224,6 +3238,10 @@ class AgentLabApp(App[None]):
         if records:
             lines.append("Workers:")
             lines.extend(f"- [{item.status}] {item.agent_id} {item.task}" for item in records)
+        team = self.store.current_team()
+        if team is not None and team.enabled:
+            lines.append(f"Team {team.team_id} [{team.team_status}] ({team.display_mode}):")
+            lines.extend(f"- member {member_id} {team.member_names.get(member_id, '')}".rstrip() for member_id in team.member_ids)
         if profiles.errors:
             lines.append("Errors:")
             lines.extend(f"- {error}" for error in profiles.errors)
@@ -3235,6 +3253,28 @@ class AgentLabApp(App[None]):
             )
             return
         await self._add_system("\n".join(lines))
+
+    async def _cmd_subtask(self, rest: str) -> None:
+        from agentlab.core.models import AgentIsolation
+
+        value = rest.strip()
+        isolation = AgentIsolation.SHARED
+        try:
+            if value.startswith("--isolation="):
+                raw, _, value = value.partition(" ")
+                isolation = AgentIsolation(raw.split("=", 1)[1])
+            elif value.startswith("--isolation "):
+                _, _, remainder = value.partition(" ")
+                raw, _, value = remainder.partition(" ")
+                isolation = AgentIsolation(raw)
+            elif value.startswith("isolation="):
+                raw, _, value = value.partition(" ")
+                isolation = AgentIsolation(raw.split("=", 1)[1])
+            record = await self.runtime.start_fork_subtask(value, isolation=isolation)
+        except (ValueError, KeyError) as exc:
+            await self._add_system(str(exc))
+            return
+        await self._add_system(f"started fork subtask {record.agent_id}")
 
     async def _cmd_mcp(self, rest: str) -> None:
         manager = self.runtime.mcp_manager

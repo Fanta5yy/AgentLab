@@ -14,7 +14,7 @@ def runtime(tmp_path: Path) -> SessionRuntime:
     return SessionRuntime(tmp_path, storage_home=tmp_path / "home")
 
 
-def test_session_v9_branches_parent_chain_and_keeps_abandoned_audit(tmp_path: Path) -> None:
+def test_session_v10_branches_parent_chain_and_keeps_abandoned_audit(tmp_path: Path) -> None:
     session = runtime(tmp_path)
     first = session.append_message({"role": "user", "content": "first"})
     checkpoint = session.create_checkpoint(first, permission_mode="auto")
@@ -23,7 +23,7 @@ def test_session_v9_branches_parent_chain_and_keeps_abandoned_audit(tmp_path: Pa
     result = session.rewind_checkpoint(checkpoint.checkpoint_id, restore_code=False, restore_conversation=True)
     session.append_message({"role": "assistant", "content": "new branch"})
 
-    assert SESSION_SCHEMA_VERSION == 9
+    assert SESSION_SCHEMA_VERSION == 10
     assert [message["content"] for message in session.messages()] == ["new branch"]
     assert result["logical_entry_id"]
     assert result["replay_input"] == "first"

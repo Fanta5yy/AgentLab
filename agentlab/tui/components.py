@@ -828,7 +828,8 @@ class AgentPanel(Static):
 
     def sync(self) -> None:
         agent_ids = self.state.panel_background_agent_ids()
-        self.display = bool(agent_ids)
+        team = self.state.workspace.team
+        self.display = bool(agent_ids) or bool(team and team.get("enabled"))
         if not self.display:
             self.update("")
             return
@@ -839,6 +840,17 @@ class AgentPanel(Static):
         text = Text()
         hint = "Enter view · x stop · ↑/↓ navigate" if navigation.agent_panel_active else "↓ to manage"
         text.append(hint, style=colors.text_dim)
+        if team and team.get("enabled"):
+            team_id = str(team.get("team_id") or "team")
+            status = str(team.get("team_status") or "active")
+            text.append(f"\nTeam {team_id} [{status}]", style=f"bold {colors.primary}")
+            member_ids = [str(item) for item in team.get("member_ids") or []]
+            member_names = dict(team.get("member_names") or {})
+            for member_id in member_ids:
+                member = self.state.workspace.agents.get(member_id)
+                phase = member.phase if member is not None else ("leader" if member_id == team.get("leader_agent_id") else "idle")
+                name = member.name if member is not None else (str(member_names.get(member_id) or member_id))
+                text.append(f"\n  ○ {name} [{phase}]", style=colors.text_dim)
         rows: list[tuple[str, str, str]] = [("", "main", "")]
         rows.extend(
             (
@@ -863,10 +875,14 @@ class AgentPanel(Static):
                 continue
             agent = self.state.workspace.agents[agent_id]
             detail = agent.error or agent.latest_activity or task
+            if agent.output_scan == "warning":
+                detail = "Output scan warning: " + detail
             text.append(f"  {_one_line(detail, 100)}", style=colors.text_dim)
             stats = _agent_stats(agent).removeprefix(" · ")
             if stats:
                 text.append(f"  {stats}", style=colors.text_muted)
+            if agent.worktree_path and agent.phase in {"completed", "blocked", "failed", "paused"}:
+                text.append(f"  worktree: {_one_line(agent.worktree_path, 100)}", style=colors.text_muted)
         self.update(text)
 
 

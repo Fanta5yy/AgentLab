@@ -20,11 +20,11 @@ def runtime(tmp_path: Path, session_id: str | None = None) -> SessionRuntime:
     return SessionRuntime(workspace, session_id, storage_home=tmp_path / "home")
 
 
-def test_runtime_writes_only_user_scoped_session_v9(tmp_path: Path) -> None:
+def test_runtime_writes_only_user_scoped_session_v10(tmp_path: Path) -> None:
     session = runtime(tmp_path)
     session.append_message({"role": "user", "content": "hello"})
 
-    assert session.schema_version == SESSION_SCHEMA_VERSION == 9
+    assert session.schema_version == SESSION_SCHEMA_VERSION == 10
     assert str(UUID(session.session_id)) == session.session_id
     assert session.transcript_path == session.paths.project_root / f"{session.session_id}.jsonl"
     header = TranscriptReader(session.transcript_path, session.session_id).read_all()[0]

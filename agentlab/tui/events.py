@@ -132,6 +132,11 @@ def adapt_session_event(event: SessionEvent, *, fallback_index: int = 0) -> UiEv
         return adapt_runtime_event(str(payload.pop("event", "workspace_change_committed")), payload)
     if event.type == "checkpoint_created":
         return adapt_runtime_event("checkpoint_created", dict(event.payload))
+    if event.type in {"team_state", "team_event"}:
+        payload = dict(event.payload)
+        if event.type == "team_event":
+            payload.setdefault("event", payload.get("event") or "mailbox_message")
+        return adapt_runtime_event(event.type, payload)
     return None
 
 
@@ -486,6 +491,19 @@ def reduce_event(state: AppState, event: UiEvent) -> Region:
     if event_type in {"task_created", "task_updated", "task_listed", "agent_task_updated", "subagent_task_updated"}:
         _reduce_tasks(state, payload)
         return Region.WORKSPACE | Region.TRANSCRIPT | Region.FOOTER
+
+    if event_type == "team_state":
+        state.workspace.team = dict(payload)
+        return Region.WORKSPACE | Region.AGENT_PANEL | Region.FOOTER
+
+    if event_type == "team_event":
+        team = state.workspace.team or {}
+        team["last_event"] = str(payload.get("event") or "mailbox_message")
+        team["last_message"] = str(payload.get("message") or "")
+        team["last_sender_id"] = str(payload.get("sender_id") or "")
+        team["last_recipient_id"] = str(payload.get("recipient_id") or "")
+        state.workspace.team = team
+        return Region.WORKSPACE | Region.AGENT_PANEL | Region.FOOTER
 
     if event_type.startswith("agent_") or event_type.startswith("subagent_"):
         _reduce_agent(state, event, event_type, payload)
@@ -1443,6 +1461,18 @@ def _reduce_agent(state: AppState, event: UiEvent, event_type: str, payload: dic
     current.result_ref = str(payload.get("result_ref") or payload.get("artifact_ref") or current.result_ref)
     current.parent_agent_id = str(payload.get("parent_agent_id") or current.parent_agent_id)
     current.depth = int(payload.get("depth") or current.depth)
+    current.context_mode = str(payload.get("context_mode") or payload.get("contextMode") or current.context_mode)
+    current.run_generation = max(current.run_generation, int(payload.get("run_generation") or payload.get("runGeneration") or current.run_generation))
+    current.resume_count = max(current.resume_count, int(payload.get("resume_count") or payload.get("resumeCount") or current.resume_count))
+    current.worktree_id = str(payload.get("worktree_id") or payload.get("worktreeId") or current.worktree_id)
+    current.worktree_path = str(payload.get("worktree_path") or payload.get("worktreePath") or current.worktree_path)
+    current.output_scan = str(payload.get("output_scan") or payload.get("outputScan") or current.output_scan)
+    scan_markers = payload.get("scan_markers") or payload.get("scanMarkers")
+    if isinstance(scan_markers, list):
+        current.scan_markers = [str(item) for item in scan_markers]
+    pending_messages = payload.get("pending_messages") or payload.get("pendingMessages")
+    if isinstance(pending_messages, list):
+        current.pending_messages = [str(item) for item in pending_messages]
 
     usage = dict(payload.get("usage") or {})
     current.input_tokens = max(current.input_tokens, int(usage.get("input_tokens") or payload.get("input_tokens") or 0))

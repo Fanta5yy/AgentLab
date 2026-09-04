@@ -40,13 +40,15 @@ from agentlab.core.agent import (
     UserInputCallback,
 )
 from agentlab.core.goal import GoalEvaluator, GoalStatus, GoalVerdict
-from agentlab.core.models import AgentEvent, AgentRunConfig, AgentWorkerMode, ApprovalDecision, RunState, StopReason
+from agentlab.core.session_budget import SessionBudgetController
+from agentlab.core.task_scheduler import TaskScheduler
+from agentlab.core.models import AgentEvent, AgentIsolation, AgentRunConfig, AgentWorkerMode, AgentWorkerStatus, ApprovalDecision, RunState, StopReason
 from agentlab.core.shell_service import DirectShellResult, DirectShellService
-from agentlab.core.subagent import SubagentRunner, effective_subagent_permission, load_subagent_registry
+from agentlab.core.subagent import SubagentProfile, SubagentRunner, effective_subagent_permission, load_subagent_registry
 from agentlab.env import load_agentlab_env
 from agentlab.mcp import McpManager
 from agentlab.permission_settings import load_permission_settings, trust_project_settings
-from agentlab.permissions import PermissionContext, PermissionMode, effective_permission_policy
+from agentlab.permissions import PermissionContext, PermissionMode, PermissionRule, PermissionRuleAction, effective_permission_policy, permission_context_from_run_config
 from agentlab.providers import CustomResponsesProvider, LLMProvider, OpenAIProvider
 from agentlab.session_runtime import RewindCandidate, SESSION_SCHEMA_VERSION, SessionEvent, SessionRuntime, SessionSummary
 from agentlab.shell_config import (
@@ -56,6 +58,8 @@ from agentlab.shell_config import (
 )
 from agentlab.shell_runner import SeatbeltBackend
 from agentlab.tools import create_default_registry
+from agentlab.tools.base import ToolExecutionContext
+from agentlab.core.sandbox import GitWorktreeSandbox
 from agentlab.web.config import load_web_config
 
 
@@ -111,8 +115,12 @@ class AgentLabRuntime:
         plan_review_callback: PlanReviewCallback | None = None,
         sandbox_review_callback: SandboxReviewCallback | None = None,
         event_sink: RuntimeEventSink | None = None,
+        startup_agent: str | None = None,
+        agent_definitions: Sequence[Path] = (),
     ) -> None:
         self.cwd = cwd.resolve()
+        self.startup_agent = (startup_agent or "").strip()
+        self.agent_definitions = tuple(Path(item).resolve() for item in agent_definitions)
         load_agentlab_env(self.cwd)
         explicit_model = model is not None
         try:
@@ -150,6 +158,60 @@ class AgentLabRuntime:
         self.run_config = run_config or self._load_run_config(
             shell_sandbox_backend,
         )
+        # A caller-supplied run config must not accidentally bypass the
+        # documented Teams opt-in switch.  Environment/settings may enable
+        # the feature, while an unset switch leaves the caller's default
+        # unchanged.
+        if self._teams_feature_flag_enabled():
+            self.run_config.teams_enabled = True
+        self.run_config.agent_definition_paths = tuple(str(item) for item in self.agent_definitions)
+        self.startup_profile = None
+        self.startup_warnings: list[str] = []
+        if self.startup_agent:
+            profile = load_subagent_registry(self.cwd, temporary=list(self.agent_definitions)).get(self.startup_agent)
+            if profile is None:
+                raise ValueError(f"Unknown startup agent profile: {self.startup_agent}")
+            self.startup_profile = profile
+            self.run_config.agent_tool_disallowlist = tuple(sorted(profile.disallowed_tools))
+            if profile.effort and profile.effort.casefold() != "inherit":
+                self.run_config.effort = profile.effort
+            startup_tools = set(profile.tools) - set(profile.disallowed_tools)
+            # ``tool_allowlist`` is a tuple of typed permission rules, not
+            # raw tool names. A malformed string here would fail later inside
+            # the centralized permission matcher.
+            if "*" in startup_tools:
+                self.run_config.tool_allowlist = ()
+                self.run_config.agent_tool_allowlist = None
+            else:
+                self.run_config.tool_allowlist = tuple(
+                    PermissionRule.parse(PermissionRuleAction.ALLOW, tool, source=f"startup-agent:{profile.name}")
+                    for tool in sorted(startup_tools)
+                )
+                self.run_config.agent_tool_allowlist = tuple(sorted(startup_tools))
+            self.run_config.agent_mcp_servers = tuple(profile.mcp_servers) if profile.mcp_servers else None
+            self.permission_mode = effective_subagent_permission(self.permission_mode, profile.permission_mode)
+            if profile.model and profile.model.casefold() != "inherit":
+                try:
+                    if "/" in profile.model:
+                        provider_id, model_id = profile.model.split("/", 1)
+                        self.model_selection = selection_for_model(model_id, provider_id=provider_id, home=None)
+                    else:
+                        self.model_selection = selection_for_model(profile.model, home=None)
+                    # Provider-qualified profile values are routing syntax;
+                    # the provider receives the catalog model id while the
+                    # selection retains the provider id for auditing.
+                    self.model = self.model_selection.model_id
+                except ValueError:
+                    # Keep the launch model and surface the fallback through
+                    # the normal provider/model diagnostics.
+                    warning = f"Startup agent profile model '{profile.model}' is unavailable; inherited parent model '{self.model}'."
+                    self.startup_warnings.append(warning)
+                    context = self.run_config.permission_context
+                    if isinstance(context, PermissionContext):
+                        self.run_config.permission_context = replace(
+                            context,
+                            diagnostics=(*context.diagnostics, warning),
+                        )
         self.run_config.model_selection = self.model_selection
         context = self.run_config.permission_context
         if isinstance(context, PermissionContext):
@@ -172,7 +234,9 @@ class AgentLabRuntime:
             model=self.model,
             model_connection_id=self.model_selection.native_connection_id,
         )
+        self.session_budget = SessionBudgetController()
         loaded_events = self.store.load()
+        self._restore_session_budget(loaded_events)
         if resume_session and not explicit_model:
             for event in loaded_events:
                 if event.type != "model_selection":
@@ -212,10 +276,66 @@ class AgentLabRuntime:
         self.agent: CodingAgent | None = None
         self._run_lock = asyncio.Lock()
         self._closed = False
+        self.task_scheduler = TaskScheduler(
+            self.store.tasks,
+            owner="main",
+            dispatch=self._dispatch_scheduled_task,
+            emit=self._on_scheduler_event,
+        )
+
+    async def _on_scheduler_event(self, event: str, payload: dict[str, Any]) -> None:
+        try:
+            self.store.append("task_scheduler_event", {"event": event, **payload}, force_fsync=True)
+        except Exception:
+            pass
+        await self.event_sink(event, payload)
+
+    async def _dispatch_scheduled_task(self, task: Any) -> bool:
+        decision = self.session_budget.can_dispatch()
+        if not decision.allowed:
+            self.task_scheduler.pause(decision.reason)
+            return False
+        async with self._run_lock:
+            agent = self.ensure_agent()
+            result = await agent.run(
+                f"Complete task #{task.id}: {task.subject}\n\n{task.description}".strip(),
+                display_text=f"Task #{task.id}: {task.subject}",
+                message_metadata={"synthetic": True, "source": "task_scheduler", "task_id": task.id},
+            )
+            result = await self._continue_active_goal(agent, result)
+            self._record_session_budget(result, progress=result.stop_reason == StopReason.SUCCESS)
+            current = self.store.tasks.get(task.id)
+            return bool(current is not None and current.status == "completed")
+
+    def _record_session_budget(self, result: AgentRunResult, *, progress: bool) -> None:
+        self.session_budget.record_usage(result.usage, provider_calls=result.model_calls, tool_steps=result.tool_steps, progress=progress)
+        try:
+            self.store.append("session_budget", self.session_budget.to_dict(), force_fsync=True)
+        except Exception:
+            pass
+
+    def _restore_session_budget(self, events: Sequence[SessionEvent]) -> None:
+        budget_events = [event for event in events if event.type == "session_budget"]
+        if budget_events:
+            self.session_budget = SessionBudgetController.from_payload(budget_events[-1].payload)
 
     @property
     def busy(self) -> bool:
         return self._run_lock.locked()
+
+    def scheduler_status(self) -> dict[str, Any]:
+        """Return a serializable snapshot for TUI/statusline consumers."""
+        return asdict(self.task_scheduler.snapshot())
+
+    def pause_scheduler(self, reason: str = "paused by user") -> None:
+        self.task_scheduler.pause(reason)
+
+    def resume_scheduler(self) -> None:
+        decision = self.session_budget.can_dispatch()
+        if not decision.allowed:
+            raise RuntimeError(decision.reason)
+        self.task_scheduler.resume()
+        self.task_scheduler.start()
 
     def _record_effective_permission_policy(self) -> None:
         context = self.run_config.permission_context
@@ -308,6 +428,12 @@ class AgentLabRuntime:
                 debug=self.debug,
                 run_config=self.run_config,
             )
+            if self.startup_profile is not None:
+                from agentlab.core.prompting import PromptBuilder
+                self.agent.context.prompt_builder = PromptBuilder(
+                    agent_instructions=self.startup_profile.system_prompt,
+                    agent_source=f"startup-agent:{self.startup_profile.name}",
+                )
         return self.agent
 
     async def run_prompt(
@@ -328,7 +454,13 @@ class AgentLabRuntime:
                 message_metadata=message_metadata,
                 tool_allowlist=tool_allowlist,
             )
-            return await self._continue_active_goal(agent, result)
+            final = await self._continue_active_goal(agent, result)
+            self._record_session_budget(final, progress=final.stop_reason == StopReason.SUCCESS)
+            if not self.task_scheduler.running:
+                self.task_scheduler.start()
+            else:
+                self.task_scheduler.wake("user_turn_finished")
+            return final
 
     async def _continue_active_goal(self, agent: CodingAgent, result: AgentRunResult) -> AgentRunResult:
         """Evaluate a goal only after a normal turn and continue when needed."""
@@ -722,9 +854,13 @@ class AgentLabRuntime:
         previous = self.store
         self.store = store
         self.agent = None
+        self.task_scheduler.store = self.store.tasks
+        self.session_budget = SessionBudgetController()
         previous.close()
         self.ensure_agent()
-        return self.store.load()
+        events = self.store.load()
+        self._restore_session_budget(events)
+        return events
 
     async def start_new_session(self) -> list[SessionEvent]:
         """Start a fresh transcript without deleting resumable history."""
@@ -746,6 +882,8 @@ class AgentLabRuntime:
         previous = self.store
         self.store = store
         self.agent = None
+        self.task_scheduler.store = self.store.tasks
+        self.session_budget = SessionBudgetController()
         previous.close()
         self.ensure_agent()
         return self.store.load()
@@ -947,7 +1085,7 @@ class AgentLabRuntime:
         return candidate
 
     def agent_profiles(self):
-        return load_subagent_registry(self.cwd)
+        return load_subagent_registry(self.cwd, temporary=list(self.agent_definitions))
 
     async def start_subagent(self, agent_name: str, task: str, *, resume_agent_id: str = ""):
         registry = self.agent_profiles()
@@ -956,13 +1094,61 @@ class AgentLabRuntime:
             previous = self.store.get_agent(resume_agent_id)
             if previous is None:
                 raise ValueError(f"Subagent not found: {resume_agent_id}")
+            if previous.status in {AgentWorkerStatus.CANCELLED, AgentWorkerStatus.DISMISSED}:
+                raise ValueError(f"Subagent {resume_agent_id} is {previous.status.value} and cannot be resumed")
             agent_name = previous.agent_name
             task = previous.task
             focus = previous.description or "resume same subagent transcript"
+        agent = self.ensure_agent()
+        supervisor = agent.agent_supervisor
+        # Resume from the durable snapshot before looking up the current
+        # profile registry. A profile may have been removed or edited since
+        # the worker ran; the snapshot is the execution contract for resume.
+        if resume_agent_id and (
+            resume_agent_id in getattr(supervisor, "_runners", {})
+            or getattr(supervisor, "_runner_factory", None) is not None
+        ):
+            if not await supervisor.resume(resume_agent_id):
+                raise ValueError(f"Subagent {resume_agent_id} could not be resumed")
+            record = self.store.get_agent(resume_agent_id)
+            if record is None:
+                raise ValueError(f"Subagent {resume_agent_id} disappeared during resume")
+            await agent._emit_event(
+                "agent_started",
+                RunState(run_id="local", user_text=""),
+                {
+                    "agent_name": record.agent_name,
+                    "agent_id": record.agent_id,
+                    "task": record.task,
+                    "focus": record.description,
+                    "background": True,
+                    "status": record.status.value,
+                    "transcript_ref": record.transcript_ref,
+                    "result_ref": record.result_ref,
+                    "resumed": True,
+                },
+            )
+            return record
         profile = registry.get(agent_name)
         if profile is None:
             raise ValueError(f"Unknown subagent: {agent_name}")
-        agent = self.ensure_agent()
+        requested_model = profile.model.strip()
+        effective_model = agent.model
+        model_warning = ""
+        if requested_model and requested_model.casefold() != "inherit":
+            try:
+                if "/" in requested_model:
+                    provider_id, model_id = requested_model.split("/", 1)
+                    selection_for_model(model_id, provider_id=provider_id, home=None)
+                    effective_model = model_id
+                else:
+                    resolve_model(requested_model)
+                    effective_model = requested_model
+            except (TypeError, ValueError):
+                # Keep the parent model when a profile points at an unavailable
+                # alias; the durable profile snapshot still records the ask.
+                effective_model = agent.model
+                model_warning = f"Requested model '{requested_model}' is unavailable; inherited parent model '{agent.model}'."
 
         async def emit_progress(payload: dict[str, Any]) -> None:
             event = str(payload.get("event") or "")
@@ -976,24 +1162,71 @@ class AgentLabRuntime:
                 },
             )
 
+        from uuid import uuid4
+        child_agent_id = resume_agent_id or f"agent-{uuid4().hex[:10]}"
         runner = SubagentRunner(
             self.cwd,
             profile=profile,
             provider=agent.provider,
-            model=agent.model,
+            model=effective_model,
             parent_session=self.store,
-            run_config=agent.run_config,
+            run_config=(
+                replace(
+                    agent.run_config,
+                    permission_context=permission_context_from_run_config(
+                        agent.run_config,
+                        mode=self.permission_mode,
+                    ).for_subagent(
+                        caller_id=child_agent_id,
+                        background=True,
+                        mode=effective_subagent_permission(self.permission_mode, profile.permission_mode),
+                    ),
+                    effort=profile.effort
+                    if profile.effort and profile.effort.casefold() != "inherit"
+                    else agent.run_config.effort,
+                    model_selection=(
+                        replace(agent.run_config.model_selection, effort=profile.effort)
+                        if agent.run_config.model_selection is not None
+                        and profile.effort
+                        and profile.effort.casefold() != "inherit"
+                        else agent.run_config.model_selection
+                    ),
+                    agent_tool_disallowlist=tuple(
+                        sorted(
+                            set(agent.run_config.agent_tool_disallowlist or ())
+                            | set(profile.disallowed_tools)
+                        )
+                    ),
+                    agent_mcp_servers=tuple(profile.mcp_servers) if profile.mcp_servers else agent.run_config.agent_mcp_servers,
+                )
+            ),
             permission_mode=effective_subagent_permission(self.permission_mode, profile.permission_mode),
             apply_permission_mode=self.permission_mode,
             approve=agent.approve,
             request_user_input=agent.request_user_input,
             review_plan=agent.review_plan,
             parent_run_id="local",
+            depth=0,
             run_mode=AgentWorkerMode.BACKGROUND,
-            sub_run_id=resume_agent_id or None,
+            sub_run_id=child_agent_id,
+            requested_model=requested_model,
+            isolation=profile.isolation,
             emit_progress=emit_progress,
         )
-        record = agent.agent_supervisor.start(runner, task=task, focus=focus, parent_run_id="local")
+        if resume_agent_id:
+            # Keep the original child runner/context and append a
+            # run_resumed marker instead of replaying its task prompt.
+            if not getattr(agent.agent_supervisor, "_runners", {}).get(resume_agent_id) and not getattr(agent.agent_supervisor, "_runner_factory", None):
+                agent.agent_supervisor._runners[resume_agent_id] = runner
+            if not await agent.agent_supervisor.resume(resume_agent_id):
+                raise ValueError(f"Subagent {resume_agent_id} could not be resumed")
+            record = self.store.get_agent(resume_agent_id)
+            if record is None:
+                raise ValueError(f"Subagent {resume_agent_id} disappeared during resume")
+        else:
+            record = agent.agent_supervisor.start(runner, task=task, focus=focus, parent_run_id="local")
+        if model_warning:
+            record = self.store.update_agent_record(record.agent_id, attention=model_warning) or record
         await agent._emit_event(
             "agent_started",
             RunState(run_id="local", user_text=""),
@@ -1006,9 +1239,95 @@ class AgentLabRuntime:
                 "status": record.status.value,
                 "transcript_ref": record.transcript_ref,
                 "result_ref": record.result_ref,
+                "model_warning": model_warning,
             },
         )
         return record
+
+    async def start_fork_subtask(self, prompt: str, *, isolation: AgentIsolation = AgentIsolation.SHARED):
+        """Start a background fork with a snapshot of the main active context."""
+        if not prompt.strip():
+            raise ValueError("/subtask requires a prompt")
+        agent = self.ensure_agent()
+        # Forks inherit the main run's effective system instructions, tool
+        # surface, model, and permission mode. They are not a fresh
+        # general-purpose profile with a coincidentally similar prompt.
+        schema_names = {
+            str(schema.get("function", {}).get("name") or "")
+            for schema in agent.registry.schemas(self.permission_mode, run_config=agent.run_config)
+        }
+        schema_names.discard("")
+        profile = SubagentProfile(
+            name="subtask",
+            description="Fork of the active main session context.",
+            system_prompt=agent.context.prompt_builder.agent_instructions,
+            tools=schema_names or {"*"},
+            permission_mode=self.permission_mode,
+            model=agent.model,
+            isolation=isolation,
+        )
+        from uuid import uuid4
+        agent_id = f"agent-{uuid4().hex[:10]}"
+        active_context = self.store.reader.active_messages()
+
+        async def emit_progress(payload: dict[str, Any]) -> None:
+            event = str(payload.get("event") or "")
+            if event:
+                await self.event_sink(event, {"run_id": "local", **{k: v for k, v in payload.items() if k != "event"}})
+
+        runner = SubagentRunner(
+            self.cwd, profile=profile, provider=agent.provider, model=agent.model,
+            parent_session=self.store, run_config=agent.run_config,
+            permission_mode=effective_subagent_permission(self.permission_mode, profile.permission_mode), apply_permission_mode=self.permission_mode,
+            approve=agent.approve, request_user_input=agent.request_user_input,
+            review_plan=agent.review_plan, parent_run_id="local", depth=0,
+            run_mode=AgentWorkerMode.BACKGROUND, sub_run_id=agent_id,
+            requested_model=agent.model, isolation=isolation, fork=True,
+            fork_context=active_context, emit_progress=emit_progress,
+        )
+        record = agent.agent_supervisor.start(runner, task=prompt, focus="fork of main session", parent_run_id="local", depth=0)
+        self.store.append("fork_event", {"event": "started", "agent_id": agent_id, "context_messages": len(active_context), "isolation": isolation.value}, force_fsync=True)
+        return record
+
+    async def merge_subagent(self, agent_id: str):
+        registry = create_default_registry(self.cwd, mcp_manager=self.mcp_manager, web_config=self.run_config.web_config)
+        result = await registry.run_validated(
+            "apply_agent_candidate", {"agent_id": agent_id},
+            ToolExecutionContext(cwd=self.cwd, run_id="local", session=self.store,
+                provider=self.ensure_agent().provider, model=self.model, run_config=self.run_config,
+                permission_mode=PermissionMode.AUTO, review_sandbox=self.sandbox_review_callback,
+                read_state=self.ensure_agent().read_state, mcp_manager=self.mcp_manager),
+        )
+        return result
+
+    async def discard_subagent(self, agent_id: str) -> bool:
+        record = self.store.get_agent(agent_id)
+        if record is None or not record.task_output_ref:
+            return False
+        path = self._subagent_reference_path(record.task_output_ref)
+        if path is None or not path.exists():
+            return False
+        try:
+            candidate = json.loads(path.read_text(encoding="utf-8"))
+            sandbox_path = Path(str(candidate.get("sandbox_path") or "")).resolve(strict=False)
+            sandbox_path.relative_to((self.store.session_dir / "worktrees").resolve(strict=False))
+            sandbox = GitWorktreeSandbox(cwd=self.cwd, session=self.store, run_id=agent_id)
+            sandbox.path = sandbox_path
+            sandbox.sandbox_id = str(candidate.get("sandbox_id") or sandbox.sandbox_id)
+            sandbox.active = sandbox_path.exists()
+            await sandbox.discard()
+            self.store.update_agent_record(
+                agent_id,
+                last_event="worktree discarded",
+                task_output_ref="",
+                worktree_id="",
+                worktree_path="",
+                worktree_baseline={},
+            )
+            self.store.append("worktree_event", {"event": "discarded", "agent_id": agent_id}, force_fsync=True)
+            return True
+        except (OSError, ValueError, json.JSONDecodeError):
+            return False
 
     async def stop_subagent(self, agent_id: str) -> bool:
         agent = self.ensure_agent()
@@ -1052,6 +1371,7 @@ class AgentLabRuntime:
         if self._closed:
             return
         self._closed = True
+        await self.task_scheduler.stop()
         if self.agent is not None:
             await self.agent.subagent_supervisor.pause_all()
         await self.store.shell_jobs.stop_all()
@@ -1068,6 +1388,7 @@ class AgentLabRuntime:
             sandbox_backend=sandbox_backend,
         )
         validate_shell_config(shell, self.permission_mode)
+        teams_enabled = self._teams_feature_flag_enabled()
         return AgentRunConfig(
             shell_config=shell,
             permission_rules=loaded.rules,
@@ -1089,10 +1410,28 @@ class AgentLabRuntime:
             ),
             auto_review_model=loaded.auto_review_model,
             web_config=load_web_config(self.cwd),
-            teams_enabled=os.getenv("AGENTLAB_ENABLE_TEAMS", "").strip().lower() in {"1", "true", "yes", "on"},
+            teams_enabled=teams_enabled,
             web_fetch_allowed_domains=loaded.web_fetch_allowed_domains,
             web_fetch_denied_domains=loaded.web_fetch_denied_domains,
         )
+
+    def _teams_feature_flag_enabled(self) -> bool:
+        """Resolve the explicit Teams opt-in from env and settings."""
+
+        enabled = os.getenv("AGENTLAB_ENABLE_TEAMS", "").strip().lower() in {"1", "true", "yes", "on"}
+        # Match settings precedence: user defaults first, then project-local
+        # settings win when both explicitly specify a value.
+        for settings_path in (Path.home() / ".agentlab" / "settings.json", self.cwd / ".agentlab" / "settings.json"):
+            try:
+                raw_settings = json.loads(settings_path.read_text(encoding="utf-8"))
+                teams_value = raw_settings.get("enableTeams")
+                if teams_value is None and isinstance(raw_settings.get("teams"), dict):
+                    teams_value = raw_settings["teams"].get("enabled")
+                if isinstance(teams_value, bool):
+                    enabled = teams_value
+            except (OSError, ValueError, TypeError):
+                continue
+        return enabled
 
 
 def _shell_config_from_permission_settings(settings):

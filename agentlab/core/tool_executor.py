@@ -156,7 +156,27 @@ class ToolExecutor:
         tool = self.registry.get(tool_call.name)
         annotations = tool.tool_annotations if tool is not None else None
         rules = tuple(getattr(self.run_config, "tool_allowlist", ()) or ())
-        if not tool_allowlist_allows(
+        profile_tool_allowed = self.registry.agent_tool_allowed(tool_call.name, self.run_config)
+        configured_mcp_servers = getattr(self.run_config, "agent_mcp_servers", None)
+        if configured_mcp_servers is None and isinstance(self.run_config, dict):
+            configured_mcp_servers = self.run_config.get("agent_mcp_servers")
+        if profile_tool_allowed and configured_mcp_servers is not None and (
+            tool_call.name == "mcp_call_tool" or tool_call.name.startswith("mcp__")
+        ):
+            allowed_mcp_servers = {str(item) for item in configured_mcp_servers}
+            requested_server = str(tool_call.arguments.get("server") or "")
+            if tool_call.name.startswith("mcp__"):
+                requested_server = tool_call.name.split("__", 2)[1] if "__" in tool_call.name else ""
+            profile_tool_allowed = requested_server in allowed_mcp_servers
+        if not profile_tool_allowed:
+            outcome = PermissionOutcome(
+                PermissionAction.HARD_DENY,
+                f"{tool_call.name} is outside the active agent profile's tool set",
+                risk=PermissionRisk.DANGEROUS,
+                agent_instruction="Use only the tools exposed by the active agent profile.",
+                metadata={"agent_tool_not_allowed": True},
+            )
+        elif not tool_allowlist_allows(
             rules,
             tool_name=tool_call.name,
             tool_annotations=annotations,

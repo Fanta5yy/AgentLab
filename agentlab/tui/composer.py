@@ -6,10 +6,11 @@ import os
 import shlex
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 
 from agentlab.tui.commands import SlashCommandRegistry
 from agentlab.tui.mentions import quote_mention, workspace_candidates
+from agentlab.core.subagent import load_subagent_registry
 
 
 @dataclass(frozen=True, slots=True)
@@ -55,6 +56,7 @@ def completion_items(
     commands: SlashCommandRegistry,
     recent_commands: tuple[str, ...] | list[str],
     shell_history: list[str],
+    agent_definitions: Sequence[Path] = (),
 ) -> list[CompletionItem]:
     """Return deterministic read-only candidates for the token at ``cursor``."""
 
@@ -78,6 +80,14 @@ def completion_items(
     at = before.rfind("@")
     if at >= 0 and (at == 0 or before[at - 1].isspace()) and not any(char.isspace() for char in before[at + 1 :]):
         query = before[at + 1 :]
+        profiles = load_subagent_registry(cwd, temporary=list(agent_definitions))
+        agents = [
+            CompletionItem("agent", f"@{profile.name}", profile.description or "subagent profile", f"@{profile.name}", at, cursor)
+            for profile in profiles.list_profiles()
+            if not query or query.casefold() in profile.name.casefold()
+        ]
+        if agents:
+            return agents[:8]
         return [
             CompletionItem("mention", quote_mention(path), "workspace file", quote_mention(path), at, cursor)
             for path in workspace_candidates(cwd, query, limit=8)
