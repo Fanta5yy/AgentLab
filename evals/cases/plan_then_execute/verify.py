@@ -8,11 +8,15 @@ from pathlib import Path
 
 
 def runtime_events(transcript: Path) -> list[dict]:
-    return [
-        dict(json.loads(line).get("payload") or {})
-        for line in transcript.read_text(encoding="utf-8").splitlines()
-        if json.loads(line).get("type") == "session_metadata" and (json.loads(line).get("payload") or {}).get("kind") == "runtime_event"
-    ]
+    events: list[dict] = []
+    for line in transcript.read_text(encoding="utf-8").splitlines():
+        item = json.loads(line)
+        payload = dict(item.get("payload") or {})
+        if item.get("type") == "session_metadata" and payload.get("kind") == "runtime_event":
+            events.append(payload)
+        elif item.get("type") in {"run_finished", "run_paused", "tool_step_finished"}:
+            events.append({"event": item.get("type"), **payload})
+    return events
 
 
 def main() -> int:

@@ -11,8 +11,11 @@ def runtime_events(transcript: Path) -> list[dict]:
     events: list[dict] = []
     for line in transcript.read_text(encoding="utf-8").splitlines():
         item = json.loads(line)
-        if item.get("type") == "session_metadata" and (item.get("payload") or {}).get("kind") == "runtime_event":
-            events.append(dict(item.get("payload") or {}))
+        payload = dict(item.get("payload") or {})
+        if item.get("type") == "session_metadata" and payload.get("kind") == "runtime_event":
+            events.append(payload)
+        elif item.get("type") in {"run_finished", "run_paused", "tool_step_finished"}:
+            events.append({"event": item.get("type"), **payload})
     return events
 
 

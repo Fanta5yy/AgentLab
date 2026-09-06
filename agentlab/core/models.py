@@ -16,8 +16,12 @@ from agentlab.config import (
     MAX_SUBAGENT_DEPTH,
     MAX_SUBAGENTS,
     MAX_TOOL_STEPS,
+    MAX_NO_PROGRESS_WINDOWS,
     MODEL_CONTEXT_WINDOW_TOKENS,
     MODEL_CALL_SEGMENT,
+    PROGRESS_CHECK_INTERVAL_SECONDS,
+    PROGRESS_CHECK_TOOL_STEPS,
+    RUN_BACKSTOP_SECONDS,
     RESERVED_OUTPUT_TOKENS,
     SINGLE_ITEM_TOKEN_LIMIT,
     SUBAGENT_MODEL_TIMEOUT_SECONDS,
@@ -34,6 +38,13 @@ class StopReason(StrEnum):
     SUCCESS = "success"
     PAUSED_MODEL_BUDGET = "paused_model_budget"
     PAUSED_TOOL_BUDGET = "paused_tool_budget"
+    PAUSED_TOKEN_BUDGET = "paused_token_budget"
+    PAUSED_COST_BUDGET = "paused_cost_budget"
+    PAUSED_TIME_BUDGET = "paused_time_budget"
+    PAUSED_RUN_BACKSTOP = "paused_run_backstop"
+    PAUSED_NO_PROGRESS = "paused_no_progress"
+    BUDGET_MEASUREMENT_UNAVAILABLE = "budget_measurement_unavailable"
+    PROVIDER_RETRY_EXHAUSTED = "provider_retry_exhausted"
     NEEDS_INPUT = "needs_input"
     BLOCKED = "blocked"
     CANCELLED = "cancelled"
@@ -127,6 +138,10 @@ class UsageInfo:
     main_model_calls: int | None = None
     auxiliary_model_calls: int | None = None
     total_provider_calls: int | None = None
+    provider_attempts: int | None = None
+    retry_attempts: int | None = None
+    wall_time_ms: int | None = None
+    usage_known: bool = True
     budget_segment: int | None = None
     budget_continuations: int | None = None
 
@@ -158,6 +173,13 @@ class UsageInfo:
             self.auxiliary_model_calls = other.auxiliary_model_calls
         if other.total_provider_calls is not None:
             self.total_provider_calls = other.total_provider_calls
+        if other.provider_attempts is not None:
+            self.provider_attempts = (self.provider_attempts or 0) + other.provider_attempts
+        if other.retry_attempts is not None:
+            self.retry_attempts = (self.retry_attempts or 0) + other.retry_attempts
+        if other.wall_time_ms is not None:
+            self.wall_time_ms = (self.wall_time_ms or 0) + other.wall_time_ms
+        self.usage_known = self.usage_known and other.usage_known
         if other.budget_segment is not None:
             self.budget_segment = other.budget_segment
         if other.budget_continuations is not None:
@@ -168,12 +190,136 @@ class UsageInfo:
 
 
 @dataclass(slots=True)
+class ProviderUsage(UsageInfo):
+    """Provider-reported usage kept as a named contract for new callers."""
+
+
+@dataclass(frozen=True, slots=True)
+class ContextBudgetSnapshot:
+    """Per-request context state; it is not cumulative model usage."""
+
+    active_tokens: int = 0
+    context_window_tokens: int = 0
+    remaining_tokens: int = 0
+    compact_trigger_tokens: int = 0
+    compact_target_tokens: int = 0
+    context_percent: float | None = None
+
+    def to_usage(self) -> UsageInfo:
+        return UsageInfo(
+            context_percent=self.context_percent,
+            active_tokens=self.active_tokens,
+            context_window_tokens=self.context_window_tokens,
+            remaining_tokens=self.remaining_tokens,
+            compact_trigger_tokens=self.compact_trigger_tokens,
+            compact_target_tokens=self.compact_target_tokens,
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class RunBudgetPolicy:
+    """Opt-in limits for one logical user turn.
+
+    ``None`` means unlimited for that dimension.  Context-window limits are
+    intentionally not represented here; they remain a separate hard guard.
+    """
+
+    max_total_tokens: int | None = None
+    max_input_tokens: int | None = None
+    max_output_tokens: int | None = None
+    max_cost_usd: float | None = None
+    max_wall_seconds: int | None = None
+    max_turns: int | None = None
+    max_tool_steps: int | None = None
+
+    def __post_init__(self) -> None:
+        for name in (
+            "max_total_tokens",
+            "max_input_tokens",
+            "max_output_tokens",
+            "max_wall_seconds",
+            "max_turns",
+            "max_tool_steps",
+        ):
+            value = getattr(self, name)
+            if value is not None and int(value) < 1:
+                raise ValueError(f"{name} must be positive when configured")
+        if self.max_cost_usd is not None and float(self.max_cost_usd) <= 0:
+            raise ValueError("max_cost_usd must be positive when configured")
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "max_total_tokens": self.max_total_tokens,
+            "max_input_tokens": self.max_input_tokens,
+            "max_output_tokens": self.max_output_tokens,
+            "max_cost_usd": self.max_cost_usd,
+            "max_wall_seconds": self.max_wall_seconds,
+            "max_turns": self.max_turns,
+            "max_tool_steps": self.max_tool_steps,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class RunBackstopPolicy:
+    """Internal liveness guards; never exposed as a normal budget countdown."""
+
+    max_wall_seconds: int = RUN_BACKSTOP_SECONDS
+    progress_check_turns: int = MODEL_CALL_SEGMENT
+    progress_check_tool_steps: int = PROGRESS_CHECK_TOOL_STEPS
+    progress_check_interval_seconds: int = PROGRESS_CHECK_INTERVAL_SECONDS
+    max_no_progress_windows: int = MAX_NO_PROGRESS_WINDOWS
+
+
+@dataclass(slots=True)
+class RunUsage:
+    """Aggregated usage for a user turn, including auxiliary model calls."""
+
+    input_tokens: int = 0
+    output_tokens: int = 0
+    total_tokens: int = 0
+    cost_usd: float = 0.0
+    model_turns: int = 0
+    provider_attempts: int = 0
+    retry_attempts: int = 0
+    tool_steps: int = 0
+    auxiliary_calls: int = 0
+    wall_time_ms: int = 0
+    usage_known: bool = True
+
+    def merge_usage(self, usage: UsageInfo | None) -> None:
+        if usage is None:
+            self.usage_known = False
+            return
+        self.input_tokens += usage.input_tokens
+        self.output_tokens += usage.output_tokens
+        self.total_tokens += usage.input_tokens + usage.output_tokens
+        self.cost_usd += usage.cost_usd
+        self.provider_attempts += usage.provider_attempts or 0
+        self.retry_attempts += usage.retry_attempts or 0
+        self.wall_time_ms += usage.wall_time_ms or 0
+        self.usage_known = self.usage_known and usage.usage_known
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass(slots=True)
 class AgentRunConfig:
-    max_model_calls: int = MAX_MODEL_CALLS
-    model_call_segment: int = MODEL_CALL_SEGMENT
+    # ``None`` is the normal interactive behavior.  Explicit legacy values
+    # are translated into ``budget_policy`` by CodingAgent.__init__.
+    max_model_calls: int | None = MAX_MODEL_CALLS
+    model_call_segment: int | None = MODEL_CALL_SEGMENT
     max_auto_budget_continuations: int = MAX_AUTO_BUDGET_CONTINUATIONS
     max_auxiliary_model_calls: int = MAX_AUXILIARY_MODEL_CALLS
-    max_tool_steps: int = MAX_TOOL_STEPS
+    max_tool_steps: int | None = MAX_TOOL_STEPS
+    budget_policy: RunBudgetPolicy | None = None
+    backstop_policy: RunBackstopPolicy = field(default_factory=RunBackstopPolicy)
+    # Canonical Goal continuation setting; the old name above remains a small
+    # source-level compatibility alias.
+    max_goal_continuations_per_turn: int = MAX_AUTO_BUDGET_CONTINUATIONS
+    progress_check_tool_steps: int = PROGRESS_CHECK_TOOL_STEPS
+    progress_check_interval_seconds: int = PROGRESS_CHECK_INTERVAL_SECONDS
+    max_no_progress_windows: int = MAX_NO_PROGRESS_WINDOWS
     max_parallel_read_tools: int = MAX_PARALLEL_READ_TOOLS
     max_parallel_subagents: int = MAX_PARALLEL_SUBAGENTS
     max_subagent_depth: int = MAX_SUBAGENT_DEPTH

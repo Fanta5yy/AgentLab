@@ -34,7 +34,7 @@ from agentlab.core.tool_failures import RepeatedToolFailureGuard
 from agentlab.core.file_mutations import ReadStateCache
 from agentlab.core.tool_executor import PlannedToolCall, ToolExecutor
 from agentlab.permissions import PermissionDecision, PermissionMode, effective_permission_policy, permission_context_from_run_config
-from agentlab.providers.base import LLMProvider, ToolCall
+from agentlab.providers.base import LLMProvider, ProviderAttempt, ToolCall, complete_with_retry
 from agentlab.session_runtime import SessionRuntime, now_iso
 from agentlab.tools import ToolResult, ToolStatus, create_default_registry
 
@@ -954,6 +954,23 @@ class SubagentRunner:
         self._event_sequence = 0
         self.read_state = ReadStateCache()
 
+    async def _record_provider_attempt(self, component: str, attempt: ProviderAttempt) -> None:
+        payload = {
+            "run_id": self.sub_run_id,
+            "component": component,
+            "attempt": attempt.attempt,
+            "retry": attempt.retry,
+            "status": attempt.status,
+            "duration_ms": attempt.duration_ms,
+            "error_type": attempt.error_type,
+            "retry_after_seconds": attempt.retry_after_seconds,
+        }
+        self.session.append(
+            "provider_attempt_started" if attempt.status == "started" else "provider_attempt_finished",
+            payload,
+            force_fsync=attempt.status != "started",
+        )
+
     def close_transcript(self) -> None:
         """Release the child transcript lock while retaining its durable state.
 
@@ -1204,11 +1221,14 @@ class SubagentRunner:
             self._update_run_record(AgentWorkerStatus.RUNNING, last_event=f"model call {model_calls}", waiting_for="")
             await self._emit_progress("agent_model_started", {"model_call": model_calls, "model": self.model})
             async with asyncio.timeout(max(1, self.run_config.subagent_model_timeout_seconds)):
-                response = await self.provider.complete_with_config(
-                    messages=messages,
-                    tools=schemas,
-                    model=self.model,
-                    run_config=self.run_config,
+                response = await complete_with_retry(
+                    lambda: self.provider.complete_with_config(
+                        messages=messages,
+                        tools=schemas,
+                        model=self.model,
+                        run_config=self.run_config,
+                    ),
+                    on_attempt=lambda attempt: self._record_provider_attempt("subagent", attempt),
                 )
             self.usage.merge(response.usage)
             if response.protocol_error:
@@ -1389,7 +1409,10 @@ class SubagentRunner:
         ]
         if self.provider is None:
             raise RuntimeError("Subagent provider is unavailable for compact summary")
-        response = await self.provider.complete_with_config(messages=request, tools=[], model=self.model, run_config=self.run_config)
+        response = await complete_with_retry(
+            lambda: self.provider.complete_with_config(messages=request, tools=[], model=self.model, run_config=self.run_config),
+            on_attempt=lambda attempt: self._record_provider_attempt("subagent_compact", attempt),
+        )
         summary = response.content.strip()
         if not summary:
             raise RuntimeError("subagent compact summary provider returned empty content")

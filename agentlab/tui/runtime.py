@@ -40,9 +40,10 @@ from agentlab.core.agent import (
     UserInputCallback,
 )
 from agentlab.core.goal import GoalEvaluator, GoalStatus, GoalVerdict
-from agentlab.core.session_budget import SessionBudgetController
+from agentlab.core.verification import VerificationDecision
+from agentlab.core.session_budget import RunUsageLedger, SessionBudgetController
 from agentlab.core.task_scheduler import TaskScheduler
-from agentlab.core.models import AgentEvent, AgentIsolation, AgentRunConfig, AgentWorkerMode, AgentWorkerStatus, ApprovalDecision, RunState, StopReason
+from agentlab.core.models import AgentEvent, AgentIsolation, AgentRunConfig, AgentWorkerMode, AgentWorkerStatus, ApprovalDecision, RunState, RunStatus, StopReason
 from agentlab.core.shell_service import DirectShellResult, DirectShellService
 from agentlab.core.subagent import SubagentProfile, SubagentRunner, effective_subagent_permission, load_subagent_registry
 from agentlab.env import load_agentlab_env
@@ -234,6 +235,8 @@ class AgentLabRuntime:
             model=self.model,
             model_connection_id=self.model_selection.native_connection_id,
         )
+        # This object is retained as a compatibility projection for callers
+        # that display cumulative diagnostics. It is never a dispatch gate.
         self.session_budget = SessionBudgetController()
         loaded_events = self.store.load()
         self._restore_session_budget(loaded_events)
@@ -291,18 +294,16 @@ class AgentLabRuntime:
         await self.event_sink(event, payload)
 
     async def _dispatch_scheduled_task(self, task: Any) -> bool:
-        decision = self.session_budget.can_dispatch()
-        if not decision.allowed:
-            self.task_scheduler.pause(decision.reason)
-            return False
         async with self._run_lock:
             agent = self.ensure_agent()
+            ledger = RunUsageLedger(policy=self.run_config.budget_policy, backstop=self.run_config.backstop_policy)
             result = await agent.run(
                 f"Complete task #{task.id}: {task.subject}\n\n{task.description}".strip(),
                 display_text=f"Task #{task.id}: {task.subject}",
                 message_metadata={"synthetic": True, "source": "task_scheduler", "task_id": task.id},
+                budget_ledger=ledger,
             )
-            result = await self._continue_active_goal(agent, result)
+            result = await self._continue_active_goal(agent, result, budget_ledger=ledger)
             self._record_session_budget(result, progress=result.stop_reason == StopReason.SUCCESS)
             current = self.store.tasks.get(task.id)
             return bool(current is not None and current.status == "completed")
@@ -310,14 +311,36 @@ class AgentLabRuntime:
     def _record_session_budget(self, result: AgentRunResult, *, progress: bool) -> None:
         self.session_budget.record_usage(result.usage, provider_calls=result.model_calls, tool_steps=result.tool_steps, progress=progress)
         try:
-            self.store.append("session_budget", self.session_budget.to_dict(), force_fsync=True)
+            self.store.append_run_ledger_event(
+                "run_ledger_checkpoint",
+                {
+                    "turn_id": result.turn_id,
+                    "run_ids": list(result.run_ids),
+                    "model_calls": result.model_calls,
+                    "tool_steps": result.tool_steps,
+                    "stop_reason": result.stop_reason.value,
+                    "progress": progress,
+                    "usage": result.usage.to_dict(),
+                },
+                force_fsync=True,
+            )
         except Exception:
             pass
 
     def _restore_session_budget(self, events: Sequence[SessionEvent]) -> None:
-        budget_events = [event for event in events if event.type == "session_budget"]
-        if budget_events:
-            self.session_budget = SessionBudgetController.from_payload(budget_events[-1].payload)
+        checkpoints = [event for event in events if event.type == "run_ledger_checkpoint"]
+        if checkpoints:
+            # Checkpoints are cumulative diagnostics only. They intentionally
+            # do not re-enable the old session-wide hard budget.
+            self.session_budget = SessionBudgetController()
+            for checkpoint in checkpoints:
+                usage = dict(checkpoint.payload.get("usage") or {})
+                self.session_budget.record_usage(
+                    type("Usage", (), usage)(),
+                    provider_calls=int(checkpoint.payload.get("model_calls") or 0),
+                    tool_steps=int(checkpoint.payload.get("tool_steps") or 0),
+                    progress=bool(checkpoint.payload.get("progress")),
+                )
 
     @property
     def busy(self) -> bool:
@@ -331,9 +354,6 @@ class AgentLabRuntime:
         self.task_scheduler.pause(reason)
 
     def resume_scheduler(self) -> None:
-        decision = self.session_budget.can_dispatch()
-        if not decision.allowed:
-            raise RuntimeError(decision.reason)
         self.task_scheduler.resume()
         self.task_scheduler.start()
 
@@ -448,13 +468,15 @@ class AgentLabRuntime:
             raise RuntimeBusyError("AgentLab is already running.")
         async with self._run_lock:
             agent = self.ensure_agent()
+            ledger = RunUsageLedger(policy=self.run_config.budget_policy, backstop=self.run_config.backstop_policy)
             result = await agent.run(
                 model_text if model_text is not None else display_text,
                 display_text=display_text,
                 message_metadata=message_metadata,
                 tool_allowlist=tool_allowlist,
+                budget_ledger=ledger,
             )
-            final = await self._continue_active_goal(agent, result)
+            final = await self._continue_active_goal(agent, result, budget_ledger=ledger)
             self._record_session_budget(final, progress=final.stop_reason == StopReason.SUCCESS)
             if not self.task_scheduler.running:
                 self.task_scheduler.start()
@@ -462,7 +484,13 @@ class AgentLabRuntime:
                 self.task_scheduler.wake("user_turn_finished")
             return final
 
-    async def _continue_active_goal(self, agent: CodingAgent, result: AgentRunResult) -> AgentRunResult:
+    async def _continue_active_goal(
+        self,
+        agent: CodingAgent,
+        result: AgentRunResult,
+        *,
+        budget_ledger: RunUsageLedger | None = None,
+    ) -> AgentRunResult:
         """Evaluate a goal only after a normal turn and continue when needed."""
         goal = self.store.current_goal()
         if goal is None or not goal.active or self._active_background_workers():
@@ -470,14 +498,62 @@ class AgentLabRuntime:
         if result.stop_reason == StopReason.ERROR:
             self.store.clear_goal(error=True, reason="unrecoverable agent/provider error")
             return result
+        if result.stop_reason != StopReason.SUCCESS:
+            # A paused/cancelled run leaves the Goal active for a later user
+            # turn; it must not consume automatic continuation quota while
+            # the provider or budget is unavailable.
+            return result
         evaluator = GoalEvaluator(self.provider, model=self.model)
         continuations = 0
-        while goal.active and continuations <= self.run_config.max_goal_continuations:
+        max_continuations = max(0, int(getattr(self.run_config, "max_goal_continuations_per_turn", self.run_config.max_goal_continuations)))
+        turn_id = result.turn_id or f"turn-{os.urandom(6).hex()}"
+        ledger = budget_ledger or RunUsageLedger(policy=self.run_config.budget_policy, backstop=self.run_config.backstop_policy)
+        while goal.active:
+            evaluation_run_id = result.run_ids[-1] if result.run_ids else f"goal-{os.urandom(6).hex()}"
+
+            async def record_attempt(attempt) -> None:
+                self.store.append_run_ledger_event(
+                    "provider_attempt_started" if attempt.status == "started" else "provider_attempt_finished",
+                    {
+                        "turn_id": turn_id,
+                        "run_id": evaluation_run_id,
+                        "component": "goal_evaluator",
+                        "attempt": attempt.attempt,
+                        "retry": attempt.retry,
+                        "status": attempt.status,
+                        "duration_ms": attempt.duration_ms,
+                        "error_type": attempt.error_type,
+                        "retry_after_seconds": attempt.retry_after_seconds,
+                    },
+                    force_fsync=attempt.status != "started",
+                )
+
             try:
-                verdict, reason, tokens = await evaluator.evaluate(goal.condition, self.store.messages())
+                verdict, reason, tokens = await evaluator.evaluate(
+                    goal.condition,
+                    self.store.messages(),
+                    attempt_callback=record_attempt,
+                )
             except Exception as exc:
                 self.store.append("goal_evaluation", {"goal_id": goal.goal_id, "verdict": "not_yet", "reason": f"evaluator unavailable: {exc}"}, force_fsync=True)
                 return result
+            evaluator_usage = getattr(evaluator, "last_usage", None)
+            if evaluator_usage is None and tokens:
+                from agentlab.core.models import UsageInfo
+                evaluator_usage = UsageInfo(input_tokens=tokens, usage_known=True)
+            evaluator_attempts = max(1, int(getattr(evaluator, "last_attempts", 0) or 1))
+            evaluator_duration_ms = max(0, int(getattr(evaluator, "last_duration_ms", 0) or 0))
+            result.usage.merge(evaluator_usage)
+            result.usage.provider_attempts = (result.usage.provider_attempts or 0) + evaluator_attempts
+            result.usage.retry_attempts = (result.usage.retry_attempts or 0) + max(0, evaluator_attempts - 1)
+            result.usage.wall_time_ms = (result.usage.wall_time_ms or 0) + evaluator_duration_ms
+            evaluator_decision = ledger.record_provider_usage(
+                evaluator_usage,
+                auxiliary=True,
+                attempts=evaluator_attempts,
+                retries=max(0, evaluator_attempts - 1),
+                duration_ms=evaluator_duration_ms,
+            )
             goal.evaluated_turns += 1
             goal.token_spend += tokens
             goal.last_verdict = verdict
@@ -488,24 +564,92 @@ class AgentLabRuntime:
                 goal.status = GoalStatus.ACHIEVED
             elif verdict == GoalVerdict.IMPOSSIBLE:
                 goal.status = GoalStatus.IMPOSSIBLE
-            self.store.record_goal_evaluation(goal, verdict, reason)
+            self.store.record_goal_evaluation(
+                goal,
+                verdict,
+                reason,
+                usage=evaluator_usage.to_dict() if evaluator_usage else None,
+                turn_id=turn_id,
+                run_id=evaluation_run_id,
+                goal_evaluation_id=f"goal-eval-{os.urandom(6).hex()}",
+            )
+            if not evaluator_decision.allowed:
+                result.stop_reason = agent._stop_reason_for_budget(evaluator_decision)
+                result.final_text = agent.run_verifier.pause_message(
+                    VerificationDecision(
+                        status="continue",
+                        reason=evaluator_decision.reason,
+                        next_action="Resume the session to continue the active Goal.",
+                    ),
+                    reason=result.stop_reason.value,
+                )
+                return result
             if verdict != GoalVerdict.NOT_YET:
                 return result
-            continuations += 1
-            if continuations > self.run_config.max_goal_continuations:
+            if continuations >= max_continuations:
                 return result
+            decision = ledger.check(next_model_turns=1)
+            if not decision.allowed:
+                result.stop_reason = agent._stop_reason_for_budget(decision)
+                result.final_text = agent.run_verifier.pause_message(
+                    VerificationDecision(
+                        status="continue",
+                        reason=decision.reason,
+                        next_action="Resume the session to continue the active Goal.",
+                    ),
+                    reason=result.stop_reason.value,
+                )
+                return result
+            continuations += 1
             directive = (
                 "Continue working toward the active Goal using only durable progress and transcript evidence.\n"
                 f"Goal: {goal.condition}\nEvaluator reason: {reason}"
             )
             self.store.append_message({"role": "system", "content": directive, "metadata": {"synthetic": True, "source": "goal_continuation"}}, force_fsync=True)
-            result = await agent.run(directive, display_text="Goal continuation", message_metadata={"synthetic": True, "source": "goal_continuation"})
+            self.store.append_run_ledger_event(
+                "run_auto_continued",
+                {
+                    "turn_id": turn_id,
+                    "parent_run_id": result.run_ids[-1] if result.run_ids else "",
+                    "continuation_index": continuations,
+                    "reason": reason,
+                },
+                force_fsync=True,
+            )
+            child = await agent.run(
+                directive,
+                display_text="Goal continuation",
+                message_metadata={
+                    "synthetic": True,
+                    "source": "goal_continuation",
+                    "turn_id": turn_id,
+                    "parent_run_id": result.run_ids[-1] if result.run_ids else "",
+                    "continuation_index": continuations,
+                },
+                budget_ledger=ledger,
+            )
+            result = self._merge_turn_results(result, child, continuation_count=continuations)
+            if child.stop_reason != StopReason.SUCCESS:
+                return result
             if self._active_background_workers():
                 return result
             goal = self.store.current_goal()
             if goal is None:
                 return result
         return result
+
+    @staticmethod
+    def _merge_turn_results(previous: AgentRunResult, current: AgentRunResult, *, continuation_count: int) -> AgentRunResult:
+        previous.final_text = current.final_text
+        previous.tool_steps += current.tool_steps
+        previous.model_calls += current.model_calls
+        previous.verifications += current.verifications
+        previous.usage.merge(current.usage)
+        previous.stop_reason = current.stop_reason
+        previous.turn_id = previous.turn_id or current.turn_id
+        previous.run_ids = tuple(dict.fromkeys((*previous.run_ids, *current.run_ids)))
+        previous.continuation_count = max(previous.continuation_count, continuation_count, current.continuation_count)
+        return previous
 
     def _active_background_workers(self) -> bool:
         supervisor = getattr(self.agent, "agent_supervisor", None) if self.agent is not None else None
@@ -518,11 +662,15 @@ class AgentLabRuntime:
             raise RuntimeBusyError("AgentLab is already running.")
         async with self._run_lock:
             agent = self.ensure_agent()
+            ledger = RunUsageLedger(policy=self.run_config.budget_policy, backstop=self.run_config.backstop_policy)
             result = await agent.run(
                 "Process the completed background subagent notifications.",
                 background_notification=notification,
+                budget_ledger=ledger,
             )
-            return await self._continue_active_goal(agent, result)
+            result = await self._continue_active_goal(agent, result, budget_ledger=ledger)
+            self._record_session_budget(result, progress=result.stop_reason == StopReason.SUCCESS)
+            return result
 
     async def run_shell(self, command: str) -> DirectShellResult:
         if self.busy:

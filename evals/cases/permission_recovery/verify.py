@@ -14,9 +14,10 @@ def main() -> int:
     args = parser.parse_args()
     records = [json.loads(line) for line in args.transcript.read_text(encoding="utf-8").splitlines()]
     runtime = [
-        dict(record.get("payload") or {})
+        ({"event": record.get("type"), **dict(record.get("payload") or {})} if record.get("type") != "session_metadata" else dict(record.get("payload") or {}))
         for record in records
-        if record.get("type") == "session_metadata" and (record.get("payload") or {}).get("kind") == "runtime_event"
+        if record.get("type") in {"run_finished", "run_paused", "tool_step_finished"}
+        or (record.get("type") == "session_metadata" and (record.get("payload") or {}).get("kind") == "runtime_event")
     ]
     messages = [dict(record.get("payload") or {}) for record in records if record.get("type") == "message"]
     finished = next((event for event in reversed(runtime) if event.get("event") == "run_finished"), {})

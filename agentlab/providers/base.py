@@ -2,11 +2,21 @@
 
 from __future__ import annotations
 
+import asyncio
+import random
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from typing import Any
 
+from agentlab.config import (
+    PROVIDER_RETRY_AFTER_MAX_SECONDS,
+    PROVIDER_RETRY_ATTEMPTS,
+    PROVIDER_RETRY_BASE_SECONDS,
+    PROVIDER_RETRY_MAX_SECONDS,
+)
 from agentlab.core.models import UsageInfo
 
 
@@ -47,6 +57,151 @@ class ProviderEvent:
     arguments_delta: str = ""
     protocol_error: str = ""
     native_assistant_fields: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True, slots=True)
+class ProviderAttempt:
+    """One logical provider request attempt for the v11 run ledger."""
+
+    attempt: int
+    retry: bool = False
+    duration_ms: int = 0
+    status: str = "success"
+    error_type: str = ""
+    retry_after_seconds: float | None = None
+
+
+class ProviderRetryExhausted(RuntimeError):
+    """Raised after retryable provider failures consume the attempt budget."""
+
+    def __init__(self, message: str, *, attempts: int, last_error: BaseException) -> None:
+        super().__init__(message)
+        self.attempts = attempts
+        self.last_error = last_error
+
+
+class ProviderDeadlineExceeded(TimeoutError):
+    """A retry delay or provider attempt crossed the run deadline."""
+
+
+def provider_status_code(exc: BaseException) -> int | None:
+    for source in (exc, getattr(exc, "response", None)):
+        if source is None:
+            continue
+        for name in ("status_code", "status", "http_status"):
+            value = getattr(source, name, None)
+            try:
+                if value is not None:
+                    return int(value)
+            except (TypeError, ValueError):
+                continue
+    return None
+
+
+def is_retryable_provider_error(exc: BaseException) -> bool:
+    if isinstance(exc, (asyncio.TimeoutError, TimeoutError, ConnectionError, OSError)):
+        return True
+    code = provider_status_code(exc)
+    if code == 429 or (code is not None and 500 <= code <= 599):
+        return True
+    text = str(exc).lower()
+    return any(
+        marker in text
+        for marker in (
+            "rate limit",
+            "temporarily unavailable",
+            "connection reset",
+            "service unavailable",
+            "timeout",
+        )
+    )
+
+
+def retry_after_seconds(exc: BaseException) -> float | None:
+    response = getattr(exc, "response", None)
+    headers = getattr(response, "headers", None) or getattr(exc, "headers", None)
+    if headers is None:
+        return None
+    raw = headers.get("retry-after") if hasattr(headers, "get") else None
+    if raw is None and hasattr(headers, "get"):
+        raw = headers.get("Retry-After")
+    if raw is None:
+        return None
+    try:
+        return max(0.0, min(float(raw), PROVIDER_RETRY_AFTER_MAX_SECONDS))
+    except (TypeError, ValueError):
+        try:
+            target = parsedate_to_datetime(str(raw))
+            if target.tzinfo is None:
+                target = target.replace(tzinfo=timezone.utc)
+            return max(0.0, min((target - datetime.now(timezone.utc)).total_seconds(), PROVIDER_RETRY_AFTER_MAX_SECONDS))
+        except (TypeError, ValueError, OverflowError):
+            return None
+
+
+def retry_backoff_seconds(attempt: int, exc: BaseException) -> float:
+    requested = retry_after_seconds(exc)
+    if requested is not None:
+        return requested
+    base = min(PROVIDER_RETRY_MAX_SECONDS, PROVIDER_RETRY_BASE_SECONDS * (2 ** max(0, attempt - 1)))
+    return max(0.0, min(PROVIDER_RETRY_MAX_SECONDS, base * (0.8 + random.random() * 0.4)))
+
+
+async def complete_with_retry(
+    operation,
+    *,
+    max_attempts: int = PROVIDER_RETRY_ATTEMPTS,
+    on_attempt=None,
+    on_retry=None,
+    deadline_monotonic: float | None = None,
+):
+    """Retry a provider completion before any durable content is emitted."""
+
+    last_error: BaseException | None = None
+    limit = max(1, int(max_attempts))
+    for attempt in range(1, limit + 1):
+        loop = asyncio.get_running_loop()
+        if deadline_monotonic is not None and loop.time() >= deadline_monotonic:
+            raise ProviderDeadlineExceeded("provider retry exceeded the run deadline")
+        if on_attempt is not None:
+            await on_attempt(ProviderAttempt(attempt=attempt, retry=attempt > 1, status="started"))
+        started = loop.time()
+        try:
+            if deadline_monotonic is None:
+                result = await operation()
+            else:
+                remaining = deadline_monotonic - loop.time()
+                if remaining <= 0:
+                    raise ProviderDeadlineExceeded("provider retry exceeded the run deadline")
+                async with asyncio.timeout(remaining):
+                    result = await operation()
+        except Exception as exc:
+            last_error = exc
+            elapsed = max(0, round((loop.time() - started) * 1000))
+            retryable = is_retryable_provider_error(exc)
+            if not retryable or attempt >= limit:
+                if on_attempt is not None:
+                    await on_attempt(ProviderAttempt(attempt=attempt, retry=attempt > 1, duration_ms=elapsed, status="failed", error_type=type(exc).__name__))
+                if retryable:
+                    raise ProviderRetryExhausted("provider retry attempts exhausted", attempts=attempt, last_error=exc) from exc
+                raise
+            delay = retry_backoff_seconds(attempt, exc)
+            if on_attempt is not None:
+                await on_attempt(ProviderAttempt(attempt=attempt, retry=attempt > 1, duration_ms=elapsed, status="retrying", error_type=type(exc).__name__, retry_after_seconds=delay))
+            if on_retry is not None:
+                await on_retry(attempt, exc, delay)
+            if deadline_monotonic is not None:
+                remaining = deadline_monotonic - loop.time()
+                if remaining <= 0:
+                    raise ProviderDeadlineExceeded("provider retry exceeded the run deadline")
+                delay = min(delay, remaining)
+            await asyncio.sleep(delay)
+            continue
+        if on_attempt is not None:
+            await on_attempt(ProviderAttempt(attempt=attempt, retry=attempt > 1, duration_ms=max(0, round((loop.time() - started) * 1000)), status="success"))
+        return result
+    assert last_error is not None
+    raise ProviderRetryExhausted("provider retry attempts exhausted", attempts=limit, last_error=last_error) from last_error
 
 
 @dataclass(slots=True)

@@ -14,6 +14,8 @@ from typing import Any, Awaitable, Callable
 from uuid import uuid4
 from datetime import timedelta
 
+from agentlab.providers.base import complete_with_retry
+
 
 class GoalStatus(StrEnum):
     ACTIVE = "active"
@@ -91,11 +93,17 @@ class GoalEvaluator:
         self.provider = provider
         self.model = model
         self.judge = judge
+        self.last_usage = None
+        self.last_attempts = 0
+        self.last_duration_ms = 0
 
-    async def evaluate(self, condition: str, evidence: list[dict[str, Any]]) -> tuple[GoalVerdict, str, int]:
+    async def evaluate(self, condition: str, evidence: list[dict[str, Any]], *, attempt_callback=None, deadline_monotonic: float | None = None) -> tuple[GoalVerdict, str, int]:
         if self.judge is not None:
             value = self.judge(condition, evidence)
             value = await value if inspect.isawaitable(value) else value
+            self.last_usage = None
+            self.last_attempts = 0
+            self.last_duration_ms = 0
             return self._parse(value)
         if self.provider is None:
             raise RuntimeError("Goal evaluator requires a judge or provider")
@@ -105,12 +113,28 @@ class GoalEvaluator:
             "on the first line, followed by one short reason.\n\n"
             f"GOAL:\n{condition}\n\nEVIDENCE:\n{self._evidence_text(evidence)}"
         )
-        response = await self.provider.complete(
-            messages=[{"role": "system", "content": "You are a fast, tool-free goal evaluator."}, {"role": "user", "content": prompt}],
-            tools=[],
-            model=self.model,
+        self.last_attempts = 0
+        self.last_duration_ms = 0
+
+        async def tracked_attempt(attempt) -> None:
+            if attempt.status != "started":
+                self.last_attempts = max(self.last_attempts, attempt.attempt)
+                self.last_duration_ms += max(0, attempt.duration_ms)
+            if attempt_callback is not None:
+                await attempt_callback(attempt)
+
+        response = await complete_with_retry(
+            lambda: self.provider.complete_with_config(
+                messages=[{"role": "system", "content": "You are a fast, tool-free goal evaluator."}, {"role": "user", "content": prompt}],
+                tools=[],
+                model=self.model,
+                run_config=None,
+            ),
+            on_attempt=tracked_attempt,
+            deadline_monotonic=deadline_monotonic,
         )
         usage = getattr(response, "usage", None)
+        self.last_usage = usage
         tokens = int(getattr(usage, "input_tokens", 0) or 0) + int(getattr(usage, "output_tokens", 0) or 0)
         verdict, reason, _ = self._parse(response.content)
         return verdict, reason, tokens

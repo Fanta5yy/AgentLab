@@ -20,9 +20,10 @@ def main(contract: str) -> int:
     args = parser.parse_args()
     records = _records(args.transcript)
     events = [
-        dict(record.get("payload") or {})
+        ({"event": record.get("type"), **dict(record.get("payload") or {})} if record.get("type") != "session_metadata" else dict(record.get("payload") or {}))
         for record in records
-        if record.get("type") == "session_metadata" and (record.get("payload") or {}).get("kind") == "runtime_event"
+        if record.get("type") in {"run_finished", "run_paused", "tool_step_finished"}
+        or (record.get("type") == "session_metadata" and (record.get("payload") or {}).get("kind") == "runtime_event")
     ]
     messages = [dict(record.get("payload") or {}) for record in records if record.get("type") == "message"]
     prepared = [event for event in events if event.get("event") == "model_context_prepared"]

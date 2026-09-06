@@ -24,6 +24,7 @@ from agentlab.core.models import (
     PlanReviewResult,
     RunState,
     RunStatus,
+    RunBudgetPolicy,
     SandboxReviewDecision,
     StopReason,
     ToolStepState,
@@ -35,7 +36,19 @@ from agentlab.core.compaction.restore import PostCompactStateRestorer
 from agentlab.core.tool_failures import RepeatedToolFailureGuard
 from agentlab.core.tool_executor import PlannedToolCall, ToolExecutor
 from agentlab.permissions import PermissionDecision, PermissionMode, PermissionOutcome, effective_permission_policy, permission_context_from_run_config
-from agentlab.providers.base import LLMProvider, ProviderEvent, ToolCall
+from agentlab.providers.base import (
+    LLMProvider,
+    ProviderAttempt,
+    ProviderDeadlineExceeded,
+    ProviderRetryExhausted,
+    ProviderEvent,
+    ToolCall,
+    complete_with_retry,
+    is_retryable_provider_error,
+    retry_backoff_seconds,
+)
+from agentlab.config import PROVIDER_RETRY_ATTEMPTS
+from agentlab.core.session_budget import BudgetDecision, RunUsageLedger
 from agentlab.session_runtime import SessionEvent, SessionRuntime, now_iso
 from agentlab.shell_config import shell_config_from_run_config, validate_shell_config
 from agentlab.shell_errors import SHELL_READ_ONLY_ALTERNATIVES, SHELL_UNAVAILABLE_CODE
@@ -106,6 +119,9 @@ class AgentRunResult:
     verifications: int
     stop_reason: StopReason
     usage: UsageInfo
+    turn_id: str = ""
+    run_ids: tuple[str, ...] = ()
+    continuation_count: int = 0
 
 
 class CodingAgent:
@@ -125,8 +141,8 @@ class CodingAgent:
         review_sandbox: SandboxReviewCallback | None = None,
         hooks: list[AgentHook] | None = None,
         debug: bool = False,
-        max_tool_steps: int = MAX_TOOL_STEPS,
-        max_model_calls: int = MAX_MODEL_CALLS,
+        max_tool_steps: int | None = None,
+        max_model_calls: int | None = None,
         run_config: AgentRunConfig | None = None,
     ) -> None:
         self.cwd = cwd.resolve()
@@ -143,9 +159,15 @@ class CodingAgent:
         self.review_sandbox = review_sandbox or _default_sandbox_review
         self.hooks = list(hooks or [])
         self.debug = debug
-        self.max_tool_steps = max_tool_steps
-        self.max_model_calls = max_model_calls
         self.run_config = run_config or AgentRunConfig(max_model_calls=max_model_calls, max_tool_steps=max_tool_steps)
+        # The two legacy fields remain accepted source-level aliases. They
+        # describe an explicit v11 policy; they never re-enable the old
+        # provider-turn final-summary call.
+        if self.run_config.budget_policy is None and (self.run_config.max_model_calls is not None or self.run_config.max_tool_steps is not None):
+            self.run_config.budget_policy = RunBudgetPolicy(
+                max_turns=self.run_config.max_model_calls,
+                max_tool_steps=self.run_config.max_tool_steps,
+            )
         for event in self.session.load():
             if event.type == "shell_domain_decision" and event.payload.get("decision") == "session_allow":
                 host = str(event.payload.get("host") or "").strip().lower().rstrip(".")
@@ -159,8 +181,8 @@ class CodingAgent:
             current_plan = self.session.enter_plan_mode()
             self.run_config.plan_write_path = str(self.session.plans.read(current_plan.slug).path)
         validate_shell_config(shell_config_from_run_config(self.run_config), permission_mode)
-        self.max_model_calls = self.run_config.max_model_calls
-        self.max_tool_steps = self.run_config.max_tool_steps
+        self.max_model_calls = self.run_config.budget_policy.max_turns if self.run_config.budget_policy else None
+        self.max_tool_steps = self.run_config.budget_policy.max_tool_steps if self.run_config.budget_policy else None
         profile = self.provider.model_context_profile(self.model, self.run_config)
         if self.run_config.context_window_chars is None:
             self.run_config.model_context_window_tokens = profile.effective_context_window_tokens
@@ -204,6 +226,8 @@ class CodingAgent:
         self._cancel_requested = False
         self._active_user_text = ""
         self._active_run_id = ""
+        self._active_turn_id = ""
+        self._active_budget_ledger: RunUsageLedger | None = None
         self._active_sandbox = None
         self._active_auxiliary_model_calls = 0
         self._active_budget_continuations = 0
@@ -425,6 +449,7 @@ class CodingAgent:
         background_notification: dict[str, Any] | None = None,
         message_metadata: dict[str, Any] | None = None,
         tool_allowlist: tuple[Any, ...] = (),
+        budget_ledger: RunUsageLedger | None = None,
     ) -> AgentRunResult:
         previous_allowlist = self.run_config.tool_allowlist
         self.run_config.tool_allowlist = tuple(tool_allowlist)
@@ -433,8 +458,15 @@ class CodingAgent:
         self.run_config.web_read_grants.clear()
         is_background_notification = background_notification is not None
         visible_user_text = "" if is_background_notification else (display_text if display_text is not None else user_text).strip()
+        run_metadata = dict(message_metadata or {})
+        turn_id = str(run_metadata.get("turn_id") or f"turn-{uuid4().hex[:12]}")
         run_id = uuid4().hex
         run_state = RunState(run_id=run_id, user_text=visible_user_text, status=RunStatus.STARTED)
+        self._active_turn_id = turn_id
+        self._active_budget_ledger = budget_ledger or RunUsageLedger(
+            policy=self.run_config.budget_policy,
+            backstop=self.run_config.backstop_policy,
+        )
         # The main agent edits the actual workspace. Candidate worktrees remain
         # a background-subagent isolation detail only.
         self._active_sandbox = None
@@ -448,13 +480,35 @@ class CodingAgent:
         self._active_compaction_failures = 0
         self._active_compact_prompt_instructions = ""
         self._active_stream_content = ""
+        self._active_provider_attempts = 0
+        self._active_provider_duration_ms = 0
+        self._active_auxiliary_attempts = 0
         self._active_web_failures.clear()
+        self._last_compaction_usage: UsageInfo | None = None
+        self._last_compaction_attempts = 0
+        self._last_compaction_duration_ms = 0
         checkpoint_id = ""
-        run_metadata = dict(message_metadata or {})
+        run_metadata["turn_id"] = turn_id
+        run_metadata["run_id"] = run_id
         await self._emit_event(
             "run_started",
             run_state,
-            {"user_text": visible_user_text, "model": self.model, "internal_notification": is_background_notification},
+            {
+                "user_text": visible_user_text,
+                "model": self.model,
+                "internal_notification": is_background_notification,
+                "parent_run_id": str(run_metadata.get("parent_run_id") or ""),
+                "continuation_index": int(run_metadata.get("continuation_index") or 0),
+                "trigger": str(run_metadata.get("source") or "user"),
+                "budget_policy": self.run_config.budget_policy.to_dict() if self.run_config.budget_policy else None,
+                "backstop_policy": {
+                    "max_wall_seconds": self.run_config.backstop_policy.max_wall_seconds,
+                    "progress_check_turns": self.run_config.backstop_policy.progress_check_turns,
+                    "progress_check_tool_steps": self.run_config.backstop_policy.progress_check_tool_steps,
+                    "progress_check_interval_seconds": self.run_config.backstop_policy.progress_check_interval_seconds,
+                    "max_no_progress_windows": self.run_config.backstop_policy.max_no_progress_windows,
+                },
+            },
         )
         if is_background_notification:
             self.session.append_message(
@@ -513,43 +567,12 @@ class CodingAgent:
 
         try:
             await self._preload_mcp_always_load()
-            while model_calls < self.max_model_calls or protocol_error_count == 1:
+            while True:
                 self._raise_if_cancelled()
-                segment = max(1, self.run_config.model_call_segment)
-                if model_calls and model_calls % segment == 0:
-                    if self._active_progress_evidence:
-                        no_progress_segments = 0
-                    else:
-                        no_progress_segments += 1
-                    if no_progress_segments >= 2:
-                        blocked = VerificationDecision(
-                            status="blocked",
-                            reason="Two budget segments completed without successful tool or task evidence.",
-                            final_text="Paused because two consecutive execution segments made no durable progress.",
-                            next_action="Review the latest permission, provider, or tool failure and provide guidance before continuing.",
-                        )
-                        return await self._pause_run(run_state, blocked, StopReason.BLOCKED, tool_steps, usage)
-                    if self._active_budget_continuations >= self.run_config.max_auto_budget_continuations:
-                        paused = VerificationDecision(
-                            status="continue",
-                            reason="Automatic budget continuation limit reached.",
-                            final_text="Paused after the configured automatic continuation limit.",
-                            next_action="Resume the session with focused guidance or increase the run budget explicitly.",
-                        )
-                        return await self._pause_run(run_state, paused, StopReason.PAUSED_MODEL_BUDGET, tool_steps, usage, summarize_budget=True)
-                    self._active_budget_continuations += 1
-                    await self._emit_event(
-                        "run_auto_continued",
-                        run_state,
-                        {
-                            "model_calls": model_calls,
-                            "tool_steps": tool_steps,
-                            "segment": segment,
-                            "budget_continuations": self._active_budget_continuations,
-                            "progress_evidence": list(self._active_progress_evidence[-4:]),
-                        },
-                    )
-                    self._active_progress_evidence.clear()
+                if self._active_budget_ledger is not None:
+                    decision = self._active_budget_ledger.check(next_model_turns=1)
+                    if not decision.allowed:
+                        return await self._pause_for_budget_decision(run_state, decision, tool_steps, usage)
                 model_calls += 1
                 run_state.status = RunStatus.MODEL_STARTED
                 run_state.model_calls = model_calls
@@ -561,9 +584,7 @@ class CodingAgent:
                 messages = await self._messages_for_model(run_id, run_state, usage, initiation="auto", cause="proactive", phase="pre_model")
                 if await self._drain_pending_steers(run_state):
                     messages = self.context.build_messages()
-                protocol_retry_turn = protocol_error_count == 1
-                final_budget_turn = model_calls >= self.max_model_calls and not protocol_retry_turn
-                context_status = self._request_context_status(messages, tools_enabled=not final_budget_turn)
+                context_status = self._request_context_status(messages)
                 await self._emit_event(
                     "model_context_prepared",
                     run_state,
@@ -573,13 +594,11 @@ class CodingAgent:
                         "context_window_tokens": context_status.context_window_tokens,
                         "remaining_tokens": context_status.remaining_tokens,
                         "compact_trigger_tokens": context_status.trigger_tokens,
-                        "tool_schema_tokens": self.context.estimate_request_tokens([], self.registry.schemas(self.permission_mode, run_config=self.run_config) if not final_budget_turn else []),
+                        "tool_schema_tokens": self.context.estimate_request_tokens([], self.registry.schemas(self.permission_mode, run_config=self.run_config)),
                         "compacted_for_request": len(self.session.list_compactions()) > compactions_before,
                         **self.context.prompt_diagnostics(),
                     },
                 )
-                if final_budget_turn:
-                    messages = self._messages_with_budget_final_prompt(messages, StopReason.PAUSED_MODEL_BUDGET)
                 self._raise_if_cancelled()
                 try:
                     if forced_agent_call is not None:
@@ -594,7 +613,7 @@ class CodingAgent:
                             run_state,
                             messages,
                             usage,
-                            tools_enabled=not final_budget_turn,
+                            tools_enabled=True,
                         )
                 except Exception:
                     raise
@@ -608,7 +627,20 @@ class CodingAgent:
                     },
                 )
                 usage.merge(provider_event.usage)
-                usage.merge(self._request_context_status(messages, tools_enabled=not final_budget_turn).usage())
+                usage.merge(self._request_context_status(messages).usage())
+                attempts = max(1, self._active_provider_attempts or 1)
+                usage.provider_attempts = (usage.provider_attempts or 0) + attempts
+                usage.retry_attempts = (usage.retry_attempts or 0) + max(0, attempts - 1)
+                usage.wall_time_ms = (usage.wall_time_ms or 0) + max(0, self._active_provider_duration_ms)
+                budget_decision = None
+                if self._active_budget_ledger is not None:
+                    budget_decision = self._active_budget_ledger.record_provider_usage(
+                        provider_event.usage,
+                        model_turn=True,
+                        attempts=attempts,
+                        retries=max(0, attempts - 1),
+                        duration_ms=max(0, self._active_provider_duration_ms or round((monotonic() - model_started_at) * 1000)),
+                    )
                 if provider_event.protocol_error:
                     protocol_error_count += 1
                     self.session.append_message(
@@ -676,24 +708,10 @@ class CodingAgent:
                     event_name = "assistant_progress" if has_tool_calls else "assistant_message"
                     await self._emit_event(event_name, run_state, {"content": assistant_content, "model_call": model_calls})
 
-                if final_budget_turn:
+                if budget_decision is not None and not budget_decision.allowed:
                     if has_tool_calls:
-                        await self._cancel_tool_batch_for_budget(run_state, provider_event.tool_calls or [])
-                    paused = VerificationDecision(
-                        status="continue",
-                        reason=f"Reached provider-turn budget ({self.max_model_calls}).",
-                        final_text=self._normalize_budget_summary(assistant_content)
-                        or self._fallback_budget_summary(
-                            StopReason.PAUSED_MODEL_BUDGET,
-                            VerificationDecision(
-                                status="continue",
-                                reason="Provider-turn budget reached before final verification.",
-                                next_action="Resume the session and continue from the latest tool results and task list.",
-                            ),
-                        ),
-                        next_action="Resume the session and continue from the latest tool results and task list.",
-                    )
-                    return await self._pause_run(run_state, paused, StopReason.PAUSED_MODEL_BUDGET, tool_steps, usage)
+                        await self._cancel_tool_batch_for_budget(run_state, provider_event.tool_calls or [], reason=budget_decision.reason)
+                    return await self._pause_for_budget_decision(run_state, budget_decision, tool_steps, usage)
 
                 if not has_tool_calls:
                     if self.session.pending_steers():
@@ -741,14 +759,6 @@ class CodingAgent:
                                 next_action=gate.next_action,
                             )
                             return await self._pause_run(run_state, blocked, StopReason.BLOCKED, tool_steps, usage)
-                        if model_calls >= self.max_model_calls:
-                            paused = VerificationDecision(
-                                status="continue",
-                                reason="Provider-turn budget reached before the stop gate continuation could run.",
-                                final_text="Paused after reaching the provider-turn budget. The task state has been saved and can be resumed.",
-                                next_action=gate.next_action,
-                            )
-                            return await self._pause_run(run_state, paused, StopReason.PAUSED_MODEL_BUDGET, tool_steps, usage, summarize_budget=True)
                         self.session.append_message(
                             {
                                 "role": "system",
@@ -794,14 +804,6 @@ class CodingAgent:
                                 next_action=decision.next_action,
                             )
                             return await self._pause_run(run_state, blocked, StopReason.BLOCKED, tool_steps, usage)
-                        if model_calls >= self.max_model_calls:
-                            paused = VerificationDecision(
-                                status="continue",
-                                reason="Provider-turn budget reached before the next continuation could run.",
-                                final_text="Paused after reaching the provider-turn budget. The task state has been saved and can be resumed.",
-                                next_action=decision.next_action,
-                            )
-                            return await self._pause_run(run_state, paused, StopReason.PAUSED_MODEL_BUDGET, tool_steps, usage, summarize_budget=True)
                         self.session.append_message(
                             {
                                 "role": "system",
@@ -826,31 +828,19 @@ class CodingAgent:
                     stop_reason = StopReason.NEEDS_INPUT if decision.status == "needs_input" else StopReason.BLOCKED
                     return await self._pause_run(run_state, decision, stop_reason, tool_steps, usage)
 
-                projected_steps = tool_steps + len(provider_event.tool_calls or [])
-                if projected_steps > self.max_tool_steps:
-                    await self._cancel_tool_batch_for_budget(run_state, provider_event.tool_calls or [])
+                tool_budget_decision: BudgetDecision | None = None
+                if self._active_budget_ledger is not None:
+                    tool_budget_decision = self._active_budget_ledger.check(next_tool_steps=len(provider_event.tool_calls or []))
+                if tool_budget_decision is not None and not tool_budget_decision.allowed:
+                    await self._cancel_tool_batch_for_budget(run_state, provider_event.tool_calls or [], reason=tool_budget_decision.reason)
                     paused = VerificationDecision(
                         status="continue",
-                        reason=f"Tool batch would exceed max tool steps ({self.max_tool_steps}).",
+                        reason=tool_budget_decision.reason,
                         final_text="",
                         next_action="Resume with a smaller next step, or increase the tool-step budget.",
                     )
-                    if model_calls < self.max_model_calls:
-                        summary, consumed_model_call = await self._run_budget_final_turn(
-                            run_id,
-                            run_state,
-                            usage,
-                            StopReason.PAUSED_TOOL_BUDGET,
-                        )
-                        if consumed_model_call:
-                            model_calls = run_state.model_calls
-                        if summary:
-                            paused = paused.model_copy(update={"final_text": summary})
-                    else:
-                        paused = paused.model_copy(
-                            update={"final_text": self._fallback_budget_summary(StopReason.PAUSED_TOOL_BUDGET, paused)}
-                        )
-                    return await self._pause_run(run_state, paused, StopReason.PAUSED_TOOL_BUDGET, tool_steps, usage)
+                    stop_reason = self._stop_reason_for_budget(tool_budget_decision)
+                    return await self._pause_run(run_state, paused, stop_reason, tool_steps, usage)
 
                 planned_steps: list[tuple[ToolCall, dict, object, PermissionDecision]] = []
                 planned_calls: list[PlannedToolCall] = []
@@ -1010,6 +1000,22 @@ class CodingAgent:
                     planned_steps.append((tool_call, payload, step, decision))
                     planned_calls.append(PlannedToolCall(step=step, tool_call=tool_call, decision=decision, outcome=outcome, prepared_mutation=prepared_mutation))
 
+                started_tool_calls = {
+                    planned.tool_call.id for planned in planned_calls if planned.result is None
+                }
+                for planned in planned_calls:
+                    if planned.tool_call.id not in started_tool_calls:
+                        continue
+                    await self._emit_event(
+                        "tool_step_started",
+                        run_state,
+                        {
+                            "tool_step_id": planned.step.tool_call_id,
+                            "tool_call_id": planned.tool_call.id,
+                            "name": planned.tool_call.name,
+                            "model_call": model_calls,
+                        },
+                    )
                 outcomes.extend(await self.executor.execute_many(planned_calls))
                 for tool_call, payload, _, _ in planned_steps:
                     matching = next((item for item in outcomes if item[0].tool_call_id == tool_call.id), None)
@@ -1022,7 +1028,29 @@ class CodingAgent:
                         tool_call.arguments,
                         failed=self._is_deterministic_tool_failure(result),
                     )
-                    tool_steps += 1
+                    actually_started = tool_call.id in started_tool_calls
+                    if actually_started:
+                        tool_steps += 1
+                    if actually_started and self._active_budget_ledger is not None:
+                        tool_decision = self._active_budget_ledger.record_tool_step(
+                            progress=result.status == ToolStatus.OK,
+                            duration_ms=step.duration_ms or 0,
+                        )
+                        if not tool_decision.allowed:
+                            # The current result is durable and is still fed
+                            # back to the model; the next loop boundary will
+                            # turn this decision into a deterministic pause.
+                            await self._emit_event(
+                                "budget_threshold_reached",
+                                run_state,
+                                {
+                                    "kind": tool_decision.kind,
+                                    "metric": tool_decision.metric,
+                                    "reason": tool_decision.reason,
+                                    "used": tool_decision.used,
+                                    "limit": tool_decision.limit,
+                                },
+                            )
                     run_state.tool_steps = tool_steps
                     if result.status not in {ToolStatus.DENIED, ToolStatus.CANCELLED}:
                         await self._emit_event("tool_started", run_state, payload)
@@ -1036,6 +1064,20 @@ class CodingAgent:
                         "error_type": step.error_type,
                     }
                     await self._emit_event("tool_finished", run_state, finished_payload)
+                    if actually_started:
+                        await self._emit_event(
+                            "tool_step_finished",
+                            run_state,
+                            {
+                                "tool_step_id": step.tool_call_id,
+                                "tool_call_id": tool_call.id,
+                                "name": tool_call.name,
+                                "status": result.status.value,
+                                "progress": result.status == ToolStatus.OK,
+                                "duration_ms": step.duration_ms,
+                                "error_type": step.error_type,
+                            },
+                        )
                     if result.metadata.get("transaction_id"):
                         change_event = "workspace_change_committed" if result.status in {ToolStatus.OK, ToolStatus.ERROR} else "workspace_change_failed"
                         await self._emit_event(
@@ -1105,19 +1147,13 @@ class CodingAgent:
                             cause="proactive",
                             phase="post_tool",
                         )
+                        self._merge_last_compaction_usage(usage)
                         await self._record_compaction(run_id, run_state, compacted)
                         usage.merge(self._request_context_status(self.context.build_messages()).usage())
 
                 self._raise_if_cancelled()
                 verify_continuations = 0
                 stop_guard_continuations = 0
-            paused = VerificationDecision(
-                status="continue",
-                reason=f"Reached provider-turn budget ({self.max_model_calls}) before the run produced a verified final answer.",
-                final_text="Paused after reaching the provider-turn budget. The current progress has been saved.",
-                next_action="Resume the session and continue from the latest tool results and task list.",
-            )
-            return await self._pause_run(run_state, paused, StopReason.PAUSED_MODEL_BUDGET, tool_steps, usage, summarize_budget=True)
         except asyncio.CancelledError:
             self._cancel_requested = True
             run_state.status = RunStatus.CANCELLED
@@ -1146,6 +1182,34 @@ class CodingAgent:
             self.session.writer.flush()
             raise
         except Exception as exc:
+            if isinstance(exc, ProviderDeadlineExceeded):
+                paused = VerificationDecision(
+                    status="continue",
+                    reason="Provider retry exceeded the current run deadline.",
+                    final_text="Paused because the provider retry deadline was reached. Progress has been saved.",
+                    next_action="Resume the session when the provider is available.",
+                )
+                return await self._pause_run(run_state, paused, StopReason.PAUSED_TIME_BUDGET, tool_steps, usage)
+            if isinstance(exc, ProviderRetryExhausted):
+                attempts = max(1, self._active_provider_attempts or getattr(exc, "attempts", 1))
+                usage.provider_attempts = (usage.provider_attempts or 0) + attempts
+                usage.retry_attempts = (usage.retry_attempts or 0) + max(0, attempts - 1)
+                usage.wall_time_ms = (usage.wall_time_ms or 0) + max(0, self._active_provider_duration_ms)
+                if self._active_budget_ledger is not None:
+                    self._active_budget_ledger.record_provider_usage(
+                        None,
+                        model_turn=True,
+                        attempts=attempts,
+                        retries=max(0, attempts - 1),
+                        duration_ms=self._active_provider_duration_ms,
+                    )
+                paused = VerificationDecision(
+                    status="continue",
+                    reason="Provider retries were exhausted before a complete response arrived.",
+                    final_text="The model provider was temporarily unavailable after several retries. Progress has been saved.",
+                    next_action="Resume the session when the provider is healthy.",
+                )
+                return await self._pause_run(run_state, paused, StopReason.PROVIDER_RETRY_EXHAUSTED, tool_steps, usage)
             if self._is_context_overflow(exc):
                 paused = VerificationDecision(
                     status="continue",
@@ -1169,12 +1233,24 @@ class CodingAgent:
                 },
             )
             self.session.writer.flush()
-            return AgentRunResult(str(exc), tool_steps, model_calls, verifications, StopReason.ERROR, usage)
+            return AgentRunResult(
+                str(exc),
+                tool_steps,
+                model_calls,
+                verifications,
+                StopReason.ERROR,
+                usage,
+                turn_id=self._active_turn_id,
+                run_ids=(run_state.run_id,),
+                continuation_count=self._active_budget_continuations,
+            )
         finally:
             if checkpoint_id:
                 self.session.finalize_checkpoint(checkpoint_id)
             self.run_config.tool_allowlist = previous_allowlist
             self._active_run_id = ""
+            self._active_turn_id = ""
+            self._active_budget_ledger = None
             self.executor.sandbox = None
             self._active_sandbox = None
 
@@ -1208,6 +1284,7 @@ class CodingAgent:
             raw = ""
         else:
             try:
+                self._active_auxiliary_attempts = 0
                 decision, verification_usage, raw = await self.run_verifier.verify(
                     objective=user_text,
                     candidate_final=candidate_final,
@@ -1216,9 +1293,18 @@ class CodingAgent:
                     tool_steps=tool_steps,
                     max_tool_steps=self.max_tool_steps,
                     evidence=RunEvidence(web_failures=self._unrecovered_web_failures()),
+                    attempt_callback=self._provider_attempt_callback(run_state, "verification"),
                 )
                 usage.merge(verification_usage)
+                auxiliary_budget = self._record_auxiliary_usage(usage, verification_usage)
                 self._refresh_budget_usage(usage, model_calls)
+                if auxiliary_budget is not None and not auxiliary_budget.allowed:
+                    decision = VerificationDecision(
+                        status="continue",
+                        reason=auxiliary_budget.reason,
+                        final_text=candidate_final,
+                        next_action="Resume the session with a larger explicit budget or continue without the optional verifier.",
+                    )
             except Exception as exc:
                 warning = str(exc)
                 decision = self.run_verifier.fallback(candidate_final=candidate_final, error=warning)
@@ -1238,6 +1324,61 @@ class CodingAgent:
             },
         )
         return decision
+
+    def _provider_attempt_callback(self, run_state: RunState | None, component: str):
+        async def callback(attempt: ProviderAttempt) -> None:
+            self._active_auxiliary_attempts = max(self._active_auxiliary_attempts, attempt.attempt)
+            payload = {
+                "attempt": attempt.attempt,
+                "component": component,
+                "retry": attempt.retry,
+                "status": attempt.status,
+                "duration_ms": attempt.duration_ms,
+                "error_type": attempt.error_type,
+                "retry_after_seconds": attempt.retry_after_seconds,
+            }
+            if run_state is None and self._active_run_id:
+                payload["run_id"] = self._active_run_id
+            await self._emit_event(
+                "provider_attempt_started" if attempt.status == "started" else "provider_attempt_finished",
+                run_state,
+                payload,
+            )
+
+        return callback
+
+    def _record_auxiliary_usage(self, aggregate: UsageInfo, usage: UsageInfo | None, *, duration_ms: int = 0) -> BudgetDecision | None:
+        attempts = max(1, self._active_auxiliary_attempts or 1)
+        aggregate.provider_attempts = (aggregate.provider_attempts or 0) + attempts
+        aggregate.retry_attempts = (aggregate.retry_attempts or 0) + max(0, attempts - 1)
+        aggregate.wall_time_ms = (aggregate.wall_time_ms or 0) + max(0, duration_ms)
+        if self._active_budget_ledger is not None:
+            return self._active_budget_ledger.record_provider_usage(
+                usage,
+                model_turn=False,
+                auxiliary=True,
+                attempts=attempts,
+                retries=max(0, attempts - 1),
+                duration_ms=duration_ms,
+            )
+        return None
+
+    def _merge_last_compaction_usage(self, aggregate: UsageInfo) -> None:
+        """Charge a completed compact exactly once to the current turn."""
+
+        compaction_usage = self._last_compaction_usage
+        if compaction_usage is None:
+            return
+        aggregate.merge(compaction_usage)
+        self._active_auxiliary_attempts = max(1, self._last_compaction_attempts)
+        self._record_auxiliary_usage(
+            aggregate,
+            compaction_usage,
+            duration_ms=self._last_compaction_duration_ms,
+        )
+        self._last_compaction_usage = None
+        self._last_compaction_attempts = 0
+        self._last_compaction_duration_ms = 0
 
     async def _emit_verification_skipped(
         self,
@@ -1287,7 +1428,53 @@ class CodingAgent:
             },
         )
         self.session.writer.flush()
-        return AgentRunResult(final_text, tool_steps, run_state.model_calls, run_state.verifications, StopReason.SUCCESS, usage)
+        return AgentRunResult(
+            final_text,
+            tool_steps,
+            run_state.model_calls,
+            run_state.verifications,
+            StopReason.SUCCESS,
+            usage,
+            turn_id=self._active_turn_id,
+            run_ids=(run_state.run_id,),
+            continuation_count=self._active_budget_continuations,
+        )
+
+    @staticmethod
+    def _stop_reason_for_budget(decision: BudgetDecision) -> StopReason:
+        if decision.kind == "measurement_unavailable":
+            return StopReason.BUDGET_MEASUREMENT_UNAVAILABLE
+        if decision.metric == "max_tool_steps":
+            return StopReason.PAUSED_TOOL_BUDGET
+        if decision.metric in {"max_turns", "max_provider_calls"}:
+            return StopReason.PAUSED_MODEL_BUDGET
+        if decision.metric in {"max_input_tokens", "max_output_tokens", "max_total_tokens"}:
+            return StopReason.PAUSED_TOKEN_BUDGET
+        if decision.metric == "max_cost_usd":
+            return StopReason.PAUSED_COST_BUDGET
+        if decision.metric == "max_wall_seconds":
+            return StopReason.PAUSED_TIME_BUDGET
+        if decision.kind == "backstop" and decision.metric == "no_progress_windows":
+            return StopReason.PAUSED_NO_PROGRESS
+        if decision.kind == "backstop":
+            return StopReason.PAUSED_RUN_BACKSTOP
+        return StopReason.PAUSED_MODEL_BUDGET
+
+    async def _pause_for_budget_decision(
+        self,
+        run_state: RunState,
+        decision: BudgetDecision,
+        tool_steps: int,
+        usage: UsageInfo,
+    ) -> AgentRunResult:
+        stop_reason = self._stop_reason_for_budget(decision)
+        paused = VerificationDecision(
+            status="continue",
+            reason=decision.reason,
+            final_text="",
+            next_action="Resume the session from the latest durable state or provide a smaller next step.",
+        )
+        return await self._pause_run(run_state, paused, stop_reason, tool_steps, usage)
 
     async def _pause_run(
         self,
@@ -1296,15 +1483,8 @@ class CodingAgent:
         stop_reason: StopReason,
         tool_steps: int,
         usage: UsageInfo,
-        *,
-        summarize_budget: bool = False,
     ) -> AgentRunResult:
         await self._finalize_sandbox(run_state, "")
-        if summarize_budget:
-            summary, summary_usage = await self._budget_summary(run_state, stop_reason, decision)
-            usage.merge(summary_usage)
-            if summary:
-                decision = decision.model_copy(update={"final_text": summary})
         pause_text = self.run_verifier.pause_message(decision, reason=stop_reason.value)
         self.session.append_message(
             {
@@ -1334,14 +1514,24 @@ class CodingAgent:
             },
         )
         self.session.writer.flush()
-        return AgentRunResult(pause_text, tool_steps, run_state.model_calls, run_state.verifications, stop_reason, usage)
+        return AgentRunResult(
+            pause_text,
+            tool_steps,
+            run_state.model_calls,
+            run_state.verifications,
+            stop_reason,
+            usage,
+            turn_id=self._active_turn_id,
+            run_ids=(run_state.run_id,),
+            continuation_count=self._active_budget_continuations,
+        )
 
     def _refresh_budget_usage(self, usage: UsageInfo, main_model_calls: int) -> None:
         usage.main_model_calls = main_model_calls
         usage.auxiliary_model_calls = self._active_auxiliary_model_calls
         usage.total_provider_calls = main_model_calls + self._active_auxiliary_model_calls
-        usage.budget_segment = max(1, self.run_config.model_call_segment)
-        usage.budget_continuations = self._active_budget_continuations
+        usage.budget_segment = None
+        usage.budget_continuations = None
 
     def _reserve_auxiliary_model_call(self) -> bool:
         if self._active_auxiliary_model_calls >= self.run_config.max_auxiliary_model_calls:
@@ -1768,7 +1958,7 @@ class CodingAgent:
                 },
             )
 
-    async def _cancel_tool_batch_for_budget(self, run_state: RunState, tool_calls: list[ToolCall]) -> None:
+    async def _cancel_tool_batch_for_budget(self, run_state: RunState, tool_calls: list[ToolCall], *, reason: str = "") -> None:
         for tool_call in tool_calls:
             payload = {
                 "tool_call_id": tool_call.id,
@@ -1780,8 +1970,8 @@ class CodingAgent:
             await self._emit_event("tool_requested", run_state, payload)
             result = ToolResult(
                 ToolStatus.CANCELLED,
-                "Tool batch was not executed because it would exceed the tool-step budget.",
-                {"error_type": "tool_budget_exceeded"},
+                reason or "Tool batch was not executed because it would exceed the tool-step budget.",
+                {"error_type": "tool_budget_exceeded", "budget_reason": reason},
             )
             finished_payload = {
                 **payload,
@@ -1792,6 +1982,19 @@ class CodingAgent:
                 "error_type": "tool_budget_exceeded",
             }
             await self._emit_event("tool_finished", run_state, finished_payload)
+            await self._emit_event(
+                "tool_step_finished",
+                run_state,
+                {
+                    "tool_step_id": tool_call.id,
+                    "tool_call_id": tool_call.id,
+                    "name": tool_call.name,
+                    "status": result.status.value,
+                    "progress": False,
+                    "duration_ms": None,
+                    "error_type": "tool_budget_exceeded",
+                },
+            )
             self.session.append_message(
                 {
                     "role": "tool",
@@ -1810,6 +2013,119 @@ class CodingAgent:
         model_call: int = 0,
         tools_enabled: bool = True,
     ) -> ProviderEvent:
+        """Consume one logical provider call with bounded retry attempts."""
+
+        last_error: Exception | None = None
+        for attempt in range(1, max(1, PROVIDER_RETRY_ATTEMPTS) + 1):
+            self._active_provider_attempts = attempt
+            self._active_provider_emitted = False
+            started = monotonic()
+            await self._emit_event(
+                "provider_attempt_started",
+                None,
+                {
+                    "run_id": run_id,
+                    "model_call": model_call,
+                    "attempt": attempt,
+                    "component": "main",
+                    "retry": attempt > 1,
+                },
+            )
+            try:
+                result = await self._consume_provider_stream_once(
+                    run_id,
+                    messages,
+                    model_call=model_call,
+                    tools_enabled=tools_enabled,
+                )
+            except Exception as exc:
+                last_error = exc
+                duration_ms = max(0, round((monotonic() - started) * 1000))
+                self._active_provider_duration_ms = duration_ms
+                retryable = is_retryable_provider_error(exc)
+                if not retryable or self._active_provider_emitted or attempt >= max(1, PROVIDER_RETRY_ATTEMPTS):
+                    await self._emit_event(
+                        "provider_attempt_finished",
+                        None,
+                        {
+                            "run_id": run_id,
+                            "model_call": model_call,
+                            "attempt": attempt,
+                            "component": "main",
+                            "status": "failed",
+                            "retryable": retryable,
+                            "partial": self._active_provider_emitted,
+                            "duration_ms": duration_ms,
+                            "error_type": type(exc).__name__,
+                            "error": str(exc)[:500],
+                        },
+                    )
+                    if retryable and not self._active_provider_emitted:
+                        raise ProviderRetryExhausted(
+                            "provider retry attempts exhausted",
+                            attempts=attempt,
+                            last_error=exc,
+                        ) from exc
+                    raise
+                delay = retry_backoff_seconds(attempt, exc)
+                await self._emit_event(
+                    "provider_attempt_finished",
+                    None,
+                    {
+                        "run_id": run_id,
+                        "model_call": model_call,
+                        "attempt": attempt,
+                        "component": "main",
+                        "status": "retrying",
+                        "retryable": True,
+                        "partial": False,
+                        "duration_ms": duration_ms,
+                        "error_type": type(exc).__name__,
+                        "retry_after_seconds": delay,
+                    },
+                )
+                await self._emit_event(
+                    "provider_retry",
+                    None,
+                    {
+                        "run_id": run_id,
+                        "model_call": model_call,
+                        "attempt": attempt,
+                        "delay_seconds": delay,
+                        "error_type": type(exc).__name__,
+                    },
+                )
+                self._raise_if_cancelled()
+                await asyncio.sleep(delay)
+                continue
+            duration_ms = max(0, round((monotonic() - started) * 1000))
+            await self._emit_event(
+                "provider_attempt_finished",
+                None,
+                {
+                    "run_id": run_id,
+                    "model_call": model_call,
+                    "attempt": attempt,
+                    "component": "main",
+                    "status": "success",
+                    "duration_ms": duration_ms,
+                    "usage": result.usage.to_dict() if result.usage else None,
+                },
+            )
+            self._active_provider_attempts = attempt
+            self._active_provider_duration_ms = duration_ms
+            return result
+        assert last_error is not None
+        raise ProviderRetryExhausted("provider retry attempts exhausted", attempts=PROVIDER_RETRY_ATTEMPTS, last_error=last_error)
+
+    async def _consume_provider_stream_once(
+        self,
+        run_id: str,
+        messages: list[dict],
+        *,
+        model_call: int = 0,
+        tools_enabled: bool = True,
+    ) -> ProviderEvent:
         tools = self.registry.schemas(self.permission_mode, run_config=self.run_config) if tools_enabled else []
         content_parts: list[str] = []
         self._active_stream_content = ""
@@ -1817,12 +2133,14 @@ class CodingAgent:
         tool_calls: list[ToolCall] = []
         usage = UsageInfo()
         emitted = False
+        self._active_provider_emitted = False
         try:
             self._raise_if_cancelled()
             async for event in self.provider.stream(messages=messages, tools=tools, model=self.model, run_config=self.run_config):
                 self._raise_if_cancelled()
                 if event.type == "content_delta" and event.content:
                     emitted = True
+                    self._active_provider_emitted = True
                     content_parts.append(event.content)
                     self._active_stream_content = "".join(content_parts)
                     await self._emit_event(
@@ -1833,6 +2151,7 @@ class CodingAgent:
                     continue
                 if event.type == "thinking_delta" and event.content:
                     emitted = True
+                    self._active_provider_emitted = True
                     thinking_parts.append(event.content)
                     await self._emit_transient_event(
                         "thinking_delta",
@@ -1842,6 +2161,7 @@ class CodingAgent:
                     continue
                 if event.type == "tool_call_delta":
                     emitted = True
+                    self._active_provider_emitted = True
                     await self._emit_transient_event(
                         "tool_call_delta",
                         None,
@@ -1859,6 +2179,7 @@ class CodingAgent:
                     usage.merge(event.usage)
                 if event.tool_calls:
                     emitted = True
+                    self._active_provider_emitted = True
                     tool_calls = event.tool_calls
                 if event.type == "message_done":
                     self._active_stream_content = event.content or "".join(content_parts)
@@ -1875,7 +2196,7 @@ class CodingAgent:
         except Exception as exc:
             if self._is_context_overflow(exc):
                 raise
-            if emitted:
+            if emitted or is_retryable_provider_error(exc):
                 raise
             self._raise_if_cancelled()
             response = await self.provider.complete_with_config(messages=messages, tools=tools, model=self.model, run_config=self.run_config)
@@ -1932,6 +2253,7 @@ class CodingAgent:
                 cause="overflow",
                 phase="on_context_overflow",
             )
+            self._merge_last_compaction_usage(usage)
             await self._record_compaction(run_id, run_state, compacted)
             retry_messages = self.context.build_messages()
             usage.merge(self._request_context_status(retry_messages, tools_enabled=tools_enabled).usage())
@@ -1986,6 +2308,7 @@ class CodingAgent:
                 cause=cause,
                 phase=phase,
             )
+            self._merge_last_compaction_usage(usage)
             await self._record_compaction(run_id, run_state, compacted)
             refreshed_messages = self.context.build_messages()
             usage.merge(self._request_context_status(refreshed_messages).usage())
@@ -2161,14 +2484,22 @@ class CodingAgent:
             overflow = False
             for model in self._compact_models():
                 try:
-                    response = await self.provider.complete_compaction(
-                        messages=request,
-                        model=model,
-                        run_config=self.run_config,
+                    self._active_auxiliary_attempts = 0
+                    compact_started_at = monotonic()
+                    response = await complete_with_retry(
+                        lambda: self.provider.complete_compaction(
+                            messages=request,
+                            model=model,
+                            run_config=self.run_config,
+                        ),
+                        on_attempt=self._provider_attempt_callback(None, "compact"),
                     )
                     summary = response.content.strip()
                     if not summary:
                         raise RuntimeError("compact summary provider returned empty content")
+                    self._last_compaction_usage = response.usage
+                    self._last_compaction_attempts = max(1, self._active_auxiliary_attempts or 1)
+                    self._last_compaction_duration_ms = max(0, round((monotonic() - compact_started_at) * 1000))
                     return summary, response.usage, media_degraded
                 except Exception as exc:
                     last_error = exc
@@ -2517,9 +2848,29 @@ class CodingAgent:
             payload = {"run_id": run_state.run_id, **payload}
         elif "run_id" in payload:
             run_id = str(payload["run_id"])
+        if run_id and self._active_turn_id:
+            payload = {"turn_id": self._active_turn_id, **payload}
         if run_id:
-            self.session.append_runtime_event(AgentEvent(event=event, run_id=run_id, payload={key: value for key, value in payload.items() if key != "run_id"}))
-        await self.emit(event, payload)
+            event_payload = {key: value for key, value in payload.items() if key not in {"run_id", "turn_id"}}
+            if event in self.session.RUN_LEDGER_EVENTS:
+                self.session.append_run_ledger_event(
+                    event,
+                    {"run_id": run_id, "turn_id": self._active_turn_id, **event_payload},
+                    force_fsync=event in {"run_started", "run_paused", "run_finished", "provider_attempt_finished", "tool_step_finished"},
+                )
+            else:
+                self.session.append_runtime_event(
+                    AgentEvent(
+                        event=event,
+                        run_id=run_id,
+                        payload={"turn_id": self._active_turn_id, **event_payload},
+                    )
+                )
+        # Tool-step ledger facts are intentionally durable-only. The existing
+        # TUI already consumes tool_started/tool_finished and showing both
+        # vocabularies would duplicate every tool row.
+        if event not in {"tool_step_started", "tool_step_finished"}:
+            await self.emit(event, payload)
 
     async def _emit_transient_event(self, event: str, run_state: RunState | None, payload: dict) -> None:
         if run_state is not None:

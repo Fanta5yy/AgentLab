@@ -16,9 +16,10 @@ def main() -> int:
     test = subprocess.run([sys.executable, "-m", "pytest", "-q"], cwd=args.workspace, capture_output=True, text=True)
     records = [json.loads(line) for line in args.transcript.read_text(encoding="utf-8").splitlines()]
     runtime = [
-        dict(record.get("payload") or {})
+        ({"event": record.get("type"), **dict(record.get("payload") or {})} if record.get("type") != "session_metadata" else dict(record.get("payload") or {}))
         for record in records
-        if record.get("type") == "session_metadata" and (record.get("payload") or {}).get("kind") == "runtime_event"
+        if record.get("type") in {"tool_step_finished"}
+        or (record.get("type") == "session_metadata" and (record.get("payload") or {}).get("kind") == "runtime_event")
     ]
     shell_commands = [
         str(event.get("arguments", {}).get("command") or "")

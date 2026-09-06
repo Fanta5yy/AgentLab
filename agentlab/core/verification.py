@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field, ValidationError
 
 from agentlab.core.models import UsageInfo
 from agentlab.core.context import ContextManager
-from agentlab.providers.base import LLMProvider
+from agentlab.providers.base import LLMProvider, complete_with_retry
 from agentlab.session_runtime import SessionRuntime
 
 
@@ -152,6 +152,7 @@ class RunVerifier:
         max_tool_steps: int,
         projection: SessionProjection | None = None,
         evidence: RunEvidence | None = None,
+        attempt_callback=None,
     ) -> tuple[VerificationDecision, UsageInfo | None, str | None]:
         messages = [
             {
@@ -168,7 +169,15 @@ class RunVerifier:
             },
             {"role": "user", "content": self._prompt(objective, candidate_final, model_calls, max_model_calls, tool_steps, max_tool_steps, projection=projection, evidence=evidence)},
         ]
-        response = await self.provider.complete_with_config(messages=messages, tools=[], model=self.model, run_config=getattr(self, "run_config", None))
+        response = await complete_with_retry(
+            lambda: self.provider.complete_with_config(
+                messages=messages,
+                tools=[],
+                model=self.model,
+                run_config=getattr(self, "run_config", None),
+            ),
+            on_attempt=attempt_callback,
+        )
         decision = self._parse_decision(response.content)
         self.session.writer.append(
             "verification",

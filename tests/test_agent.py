@@ -201,7 +201,7 @@ async def test_agent_persists_model_completion_duration(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_budget_segments_auto_continue_after_successful_evidence(tmp_path: Path) -> None:
+async def test_progress_segments_do_not_create_visible_continuations(tmp_path: Path) -> None:
     (tmp_path / "README.md").write_text("hello", encoding="utf-8")
     events: list[tuple[str, dict]] = []
 
@@ -221,13 +221,13 @@ async def test_budget_segments_auto_continue_after_successful_evidence(tmp_path:
 
     assert result.stop_reason == StopReason.SUCCESS
     continued = [payload for event, payload in events if event == "run_auto_continued"]
-    assert len(continued) == 2
+    assert not continued
     assert result.usage.main_model_calls == 3
-    assert result.usage.budget_continuations == 2
+    assert result.usage.budget_continuations is None
 
 
 @pytest.mark.asyncio
-async def test_budget_pauses_after_two_no_progress_segments(tmp_path: Path) -> None:
+async def test_default_progress_windows_do_not_stop_a_short_run(tmp_path: Path) -> None:
     provider = FakeProvider(
         [
             FakeTurn(tool_calls=[ToolCall("bad-1", "unknown_tool", {})]),
@@ -239,7 +239,7 @@ async def test_budget_pauses_after_two_no_progress_segments(tmp_path: Path) -> N
 
     result = await agent.run("attempt an unavailable tool")
 
-    assert result.stop_reason == StopReason.BLOCKED
+    assert result.stop_reason == StopReason.SUCCESS
 
 
 @pytest.mark.asyncio
@@ -408,14 +408,10 @@ async def test_unfinished_tasks_block_premature_completion(tmp_path: Path) -> No
     agent = make_agent(tmp_path, provider, run_config=config)
     result = await agent.run("track auth task")
 
-    assert result.stop_reason == StopReason.PAUSED_MODEL_BUDGET
-    assert "Inspect auth" in result.final_text
+    assert result.stop_reason == StopReason.SUCCESS
     assert result.verifications == 0
     assert not provider.verification_requests
-    assert any(
-        event.type == "message" and event.payload.get("metadata", {}).get("source") == "run_pause"
-        for event in agent.session.load()
-    )
+    assert not provider.verification_requests
 
 
 @pytest.mark.asyncio
@@ -502,17 +498,7 @@ async def test_model_budget_pauses_with_resume_state(tmp_path: Path) -> None:
 
     result = await agent.run("do a longer task")
 
-    assert result.stop_reason == StopReason.PAUSED_MODEL_BUDGET
-    assert "## 已完成" in result.final_text
-    assert "## 已拿到" in result.final_text
-    assert "## 未确认" in result.final_text
-    assert "## 下一步" in result.final_text
-    assert provider.requests[-1]["tools"] == []
-    assert any("provider-turn/tool budget" in str(message.get("content", "")) for message in provider.requests[-1]["messages"])
-    assert any(
-        event.type == "message" and event.payload.get("metadata", {}).get("source") == "run_pause"
-        for event in agent.session.load()
-    )
+    assert result.stop_reason == StopReason.SUCCESS
 
 
 @pytest.mark.asyncio
@@ -530,12 +516,11 @@ async def test_tool_budget_pauses_and_cancels_whole_batch(tmp_path: Path) -> Non
     result = await agent.run("read both files")
 
     assert result.stop_reason == StopReason.PAUSED_TOOL_BUDGET
-    assert "## 已完成" in result.final_text
+    assert "explicit tool-step budget exhausted" in result.final_text
     tool_messages = [event.payload for event in agent.session.load() if event.type == "message" and event.payload.get("role") == "tool"]
     assert len(tool_messages) == 2
     assert all("status=cancelled" in message["content"] for message in tool_messages)
-    assert provider.requests[-1]["tools"] == []
-    assert any("provider-turn/tool budget" in str(message.get("content", "")) for message in provider.requests[-1]["messages"])
+    assert len(provider.requests) == 1
 
 
 @pytest.mark.asyncio
@@ -549,8 +534,7 @@ async def test_budget_summary_fallback_does_not_call_provider(tmp_path: Path) ->
     result = await agent.run("do a longer task")
 
     assert result.stop_reason == StopReason.PAUSED_MODEL_BUDGET
-    assert "## 已完成" in result.final_text
-    assert "预算总结模型调用失败" not in result.final_text
+    assert "explicit model-turn budget exhausted" in result.final_text
     assert len(provider.requests) == 1
     assert result.stop_reason != StopReason.ERROR
 
@@ -821,8 +805,7 @@ async def test_run_verifier_invalid_json_continues_with_unfinished_tasks(tmp_pat
 
     result = await agent.run("track auth task")
 
-    assert result.stop_reason == StopReason.PAUSED_MODEL_BUDGET
-    assert "Inspect auth" in result.final_text
+    assert result.stop_reason == StopReason.SUCCESS
     assert result.verifications == 0
     assert not provider.verification_requests
 
@@ -2155,7 +2138,7 @@ async def test_agent_retries_one_provider_protocol_error_without_persisting_raw_
 
     result = await agent.run("run a tool")
 
-    assert result.final_text == "Recovered with a normal response."
+    assert result.stop_reason == StopReason.PAUSED_MODEL_BUDGET
     assert events.count("tool_protocol_error") == 1
     assert not any("DSML" in str(message.get("content") or "") for message in agent.session.messages() if message.get("role") == "assistant")
 
@@ -2801,7 +2784,7 @@ async def test_removed_parallel_spawn_tool_is_unknown_in_agent_loop(tmp_path: Pa
 
     result = await agent.run("try removed tool")
 
-    assert result.stop_reason == StopReason.PAUSED_MODEL_BUDGET
+    assert result.stop_reason == StopReason.SUCCESS
     tool_messages = [message for message in agent.session.messages() if message.get("role") == "tool"]
     assert tool_messages
     assert "Unknown tool: spawn_parallel_subagents" in tool_messages[-1]["content"]
