@@ -1,0 +1,2896 @@
+[
+  {
+    "observed_at": "2026-10-09T17:38:01.999849+00:00",
+    "container_id": "f2ac4b685329c530c7fcf503ce4537c9b295cc1195a6623d13e0efa54907e118",
+    "name": "agentlab-swe-446a7a90691058f31afd",
+    "kind": "solver",
+    "image_id": "sha256:7e238f9c27ecae2d8924dc83163d1df27b0badc79d4541c3f636ec73771d8860",
+    "user": "agentlab",
+    "privileged": false,
+    "cap_drop": [
+      "ALL"
+    ],
+    "security_opt": [
+      "no-new-privileges:true"
+    ],
+    "networks": [
+      {
+        "name": "agentlab-swe-446a7a90691058f31afd-isolated",
+        "internal": true
+      }
+    ],
+    "mounts": [
+      {
+        "source": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/runs/20261010-011920-fb204411/instances/sqlfluff__sqlfluff-1733/attempts/1/request.json",
+        "destination": "/request.json",
+        "rw": false
+      },
+      {
+        "source": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/runs/20261010-011920-fb204411/instances/sqlfluff__sqlfluff-1733/attempts/1/output",
+        "destination": "/output",
+        "rw": true
+      }
+    ],
+    "environment_names": [
+      "AGENTLAB_SWEBENCH_WORKER",
+      "AGENTLAB_EVAL_API_KEY",
+      "AGENTLAB_EVAL_BASE_URL",
+      "PATH",
+      "TZ",
+      "PYTHONPATH",
+      "HOME",
+      "AGENTLAB_CONTAINER_SANDBOX"
+    ],
+    "instance_id": "sqlfluff__sqlfluff-1733",
+    "task_fields": [
+      "base_commit",
+      "instance_id",
+      "problem_statement",
+      "repo"
+    ],
+    "check_only": false,
+    "visible_git_commit_count": "1"
+  },
+  {
+    "observed_at": "2026-10-09T17:38:02.613892+00:00",
+    "container_id": "9ed367c504d765964186ca21e7908bc975823c8faf73e1b61a545e3b49dbed71",
+    "name": "agentlab-swe-446a7a90691058f31afd-relay",
+    "kind": "model_relay",
+    "image_id": "sha256:7e238f9c27ecae2d8924dc83163d1df27b0badc79d4541c3f636ec73771d8860",
+    "user": "agentlab",
+    "privileged": false,
+    "cap_drop": [
+      "ALL"
+    ],
+    "security_opt": [
+      "no-new-privileges:true"
+    ],
+    "networks": [
+      {
+        "name": "agentlab-swe-446a7a90691058f31afd-isolated",
+        "internal": true
+      },
+      {
+        "name": "bridge",
+        "internal": false
+      }
+    ],
+    "mounts": [],
+    "environment_names": [
+      "RELAY_API_KEY",
+      "RELAY_PROVIDER",
+      "RELAY_MODEL",
+      "PATH",
+      "TZ",
+      "PYTHONPATH",
+      "HOME",
+      "AGENTLAB_CONTAINER_SANDBOX"
+    ]
+  },
+  {
+    "observed_at": "2026-10-09T17:54:07.178711+00:00",
+    "container_id": "505b9538f9832d814ccf836da438b96c8912815d60e9d9a4e32e9092c158e541",
+    "name": "agentlab-swe-7feb454dd4a9a4e40aab",
+    "kind": "solver",
+    "image_id": "sha256:71334df5947aab989a1ae96bfad5162c57dac67827ce3ad079fad17c585fe042",
+    "user": "agentlab",
+    "privileged": false,
+    "cap_drop": [
+      "ALL"
+    ],
+    "security_opt": [
+      "no-new-privileges:true"
+    ],
+    "networks": [
+      {
+        "name": "agentlab-swe-7feb454dd4a9a4e40aab-isolated",
+        "internal": true
+      }
+    ],
+    "mounts": [
+      {
+        "source": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/cache/images/x86_64/pylint-dev__astroid-1866/check-4cb394ac/request.json",
+        "destination": "/request.json",
+        "rw": false
+      },
+      {
+        "source": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/cache/images/x86_64/pylint-dev__astroid-1866/check-4cb394ac/output",
+        "destination": "/output",
+        "rw": true
+      }
+    ],
+    "environment_names": [
+      "AGENTLAB_SWEBENCH_WORKER",
+      "AGENTLAB_EVAL_API_KEY",
+      "AGENTLAB_EVAL_BASE_URL",
+      "PATH",
+      "TZ",
+      "PYTHONPATH",
+      "HOME",
+      "AGENTLAB_CONTAINER_SANDBOX"
+    ],
+    "instance_id": "pylint-dev__astroid-1866",
+    "task_fields": [
+      "base_commit",
+      "instance_id",
+      "problem_statement",
+      "repo"
+    ],
+    "check_only": true,
+    "visible_git_commit_count": "5255"
+  },
+  {
+    "observed_at": "2026-10-09T17:54:07.381789+00:00",
+    "container_id": "bfc7e9bb3a72808951568bfd48e4332a1c1e6a82668a1f5b886760fee47ef1ed",
+    "name": "agentlab-swe-7feb454dd4a9a4e40aab-relay",
+    "kind": "model_relay",
+    "image_id": "sha256:71334df5947aab989a1ae96bfad5162c57dac67827ce3ad079fad17c585fe042",
+    "user": "agentlab",
+    "privileged": false,
+    "cap_drop": [
+      "ALL"
+    ],
+    "security_opt": [
+      "no-new-privileges:true"
+    ],
+    "networks": [
+      {
+        "name": "agentlab-swe-7feb454dd4a9a4e40aab-isolated",
+        "internal": true
+      },
+      {
+        "name": "bridge",
+        "internal": false
+      }
+    ],
+    "mounts": [],
+    "environment_names": [
+      "RELAY_API_KEY",
+      "RELAY_PROVIDER",
+      "RELAY_MODEL",
+      "PATH",
+      "TZ",
+      "PYTHONPATH",
+      "HOME",
+      "AGENTLAB_CONTAINER_SANDBOX"
+    ]
+  },
+  {
+    "observed_at": "2026-10-09T17:54:07.388365+00:00",
+    "container_id": "3e6df18fdfd86a44cab14ac4ba400249ab3301ab266dc731e070ad0fe32ec0a1",
+    "name": "agentlab-swe-6073b63662bed21b0dd3",
+    "kind": "solver",
+    "image_id": "sha256:39022ae082a1fe74a1ba7e13024abe1af5fb24d274e06b8a2ba70b321efa9c49",
+    "user": "agentlab",
+    "privileged": false,
+    "cap_drop": [
+      "ALL"
+    ],
+    "security_opt": [
+      "no-new-privileges:true"
+    ],
+    "networks": [
+      {
+        "name": "agentlab-swe-6073b63662bed21b0dd3-isolated",
+        "internal": true
+      }
+    ],
+    "mounts": [
+      {
+        "source": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/runs/20261010-011920-fb204411/instances/sqlfluff__sqlfluff-1763/attempts/1/output",
+        "destination": "/output",
+        "rw": true
+      },
+      {
+        "source": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/runs/20261010-011920-fb204411/instances/sqlfluff__sqlfluff-1763/attempts/1/request.json",
+        "destination": "/request.json",
+        "rw": false
+      }
+    ],
+    "environment_names": [
+      "AGENTLAB_SWEBENCH_WORKER",
+      "AGENTLAB_EVAL_API_KEY",
+      "AGENTLAB_EVAL_BASE_URL",
+      "PATH",
+      "TZ",
+      "PYTHONPATH",
+      "HOME",
+      "AGENTLAB_CONTAINER_SANDBOX"
+    ],
+    "instance_id": "sqlfluff__sqlfluff-1763",
+    "task_fields": [
+      "base_commit",
+      "instance_id",
+      "problem_statement",
+      "repo"
+    ],
+    "check_only": false,
+    "visible_git_commit_count": "1"
+  },
+  {
+    "observed_at": "2026-10-09T17:54:07.549044+00:00",
+    "container_id": "9fa9ce6af6bec3886cb78f9320f974954c1893db258a8ebb9ed6a20bdc6fcf69",
+    "name": "agentlab-swe-6073b63662bed21b0dd3-relay",
+    "kind": "model_relay",
+    "image_id": "sha256:39022ae082a1fe74a1ba7e13024abe1af5fb24d274e06b8a2ba70b321efa9c49",
+    "user": "agentlab",
+    "privileged": false,
+    "cap_drop": [
+      "ALL"
+    ],
+    "security_opt": [
+      "no-new-privileges:true"
+    ],
+    "networks": [
+      {
+        "name": "agentlab-swe-6073b63662bed21b0dd3-isolated",
+        "internal": true
+      },
+      {
+        "name": "bridge",
+        "internal": false
+      }
+    ],
+    "mounts": [],
+    "environment_names": [
+      "RELAY_API_KEY",
+      "RELAY_PROVIDER",
+      "RELAY_MODEL",
+      "PATH",
+      "TZ",
+      "PYTHONPATH",
+      "HOME",
+      "AGENTLAB_CONTAINER_SANDBOX"
+    ]
+  },
+  {
+    "observed_at": "2026-10-09T18:25:02.791432+00:00",
+    "container_id": "8d582bf0b48e27a364b7f28ea7442368ce680bbed2fe85b0e20770b018454f74",
+    "name": "agentlab-swe-b4e0b3b5711086db1ec8",
+    "kind": "solver",
+    "image_id": "sha256:0a5725ced30cb6ddbc552c088fdaa9da56586999e9d7dd9d5d00a595fcd50deb",
+    "user": "agentlab",
+    "privileged": false,
+    "cap_drop": [
+      "ALL"
+    ],
+    "security_opt": [
+      "no-new-privileges:true"
+    ],
+    "networks": [
+      {
+        "name": "agentlab-swe-b4e0b3b5711086db1ec8-isolated",
+        "internal": true
+      }
+    ],
+    "mounts": [
+      {
+        "source": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/runs/20261010-011920-fb204411/instances/pvlib__pvlib-python-1707/attempts/1/request.json",
+        "destination": "/request.json",
+        "rw": false
+      },
+      {
+        "source": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/runs/20261010-011920-fb204411/instances/pvlib__pvlib-python-1707/attempts/1/output",
+        "destination": "/output",
+        "rw": true
+      }
+    ],
+    "environment_names": [
+      "AGENTLAB_SWEBENCH_WORKER",
+      "AGENTLAB_EVAL_API_KEY",
+      "AGENTLAB_EVAL_BASE_URL",
+      "PATH",
+      "TZ",
+      "PYTHONPATH",
+      "HOME",
+      "AGENTLAB_CONTAINER_SANDBOX"
+    ],
+    "instance_id": "pvlib__pvlib-python-1707",
+    "task_fields": [
+      "base_commit",
+      "instance_id",
+      "problem_statement",
+      "repo"
+    ],
+    "check_only": false,
+    "run_id": "20261010-011920-fb204411",
+    "visible_git_commit_count": "1"
+  },
+  {
+    "observed_at": "2026-10-09T18:25:02.895233+00:00",
+    "container_id": "17644e5ae8628a55bd3dc9837aaf1fdab5d7898e6ae4eedbc577e006824c2645",
+    "name": "agentlab-swe-b4e0b3b5711086db1ec8-relay",
+    "kind": "model_relay",
+    "image_id": "sha256:a84eefe039a6fb40a83c9e451715d73a989e80eb5de04dd5c93fd8a42eb17b4a",
+    "user": "10001:10001",
+    "privileged": false,
+    "cap_drop": [
+      "ALL"
+    ],
+    "security_opt": [
+      "no-new-privileges:true"
+    ],
+    "networks": [
+      {
+        "name": "agentlab-swe-b4e0b3b5711086db1ec8-isolated",
+        "internal": true
+      },
+      {
+        "name": "bridge",
+        "internal": false
+      }
+    ],
+    "mounts": [],
+    "environment_names": [
+      "PYTHONPATH",
+      "RELAY_API_KEY",
+      "RELAY_PROVIDER",
+      "RELAY_MODEL",
+      "PATH"
+    ]
+  },
+  {
+    "observed_at": "2026-10-09T18:40:34.170710+00:00",
+    "container_id": "2a92ce86620c38809080fb4a5b87f7bedad7d1b82a8b5d09b9bc9062f0c198a6",
+    "name": "agentlab-swe-b97eee0ab36747aeb245-relay",
+    "kind": "model_relay",
+    "image_id": "sha256:a84eefe039a6fb40a83c9e451715d73a989e80eb5de04dd5c93fd8a42eb17b4a",
+    "user": "10001:10001",
+    "privileged": false,
+    "cap_drop": [
+      "ALL"
+    ],
+    "security_opt": [
+      "no-new-privileges:true"
+    ],
+    "networks": [
+      {
+        "name": "agentlab-swe-b97eee0ab36747aeb245-isolated",
+        "internal": true
+      },
+      {
+        "name": "bridge",
+        "internal": false
+      }
+    ],
+    "mounts": [],
+    "environment_names": [
+      "PYTHONPATH",
+      "RELAY_API_KEY",
+      "RELAY_PROVIDER",
+      "RELAY_MODEL",
+      "PATH"
+    ]
+  },
+  {
+    "observed_at": "2026-10-09T18:40:50.924431+00:00",
+    "container_id": "d44ab25d1a66ac86d57d6a7d573289845b197a52c32b7d2dc35cef3c3244b5ce",
+    "name": "agentlab-swe-b97eee0ab36747aeb245",
+    "kind": "solver",
+    "image_id": "sha256:f654706e2128c6418f50261d4530470ae0ece855b2680f2301de2e32ecb99b1e",
+    "user": "agentlab",
+    "privileged": false,
+    "cap_drop": [
+      "ALL"
+    ],
+    "security_opt": [
+      "no-new-privileges:true"
+    ],
+    "networks": [
+      {
+        "name": "agentlab-swe-b97eee0ab36747aeb245-isolated",
+        "internal": true
+      }
+    ],
+    "mounts": [
+      {
+        "source": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/runs/20261010-011920-fb204411/instances/pvlib__pvlib-python-1854/attempts/1/request.json",
+        "destination": "/request.json",
+        "rw": false
+      },
+      {
+        "source": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/runs/20261010-011920-fb204411/instances/pvlib__pvlib-python-1854/attempts/1/output",
+        "destination": "/output",
+        "rw": true
+      }
+    ],
+    "environment_names": [
+      "AGENTLAB_SWEBENCH_WORKER",
+      "AGENTLAB_EVAL_API_KEY",
+      "AGENTLAB_EVAL_BASE_URL",
+      "PATH",
+      "TZ",
+      "PIP_CONSTRAINT",
+      "PYTHONPATH",
+      "HOME",
+      "AGENTLAB_CONTAINER_SANDBOX"
+    ],
+    "instance_id": "pvlib__pvlib-python-1854",
+    "task_fields": [
+      "base_commit",
+      "instance_id",
+      "problem_statement",
+      "repo"
+    ],
+    "check_only": false,
+    "run_id": "20261010-011920-fb204411",
+    "visible_git_commit_count": "1"
+  },
+  {
+    "observed_at": "2026-10-09T18:44:04.142910+00:00",
+    "container_id": "b65c7d23701d49247445fce11c6cbef72733ebedb1c60a7a2e174308c59092dd",
+    "name": "agentlab-swe-74fa890beca1ee5c876a-relay",
+    "kind": "model_relay",
+    "image_id": "sha256:feda827001eaf610baf47c4e614fac106e7eb3954ac10779682bcc73c452ffcb",
+    "user": "10001:10001",
+    "privileged": false,
+    "cap_drop": [
+      "ALL"
+    ],
+    "security_opt": [
+      "no-new-privileges:true"
+    ],
+    "networks": [
+      {
+        "name": "agentlab-swe-74fa890beca1ee5c876a-isolated",
+        "internal": true
+      },
+      {
+        "name": "bridge",
+        "internal": false
+      }
+    ],
+    "mounts": [],
+    "environment_names": [
+      "PYTHONPATH",
+      "RELAY_API_KEY",
+      "RELAY_PROVIDER",
+      "RELAY_MODEL",
+      "PATH"
+    ]
+  },
+  {
+    "observed_at": "2026-10-09T18:44:20.759710+00:00",
+    "container_id": "da5e86e15e4baa0b7276e09c64c6439f251a06f1d2b58a4384eb0133f92ee6e7",
+    "name": "agentlab-swe-74fa890beca1ee5c876a",
+    "kind": "solver",
+    "image_id": "sha256:a732178cad40ceac0b85569deb99af8abb17a043c07277406760e5f42e4efd73",
+    "user": "agentlab",
+    "privileged": false,
+    "cap_drop": [
+      "ALL"
+    ],
+    "security_opt": [
+      "no-new-privileges:true"
+    ],
+    "networks": [
+      {
+        "name": "agentlab-swe-74fa890beca1ee5c876a-isolated",
+        "internal": true
+      }
+    ],
+    "mounts": [
+      {
+        "source": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/campaigns/2026-10-10/final-environments/a876fd280b28d5ea1bde9314416b219bce803a57726c1a1f2d67e2491bd573db/sqlfluff__sqlfluff-1625/check/request.json",
+        "destination": "/request.json",
+        "rw": false
+      },
+      {
+        "source": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/campaigns/2026-10-10/final-environments/a876fd280b28d5ea1bde9314416b219bce803a57726c1a1f2d67e2491bd573db/sqlfluff__sqlfluff-1625/check/output",
+        "destination": "/output",
+        "rw": true
+      }
+    ],
+    "environment_names": [
+      "AGENTLAB_SWEBENCH_WORKER",
+      "AGENTLAB_EVAL_API_KEY",
+      "AGENTLAB_EVAL_BASE_URL",
+      "PATH",
+      "TZ",
+      "PYTHONPATH",
+      "HOME",
+      "AGENTLAB_CONTAINER_SANDBOX"
+    ],
+    "instance_id": "sqlfluff__sqlfluff-1625",
+    "task_fields": [
+      "base_commit",
+      "instance_id",
+      "problem_statement",
+      "repo"
+    ],
+    "check_only": true,
+    "run_id": null,
+    "visible_git_commit_count": "5925"
+  },
+  {
+    "observed_at": "2026-10-09T18:45:33.897986+00:00",
+    "container_id": "ccf6e7f4bfa043405bb3008a0b957b029ac00fcd9ee3dc1a06d7c5001153d0db",
+    "name": "agentlab-swe-ea8072d13815cb9d1ef7-relay",
+    "kind": "model_relay",
+    "image_id": "sha256:a84eefe039a6fb40a83c9e451715d73a989e80eb5de04dd5c93fd8a42eb17b4a",
+    "user": "10001:10001",
+    "privileged": false,
+    "cap_drop": [
+      "ALL"
+    ],
+    "security_opt": [
+      "no-new-privileges:true"
+    ],
+    "networks": [
+      {
+        "name": "agentlab-swe-ea8072d13815cb9d1ef7-isolated",
+        "internal": true
+      },
+      {
+        "name": "bridge",
+        "internal": false
+      }
+    ],
+    "mounts": [],
+    "environment_names": [
+      "PYTHONPATH",
+      "RELAY_API_KEY",
+      "RELAY_PROVIDER",
+      "RELAY_MODEL",
+      "PATH"
+    ]
+  },
+  {
+    "observed_at": "2026-10-09T18:46:11.825498+00:00",
+    "container_id": "24cac2a7f4f07456b47c72ed9a851485cea54fb79e07bfa72ee14e6ee01dc826",
+    "name": "agentlab-swe-ea8072d13815cb9d1ef7",
+    "kind": "solver",
+    "image_id": "sha256:d0fb1b01aac9e11c8a57a5be2587a9b55aa3432217ef63ea614b4db6752d2f2d",
+    "user": "agentlab",
+    "privileged": false,
+    "cap_drop": [
+      "ALL"
+    ],
+    "security_opt": [
+      "no-new-privileges:true"
+    ],
+    "networks": [
+      {
+        "name": "agentlab-swe-ea8072d13815cb9d1ef7-isolated",
+        "internal": true
+      }
+    ],
+    "mounts": [
+      {
+        "source": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/runs/20261010-011920-fb204411/instances/pvlib__pvlib-python-1154/attempts/1/request.json",
+        "destination": "/request.json",
+        "rw": false
+      },
+      {
+        "source": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/runs/20261010-011920-fb204411/instances/pvlib__pvlib-python-1154/attempts/1/output",
+        "destination": "/output",
+        "rw": true
+      }
+    ],
+    "environment_names": [
+      "AGENTLAB_SWEBENCH_WORKER",
+      "AGENTLAB_EVAL_API_KEY",
+      "AGENTLAB_EVAL_BASE_URL",
+      "PATH",
+      "TZ",
+      "PIP_CONSTRAINT",
+      "PYTHONPATH",
+      "HOME",
+      "AGENTLAB_CONTAINER_SANDBOX"
+    ],
+    "instance_id": "pvlib__pvlib-python-1154",
+    "task_fields": [
+      "base_commit",
+      "instance_id",
+      "problem_statement",
+      "repo"
+    ],
+    "check_only": false,
+    "run_id": "20261010-011920-fb204411",
+    "visible_git_commit_count": "1"
+  },
+  {
+    "observed_at": "2026-10-09T18:49:58.063010+00:00",
+    "container_id": "372540b71fdf9cadb61967116917f41ea2b28307176fa315e421fb7505d6617a",
+    "name": "agentlab-swe-6869c24aa4661de12639-relay",
+    "kind": "model_relay",
+    "image_id": "sha256:feda827001eaf610baf47c4e614fac106e7eb3954ac10779682bcc73c452ffcb",
+    "user": "10001:10001",
+    "privileged": false,
+    "cap_drop": [
+      "ALL"
+    ],
+    "security_opt": [
+      "no-new-privileges:true"
+    ],
+    "networks": [
+      {
+        "name": "agentlab-swe-6869c24aa4661de12639-isolated",
+        "internal": true
+      },
+      {
+        "name": "bridge",
+        "internal": false
+      }
+    ],
+    "mounts": [],
+    "environment_names": [
+      "PYTHONPATH",
+      "RELAY_API_KEY",
+      "RELAY_PROVIDER",
+      "RELAY_MODEL",
+      "PATH"
+    ]
+  },
+  {
+    "observed_at": "2026-10-09T18:56:30.193365+00:00",
+    "container_id": "3e7a1af02feb78f834e73316105c6edc3dabd4b7025f0e852a8a0436a7bee5f0",
+    "name": "agentlab-swe-0d63d430aa2c37a92a74-relay",
+    "kind": "model_relay",
+    "image_id": "sha256:a84eefe039a6fb40a83c9e451715d73a989e80eb5de04dd5c93fd8a42eb17b4a",
+    "user": "10001:10001",
+    "privileged": false,
+    "cap_drop": [
+      "ALL"
+    ],
+    "security_opt": [
+      "no-new-privileges:true"
+    ],
+    "networks": [
+      {
+        "name": "agentlab-swe-0d63d430aa2c37a92a74-isolated",
+        "internal": true
+      },
+      {
+        "name": "bridge",
+        "internal": false
+      }
+    ],
+    "mounts": [],
+    "environment_names": [
+      "PYTHONPATH",
+      "RELAY_API_KEY",
+      "RELAY_PROVIDER",
+      "RELAY_MODEL",
+      "PATH"
+    ]
+  },
+  {
+    "observed_at": "2026-10-09T18:56:49.016784+00:00",
+    "container_id": "03fd735adc772877c9fd0222bb3e55c50951b22633493b23b335d290f43872e6",
+    "name": "agentlab-swe-0d63d430aa2c37a92a74",
+    "kind": "solver",
+    "image_id": "sha256:b296d0a40d1b4cf425ad40491ec621eef14ddf85763e599dafa19fe2f24b80a8",
+    "user": "agentlab",
+    "privileged": false,
+    "cap_drop": [
+      "ALL"
+    ],
+    "security_opt": [
+      "no-new-privileges:true"
+    ],
+    "networks": [
+      {
+        "name": "agentlab-swe-0d63d430aa2c37a92a74-isolated",
+        "internal": true
+      }
+    ],
+    "mounts": [
+      {
+        "source": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/runs/20261010-011920-fb204411/instances/pylint-dev__astroid-1978/attempts/1/request.json",
+        "destination": "/request.json",
+        "rw": false
+      },
+      {
+        "source": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/runs/20261010-011920-fb204411/instances/pylint-dev__astroid-1978/attempts/1/output",
+        "destination": "/output",
+        "rw": true
+      }
+    ],
+    "environment_names": [
+      "AGENTLAB_SWEBENCH_WORKER",
+      "AGENTLAB_EVAL_API_KEY",
+      "AGENTLAB_EVAL_BASE_URL",
+      "PATH",
+      "TZ",
+      "PIP_CONSTRAINT",
+      "PYTHONPATH",
+      "HOME",
+      "AGENTLAB_CONTAINER_SANDBOX"
+    ],
+    "instance_id": "pylint-dev__astroid-1978",
+    "task_fields": [
+      "base_commit",
+      "instance_id",
+      "problem_statement",
+      "repo"
+    ],
+    "check_only": false,
+    "run_id": "20261010-011920-fb204411",
+    "visible_git_commit_count": "1"
+  },
+  {
+    "observed_at": "2026-10-09T19:01:55.015332+00:00",
+    "container_id": "cf478169b6f9fba97e7e39ac8e28d32ffae0972e8b99662a6d016e60e2e06bff",
+    "name": "agentlab-swe-60f1ea40165dc18d712e-relay",
+    "kind": "model_relay",
+    "image_id": "sha256:a84eefe039a6fb40a83c9e451715d73a989e80eb5de04dd5c93fd8a42eb17b4a",
+    "user": "10001:10001",
+    "privileged": false,
+    "cap_drop": [
+      "ALL"
+    ],
+    "security_opt": [
+      "no-new-privileges:true"
+    ],
+    "networks": [
+      {
+        "name": "agentlab-swe-60f1ea40165dc18d712e-isolated",
+        "internal": true
+      },
+      {
+        "name": "bridge",
+        "internal": false
+      }
+    ],
+    "mounts": [],
+    "environment_names": [
+      "PYTHONPATH",
+      "RELAY_API_KEY",
+      "RELAY_PROVIDER",
+      "RELAY_MODEL",
+      "PATH"
+    ]
+  },
+  {
+    "observed_at": "2026-10-09T19:02:12.657340+00:00",
+    "container_id": "b298949e25e353ef2caff50f71b0bf07d39b9ca978bc6950fab6393a409faf6d",
+    "name": "agentlab-swe-60f1ea40165dc18d712e",
+    "kind": "solver",
+    "image_id": "sha256:ebf30a231fe06772504a62a1aef162e762d74a6df626b155c8c57c7f418ea61d",
+    "user": "agentlab",
+    "privileged": false,
+    "cap_drop": [
+      "ALL"
+    ],
+    "security_opt": [
+      "no-new-privileges:true"
+    ],
+    "networks": [
+      {
+        "name": "agentlab-swe-60f1ea40165dc18d712e-isolated",
+        "internal": true
+      }
+    ],
+    "mounts": [
+      {
+        "source": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/runs/20261010-011920-fb204411/instances/pylint-dev__astroid-1333/attempts/1/request.json",
+        "destination": "/request.json",
+        "rw": false
+      },
+      {
+        "source": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/runs/20261010-011920-fb204411/instances/pylint-dev__astroid-1333/attempts/1/output",
+        "destination": "/output",
+        "rw": true
+      }
+    ],
+    "environment_names": [
+      "AGENTLAB_SWEBENCH_WORKER",
+      "AGENTLAB_EVAL_API_KEY",
+      "AGENTLAB_EVAL_BASE_URL",
+      "PATH",
+      "TZ",
+      "PIP_CONSTRAINT",
+      "PYTHONPATH",
+      "HOME",
+      "AGENTLAB_CONTAINER_SANDBOX"
+    ],
+    "instance_id": "pylint-dev__astroid-1333",
+    "task_fields": [
+      "base_commit",
+      "instance_id",
+      "problem_statement",
+      "repo"
+    ],
+    "check_only": false,
+    "run_id": "20261010-011920-fb204411",
+    "visible_git_commit_count": "1"
+  },
+  {
+    "observed_at": "2026-10-09T19:03:43.937338+00:00",
+    "container_id": "21afd081b81825cf519c8fba220b9361633ff775f14c19eb0d8582f38c2b292f",
+    "name": "agentlab-swe-7d36ec3554483e82056c",
+    "kind": "solver",
+    "image_id": "sha256:1d8576ac9e2645ac381509c5880e584df4cc271c2ca398bfbc4eb65a9abce921",
+    "user": "agentlab",
+    "privileged": false,
+    "cap_drop": [
+      "ALL"
+    ],
+    "security_opt": [
+      "no-new-privileges:true"
+    ],
+    "networks": [
+      {
+        "name": "agentlab-swe-7d36ec3554483e82056c-isolated",
+        "internal": true
+      }
+    ],
+    "mounts": [
+      {
+        "source": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/campaigns/2026-10-10/final-environments/047951c4bb6e640473eae33a0c0a97b295a21af3967b072f9df4412c86dd5fb5/sqlfluff__sqlfluff-1625/check/request.json",
+        "destination": "/request.json",
+        "rw": false
+      },
+      {
+        "source": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/campaigns/2026-10-10/final-environments/047951c4bb6e640473eae33a0c0a97b295a21af3967b072f9df4412c86dd5fb5/sqlfluff__sqlfluff-1625/check/output",
+        "destination": "/output",
+        "rw": true
+      }
+    ],
+    "environment_names": [
+      "AGENTLAB_SWEBENCH_WORKER",
+      "AGENTLAB_EVAL_API_KEY",
+      "AGENTLAB_EVAL_BASE_URL",
+      "PATH",
+      "TZ",
+      "PIP_CONSTRAINT",
+      "PYTHONPATH",
+      "HOME",
+      "AGENTLAB_CONTAINER_SANDBOX"
+    ],
+    "instance_id": "sqlfluff__sqlfluff-1625",
+    "task_fields": [
+      "base_commit",
+      "instance_id",
+      "problem_statement",
+      "repo"
+    ],
+    "check_only": true,
+    "run_id": null,
+    "visible_git_commit_count": "5925"
+  },
+  {
+    "observed_at": "2026-10-09T19:03:44.251735+00:00",
+    "container_id": "45d6b1767f1e886c8c84fa6a7c1d086845caa85a096efa99536046d51c6c9d6f",
+    "name": "agentlab-swe-7d36ec3554483e82056c-relay",
+    "kind": "model_relay",
+    "image_id": "sha256:d4878b16073e21dd0539713f81acac1206570cf285aa657987c9c6a17a1dc922",
+    "user": "10001:10001",
+    "privileged": false,
+    "cap_drop": [
+      "ALL"
+    ],
+    "security_opt": [
+      "no-new-privileges:true"
+    ],
+    "networks": [
+      {
+        "name": "agentlab-swe-7d36ec3554483e82056c-isolated",
+        "internal": true
+      },
+      {
+        "name": "bridge",
+        "internal": false
+      }
+    ],
+    "mounts": [],
+    "environment_names": [
+      "PYTHONPATH",
+      "RELAY_API_KEY",
+      "RELAY_PROVIDER",
+      "RELAY_MODEL",
+      "PATH"
+    ]
+  },
+  {
+    "observed_at": "2026-10-09T19:06:16.149922+00:00",
+    "container_id": "95b569645ca9ad7eacb1476ba1e3d79ff041e41f603ed3b0b96ce03ab8970e90",
+    "name": "agentlab-swe-658008f9214f9a18dd4f-relay",
+    "kind": "model_relay",
+    "image_id": "sha256:d4878b16073e21dd0539713f81acac1206570cf285aa657987c9c6a17a1dc922",
+    "user": "10001:10001",
+    "privileged": false,
+    "cap_drop": [
+      "ALL"
+    ],
+    "security_opt": [
+      "no-new-privileges:true"
+    ],
+    "networks": [
+      {
+        "name": "agentlab-swe-658008f9214f9a18dd4f-isolated",
+        "internal": true
+      },
+      {
+        "name": "bridge",
+        "internal": false
+      }
+    ],
+    "mounts": [],
+    "environment_names": [
+      "PYTHONPATH",
+      "RELAY_API_KEY",
+      "RELAY_PROVIDER",
+      "RELAY_MODEL",
+      "PATH"
+    ]
+  },
+  {
+    "observed_at": "2026-10-09T19:10:23.925861+00:00",
+    "container_id": "560ebb652e51a11eb44fcd586e10a2ff1a9ff44fee14e0301cdcfc37ba16c095",
+    "name": "agentlab-swe-4d35f61dde2a4da0009a",
+    "kind": "solver",
+    "image_id": "sha256:0cfcc7d57802c9f4de54424b10b4c985445482117fedd1e1703768598cb456e5",
+    "user": "agentlab",
+    "privileged": false,
+    "cap_drop": [
+      "ALL"
+    ],
+    "security_opt": [
+      "no-new-privileges:true"
+    ],
+    "networks": [
+      {
+        "name": "agentlab-swe-4d35f61dde2a4da0009a-isolated",
+        "internal": true
+      }
+    ],
+    "mounts": [
+      {
+        "source": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/campaigns/2026-10-10/final-environments/047951c4bb6e640473eae33a0c0a97b295a21af3967b072f9df4412c86dd5fb5/sqlfluff__sqlfluff-1733/check/request.json",
+        "destination": "/request.json",
+        "rw": false
+      },
+      {
+        "source": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/campaigns/2026-10-10/final-environments/047951c4bb6e640473eae33a0c0a97b295a21af3967b072f9df4412c86dd5fb5/sqlfluff__sqlfluff-1733/check/output",
+        "destination": "/output",
+        "rw": true
+      }
+    ],
+    "environment_names": [
+      "AGENTLAB_SWEBENCH_WORKER",
+      "AGENTLAB_EVAL_API_KEY",
+      "AGENTLAB_EVAL_BASE_URL",
+      "PATH",
+      "TZ",
+      "PIP_CONSTRAINT",
+      "PYTHONPATH",
+      "HOME",
+      "AGENTLAB_CONTAINER_SANDBOX"
+    ],
+    "instance_id": "sqlfluff__sqlfluff-1733",
+    "task_fields": [
+      "base_commit",
+      "instance_id",
+      "problem_statement",
+      "repo"
+    ],
+    "check_only": true,
+    "run_id": null,
+    "visible_git_commit_count": "5925"
+  },
+  {
+    "observed_at": "2026-10-09T19:10:24.221343+00:00",
+    "container_id": "c3e0ecd4430e45e0f8820fdf27c17e223cd0afb587387bb50a108ac05c717906",
+    "name": "agentlab-swe-4d35f61dde2a4da0009a-relay",
+    "kind": "model_relay",
+    "image_id": "sha256:d4878b16073e21dd0539713f81acac1206570cf285aa657987c9c6a17a1dc922",
+    "user": "10001:10001",
+    "privileged": false,
+    "cap_drop": [
+      "ALL"
+    ],
+    "security_opt": [
+      "no-new-privileges:true"
+    ],
+    "networks": [
+      {
+        "name": "agentlab-swe-4d35f61dde2a4da0009a-isolated",
+        "internal": true
+      },
+      {
+        "name": "bridge",
+        "internal": false
+      }
+    ],
+    "mounts": [],
+    "environment_names": [
+      "PYTHONPATH",
+      "RELAY_API_KEY",
+      "RELAY_PROVIDER",
+      "RELAY_MODEL",
+      "PATH"
+    ]
+  },
+  {
+    "observed_at": "2026-10-09T19:12:43.036694+00:00",
+    "container_id": "79a3b72bbc1fad86f5a60b99422b95d7cbde06e8c6ae190c4ed2e5d7552226eb",
+    "name": "agentlab-swe-e149070eaa778f166f90-relay",
+    "kind": "model_relay",
+    "image_id": "sha256:d4878b16073e21dd0539713f81acac1206570cf285aa657987c9c6a17a1dc922",
+    "user": "10001:10001",
+    "privileged": false,
+    "cap_drop": [
+      "ALL"
+    ],
+    "security_opt": [
+      "no-new-privileges:true"
+    ],
+    "networks": [
+      {
+        "name": "agentlab-swe-e149070eaa778f166f90-isolated",
+        "internal": true
+      },
+      {
+        "name": "bridge",
+        "internal": false
+      }
+    ],
+    "mounts": [],
+    "environment_names": [
+      "PYTHONPATH",
+      "RELAY_API_KEY",
+      "RELAY_PROVIDER",
+      "RELAY_MODEL",
+      "PATH"
+    ]
+  },
+  {
+    "observed_at": "2026-10-09T19:12:59.720786+00:00",
+    "container_id": "10917037ce199f3c136a6e31163c633f5df75f03a8cd95e6b617bcdf4a105159",
+    "name": "agentlab-swe-e149070eaa778f166f90",
+    "kind": "solver",
+    "image_id": "sha256:4d23daf8b819b2155c464c1b7b820ce24585fc582456dab9b8fdc9b8439c8177",
+    "user": "agentlab",
+    "privileged": false,
+    "cap_drop": [
+      "ALL"
+    ],
+    "security_opt": [
+      "no-new-privileges:true"
+    ],
+    "networks": [
+      {
+        "name": "agentlab-swe-e149070eaa778f166f90-isolated",
+        "internal": true
+      }
+    ],
+    "mounts": [
+      {
+        "source": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/campaigns/2026-10-10/final-environments/047951c4bb6e640473eae33a0c0a97b295a21af3967b072f9df4412c86dd5fb5/sqlfluff__sqlfluff-1517/check/output",
+        "destination": "/output",
+        "rw": true
+      },
+      {
+        "source": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/campaigns/2026-10-10/final-environments/047951c4bb6e640473eae33a0c0a97b295a21af3967b072f9df4412c86dd5fb5/sqlfluff__sqlfluff-1517/check/request.json",
+        "destination": "/request.json",
+        "rw": false
+      }
+    ],
+    "environment_names": [
+      "AGENTLAB_SWEBENCH_WORKER",
+      "AGENTLAB_EVAL_API_KEY",
+      "AGENTLAB_EVAL_BASE_URL",
+      "PATH",
+      "TZ",
+      "PIP_CONSTRAINT",
+      "PYTHONPATH",
+      "HOME",
+      "AGENTLAB_CONTAINER_SANDBOX"
+    ],
+    "instance_id": "sqlfluff__sqlfluff-1517",
+    "task_fields": [
+      "base_commit",
+      "instance_id",
+      "problem_statement",
+      "repo"
+    ],
+    "check_only": true,
+    "run_id": null,
+    "visible_git_commit_count": "5925"
+  },
+  {
+    "observed_at": "2026-10-09T19:15:46.719119+00:00",
+    "container_id": "7d154b9b2998fb7476e9f24dcbc500bcbf7b42279858fa2123409987ac0fd21d",
+    "name": "agentlab-swe-1c66a6289cde851c2882-relay",
+    "kind": "model_relay",
+    "image_id": "sha256:a84eefe039a6fb40a83c9e451715d73a989e80eb5de04dd5c93fd8a42eb17b4a",
+    "user": "10001:10001",
+    "privileged": false,
+    "cap_drop": [
+      "ALL"
+    ],
+    "security_opt": [
+      "no-new-privileges:true"
+    ],
+    "networks": [
+      {
+        "name": "agentlab-swe-1c66a6289cde851c2882-isolated",
+        "internal": true
+      },
+      {
+        "name": "bridge",
+        "internal": false
+      }
+    ],
+    "mounts": [],
+    "environment_names": [
+      "PYTHONPATH",
+      "RELAY_API_KEY",
+      "RELAY_PROVIDER",
+      "RELAY_MODEL",
+      "PATH"
+    ]
+  },
+  {
+    "observed_at": "2026-10-09T19:16:04.201251+00:00",
+    "container_id": "46da32b526c9f6f1fd729ddb9b0da8fe9f59a1b9e4db09dc900b6bcb4045f01a",
+    "name": "agentlab-swe-1c66a6289cde851c2882",
+    "kind": "solver",
+    "image_id": "sha256:c953e407f6d788ec23a05edb9729381eab930549eb24b1b93dfc877e73f2a554",
+    "user": "agentlab",
+    "privileged": false,
+    "cap_drop": [
+      "ALL"
+    ],
+    "security_opt": [
+      "no-new-privileges:true"
+    ],
+    "networks": [
+      {
+        "name": "agentlab-swe-1c66a6289cde851c2882-isolated",
+        "internal": true
+      }
+    ],
+    "mounts": [
+      {
+        "source": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/runs/20261010-011920-fb204411/instances/pylint-dev__astroid-1196/attempts/1/request.json",
+        "destination": "/request.json",
+        "rw": false
+      },
+      {
+        "source": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/runs/20261010-011920-fb204411/instances/pylint-dev__astroid-1196/attempts/1/output",
+        "destination": "/output",
+        "rw": true
+      }
+    ],
+    "environment_names": [
+      "AGENTLAB_SWEBENCH_WORKER",
+      "AGENTLAB_EVAL_API_KEY",
+      "AGENTLAB_EVAL_BASE_URL",
+      "PATH",
+      "TZ",
+      "PIP_CONSTRAINT",
+      "PYTHONPATH",
+      "HOME",
+      "AGENTLAB_CONTAINER_SANDBOX"
+    ],
+    "instance_id": "pylint-dev__astroid-1196",
+    "task_fields": [
+      "base_commit",
+      "instance_id",
+      "problem_statement",
+      "repo"
+    ],
+    "check_only": false,
+    "run_id": "20261010-011920-fb204411",
+    "visible_git_commit_count": "1"
+  },
+  {
+    "observed_at": "2026-10-09T19:18:29.992687+00:00",
+    "container_id": "a0cf0b50203edac04e4fc9c009f3c3cf8871945eb6a414408574020f7a3d1366",
+    "name": "agentlab-swe-6748874f23763ceb379f-relay",
+    "kind": "model_relay",
+    "image_id": "sha256:e4bbc11dd175f60dea2cb09c7ab300ad1146a3156818ce778f83138e3fdf4b2e",
+    "user": "10001:10001",
+    "privileged": false,
+    "cap_drop": [
+      "ALL"
+    ],
+    "security_opt": [
+      "no-new-privileges:true"
+    ],
+    "networks": [
+      {
+        "name": "agentlab-swe-6748874f23763ceb379f-isolated",
+        "internal": true
+      },
+      {
+        "name": "bridge",
+        "internal": false
+      }
+    ],
+    "mounts": [],
+    "environment_names": [
+      "PYTHONPATH",
+      "RELAY_API_KEY",
+      "RELAY_PROVIDER",
+      "RELAY_MODEL",
+      "PATH"
+    ]
+  },
+  {
+    "observed_at": "2026-10-09T19:19:03.402507+00:00",
+    "container_id": "dcc0958d66a055b23bd52bc22365270df30fcaa0cff55ed6c47c95d4b25f3e6f",
+    "name": "agentlab-swe-ae5e457700fefcdd1e32",
+    "kind": "solver",
+    "image_id": "sha256:2f9e58d157b10d0219d9564ebc61e4a97adf6086475ef3959b61579332564f86",
+    "user": "agentlab",
+    "privileged": false,
+    "cap_drop": [
+      "ALL"
+    ],
+    "security_opt": [
+      "no-new-privileges:true"
+    ],
+    "networks": [
+      {
+        "name": "agentlab-swe-ae5e457700fefcdd1e32-isolated",
+        "internal": true
+      }
+    ],
+    "mounts": [
+      {
+        "source": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/campaigns/2026-10-10/final-environments/41eca0e9439f6e8f3c569688a1b9806dca959fbff9a7a6a6861803b795a35059/sqlfluff__sqlfluff-2419/check/request.json",
+        "destination": "/request.json",
+        "rw": false
+      },
+      {
+        "source": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/campaigns/2026-10-10/final-environments/41eca0e9439f6e8f3c569688a1b9806dca959fbff9a7a6a6861803b795a35059/sqlfluff__sqlfluff-2419/check/output",
+        "destination": "/output",
+        "rw": true
+      }
+    ],
+    "environment_names": [
+      "AGENTLAB_SWEBENCH_WORKER",
+      "AGENTLAB_EVAL_API_KEY",
+      "AGENTLAB_EVAL_BASE_URL",
+      "PATH",
+      "TZ",
+      "PIP_CONSTRAINT",
+      "PYTHONPATH",
+      "HOME",
+      "AGENTLAB_CONTAINER_SANDBOX"
+    ],
+    "instance_id": "sqlfluff__sqlfluff-2419",
+    "task_fields": [
+      "base_commit",
+      "instance_id",
+      "problem_statement",
+      "repo"
+    ],
+    "check_only": true,
+    "run_id": null,
+    "visible_git_commit_count": "5925"
+  },
+  {
+    "observed_at": "2026-10-09T19:19:03.632403+00:00",
+    "container_id": "39ba03ba5274cf89c86811c1e8d7b1d3cee0a097df66eebe26f9d927be78c477",
+    "name": "agentlab-swe-ae5e457700fefcdd1e32-relay",
+    "kind": "model_relay",
+    "image_id": "sha256:e4bbc11dd175f60dea2cb09c7ab300ad1146a3156818ce778f83138e3fdf4b2e",
+    "user": "10001:10001",
+    "privileged": false,
+    "cap_drop": [
+      "ALL"
+    ],
+    "security_opt": [
+      "no-new-privileges:true"
+    ],
+    "networks": [
+      {
+        "name": "agentlab-swe-ae5e457700fefcdd1e32-isolated",
+        "internal": true
+      },
+      {
+        "name": "bridge",
+        "internal": false
+      }
+    ],
+    "mounts": [],
+    "environment_names": [
+      "PYTHONPATH",
+      "RELAY_API_KEY",
+      "RELAY_PROVIDER",
+      "RELAY_MODEL",
+      "PATH"
+    ]
+  },
+  {
+    "observed_at": "2026-10-09T19:19:54.310751+00:00",
+    "container_id": "80ad7f3e875cbf7bb6d597769523bcf1e50916bc0a29dc95b3239266a7c3e204",
+    "name": "agentlab-swe-a4835ead6b451f1becdb",
+    "kind": "solver",
+    "image_id": "sha256:2e5b3b7dc62d10f75d98f464b134d22ac2b17c6fc76bb5c953607178ab7b957f",
+    "user": "agentlab",
+    "privileged": false,
+    "cap_drop": [
+      "ALL"
+    ],
+    "security_opt": [
+      "no-new-privileges:true"
+    ],
+    "networks": [
+      {
+        "name": "agentlab-swe-a4835ead6b451f1becdb-isolated",
+        "internal": true
+      }
+    ],
+    "mounts": [
+      {
+        "source": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/campaigns/2026-10-10/final-environments/41eca0e9439f6e8f3c569688a1b9806dca959fbff9a7a6a6861803b795a35059/sqlfluff__sqlfluff-1733/check/request.json",
+        "destination": "/request.json",
+        "rw": false
+      },
+      {
+        "source": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/campaigns/2026-10-10/final-environments/41eca0e9439f6e8f3c569688a1b9806dca959fbff9a7a6a6861803b795a35059/sqlfluff__sqlfluff-1733/check/output",
+        "destination": "/output",
+        "rw": true
+      }
+    ],
+    "environment_names": [
+      "AGENTLAB_SWEBENCH_WORKER",
+      "AGENTLAB_EVAL_API_KEY",
+      "AGENTLAB_EVAL_BASE_URL",
+      "PATH",
+      "TZ",
+      "PIP_CONSTRAINT",
+      "PYTHONPATH",
+      "HOME",
+      "AGENTLAB_CONTAINER_SANDBOX"
+    ],
+    "instance_id": "sqlfluff__sqlfluff-1733",
+    "task_fields": [
+      "base_commit",
+      "instance_id",
+      "problem_statement",
+      "repo"
+    ],
+    "check_only": true,
+    "run_id": null,
+    "visible_git_commit_count": "5925"
+  },
+  {
+    "observed_at": "2026-10-09T19:19:54.511315+00:00",
+    "container_id": "69e4cae67d0d6853f66790cc0003a6c62bee2dd09c279bf4ea4196fbf0f888db",
+    "name": "agentlab-swe-a4835ead6b451f1becdb-relay",
+    "kind": "model_relay",
+    "image_id": "sha256:e4bbc11dd175f60dea2cb09c7ab300ad1146a3156818ce778f83138e3fdf4b2e",
+    "user": "10001:10001",
+    "privileged": false,
+    "cap_drop": [
+      "ALL"
+    ],
+    "security_opt": [
+      "no-new-privileges:true"
+    ],
+    "networks": [
+      {
+        "name": "agentlab-swe-a4835ead6b451f1becdb-isolated",
+        "internal": true
+      },
+      {
+        "name": "bridge",
+        "internal": false
+      }
+    ],
+    "mounts": [],
+    "environment_names": [
+      "PYTHONPATH",
+      "RELAY_API_KEY",
+      "RELAY_PROVIDER",
+      "RELAY_MODEL",
+      "PATH"
+    ]
+  },
+  {
+    "observed_at": "2026-10-09T19:20:44.752843+00:00",
+    "container_id": "552adf4f02f49a2ded85695d00cacd80e8da79decb4e9b80bbf7e084a9b44f41",
+    "name": "agentlab-swe-8f4134b7c272b1abc9f5",
+    "kind": "solver",
+    "image_id": "sha256:b5153a8c52ba0147a4296c5c1caf3546477f590c4234b26413fc94fcadaaedf6",
+    "user": "agentlab",
+    "privileged": false,
+    "cap_drop": [
+      "ALL"
+    ],
+    "security_opt": [
+      "no-new-privileges:true"
+    ],
+    "networks": [
+      {
+        "name": "agentlab-swe-8f4134b7c272b1abc9f5-isolated",
+        "internal": true
+      }
+    ],
+    "mounts": [
+      {
+        "source": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/campaigns/2026-10-10/final-environments/41eca0e9439f6e8f3c569688a1b9806dca959fbff9a7a6a6861803b795a35059/sqlfluff__sqlfluff-1517/check/request.json",
+        "destination": "/request.json",
+        "rw": false
+      },
+      {
+        "source": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/campaigns/2026-10-10/final-environments/41eca0e9439f6e8f3c569688a1b9806dca959fbff9a7a6a6861803b795a35059/sqlfluff__sqlfluff-1517/check/output",
+        "destination": "/output",
+        "rw": true
+      }
+    ],
+    "environment_names": [
+      "AGENTLAB_SWEBENCH_WORKER",
+      "AGENTLAB_EVAL_API_KEY",
+      "AGENTLAB_EVAL_BASE_URL",
+      "PATH",
+      "TZ",
+      "PIP_CONSTRAINT",
+      "PYTHONPATH",
+      "HOME",
+      "AGENTLAB_CONTAINER_SANDBOX"
+    ],
+    "instance_id": "sqlfluff__sqlfluff-1517",
+    "task_fields": [
+      "base_commit",
+      "instance_id",
+      "problem_statement",
+      "repo"
+    ],
+    "check_only": true,
+    "run_id": null,
+    "visible_git_commit_count": "5925"
+  },
+  {
+    "observed_at": "2026-10-09T19:20:45.046626+00:00",
+    "container_id": "8fd9c8427b7dc4ca9cb370a5adc35a0b80497046c801b001d441ff692e18306f",
+    "name": "agentlab-swe-8f4134b7c272b1abc9f5-relay",
+    "kind": "model_relay",
+    "image_id": "sha256:e4bbc11dd175f60dea2cb09c7ab300ad1146a3156818ce778f83138e3fdf4b2e",
+    "user": "10001:10001",
+    "privileged": false,
+    "cap_drop": [
+      "ALL"
+    ],
+    "security_opt": [
+      "no-new-privileges:true"
+    ],
+    "networks": [
+      {
+        "name": "agentlab-swe-8f4134b7c272b1abc9f5-isolated",
+        "internal": true
+      },
+      {
+        "name": "bridge",
+        "internal": false
+      }
+    ],
+    "mounts": [],
+    "environment_names": [
+      "PYTHONPATH",
+      "RELAY_API_KEY",
+      "RELAY_PROVIDER",
+      "RELAY_MODEL",
+      "PATH"
+    ]
+  },
+  {
+    "observed_at": "2026-10-09T19:22:25.648757+00:00",
+    "container_id": "05bf240c324dd75de895a4509fa1018fba3d045cc2bf9a1ffe6dfafbf2d6cb18",
+    "name": "agentlab-swe-10b982df017cd488c248-relay",
+    "kind": "model_relay",
+    "image_id": "sha256:a84eefe039a6fb40a83c9e451715d73a989e80eb5de04dd5c93fd8a42eb17b4a",
+    "user": "10001:10001",
+    "privileged": false,
+    "cap_drop": [
+      "ALL"
+    ],
+    "security_opt": [
+      "no-new-privileges:true"
+    ],
+    "networks": [
+      {
+        "name": "agentlab-swe-10b982df017cd488c248-isolated",
+        "internal": true
+      },
+      {
+        "name": "bridge",
+        "internal": false
+      }
+    ],
+    "mounts": [],
+    "environment_names": [
+      "PYTHONPATH",
+      "RELAY_API_KEY",
+      "RELAY_PROVIDER",
+      "RELAY_MODEL",
+      "PATH"
+    ]
+  },
+  {
+    "observed_at": "2026-10-09T19:22:42.088450+00:00",
+    "container_id": "1984fac58083c85a25b89fc195e60626fcbfd1dc2e78d782481e87f98db12d22",
+    "name": "agentlab-swe-10b982df017cd488c248",
+    "kind": "solver",
+    "image_id": "sha256:6a307ff95a39284bf32fd1266b9c8282bcff0aef45ef2ebe8bf3249dd71de9e4",
+    "user": "agentlab",
+    "privileged": false,
+    "cap_drop": [
+      "ALL"
+    ],
+    "security_opt": [
+      "no-new-privileges:true"
+    ],
+    "networks": [
+      {
+        "name": "agentlab-swe-10b982df017cd488c248-isolated",
+        "internal": true
+      }
+    ],
+    "mounts": [
+      {
+        "source": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/runs/20261010-011920-fb204411/instances/pylint-dev__astroid-1866/attempts/1/request.json",
+        "destination": "/request.json",
+        "rw": false
+      },
+      {
+        "source": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/runs/20261010-011920-fb204411/instances/pylint-dev__astroid-1866/attempts/1/output",
+        "destination": "/output",
+        "rw": true
+      }
+    ],
+    "environment_names": [
+      "AGENTLAB_SWEBENCH_WORKER",
+      "AGENTLAB_EVAL_API_KEY",
+      "AGENTLAB_EVAL_BASE_URL",
+      "PATH",
+      "TZ",
+      "PIP_CONSTRAINT",
+      "PYTHONPATH",
+      "HOME",
+      "AGENTLAB_CONTAINER_SANDBOX"
+    ],
+    "instance_id": "pylint-dev__astroid-1866",
+    "task_fields": [
+      "base_commit",
+      "instance_id",
+      "problem_statement",
+      "repo"
+    ],
+    "check_only": false,
+    "run_id": "20261010-011920-fb204411",
+    "visible_git_commit_count": "1"
+  },
+  {
+    "observed_at": "2026-10-09T19:23:49.023015+00:00",
+    "container_id": "8aca061f3df83dfd9232119e4c4c71d46d5dec422701de793a2ce37bc20b2cb9",
+    "name": "agentlab-swe-4433e72dd3ef93cbe416",
+    "kind": "solver",
+    "image_id": "sha256:4adbc651279fdd2db0ee9059a4a0921f62da22e69b2be37b7993c807922fa021",
+    "user": "agentlab",
+    "privileged": false,
+    "cap_drop": [
+      "ALL"
+    ],
+    "security_opt": [
+      "no-new-privileges:true"
+    ],
+    "networks": [
+      {
+        "name": "agentlab-swe-4433e72dd3ef93cbe416-isolated",
+        "internal": true
+      }
+    ],
+    "mounts": [
+      {
+        "source": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/campaigns/2026-10-10/final-environments/41eca0e9439f6e8f3c569688a1b9806dca959fbff9a7a6a6861803b795a35059/sqlfluff__sqlfluff-1763/check/request.json",
+        "destination": "/request.json",
+        "rw": false
+      },
+      {
+        "source": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/campaigns/2026-10-10/final-environments/41eca0e9439f6e8f3c569688a1b9806dca959fbff9a7a6a6861803b795a35059/sqlfluff__sqlfluff-1763/check/output",
+        "destination": "/output",
+        "rw": true
+      }
+    ],
+    "environment_names": [
+      "AGENTLAB_SWEBENCH_WORKER",
+      "AGENTLAB_EVAL_API_KEY",
+      "AGENTLAB_EVAL_BASE_URL",
+      "PATH",
+      "TZ",
+      "PIP_CONSTRAINT",
+      "PYTHONPATH",
+      "HOME",
+      "AGENTLAB_CONTAINER_SANDBOX"
+    ],
+    "instance_id": "sqlfluff__sqlfluff-1763",
+    "task_fields": [
+      "base_commit",
+      "instance_id",
+      "problem_statement",
+      "repo"
+    ],
+    "check_only": true,
+    "run_id": null,
+    "visible_git_commit_count": "5925"
+  },
+  {
+    "observed_at": "2026-10-09T19:23:49.277549+00:00",
+    "container_id": "962e46a92216ec97f2a0e9e449e47f485cda2ae88e6968f2c6acc231d37de029",
+    "name": "agentlab-swe-4433e72dd3ef93cbe416-relay",
+    "kind": "model_relay",
+    "image_id": "sha256:e4bbc11dd175f60dea2cb09c7ab300ad1146a3156818ce778f83138e3fdf4b2e",
+    "user": "10001:10001",
+    "privileged": false,
+    "cap_drop": [
+      "ALL"
+    ],
+    "security_opt": [
+      "no-new-privileges:true"
+    ],
+    "networks": [
+      {
+        "name": "agentlab-swe-4433e72dd3ef93cbe416-isolated",
+        "internal": true
+      },
+      {
+        "name": "bridge",
+        "internal": false
+      }
+    ],
+    "mounts": [],
+    "environment_names": [
+      "PYTHONPATH",
+      "RELAY_API_KEY",
+      "RELAY_PROVIDER",
+      "RELAY_MODEL",
+      "PATH"
+    ]
+  },
+  {
+    "observed_at": "2026-10-09T19:26:04.354924+00:00",
+    "container_id": "25551a01a4497cf5346ba55eed58f318c458145cedda8bee82d872f4b3a3a2ac",
+    "name": "agentlab-swe-39e054a6bbbb97093518",
+    "kind": "solver",
+    "image_id": "sha256:bcfbe040d98c1373a9926285338b3f537b58d72780f7a5f8d7b97b2d3f8c6cc9",
+    "user": "agentlab",
+    "privileged": false,
+    "cap_drop": [
+      "ALL"
+    ],
+    "security_opt": [
+      "no-new-privileges:true"
+    ],
+    "networks": [
+      {
+        "name": "agentlab-swe-39e054a6bbbb97093518-isolated",
+        "internal": true
+      }
+    ],
+    "mounts": [
+      {
+        "source": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/campaigns/2026-10-10/final-environments/41eca0e9439f6e8f3c569688a1b9806dca959fbff9a7a6a6861803b795a35059/marshmallow-code__marshmallow-1359/check/request.json",
+        "destination": "/request.json",
+        "rw": false
+      },
+      {
+        "source": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/campaigns/2026-10-10/final-environments/41eca0e9439f6e8f3c569688a1b9806dca959fbff9a7a6a6861803b795a35059/marshmallow-code__marshmallow-1359/check/output",
+        "destination": "/output",
+        "rw": true
+      }
+    ],
+    "environment_names": [
+      "AGENTLAB_SWEBENCH_WORKER",
+      "AGENTLAB_EVAL_API_KEY",
+      "AGENTLAB_EVAL_BASE_URL",
+      "PATH",
+      "TZ",
+      "PIP_CONSTRAINT",
+      "PYTHONPATH",
+      "HOME",
+      "AGENTLAB_CONTAINER_SANDBOX"
+    ],
+    "instance_id": "marshmallow-code__marshmallow-1359",
+    "task_fields": [
+      "base_commit",
+      "instance_id",
+      "problem_statement",
+      "repo"
+    ],
+    "check_only": true,
+    "run_id": null,
+    "visible_git_commit_count": "3598"
+  },
+  {
+    "observed_at": "2026-10-09T19:26:04.813305+00:00",
+    "container_id": "5e435b994d7e4f2b0b344e02818ada9f6eb6fd750aacf9dd890e7d11eb22f4b4",
+    "name": "agentlab-swe-39e054a6bbbb97093518-relay",
+    "kind": "model_relay",
+    "image_id": "sha256:e4bbc11dd175f60dea2cb09c7ab300ad1146a3156818ce778f83138e3fdf4b2e",
+    "user": "10001:10001",
+    "privileged": false,
+    "cap_drop": [
+      "ALL"
+    ],
+    "security_opt": [
+      "no-new-privileges:true"
+    ],
+    "networks": [
+      {
+        "name": "agentlab-swe-39e054a6bbbb97093518-isolated",
+        "internal": true
+      },
+      {
+        "name": "bridge",
+        "internal": false
+      }
+    ],
+    "mounts": [],
+    "environment_names": [
+      "PYTHONPATH",
+      "RELAY_API_KEY",
+      "RELAY_PROVIDER",
+      "RELAY_MODEL",
+      "PATH"
+    ]
+  },
+  {
+    "observed_at": "2026-10-09T19:26:21.784192+00:00",
+    "container_id": "dae1a3d1a2605a48597763fe5b09ad829663824858676f7cf6563a65e663da18",
+    "name": "agentlab-swe-4d8f81a6df8910f15153-relay",
+    "kind": "model_relay",
+    "image_id": "sha256:a84eefe039a6fb40a83c9e451715d73a989e80eb5de04dd5c93fd8a42eb17b4a",
+    "user": "10001:10001",
+    "privileged": false,
+    "cap_drop": [
+      "ALL"
+    ],
+    "security_opt": [
+      "no-new-privileges:true"
+    ],
+    "networks": [
+      {
+        "name": "agentlab-swe-4d8f81a6df8910f15153-isolated",
+        "internal": true
+      },
+      {
+        "name": "bridge",
+        "internal": false
+      }
+    ],
+    "mounts": [],
+    "environment_names": [
+      "PYTHONPATH",
+      "RELAY_API_KEY",
+      "RELAY_PROVIDER",
+      "RELAY_MODEL",
+      "PATH"
+    ]
+  },
+  {
+    "observed_at": "2026-10-09T19:26:58.099526+00:00",
+    "container_id": "208b1a050c1ec726ed77adaa8a8ef252c507c7177f425bca531c02c0a7b8d142",
+    "name": "agentlab-swe-4d8f81a6df8910f15153",
+    "kind": "solver",
+    "image_id": "sha256:c4b65448b4a20a9dcb9edd80e4ec27dcfd3ebfe0234825a3ed81db775dee9b42",
+    "user": "agentlab",
+    "privileged": false,
+    "cap_drop": [
+      "ALL"
+    ],
+    "security_opt": [
+      "no-new-privileges:true"
+    ],
+    "networks": [
+      {
+        "name": "agentlab-swe-4d8f81a6df8910f15153-isolated",
+        "internal": true
+      }
+    ],
+    "mounts": [
+      {
+        "source": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/runs/20261010-011920-fb204411/instances/pylint-dev__astroid-1268/attempts/1/request.json",
+        "destination": "/request.json",
+        "rw": false
+      },
+      {
+        "source": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/runs/20261010-011920-fb204411/instances/pylint-dev__astroid-1268/attempts/1/output",
+        "destination": "/output",
+        "rw": true
+      }
+    ],
+    "environment_names": [
+      "AGENTLAB_SWEBENCH_WORKER",
+      "AGENTLAB_EVAL_API_KEY",
+      "AGENTLAB_EVAL_BASE_URL",
+      "PATH",
+      "TZ",
+      "PIP_CONSTRAINT",
+      "PYTHONPATH",
+      "HOME",
+      "AGENTLAB_CONTAINER_SANDBOX"
+    ],
+    "instance_id": "pylint-dev__astroid-1268",
+    "task_fields": [
+      "base_commit",
+      "instance_id",
+      "problem_statement",
+      "repo"
+    ],
+    "check_only": false,
+    "run_id": "20261010-011920-fb204411",
+    "visible_git_commit_count": "1"
+  },
+  {
+    "observed_at": "2026-10-09T19:28:41.609368+00:00",
+    "container_id": "f4c3c88698b280820b8bdbb446c8b94b5ab9bb6c95bc27ca8d7bba7464538c53",
+    "name": "agentlab-swe-ace677782acd542afd9a-relay",
+    "kind": "model_relay",
+    "image_id": "sha256:e4bbc11dd175f60dea2cb09c7ab300ad1146a3156818ce778f83138e3fdf4b2e",
+    "user": "10001:10001",
+    "privileged": false,
+    "cap_drop": [
+      "ALL"
+    ],
+    "security_opt": [
+      "no-new-privileges:true"
+    ],
+    "networks": [
+      {
+        "name": "agentlab-swe-ace677782acd542afd9a-isolated",
+        "internal": true
+      },
+      {
+        "name": "bridge",
+        "internal": false
+      }
+    ],
+    "mounts": [],
+    "environment_names": [
+      "PYTHONPATH",
+      "RELAY_API_KEY",
+      "RELAY_PROVIDER",
+      "RELAY_MODEL",
+      "PATH"
+    ]
+  },
+  {
+    "observed_at": "2026-10-09T19:30:36.172927+00:00",
+    "container_id": "efe5ccc99d5dc2d0a12dfc1490a613e4db556bb8af1de1b68718b2d92cc4122a",
+    "name": "agentlab-swe-7c6259c41a139d69da74-relay",
+    "kind": "model_relay",
+    "image_id": "sha256:e4bbc11dd175f60dea2cb09c7ab300ad1146a3156818ce778f83138e3fdf4b2e",
+    "user": "10001:10001",
+    "privileged": false,
+    "cap_drop": [
+      "ALL"
+    ],
+    "security_opt": [
+      "no-new-privileges:true"
+    ],
+    "networks": [
+      {
+        "name": "agentlab-swe-7c6259c41a139d69da74-isolated",
+        "internal": true
+      },
+      {
+        "name": "bridge",
+        "internal": false
+      }
+    ],
+    "mounts": [],
+    "environment_names": [
+      "PYTHONPATH",
+      "RELAY_API_KEY",
+      "RELAY_PROVIDER",
+      "RELAY_MODEL",
+      "PATH"
+    ]
+  },
+  {
+    "observed_at": "2026-10-09T19:30:54.619047+00:00",
+    "container_id": "6634f8720e1e1bf663c15119a130036ee829b9eb4c4ea2b8ce3f745b96e0a361",
+    "name": "agentlab-swe-7c6259c41a139d69da74",
+    "kind": "solver",
+    "image_id": "sha256:7fa9cb16263b7aac6412b68b50a4ca7222bed2aae9e663e3f9b362b620ee4809",
+    "user": "agentlab",
+    "privileged": false,
+    "cap_drop": [
+      "ALL"
+    ],
+    "security_opt": [
+      "no-new-privileges:true"
+    ],
+    "networks": [
+      {
+        "name": "agentlab-swe-7c6259c41a139d69da74-isolated",
+        "internal": true
+      }
+    ],
+    "mounts": [
+      {
+        "source": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/campaigns/2026-10-10/final-environments/41eca0e9439f6e8f3c569688a1b9806dca959fbff9a7a6a6861803b795a35059/pvlib__pvlib-python-1707/check/request.json",
+        "destination": "/request.json",
+        "rw": false
+      },
+      {
+        "source": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/campaigns/2026-10-10/final-environments/41eca0e9439f6e8f3c569688a1b9806dca959fbff9a7a6a6861803b795a35059/pvlib__pvlib-python-1707/check/output",
+        "destination": "/output",
+        "rw": true
+      }
+    ],
+    "environment_names": [
+      "AGENTLAB_SWEBENCH_WORKER",
+      "AGENTLAB_EVAL_API_KEY",
+      "AGENTLAB_EVAL_BASE_URL",
+      "PATH",
+      "TZ",
+      "PIP_CONSTRAINT",
+      "PYTHONPATH",
+      "HOME",
+      "AGENTLAB_CONTAINER_SANDBOX"
+    ],
+    "instance_id": "pvlib__pvlib-python-1707",
+    "task_fields": [
+      "base_commit",
+      "instance_id",
+      "problem_statement",
+      "repo"
+    ],
+    "check_only": true,
+    "run_id": null,
+    "visible_git_commit_count": "1786"
+  },
+  {
+    "observed_at": "2026-10-09T19:32:03.366249+00:00",
+    "container_id": "9e7fa5e9f4396ba80a4b1e3d5886dd92b3d950e2f1299ac0cc643feb4c14267d",
+    "name": "agentlab-swe-6b34a0588654e0c033e5-relay",
+    "kind": "model_relay",
+    "image_id": "sha256:a84eefe039a6fb40a83c9e451715d73a989e80eb5de04dd5c93fd8a42eb17b4a",
+    "user": "10001:10001",
+    "privileged": false,
+    "cap_drop": [
+      "ALL"
+    ],
+    "security_opt": [
+      "no-new-privileges:true"
+    ],
+    "networks": [
+      {
+        "name": "agentlab-swe-6b34a0588654e0c033e5-isolated",
+        "internal": true
+      },
+      {
+        "name": "bridge",
+        "internal": false
+      }
+    ],
+    "mounts": [],
+    "environment_names": [
+      "PYTHONPATH",
+      "RELAY_API_KEY",
+      "RELAY_PROVIDER",
+      "RELAY_MODEL",
+      "PATH"
+    ]
+  },
+  {
+    "observed_at": "2026-10-09T19:32:39.220040+00:00",
+    "container_id": "2df005486a822854b91f34fbbdc3168cad73a49b3388b8631e5e47e8e871ea2a",
+    "name": "agentlab-swe-6b34a0588654e0c033e5",
+    "kind": "solver",
+    "image_id": "sha256:fbc02b8606d69cbfe0acb89f1a551ef8b4d6085d1edabd37da165e0429ba742f",
+    "user": "agentlab",
+    "privileged": false,
+    "cap_drop": [
+      "ALL"
+    ],
+    "security_opt": [
+      "no-new-privileges:true"
+    ],
+    "networks": [
+      {
+        "name": "agentlab-swe-6b34a0588654e0c033e5-isolated",
+        "internal": true
+      }
+    ],
+    "mounts": [
+      {
+        "source": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/runs/20261010-011920-fb204411/instances/pyvista__pyvista-4315/attempts/1/request.json",
+        "destination": "/request.json",
+        "rw": false
+      },
+      {
+        "source": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/runs/20261010-011920-fb204411/instances/pyvista__pyvista-4315/attempts/1/output",
+        "destination": "/output",
+        "rw": true
+      }
+    ],
+    "environment_names": [
+      "AGENTLAB_SWEBENCH_WORKER",
+      "AGENTLAB_EVAL_API_KEY",
+      "AGENTLAB_EVAL_BASE_URL",
+      "PATH",
+      "TZ",
+      "PYTHONPATH",
+      "HOME",
+      "AGENTLAB_CONTAINER_SANDBOX"
+    ],
+    "instance_id": "pyvista__pyvista-4315",
+    "task_fields": [
+      "base_commit",
+      "instance_id",
+      "problem_statement",
+      "repo"
+    ],
+    "check_only": false,
+    "run_id": "20261010-011920-fb204411",
+    "visible_git_commit_count": "1"
+  },
+  {
+    "observed_at": "2026-10-09T19:34:10.029181+00:00",
+    "container_id": "6ceee4825d79ad828926d5d7a638a13ec80aec22ff889560521a407beb26e230",
+    "name": "agentlab-swe-8f5fcf53a3974ea40f5a",
+    "kind": "solver",
+    "image_id": "sha256:d5f653eb0dd0f5cc50cca87311e31f8991c6f44b7db9caad5545e355672b56ee",
+    "user": "agentlab",
+    "privileged": false,
+    "cap_drop": [
+      "ALL"
+    ],
+    "security_opt": [
+      "no-new-privileges:true"
+    ],
+    "networks": [
+      {
+        "name": "agentlab-swe-8f5fcf53a3974ea40f5a-isolated",
+        "internal": true
+      }
+    ],
+    "mounts": [
+      {
+        "source": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/campaigns/2026-10-10/final-environments/41eca0e9439f6e8f3c569688a1b9806dca959fbff9a7a6a6861803b795a35059/pvlib__pvlib-python-1072/check/request.json",
+        "destination": "/request.json",
+        "rw": false
+      },
+      {
+        "source": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/campaigns/2026-10-10/final-environments/41eca0e9439f6e8f3c569688a1b9806dca959fbff9a7a6a6861803b795a35059/pvlib__pvlib-python-1072/check/output",
+        "destination": "/output",
+        "rw": true
+      }
+    ],
+    "environment_names": [
+      "AGENTLAB_SWEBENCH_WORKER",
+      "AGENTLAB_EVAL_API_KEY",
+      "AGENTLAB_EVAL_BASE_URL",
+      "PATH",
+      "TZ",
+      "PIP_CONSTRAINT",
+      "PYTHONPATH",
+      "HOME",
+      "AGENTLAB_CONTAINER_SANDBOX"
+    ],
+    "instance_id": "pvlib__pvlib-python-1072",
+    "task_fields": [
+      "base_commit",
+      "instance_id",
+      "problem_statement",
+      "repo"
+    ],
+    "check_only": true,
+    "run_id": null,
+    "visible_git_commit_count": "1786"
+  },
+  {
+    "observed_at": "2026-10-09T19:34:10.418540+00:00",
+    "container_id": "df779ec5707224fd64d1b04e5de1986d2d4384d6394fe4e44090f7cb1db80e24",
+    "name": "agentlab-swe-8f5fcf53a3974ea40f5a-relay",
+    "kind": "model_relay",
+    "image_id": "sha256:e4bbc11dd175f60dea2cb09c7ab300ad1146a3156818ce778f83138e3fdf4b2e",
+    "user": "10001:10001",
+    "privileged": false,
+    "cap_drop": [
+      "ALL"
+    ],
+    "security_opt": [
+      "no-new-privileges:true"
+    ],
+    "networks": [
+      {
+        "name": "agentlab-swe-8f5fcf53a3974ea40f5a-isolated",
+        "internal": true
+      },
+      {
+        "name": "bridge",
+        "internal": false
+      }
+    ],
+    "mounts": [],
+    "environment_names": [
+      "PYTHONPATH",
+      "RELAY_API_KEY",
+      "RELAY_PROVIDER",
+      "RELAY_MODEL",
+      "PATH"
+    ]
+  },
+  {
+    "observed_at": "2026-10-09T19:37:05.076859+00:00",
+    "container_id": "c46b9e6008c2f5d2ea1431e1adbeb8bcdabce53165511abe8293bd76d3cf107e",
+    "name": "agentlab-swe-cd2deb5ce97ee5e000a0-relay",
+    "kind": "model_relay",
+    "image_id": "sha256:e4bbc11dd175f60dea2cb09c7ab300ad1146a3156818ce778f83138e3fdf4b2e",
+    "user": "10001:10001",
+    "privileged": false,
+    "cap_drop": [
+      "ALL"
+    ],
+    "security_opt": [
+      "no-new-privileges:true"
+    ],
+    "networks": [
+      {
+        "name": "agentlab-swe-cd2deb5ce97ee5e000a0-isolated",
+        "internal": true
+      },
+      {
+        "name": "bridge",
+        "internal": false
+      }
+    ],
+    "mounts": [],
+    "environment_names": [
+      "PYTHONPATH",
+      "RELAY_API_KEY",
+      "RELAY_PROVIDER",
+      "RELAY_MODEL",
+      "PATH"
+    ]
+  },
+  {
+    "observed_at": "2026-10-09T19:37:21.490507+00:00",
+    "container_id": "eb3955a76d4ea4e7dc1261ce23c7f6552bf7fdf9c056f39c373e43de97f13303",
+    "name": "agentlab-swe-cd2deb5ce97ee5e000a0",
+    "kind": "solver",
+    "image_id": "sha256:8e6e689a0f9e6bbc5fce386cf23b15a2e54e4871ed731c98a37d5d9a90033a3f",
+    "user": "agentlab",
+    "privileged": false,
+    "cap_drop": [
+      "ALL"
+    ],
+    "security_opt": [
+      "no-new-privileges:true"
+    ],
+    "networks": [
+      {
+        "name": "agentlab-swe-cd2deb5ce97ee5e000a0-isolated",
+        "internal": true
+      }
+    ],
+    "mounts": [
+      {
+        "source": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/campaigns/2026-10-10/final-environments/41eca0e9439f6e8f3c569688a1b9806dca959fbff9a7a6a6861803b795a35059/pvlib__pvlib-python-1606/check/request.json",
+        "destination": "/request.json",
+        "rw": false
+      },
+      {
+        "source": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/campaigns/2026-10-10/final-environments/41eca0e9439f6e8f3c569688a1b9806dca959fbff9a7a6a6861803b795a35059/pvlib__pvlib-python-1606/check/output",
+        "destination": "/output",
+        "rw": true
+      }
+    ],
+    "environment_names": [
+      "AGENTLAB_SWEBENCH_WORKER",
+      "AGENTLAB_EVAL_API_KEY",
+      "AGENTLAB_EVAL_BASE_URL",
+      "PATH",
+      "TZ",
+      "PIP_CONSTRAINT",
+      "PYTHONPATH",
+      "HOME",
+      "AGENTLAB_CONTAINER_SANDBOX"
+    ],
+    "instance_id": "pvlib__pvlib-python-1606",
+    "task_fields": [
+      "base_commit",
+      "instance_id",
+      "problem_statement",
+      "repo"
+    ],
+    "check_only": true,
+    "run_id": null,
+    "visible_git_commit_count": "1786"
+  },
+  {
+    "observed_at": "2026-10-09T19:38:01.261911+00:00",
+    "container_id": "424a952260b76f6b600c0910c100ea3b4d955ef3baec0be0707ed047ca84a6e2",
+    "name": "agentlab-swe-1acda5c86f14f8bbccfb-relay",
+    "kind": "model_relay",
+    "image_id": "sha256:a84eefe039a6fb40a83c9e451715d73a989e80eb5de04dd5c93fd8a42eb17b4a",
+    "user": "10001:10001",
+    "privileged": false,
+    "cap_drop": [
+      "ALL"
+    ],
+    "security_opt": [
+      "no-new-privileges:true"
+    ],
+    "networks": [
+      {
+        "name": "agentlab-swe-1acda5c86f14f8bbccfb-isolated",
+        "internal": true
+      },
+      {
+        "name": "bridge",
+        "internal": false
+      }
+    ],
+    "mounts": [],
+    "environment_names": [
+      "PYTHONPATH",
+      "RELAY_API_KEY",
+      "RELAY_PROVIDER",
+      "RELAY_MODEL",
+      "PATH"
+    ]
+  },
+  {
+    "observed_at": "2026-10-09T19:38:37.359338+00:00",
+    "container_id": "0bc5624025be16940c38573079e2f85e7f64f4c651a69b63eb27ddbc98b7db7c",
+    "name": "agentlab-swe-1acda5c86f14f8bbccfb",
+    "kind": "solver",
+    "image_id": "sha256:ee603b50cea8e009209c73950beb4323a1e7c6acb35b9841ecb5c192a2ba4e86",
+    "user": "agentlab",
+    "privileged": false,
+    "cap_drop": [
+      "ALL"
+    ],
+    "security_opt": [
+      "no-new-privileges:true"
+    ],
+    "networks": [
+      {
+        "name": "agentlab-swe-1acda5c86f14f8bbccfb-isolated",
+        "internal": true
+      }
+    ],
+    "mounts": [
+      {
+        "source": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/runs/20261010-011920-fb204411/instances/pydicom__pydicom-1694/attempts/1/output",
+        "destination": "/output",
+        "rw": true
+      },
+      {
+        "source": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/runs/20261010-011920-fb204411/instances/pydicom__pydicom-1694/attempts/1/request.json",
+        "destination": "/request.json",
+        "rw": false
+      }
+    ],
+    "environment_names": [
+      "AGENTLAB_SWEBENCH_WORKER",
+      "AGENTLAB_EVAL_API_KEY",
+      "AGENTLAB_EVAL_BASE_URL",
+      "PATH",
+      "TZ",
+      "PIP_CONSTRAINT",
+      "PYTHONPATH",
+      "HOME",
+      "AGENTLAB_CONTAINER_SANDBOX"
+    ],
+    "instance_id": "pydicom__pydicom-1694",
+    "task_fields": [
+      "base_commit",
+      "instance_id",
+      "problem_statement",
+      "repo"
+    ],
+    "check_only": false,
+    "run_id": "20261010-011920-fb204411",
+    "visible_git_commit_count": "1"
+  },
+  {
+    "observed_at": "2026-10-09T19:40:39.361243+00:00",
+    "container_id": "3a5eb081a90b12ddacd607a48d2fc74ff05ab58a987c603be636721edcd1360f",
+    "name": "agentlab-swe-b8839b9a19d5c04d034d-relay",
+    "kind": "model_relay",
+    "image_id": "sha256:e4bbc11dd175f60dea2cb09c7ab300ad1146a3156818ce778f83138e3fdf4b2e",
+    "user": "10001:10001",
+    "privileged": false,
+    "cap_drop": [
+      "ALL"
+    ],
+    "security_opt": [
+      "no-new-privileges:true"
+    ],
+    "networks": [
+      {
+        "name": "agentlab-swe-b8839b9a19d5c04d034d-isolated",
+        "internal": true
+      },
+      {
+        "name": "bridge",
+        "internal": false
+      }
+    ],
+    "mounts": [],
+    "environment_names": [
+      "PYTHONPATH",
+      "RELAY_API_KEY",
+      "RELAY_PROVIDER",
+      "RELAY_MODEL",
+      "PATH"
+    ]
+  },
+  {
+    "observed_at": "2026-10-09T19:41:14.425095+00:00",
+    "container_id": "e122732840b26c77aa1e5e9577307363f2c1632c045c9359584b999535d7bedb",
+    "name": "agentlab-swe-c031585166543dfae338-relay",
+    "kind": "model_relay",
+    "image_id": "sha256:a84eefe039a6fb40a83c9e451715d73a989e80eb5de04dd5c93fd8a42eb17b4a",
+    "user": "10001:10001",
+    "privileged": false,
+    "cap_drop": [
+      "ALL"
+    ],
+    "security_opt": [
+      "no-new-privileges:true"
+    ],
+    "networks": [
+      {
+        "name": "agentlab-swe-c031585166543dfae338-isolated",
+        "internal": true
+      },
+      {
+        "name": "bridge",
+        "internal": false
+      }
+    ],
+    "mounts": [],
+    "environment_names": [
+      "PYTHONPATH",
+      "RELAY_API_KEY",
+      "RELAY_PROVIDER",
+      "RELAY_MODEL",
+      "PATH"
+    ]
+  },
+  {
+    "observed_at": "2026-10-09T19:41:31.069108+00:00",
+    "container_id": "f23c16dba1c59031fc7c2f109685a0241cffb2bbe50fce7c89649b6c69b6b714",
+    "name": "agentlab-swe-c031585166543dfae338",
+    "kind": "solver",
+    "image_id": "sha256:c688c5e18dbab74455c85df00a40a485af9ad38b2c48eebbd9650be7e6d7dfd5",
+    "user": "agentlab",
+    "privileged": false,
+    "cap_drop": [
+      "ALL"
+    ],
+    "security_opt": [
+      "no-new-privileges:true"
+    ],
+    "networks": [
+      {
+        "name": "agentlab-swe-c031585166543dfae338-isolated",
+        "internal": true
+      }
+    ],
+    "mounts": [
+      {
+        "source": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/runs/20261010-011920-fb204411/instances/pydicom__pydicom-1413/attempts/1/request.json",
+        "destination": "/request.json",
+        "rw": false
+      },
+      {
+        "source": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/runs/20261010-011920-fb204411/instances/pydicom__pydicom-1413/attempts/1/output",
+        "destination": "/output",
+        "rw": true
+      }
+    ],
+    "environment_names": [
+      "AGENTLAB_SWEBENCH_WORKER",
+      "AGENTLAB_EVAL_API_KEY",
+      "AGENTLAB_EVAL_BASE_URL",
+      "PATH",
+      "TZ",
+      "PIP_CONSTRAINT",
+      "PYTHONPATH",
+      "HOME",
+      "AGENTLAB_CONTAINER_SANDBOX"
+    ],
+    "instance_id": "pydicom__pydicom-1413",
+    "task_fields": [
+      "base_commit",
+      "instance_id",
+      "problem_statement",
+      "repo"
+    ],
+    "check_only": false,
+    "run_id": "20261010-011920-fb204411",
+    "visible_git_commit_count": "1"
+  },
+  {
+    "observed_at": "2026-10-09T19:42:43.876497+00:00",
+    "container_id": "4ba704a6b2615501a1847df1213514d79fe93b82c9e41b3fcb5d3e1fbfebd578",
+    "name": "agentlab-swe-64176fe45a65ba52d06c-relay",
+    "kind": "model_relay",
+    "image_id": "sha256:e4bbc11dd175f60dea2cb09c7ab300ad1146a3156818ce778f83138e3fdf4b2e",
+    "user": "10001:10001",
+    "privileged": false,
+    "cap_drop": [
+      "ALL"
+    ],
+    "security_opt": [
+      "no-new-privileges:true"
+    ],
+    "networks": [
+      {
+        "name": "agentlab-swe-64176fe45a65ba52d06c-isolated",
+        "internal": true
+      },
+      {
+        "name": "bridge",
+        "internal": false
+      }
+    ],
+    "mounts": [],
+    "environment_names": [
+      "PYTHONPATH",
+      "RELAY_API_KEY",
+      "RELAY_PROVIDER",
+      "RELAY_MODEL",
+      "PATH"
+    ]
+  },
+  {
+    "observed_at": "2026-10-09T19:54:48.506948+00:00",
+    "container_id": "325dfcb0e0139e955897bf45e7c0f56dfdd1e020d1e6314f0ae2ed99da23b140",
+    "name": "agentlab-swe-a0c4ad4334c0c55bf1b1",
+    "kind": "solver",
+    "image_id": "sha256:df2c27618b538f5390073746dc85795818571b586385d93c3ccc88a93d15f0b0",
+    "user": "agentlab",
+    "privileged": false,
+    "cap_drop": [
+      "ALL"
+    ],
+    "security_opt": [
+      "no-new-privileges:true"
+    ],
+    "networks": [
+      {
+        "name": "agentlab-swe-a0c4ad4334c0c55bf1b1-isolated",
+        "internal": true
+      }
+    ],
+    "mounts": [
+      {
+        "source": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/runs/20261010-011920-fb204411/instances/marshmallow-code__marshmallow-1359/attempts/2/request.json",
+        "destination": "/request.json",
+        "rw": false
+      },
+      {
+        "source": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/runs/20261010-011920-fb204411/instances/marshmallow-code__marshmallow-1359/attempts/2/output",
+        "destination": "/output",
+        "rw": true
+      }
+    ],
+    "environment_names": [
+      "AGENTLAB_SWEBENCH_WORKER",
+      "AGENTLAB_EVAL_API_KEY",
+      "AGENTLAB_EVAL_BASE_URL",
+      "PATH",
+      "TZ",
+      "PIP_CONSTRAINT",
+      "PYTHONPATH",
+      "HOME",
+      "AGENTLAB_CONTAINER_SANDBOX"
+    ],
+    "instance_id": "marshmallow-code__marshmallow-1359",
+    "task_fields": [
+      "base_commit",
+      "instance_id",
+      "problem_statement",
+      "repo"
+    ],
+    "check_only": false,
+    "run_id": "20261010-011920-fb204411",
+    "visible_git_commit_count": "1"
+  },
+  {
+    "observed_at": "2026-10-09T19:54:48.603819+00:00",
+    "container_id": "cb504c2ff5c7c2c310ed5c661e871c793a28272f3364be4b2ae170311bb70c79",
+    "name": "agentlab-swe-a0c4ad4334c0c55bf1b1-relay",
+    "kind": "model_relay",
+    "image_id": "sha256:e4bbc11dd175f60dea2cb09c7ab300ad1146a3156818ce778f83138e3fdf4b2e",
+    "user": "10001:10001",
+    "privileged": false,
+    "cap_drop": [
+      "ALL"
+    ],
+    "security_opt": [
+      "no-new-privileges:true"
+    ],
+    "networks": [
+      {
+        "name": "agentlab-swe-a0c4ad4334c0c55bf1b1-isolated",
+        "internal": true
+      },
+      {
+        "name": "bridge",
+        "internal": false
+      }
+    ],
+    "mounts": [],
+    "environment_names": [
+      "PYTHONPATH",
+      "RELAY_API_KEY",
+      "RELAY_PROVIDER",
+      "RELAY_MODEL",
+      "PATH"
+    ]
+  },
+  {
+    "observed_at": "2026-10-09T19:57:44.590586+00:00",
+    "container_id": "010c09e8db6340c1f14781a6e4e134fd212b42261e6f7c6e16718481c835ffa0",
+    "name": "agentlab-swe-341293a5c4a993a29c76-relay",
+    "kind": "model_relay",
+    "image_id": "sha256:e4bbc11dd175f60dea2cb09c7ab300ad1146a3156818ce778f83138e3fdf4b2e",
+    "user": "10001:10001",
+    "privileged": false,
+    "cap_drop": [
+      "ALL"
+    ],
+    "security_opt": [
+      "no-new-privileges:true"
+    ],
+    "networks": [
+      {
+        "name": "agentlab-swe-341293a5c4a993a29c76-isolated",
+        "internal": true
+      },
+      {
+        "name": "bridge",
+        "internal": false
+      }
+    ],
+    "mounts": [],
+    "environment_names": [
+      "PYTHONPATH",
+      "RELAY_API_KEY",
+      "RELAY_PROVIDER",
+      "RELAY_MODEL",
+      "PATH"
+    ]
+  },
+  {
+    "observed_at": "2026-10-09T19:58:00.651686+00:00",
+    "container_id": "cf1aebf399dd8f1bb511bf0c3bed2e596dd479f45c32abd35dcc9d5abbe91597",
+    "name": "agentlab-swe-341293a5c4a993a29c76",
+    "kind": "solver",
+    "image_id": "sha256:8aa4329e0d0c1cdfeed2d27465604864b1ea56bebd2964cd893309e21365a6f6",
+    "user": "agentlab",
+    "privileged": false,
+    "cap_drop": [
+      "ALL"
+    ],
+    "security_opt": [
+      "no-new-privileges:true"
+    ],
+    "networks": [
+      {
+        "name": "agentlab-swe-341293a5c4a993a29c76-isolated",
+        "internal": true
+      }
+    ],
+    "mounts": [
+      {
+        "source": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/runs/20261010-011920-fb204411/instances/pydicom__pydicom-1413/attempts/2/output",
+        "destination": "/output",
+        "rw": true
+      },
+      {
+        "source": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/runs/20261010-011920-fb204411/instances/pydicom__pydicom-1413/attempts/2/request.json",
+        "destination": "/request.json",
+        "rw": false
+      }
+    ],
+    "environment_names": [
+      "AGENTLAB_SWEBENCH_WORKER",
+      "AGENTLAB_EVAL_API_KEY",
+      "AGENTLAB_EVAL_BASE_URL",
+      "PATH",
+      "TZ",
+      "PIP_CONSTRAINT",
+      "PYTHONPATH",
+      "HOME",
+      "AGENTLAB_CONTAINER_SANDBOX"
+    ],
+    "instance_id": "pydicom__pydicom-1413",
+    "task_fields": [
+      "base_commit",
+      "instance_id",
+      "problem_statement",
+      "repo"
+    ],
+    "check_only": false,
+    "run_id": "20261010-011920-fb204411",
+    "visible_git_commit_count": "1"
+  },
+  {
+    "observed_at": "2026-10-09T20:06:47.852463+00:00",
+    "container_id": "ccd6c0d7cbf957623eea587cc5cc82314884311f8229af88da50b3254ea0061b",
+    "name": "agentlab-swe-7fbb4a0762152ad6b659",
+    "kind": "solver",
+    "image_id": "sha256:3671681d8f89c0b46e758aa56ad53ff097f8ae990b352d12d80e21773903b858",
+    "user": "agentlab",
+    "privileged": false,
+    "cap_drop": [
+      "ALL"
+    ],
+    "security_opt": [
+      "no-new-privileges:true"
+    ],
+    "networks": [
+      {
+        "name": "agentlab-swe-7fbb4a0762152ad6b659-isolated",
+        "internal": true
+      }
+    ],
+    "mounts": [
+      {
+        "source": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/runs/20261010-011920-fb204411/instances/pydicom__pydicom-901/attempts/1/request.json",
+        "destination": "/request.json",
+        "rw": false
+      },
+      {
+        "source": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/runs/20261010-011920-fb204411/instances/pydicom__pydicom-901/attempts/1/output",
+        "destination": "/output",
+        "rw": true
+      }
+    ],
+    "environment_names": [
+      "AGENTLAB_SWEBENCH_WORKER",
+      "AGENTLAB_EVAL_API_KEY",
+      "AGENTLAB_EVAL_BASE_URL",
+      "PATH",
+      "TZ",
+      "PYTHONPATH",
+      "HOME",
+      "AGENTLAB_CONTAINER_SANDBOX"
+    ],
+    "instance_id": "pydicom__pydicom-901",
+    "task_fields": [
+      "base_commit",
+      "instance_id",
+      "problem_statement",
+      "repo"
+    ],
+    "check_only": false,
+    "run_id": "20261010-011920-fb204411",
+    "visible_git_commit_count": "1"
+  },
+  {
+    "observed_at": "2026-10-09T20:06:47.930567+00:00",
+    "container_id": "8cd1d3e40ae5f8c5dd7be731a306eb2da19aebb6e7deb75811a14b960777ed78",
+    "name": "agentlab-swe-7fbb4a0762152ad6b659-relay",
+    "kind": "model_relay",
+    "image_id": "sha256:e4bbc11dd175f60dea2cb09c7ab300ad1146a3156818ce778f83138e3fdf4b2e",
+    "user": "10001:10001",
+    "privileged": false,
+    "cap_drop": [
+      "ALL"
+    ],
+    "security_opt": [
+      "no-new-privileges:true"
+    ],
+    "networks": [
+      {
+        "name": "agentlab-swe-7fbb4a0762152ad6b659-isolated",
+        "internal": true
+      },
+      {
+        "name": "bridge",
+        "internal": false
+      }
+    ],
+    "mounts": [],
+    "environment_names": [
+      "PYTHONPATH",
+      "RELAY_API_KEY",
+      "RELAY_PROVIDER",
+      "RELAY_MODEL",
+      "PATH"
+    ]
+  },
+  {
+    "observed_at": "2026-10-09T20:11:50.153171+00:00",
+    "container_id": "453387cf60181f79bce8be395cef97ccc5ce09982ce58596d32f8df1535869ba",
+    "name": "agentlab-swe-e329d62bf84d6ab05171",
+    "kind": "solver",
+    "image_id": "sha256:c4f8659e9cc5d4cc0e07c25c293d05804cc170f6d4011edadac3914acc1331a0",
+    "user": "agentlab",
+    "privileged": false,
+    "cap_drop": [
+      "ALL"
+    ],
+    "security_opt": [
+      "no-new-privileges:true"
+    ],
+    "networks": [
+      {
+        "name": "agentlab-swe-e329d62bf84d6ab05171-isolated",
+        "internal": true
+      }
+    ],
+    "mounts": [
+      {
+        "source": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/runs/20261010-011920-fb204411/instances/pydicom__pydicom-1139/attempts/1/request.json",
+        "destination": "/request.json",
+        "rw": false
+      },
+      {
+        "source": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/runs/20261010-011920-fb204411/instances/pydicom__pydicom-1139/attempts/1/output",
+        "destination": "/output",
+        "rw": true
+      }
+    ],
+    "environment_names": [
+      "AGENTLAB_SWEBENCH_WORKER",
+      "AGENTLAB_EVAL_API_KEY",
+      "AGENTLAB_EVAL_BASE_URL",
+      "PATH",
+      "TZ",
+      "PIP_CONSTRAINT",
+      "PYTHONPATH",
+      "HOME",
+      "AGENTLAB_CONTAINER_SANDBOX"
+    ],
+    "instance_id": "pydicom__pydicom-1139",
+    "task_fields": [
+      "base_commit",
+      "instance_id",
+      "problem_statement",
+      "repo"
+    ],
+    "check_only": false,
+    "run_id": "20261010-011920-fb204411",
+    "visible_git_commit_count": "1"
+  },
+  {
+    "observed_at": "2026-10-09T20:11:50.234911+00:00",
+    "container_id": "3dcfc2bcb33dec93c4bc96e82cc56751b4c2d2be238d6abe973839bfef16ca85",
+    "name": "agentlab-swe-e329d62bf84d6ab05171-relay",
+    "kind": "model_relay",
+    "image_id": "sha256:e4bbc11dd175f60dea2cb09c7ab300ad1146a3156818ce778f83138e3fdf4b2e",
+    "user": "10001:10001",
+    "privileged": false,
+    "cap_drop": [
+      "ALL"
+    ],
+    "security_opt": [
+      "no-new-privileges:true"
+    ],
+    "networks": [
+      {
+        "name": "agentlab-swe-e329d62bf84d6ab05171-isolated",
+        "internal": true
+      },
+      {
+        "name": "bridge",
+        "internal": false
+      }
+    ],
+    "mounts": [],
+    "environment_names": [
+      "PYTHONPATH",
+      "RELAY_API_KEY",
+      "RELAY_PROVIDER",
+      "RELAY_MODEL",
+      "PATH"
+    ]
+  },
+  {
+    "observed_at": "2026-10-09T20:14:14.417371+00:00",
+    "container_id": "6f236defc4427fb9ea5f22d02212b04e8be232188efe3b006a3ded5bfcfbf421",
+    "name": "agentlab-swe-74f0837b645ef5da97b9-relay",
+    "kind": "model_relay",
+    "image_id": "sha256:e4bbc11dd175f60dea2cb09c7ab300ad1146a3156818ce778f83138e3fdf4b2e",
+    "user": "10001:10001",
+    "privileged": false,
+    "cap_drop": [
+      "ALL"
+    ],
+    "security_opt": [
+      "no-new-privileges:true"
+    ],
+    "networks": [
+      {
+        "name": "agentlab-swe-74f0837b645ef5da97b9-isolated",
+        "internal": true
+      },
+      {
+        "name": "bridge",
+        "internal": false
+      }
+    ],
+    "mounts": [],
+    "environment_names": [
+      "PYTHONPATH",
+      "RELAY_API_KEY",
+      "RELAY_PROVIDER",
+      "RELAY_MODEL",
+      "PATH"
+    ]
+  },
+  {
+    "observed_at": "2026-10-09T20:14:30.355520+00:00",
+    "container_id": "b13929057f0a7da523bba7a49e3f825b750377da3b61d2f8d2d5f7bd6bac99a1",
+    "name": "agentlab-swe-74f0837b645ef5da97b9",
+    "kind": "solver",
+    "image_id": "sha256:efeb2724f362b487c071e45c8e149f0585942f33d17436ce0306dd6e01594499",
+    "user": "agentlab",
+    "privileged": false,
+    "cap_drop": [
+      "ALL"
+    ],
+    "security_opt": [
+      "no-new-privileges:true"
+    ],
+    "networks": [
+      {
+        "name": "agentlab-swe-74f0837b645ef5da97b9-isolated",
+        "internal": true
+      }
+    ],
+    "mounts": [
+      {
+        "source": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/runs/20261010-011920-fb204411/instances/pydicom__pydicom-1256/attempts/1/output",
+        "destination": "/output",
+        "rw": true
+      },
+      {
+        "source": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/runs/20261010-011920-fb204411/instances/pydicom__pydicom-1256/attempts/1/request.json",
+        "destination": "/request.json",
+        "rw": false
+      }
+    ],
+    "environment_names": [
+      "AGENTLAB_SWEBENCH_WORKER",
+      "AGENTLAB_EVAL_API_KEY",
+      "AGENTLAB_EVAL_BASE_URL",
+      "PATH",
+      "TZ",
+      "PIP_CONSTRAINT",
+      "PYTHONPATH",
+      "HOME",
+      "AGENTLAB_CONTAINER_SANDBOX"
+    ],
+    "instance_id": "pydicom__pydicom-1256",
+    "task_fields": [
+      "base_commit",
+      "instance_id",
+      "problem_statement",
+      "repo"
+    ],
+    "check_only": false,
+    "run_id": "20261010-011920-fb204411",
+    "visible_git_commit_count": "1"
+  }
+]

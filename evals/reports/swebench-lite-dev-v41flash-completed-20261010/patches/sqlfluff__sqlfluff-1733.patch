@@ -1,0 +1,16 @@
+diff --git a/src/sqlfluff/rules/L039.py b/src/sqlfluff/rules/L039.py
+index 0e08467..bed56b7 100644
+--- a/src/sqlfluff/rules/L039.py
++++ b/src/sqlfluff/rules/L039.py
+@@ -44,7 +44,10 @@ class Rule_L039(BaseRule):
+                 # This is to avoid indents
+                 if not prev_newline:
+                     prev_whitespace = seg
+-                prev_newline = False
++                # NOTE: Don't reset prev_newline here. An indent may be split
++                # across multiple whitespace segments (e.g. after an autofix)
++                # and all of them should be treated as indentation rather than
++                # unnecessary whitespace.
+             elif seg.is_type("comment"):
+                 prev_newline = False
+                 prev_whitespace = None

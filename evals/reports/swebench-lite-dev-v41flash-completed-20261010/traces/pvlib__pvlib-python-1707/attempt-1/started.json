@@ -1,0 +1,11 @@
+{
+  "image": {
+    "agent_image": "agentlab-swe-task:b93afbef51226e9529c6b077",
+    "agent_image_id": "sha256:0a5725ced30cb6ddbc552c088fdaa9da56586999e9d7dd9d5d00a595fcd50deb",
+    "arch": "x86_64",
+    "build_compatibility": null,
+    "image": "swebench/sweb.eval.x86_64.pvlib_1776_pvlib-python-1707:latest",
+    "image_id": "sha256:3c103594eb39c0564cfd71f12ecca0d75a9a4a821f33c6e43b036d2271e75de7"
+  },
+  "started_at": "2026-10-09T18:23:16.812021+00:00"
+}

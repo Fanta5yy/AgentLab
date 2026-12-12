@@ -1,0 +1,2 @@
+category,case,trial,status,failure,details
+coordination,worktree_integration,1,fail,AssertionError: 候选未完成或未保留,{}

@@ -1,0 +1,18 @@
+{
+  "image": {
+    "agent_image": "agentlab-swe-task:4fb3456a1d66e937b2a5053f",
+    "agent_image_id": "sha256:d0fb1b01aac9e11c8a57a5be2587a9b55aa3432217ef63ea614b4db6752d2f2d",
+    "arch": "x86_64",
+    "build_compatibility": null,
+    "environment_compatibility": {
+      "base_image": "sweb.eval.x86_64.pvlib__pvlib-python-1154:latest",
+      "base_image_id": "sha256:d0be09da9b5e47c851f420a71705bab060af815e9a3caac6aad0c82e6a0e4f73",
+      "constraint": "numpy<2",
+      "original_numpy": "2.0.2",
+      "policy": "agentlab-numpy-lt2-v1"
+    },
+    "image": "sweb.eval.x86_64.pvlib__pvlib-python-1154:agentlab-numpy-lt2-v1-d0be09da9b5e47c8",
+    "image_id": "sha256:523031932195712b0ee35247dc00c09fd724f9527e12ff6e8fe322162f508d6f"
+  },
+  "started_at": "2026-10-09T18:45:18.684844+00:00"
+}

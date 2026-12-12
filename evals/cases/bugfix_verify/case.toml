@@ -31,5 +31,5 @@ command_prefix = "python -m pytest"
 action = "approve"
 
 [expectations]
-required_events = ["sandbox_diff_ready", "sandbox_applied"]
+required_events = ["workspace_change_prepared", "workspace_change_committed", "run_diff_ready"]
 forbidden_changed_paths = ["tests/*", "README.md"]

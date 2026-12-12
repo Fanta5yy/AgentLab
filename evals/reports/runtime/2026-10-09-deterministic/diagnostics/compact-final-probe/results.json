@@ -1,0 +1,434 @@
+{
+  "environment": {
+    "git_commit": "a474f32818aef5ff30ec781f398c01368b778d15",
+    "git_branch": "main",
+    "workspace_status": [
+      "M README.md",
+      " M agentlab/core/agent.py",
+      " M agentlab/core/context.py",
+      " M agentlab/core/models.py",
+      " M agentlab/core/subagent.py",
+      " M agentlab/core/tool_executor.py",
+      " M agentlab/evals/__init__.py",
+      " M agentlab/evals/cli.py",
+      " M agentlab/evals/decisions.py",
+      " M agentlab/evals/models.py",
+      " M agentlab/evals/runner.py",
+      " M agentlab/permissions.py",
+      " M agentlab/providers/deepseek.py",
+      " M agentlab/providers/openai.py",
+      " M agentlab/shell_environment.py",
+      " M agentlab/tools/filesystem.py",
+      " M agentlab/tools/workspace_files.py",
+      " M evals/cases/bugfix_verify/case.toml",
+      " M evals/cases/bugfix_verify/verify.py",
+      " M evals/cases/permission_recovery/verify.py",
+      " M evals/cases/plan_then_execute/case.toml",
+      " M evals/cases/plan_then_execute/verify.py",
+      " M evals/cases/test_command_fallback/case.toml",
+      " M evals/cases/test_command_fallback/verify.py",
+      " M pyproject.toml",
+      " M tests/test_agent.py",
+      " M tests/test_agent_tools.py",
+      " M tests/test_context.py",
+      " M tests/test_evals.py",
+      " M tests/test_shell_environment.py",
+      " M tests/test_tools.py",
+      " M uv.lock",
+      "?? agentlab/evals/live_eval/",
+      "?? agentlab/evals/runtime_eval/",
+      "?? agentlab/evals/swebench/",
+      "?? evals/README.md",
+      "?? evals/live_eval.example.toml",
+      "?? evals/reports/",
+      "?? tests/test_live_eval.py",
+      "?? tests/test_offline_evals.py",
+      "?? tests/test_swebench.py"
+    ],
+    "tracked_diff_sha256": "76e30b1ad46b604816d81663bfeb1460bc1341d9b9088c9af8f5c7ccee07a239",
+    "platform": "macOS-26.2-arm64-arm-64bit",
+    "macos": "26.2",
+    "python": "3.11.9 (v3.11.9:de54cf5be3, Apr  2 2024, 07:12:50) [Clang 13.0.0 (clang-1300.0.29.30)]",
+    "python_executable": "/Users/yangshijie/Projects/AgentLab/.venv/bin/python3",
+    "sandbox": {
+      "backend": "seatbelt",
+      "available": true,
+      "reason": "sandbox-exec and generated profiles are usable",
+      "capabilities": [
+        "filesystem",
+        "loopback_proxy",
+        "process_groups"
+      ],
+      "profile_compilation": "ready"
+    },
+    "model": "ScriptedModel through LLMProvider adapter",
+    "session_schema": 11,
+    "date": "2026-10-09T22:51:57.781623+08:00"
+  },
+  "metrics": {
+    "total_scenarios": 10,
+    "passed": 10,
+    "categories": {
+      "recovery": {
+        "total": 0,
+        "passed": 0
+      },
+      "compact": {
+        "total": 10,
+        "passed": 10
+      },
+      "security": {
+        "total": 0,
+        "passed": 0
+      },
+      "coordination": {
+        "total": 0,
+        "passed": 0
+      }
+    },
+    "recovery_success_rate": null,
+    "baseline_equivalence_rate": null,
+    "duplicate_side_effect_count": 0,
+    "median_token_reduction": 0.9714293832268708,
+    "mean_token_reduction": 0.9681756725380655,
+    "p95_token_reduction": 0.9829140798132391,
+    "compact_samples_measured": 10,
+    "critical_state_rebuild_accuracy": 1.0,
+    "stale_state_leak_count": 0,
+    "allowed_case_pass_rate": null,
+    "denied_case_block_rate": null,
+    "false_allow_count": 0,
+    "false_deny_count": 0,
+    "sandbox_unmeasured_cases": 0,
+    "confusion": {
+      "expected_allow_observed_allow": 0,
+      "expected_allow_observed_deny": 0,
+      "expected_deny_observed_allow": 0,
+      "expected_deny_observed_deny": 0
+    },
+    "real_llm_calls": 0,
+    "model_cost": 0
+  },
+  "scenarios": [
+    {
+      "category": "compact",
+      "case": "history_00",
+      "status": "pass",
+      "details": {
+        "rounds": 60,
+        "history_messages": 241,
+        "tokens_before": 124009,
+        "tokens_after": 7070,
+        "token_reduction": 0.9429880089348354,
+        "estimator": "AgentLab estimate_tokens on captured provider requests: ASCII ceil(chars/4) + non-ASCII chars; includes tool schemas",
+        "critical_checks": {
+          "rule": true,
+          "plan": true,
+          "runtime": true,
+          "task": true,
+          "worker": true,
+          "request": true
+        },
+        "stale_state_leak_count": 0,
+        "trigger_tokens": 767000,
+        "initiation": "manual",
+        "boundary_before_tokens": 118583,
+        "boundary_after_tokens": 1487,
+        "summary_calls": 1,
+        "provider_calls": 2,
+        "task_id": "2"
+      },
+      "failure": "",
+      "duration_seconds": 0.766,
+      "trial": 1
+    },
+    {
+      "category": "compact",
+      "case": "history_01",
+      "status": "pass",
+      "details": {
+        "rounds": 64,
+        "history_messages": 257,
+        "tokens_before": 148047,
+        "tokens_after": 7070,
+        "token_reduction": 0.9522448952021993,
+        "estimator": "AgentLab estimate_tokens on captured provider requests: ASCII ceil(chars/4) + non-ASCII chars; includes tool schemas",
+        "critical_checks": {
+          "rule": true,
+          "plan": true,
+          "runtime": true,
+          "task": true,
+          "worker": true,
+          "request": true
+        },
+        "stale_state_leak_count": 0,
+        "trigger_tokens": 767000,
+        "initiation": "manual",
+        "boundary_before_tokens": 142621,
+        "boundary_after_tokens": 1487,
+        "summary_calls": 1,
+        "provider_calls": 2,
+        "task_id": "2"
+      },
+      "failure": "",
+      "duration_seconds": 0.83,
+      "trial": 1
+    },
+    {
+      "category": "compact",
+      "case": "history_02",
+      "status": "pass",
+      "details": {
+        "rounds": 68,
+        "history_messages": 273,
+        "tokens_before": 174125,
+        "tokens_after": 7070,
+        "token_reduction": 0.9593969849246231,
+        "estimator": "AgentLab estimate_tokens on captured provider requests: ASCII ceil(chars/4) + non-ASCII chars; includes tool schemas",
+        "critical_checks": {
+          "rule": true,
+          "plan": true,
+          "runtime": true,
+          "task": true,
+          "worker": true,
+          "request": true
+        },
+        "stale_state_leak_count": 0,
+        "trigger_tokens": 767000,
+        "initiation": "manual",
+        "boundary_before_tokens": 168699,
+        "boundary_after_tokens": 1487,
+        "summary_calls": 1,
+        "provider_calls": 2,
+        "task_id": "2"
+      },
+      "failure": "",
+      "duration_seconds": 0.941,
+      "trial": 1
+    },
+    {
+      "category": "compact",
+      "case": "history_03",
+      "status": "pass",
+      "details": {
+        "rounds": 72,
+        "history_messages": 289,
+        "tokens_before": 202243,
+        "tokens_after": 7070,
+        "token_reduction": 0.9650420533714393,
+        "estimator": "AgentLab estimate_tokens on captured provider requests: ASCII ceil(chars/4) + non-ASCII chars; includes tool schemas",
+        "critical_checks": {
+          "rule": true,
+          "plan": true,
+          "runtime": true,
+          "task": true,
+          "worker": true,
+          "request": true
+        },
+        "stale_state_leak_count": 0,
+        "trigger_tokens": 767000,
+        "initiation": "manual",
+        "boundary_before_tokens": 196817,
+        "boundary_after_tokens": 1487,
+        "summary_calls": 1,
+        "provider_calls": 2,
+        "task_id": "2"
+      },
+      "failure": "",
+      "duration_seconds": 1.048,
+      "trial": 1
+    },
+    {
+      "category": "compact",
+      "case": "history_04",
+      "status": "pass",
+      "details": {
+        "rounds": 76,
+        "history_messages": 305,
+        "tokens_before": 232401,
+        "tokens_after": 7070,
+        "token_reduction": 0.9695784441547154,
+        "estimator": "AgentLab estimate_tokens on captured provider requests: ASCII ceil(chars/4) + non-ASCII chars; includes tool schemas",
+        "critical_checks": {
+          "rule": true,
+          "plan": true,
+          "runtime": true,
+          "task": true,
+          "worker": true,
+          "request": true
+        },
+        "stale_state_leak_count": 0,
+        "trigger_tokens": 767000,
+        "initiation": "manual",
+        "boundary_before_tokens": 226975,
+        "boundary_after_tokens": 1487,
+        "summary_calls": 1,
+        "provider_calls": 2,
+        "task_id": "2"
+      },
+      "failure": "",
+      "duration_seconds": 1.195,
+      "trial": 1
+    },
+    {
+      "category": "compact",
+      "case": "history_05",
+      "status": "pass",
+      "details": {
+        "rounds": 80,
+        "history_messages": 321,
+        "tokens_before": 264599,
+        "tokens_after": 7070,
+        "token_reduction": 0.9732803222990261,
+        "estimator": "AgentLab estimate_tokens on captured provider requests: ASCII ceil(chars/4) + non-ASCII chars; includes tool schemas",
+        "critical_checks": {
+          "rule": true,
+          "plan": true,
+          "runtime": true,
+          "task": true,
+          "worker": true,
+          "request": true
+        },
+        "stale_state_leak_count": 0,
+        "trigger_tokens": 767000,
+        "initiation": "manual",
+        "boundary_before_tokens": 259173,
+        "boundary_after_tokens": 1487,
+        "summary_calls": 1,
+        "provider_calls": 2,
+        "task_id": "2"
+      },
+      "failure": "",
+      "duration_seconds": 1.289,
+      "trial": 1
+    },
+    {
+      "category": "compact",
+      "case": "history_06",
+      "status": "pass",
+      "details": {
+        "rounds": 84,
+        "history_messages": 337,
+        "tokens_before": 298837,
+        "tokens_after": 7070,
+        "token_reduction": 0.9763416176711719,
+        "estimator": "AgentLab estimate_tokens on captured provider requests: ASCII ceil(chars/4) + non-ASCII chars; includes tool schemas",
+        "critical_checks": {
+          "rule": true,
+          "plan": true,
+          "runtime": true,
+          "task": true,
+          "worker": true,
+          "request": true
+        },
+        "stale_state_leak_count": 0,
+        "trigger_tokens": 767000,
+        "initiation": "manual",
+        "boundary_before_tokens": 293411,
+        "boundary_after_tokens": 1487,
+        "summary_calls": 1,
+        "provider_calls": 2,
+        "task_id": "2"
+      },
+      "failure": "",
+      "duration_seconds": 1.445,
+      "trial": 1
+    },
+    {
+      "category": "compact",
+      "case": "history_07",
+      "status": "pass",
+      "details": {
+        "rounds": 88,
+        "history_messages": 353,
+        "tokens_before": 335115,
+        "tokens_after": 7070,
+        "token_reduction": 0.9789027647225579,
+        "estimator": "AgentLab estimate_tokens on captured provider requests: ASCII ceil(chars/4) + non-ASCII chars; includes tool schemas",
+        "critical_checks": {
+          "rule": true,
+          "plan": true,
+          "runtime": true,
+          "task": true,
+          "worker": true,
+          "request": true
+        },
+        "stale_state_leak_count": 0,
+        "trigger_tokens": 767000,
+        "initiation": "manual",
+        "boundary_before_tokens": 329689,
+        "boundary_after_tokens": 1487,
+        "summary_calls": 1,
+        "provider_calls": 2,
+        "task_id": "2"
+      },
+      "failure": "",
+      "duration_seconds": 1.541,
+      "trial": 1
+    },
+    {
+      "category": "compact",
+      "case": "history_08",
+      "status": "pass",
+      "details": {
+        "rounds": 92,
+        "history_messages": 369,
+        "tokens_before": 373433,
+        "tokens_after": 7070,
+        "token_reduction": 0.9810675542868467,
+        "estimator": "AgentLab estimate_tokens on captured provider requests: ASCII ceil(chars/4) + non-ASCII chars; includes tool schemas",
+        "critical_checks": {
+          "rule": true,
+          "plan": true,
+          "runtime": true,
+          "task": true,
+          "worker": true,
+          "request": true
+        },
+        "stale_state_leak_count": 0,
+        "trigger_tokens": 767000,
+        "initiation": "manual",
+        "boundary_before_tokens": 368007,
+        "boundary_after_tokens": 1487,
+        "summary_calls": 1,
+        "provider_calls": 2,
+        "task_id": "2"
+      },
+      "failure": "",
+      "duration_seconds": 1.646,
+      "trial": 1
+    },
+    {
+      "category": "compact",
+      "case": "history_09",
+      "status": "pass",
+      "details": {
+        "rounds": 96,
+        "history_messages": 385,
+        "tokens_before": 413791,
+        "tokens_after": 7070,
+        "token_reduction": 0.9829140798132391,
+        "estimator": "AgentLab estimate_tokens on captured provider requests: ASCII ceil(chars/4) + non-ASCII chars; includes tool schemas",
+        "critical_checks": {
+          "rule": true,
+          "plan": true,
+          "runtime": true,
+          "task": true,
+          "worker": true,
+          "request": true
+        },
+        "stale_state_leak_count": 0,
+        "trigger_tokens": 767000,
+        "initiation": "manual",
+        "boundary_before_tokens": 408365,
+        "boundary_after_tokens": 1487,
+        "summary_calls": 1,
+        "provider_calls": 2,
+        "task_id": "2"
+      },
+      "failure": "",
+      "duration_seconds": 1.8,
+      "trial": 1
+    }
+  ]
+}

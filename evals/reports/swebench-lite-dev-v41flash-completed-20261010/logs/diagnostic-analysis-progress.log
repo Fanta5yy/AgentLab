@@ -1,0 +1,18 @@
+{'phase': 'diagnostic', 'run_id': '20261010-011920-fb204411', 'total': 23, 'resolved': 11, 'infra_error': 1, 'pending': 6, 'categories': {'测试未通过': 4, 'resolved': 11, 'Infrastructure Error': 1, '超预算 / timeout': 1, 'pending': 6}, 'source_sha256': '3d2a69ff3426023d14c6648e01ef5dc77c0353430bbf4de40c5c76a47182bc24'}
+sqlfluff__sqlfluff-1625 unresolved success calls 42 files 1 tests 9 denials 3 category 测试未通过
+sqlfluff__sqlfluff-2419 resolved success calls 16 files 1 tests 2 denials 2 category resolved
+sqlfluff__sqlfluff-1733 resolved success calls 57 files 1 tests 4 denials 2 category resolved
+sqlfluff__sqlfluff-1517 unresolved success calls 46 files 1 tests 9 denials 0 category 测试未通过
+sqlfluff__sqlfluff-1763 resolved paused_cost_budget calls 58 files 2 tests 6 denials 1 category resolved
+marshmallow-code__marshmallow-1359 generation_error error calls 11 files 0 tests 0 denials 0 category Infrastructure Error
+marshmallow-code__marshmallow-1343 resolved success calls 27 files 1 tests 2 denials 0 category resolved
+pvlib__pvlib-python-1707 resolved success calls 21 files 1 tests 2 denials 0 category resolved
+pvlib__pvlib-python-1072 resolved success calls 24 files 1 tests 3 denials 1 category resolved
+pvlib__pvlib-python-1606 resolved success calls 35 files 1 tests 5 denials 1 category resolved
+pvlib__pvlib-python-1854 resolved success calls 17 files 1 tests 3 denials 0 category resolved
+pvlib__pvlib-python-1154 resolved success calls 37 files 2 tests 3 denials 0 category resolved
+pylint-dev__astroid-1978 unresolved success calls 17 files 1 tests 2 denials 1 category 测试未通过
+pylint-dev__astroid-1333 unresolved paused_cost_budget calls 57 files 3 tests 1 denials 2 category 超预算 / timeout
+pylint-dev__astroid-1196 resolved success calls 46 files 1 tests 4 denials 1 category resolved
+pylint-dev__astroid-1866 resolved success calls 22 files 2 tests 3 denials 1 category resolved
+pylint-dev__astroid-1268 unresolved success calls 20 files 1 tests 3 denials 0 category 测试未通过

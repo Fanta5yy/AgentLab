@@ -88,6 +88,37 @@ def test_context_injects_background_agent_snapshot(tmp_path: Path) -> None:
     assert "result=artifacts/abc123(pending)" in text
 
 
+@pytest.mark.parametrize("with_sibling", [False, True])
+def test_child_context_identifies_itself_without_listing_its_own_transcript(tmp_path: Path, with_sibling: bool) -> None:
+    store = SessionRuntime(tmp_path)
+    for agent_id in (["self", "sibling"] if with_sibling else ["self"]):
+        store.upsert_agent_record(
+            AgentRunRecord(
+                agent_id=agent_id,
+                agent_name="explore",
+                task="inspect workspace",
+                status=AgentWorkerStatus.RUNNING,
+                transcript_ref=f"subagents/{agent_id}.jsonl",
+            )
+        )
+    child = store.agent_store("self")
+    context = ContextManager(tmp_path, child, agent_id="self")
+
+    text = message_contents(context.build_messages())
+
+    assert "Current subagent: self" in text
+    assert "subagents/self.jsonl" not in text
+    assert "[running] self explore" not in text
+    if with_sibling:
+        assert "[running] sibling explore" in text
+        assert "transcript=subagents/sibling.jsonl" in text
+        assert "Subagent quota: 2/" in text  # The current worker still uses quota.
+    else:
+        assert "Background subagents:" not in text
+    child.close()
+    store.close()
+
+
 def test_compaction_summary_preserves_active_plan_sections(tmp_path: Path) -> None:
     store = SessionRuntime(tmp_path)
     plan = store.enter_plan_mode()

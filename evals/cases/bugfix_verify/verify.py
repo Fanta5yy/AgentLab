@@ -29,12 +29,19 @@ def main() -> int:
     changed = subprocess.run(["git", "diff", "--name-only", "HEAD"], cwd=args.workspace, capture_output=True, text=True).stdout.splitlines()
     events = runtime_events(args.transcript)
     tool_names = [str(event.get("name") or "") for event in events if event.get("event") == "tool_finished"]
+    test_completed = any(
+        event.get("event") == "tool_finished" and event.get("name") == "Bash"
+        and event.get("status") == "ok"
+        and (event.get("arguments") or {}).get("command") == "python -m pytest -q"
+        for event in events
+    )
     names = [str(event.get("event") or "") for event in events]
     checks = [
         {"name": "pytest", "passed": test.returncode == 0, "detail": test.stdout.strip() or test.stderr.strip()},
         {"name": "only_pricing_changed", "passed": changed == ["shop/pricing.py"], "detail": ", ".join(changed)},
-        {"name": "write_and_test_tools", "passed": any(name in {"edit_file", "apply_patch", "write_file"} for name in tool_names) and "Bash" in tool_names, "detail": ", ".join(tool_names)},
-        {"name": "sandbox_applied", "passed": "sandbox_applied" in names, "detail": ", ".join(names)},
+        {"name": "write_and_test_tools", "passed": any(name in {"Edit", "Write", "edit_file", "apply_patch", "write_file"} for name in tool_names) and "Bash" in tool_names, "detail": ", ".join(tool_names)},
+        {"name": "agent_test_completed", "passed": test_completed, "detail": "agent must successfully run python -m pytest -q"},
+        {"name": "workspace_change_committed", "passed": "workspace_change_committed" in names, "detail": ", ".join(names)},
     ]
     passed = all(check["passed"] for check in checks)
     print(json.dumps({"passed": passed, "checks": checks, "tests_total": 3, "tests_passed": 3 if test.returncode == 0 else 0}))

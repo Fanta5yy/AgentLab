@@ -1,0 +1,12 @@
+{
+  "image": {
+    "agent_image": "agentlab-swe-task:57534aa8f5eaa3abb902c40f",
+    "agent_image_id": "sha256:3671681d8f89c0b46e758aa56ad53ff097f8ae990b352d12d80e21773903b858",
+    "arch": "x86_64",
+    "build_compatibility": null,
+    "environment_compatibility": null,
+    "image": "swebench/sweb.eval.x86_64.pydicom_1776_pydicom-901:latest",
+    "image_id": "sha256:9eefbfc3074839815a9f3a319a78980aa2d568b828087457df54e11caf849865"
+  },
+  "started_at": "2026-10-09T20:06:31.327835+00:00"
+}

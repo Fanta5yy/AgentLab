@@ -1,0 +1,48 @@
+#0 building with "desktop-linux" instance using docker driver
+
+#1 [internal] load build definition from Dockerfile
+#1 transferring dockerfile: 594B done
+#1 DONE 0.0s
+
+#2 [internal] load metadata for docker.io/swebench/sweb.eval.x86_64.marshmallow-code_1776_marshmallow-1343:latest
+#2 DONE 0.0s
+
+#3 [internal] load metadata for docker.io/library/agentlab-swe-runtime:x86_64-3d2a69ff3426023d14c6
+#3 DONE 0.0s
+
+#4 [internal] load .dockerignore
+#4 transferring context: 50B done
+#4 DONE 0.0s
+
+#5 [stage-1 1/5] FROM docker.io/swebench/sweb.eval.x86_64.marshmallow-code_1776_marshmallow-1343:latest@sha256:a61197e0b29461e34010cd83570424eb91a7f265574a81c82ff79e55c6c10f29
+#5 resolve docker.io/swebench/sweb.eval.x86_64.marshmallow-code_1776_marshmallow-1343:latest@sha256:a61197e0b29461e34010cd83570424eb91a7f265574a81c82ff79e55c6c10f29 done
+#5 DONE 0.0s
+
+#6 [runtime 1/1] FROM docker.io/library/agentlab-swe-runtime:x86_64-3d2a69ff3426023d14c6@sha256:dc0bb2cc19d174c55b7260b9c9f1d8fa1f65dde2d36867eda516c4e6860ae725
+#6 resolve docker.io/library/agentlab-swe-runtime:x86_64-3d2a69ff3426023d14c6@sha256:dc0bb2cc19d174c55b7260b9c9f1d8fa1f65dde2d36867eda516c4e6860ae725 done
+#6 CACHED
+
+#7 [stage-1 2/5] RUN apt-get update && apt-get install -y --no-install-recommends zsh ripgrep ca-certificates && rm -rf /var/lib/apt/lists/*
+#7 CACHED
+
+#8 [stage-1 3/5] COPY --from=runtime /opt/agentlab /opt/agentlab
+#8 DONE 2.8s
+
+#9 [stage-1 4/5] WORKDIR /testbed
+#9 DONE 0.0s
+
+#10 [stage-1 5/5] RUN groupadd -g 10001 agentlab && useradd -m -u 10001 -g agentlab agentlab && chown -R agentlab:agentlab /testbed
+#10 DONE 0.4s
+
+#11 exporting to image
+#11 exporting layers
+#11 exporting layers 4.4s done
+#11 exporting manifest sha256:d931779b056e839db0a0f9dbf9619e3e759286f113abdb23f8b9a4f00ae4330d
+#11 exporting manifest sha256:d931779b056e839db0a0f9dbf9619e3e759286f113abdb23f8b9a4f00ae4330d done
+#11 exporting config sha256:8afdf71be7dec8473f59feac962018ef703f88e238dd29c16812824778f4110d done
+#11 exporting attestation manifest sha256:3f78f68d8d93ca09d0de44a6e8f39275c28844333b18ae2b6632bbf52262d6fc done
+#11 exporting manifest list sha256:d64f135601f6190e5428b8cdb0ee634ff68d6ced0738e16cfb19fe5134336a03 done
+#11 naming to docker.io/library/agentlab-swe-task:4d321a2ddcbe3b04746618bd done
+#11 DONE 4.4s
+
+View build details: docker-desktop://dashboard/build/desktop-linux/desktop-linux/kcoqtft4dkvdfspm3hsr6qhyu

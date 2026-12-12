@@ -1,0 +1,30 @@
+{
+  "continuation_count": 0,
+  "goal": {},
+  "last_attempt": {
+    "component": "main",
+    "error_type": "BudgetStopped",
+    "run_id": "d3d99c67d5b248cf935868c5f80a69d1",
+    "status": "failed"
+  },
+  "legacy": false,
+  "model_calls": 10,
+  "paused_reason": "",
+  "run_ids": [
+    "d3d99c67d5b248cf935868c5f80a69d1"
+  ],
+  "stop_reason": "",
+  "tool_steps": 16,
+  "turn_id": "turn-4bf9e1874277",
+  "usage": {
+    "auxiliary_calls": 0,
+    "cost_usd": 0.0,
+    "input_tokens": 158214,
+    "output_tokens": 2950,
+    "provider_attempts": 11,
+    "retry_attempts": 0,
+    "total_tokens": 161164,
+    "usage_known": true,
+    "wall_time_ms": 33529
+  }
+}

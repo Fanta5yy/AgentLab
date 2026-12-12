@@ -121,6 +121,33 @@ async def test_agent_reads_file_with_tool_call(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_serial_mutation_segments_all_have_durable_tool_steps(tmp_path: Path) -> None:
+    calls = [
+        ToolCall(f"write-{index}", "Write", {"file_path": str(tmp_path / f"{index}.txt"), "content": str(index)})
+        for index in range(4)
+    ]
+    agent = make_agent(
+        tmp_path, FakeProvider([FakeTurn(tool_calls=calls), FakeTurn(content="done")]),
+        run_config=AgentRunConfig(verification_mode="off"),
+    )
+    try:
+        result = await agent.run("write four files")
+        entries = agent.session.reader.read_all()
+        started = [entry for entry in entries if entry.type == "tool_step_started"]
+        finished = [entry for entry in entries if entry.type == "tool_step_finished"]
+        assert result.tool_steps == agent.session.run_ledger_snapshot()["tool_steps"] == 4
+        assert {entry.payload["tool_call_id"] for entry in started} == {call.id for call in calls}
+        assert {entry.payload["tool_call_id"] for entry in finished} == {call.id for call in calls}
+        for call in calls:
+            start_index = next(index for index, entry in enumerate(entries) if entry.type == "tool_step_started" and entry.payload["tool_call_id"] == call.id)
+            end_index = next(index for index, entry in enumerate(entries) if entry.type == "tool_step_finished" and entry.payload["tool_call_id"] == call.id)
+            assert start_index < end_index
+        assert all((tmp_path / f"{index}.txt").read_text() == str(index) for index in range(4))
+    finally:
+        agent.session.close()
+
+
+@pytest.mark.asyncio
 async def test_final_answer_discloses_unrecovered_web_fetch_permission_failure(tmp_path: Path) -> None:
     provider = FakeProvider(
         [
@@ -914,6 +941,36 @@ async def test_plan_approval_switches_mode_and_allows_same_run_write(tmp_path: P
     assert agent.session.latest_plan().status == "approved"
     assert result.verifications == 1
     assert provider.verification_requests
+
+
+@pytest.mark.asyncio
+async def test_canonical_file_tools_can_prepare_and_review_exact_active_plan(tmp_path: Path) -> None:
+    async def review(_: dict) -> PlanReviewResult:
+        return PlanReviewResult(decision=PlanDecision.APPROVE_DEFAULT)
+
+    provider = FakeProvider([])
+    agent = make_agent(tmp_path, provider, mode=PermissionMode.PLAN, review_plan=review)
+    plan_path = Path(agent.run_config.plan_write_path)
+    neighbor = plan_path.with_name("unrelated-plan.md")
+    provider.turns = [
+        FakeTurn(tool_calls=[ToolCall("denied", "Write", {"file_path": str(neighbor), "content": "bad"})]),
+        FakeTurn(tool_calls=[ToolCall("write", "Write", {"file_path": str(plan_path), "content": "# Plan\n\nInspect code"})]),
+        FakeTurn(tool_calls=[ToolCall("read", "Read", {"file_path": str(plan_path)})]),
+        FakeTurn(tool_calls=[ToolCall("edit", "Edit", {"file_path": str(plan_path), "old_string": "Inspect code", "new_string": "Inspect code and run tests"})]),
+        FakeTurn(tool_calls=[ToolCall("review", "ExitPlanMode", {})]),
+        FakeTurn(content="Plan approved."),
+    ]
+
+    result = await agent.run("prepare a plan")
+
+    assert result.stop_reason == StopReason.SUCCESS
+    assert not neighbor.exists()
+    assert agent.session.latest_plan().markdown == "# Plan\n\nInspect code and run tests"
+    plan_events = [event for event in agent.session.load_runtime_events() if event.event in {"plan_proposed", "plan_reviewed"}]
+    assert {event.event for event in plan_events} == {"plan_proposed", "plan_reviewed"}
+    assert all(event.run_id in result.run_ids for event in plan_events)
+    tool_events = [event for event in agent.session.load_runtime_events() if event.event == "tool_finished"]
+    assert [event.payload["status"] for event in tool_events] == ["denied", "ok", "ok", "ok", "ok"]
 
 
 @pytest.mark.asyncio

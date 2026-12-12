@@ -1,0 +1,3 @@
+Cache is currently in-use, waiting for other uv processes to finish (use `--force` to override)
+Clearing cache at: /Users/yangshijie/.cache/uv
+Removed 39155 files (877.9MiB)

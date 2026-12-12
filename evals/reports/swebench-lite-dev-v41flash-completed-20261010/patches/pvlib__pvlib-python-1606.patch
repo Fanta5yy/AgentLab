@@ -1,0 +1,19 @@
+diff --git a/pvlib/tools.py b/pvlib/tools.py
+index 991568f..b46d047 100644
+--- a/pvlib/tools.py
++++ b/pvlib/tools.py
+@@ -355,8 +355,13 @@ def _golden_sect_DataFrame(params, lower, upper, func, atol=1e-8):
+     with warnings.catch_warnings():
+         warnings.filterwarnings(action='ignore',
+                                 message='All-NaN slice encountered')
++        # replace zero-width or already-converged intervals with atol to
++        # avoid division by zero / a negative iteration limit when the
++        # bounds are equal (e.g. when v_oc is zero)
++        width = df['VH'] - df['VL']
++        width = np.where(width < atol, atol, width)
+         iterlimit = 1 + np.nanmax(
+-            np.trunc(np.log(atol / (df['VH'] - df['VL'])) / np.log(phim1)))
++            np.trunc(np.log(atol / width) / np.log(phim1)))
+ 
+     while not converged and (iterations <= iterlimit):
+ 

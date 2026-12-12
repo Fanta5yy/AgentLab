@@ -569,8 +569,8 @@ def _load_one(path: Path, scope: PermissionSettingsScope, *, cwd: Path) -> tuple
         return tuple(raw)
 
     backend = str(sandbox.get("backend") or "") or None
-    if backend not in {None, "seatbelt"}:
-        diagnostics.append(f"{path}: sandbox.backend must be seatbelt")
+    if backend not in {None, "seatbelt", "container"}:
+        diagnostics.append(f"{path}: sandbox.backend must be seatbelt or container")
         backend = None
     environment = str(shell.get("environment") or "") or None
     if environment not in {None, "safeSnapshot", "minimal"}:

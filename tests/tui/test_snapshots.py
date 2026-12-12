@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 from textual.containers import VerticalScroll
+from textual.widgets import TextArea
 
 from agentlab.core.diff import build_diff_set, build_file_diff
 from agentlab.session_runtime import RewindCandidate
@@ -90,6 +91,8 @@ async def test_tui_svg_snapshot(
     # confirm-page snapshot is deterministic.
     monkeypatch.setattr("agentlab.tui.overlays._relative_time", lambda iso: "(2 minutes ago)")
     async with app.run_test(size=size) as pilot:
+        for editor in app.query(TextArea):
+            editor.cursor_blink = False
         app.theme = theme
         app.state.theme.name = ThemeName.CLAUDE
         app.state.theme.resolved = ThemeMode.LIGHT if theme == "agentlab-absolutely-light" else ThemeMode.DARK

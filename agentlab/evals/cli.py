@@ -1,4 +1,4 @@
-"""Command-line interface for the AgentLab evaluation harness."""
+"""评测命令入口；自建场景为 legacy，SWE-bench 子命令独立保留。"""
 
 from __future__ import annotations
 
@@ -11,14 +11,21 @@ import typer
 from agentlab.config import DEFAULT_MODEL
 from agentlab.evals.models import AttemptResult
 from agentlab.evals.runner import EvalRunner
+from agentlab.evals.swebench.cli import app as swebench_app
 
 
-app = typer.Typer(name="agentlab-eval", help="Run reproducible AgentLab evaluation cases.", no_args_is_help=False)
+app = typer.Typer(
+    name="agentlab-eval",
+    help="评测命令：自建 list/run/report 为 legacy；swebench 独立保留。",
+    no_args_is_help=False,
+)
+
+app.add_typer(swebench_app, name="swebench")
 
 
 @app.callback(invoke_without_command=True)
 def launcher(ctx: typer.Context) -> None:
-    """Open the beginner-friendly evaluation launcher when no command is given."""
+    """保留无子命令时的 legacy 自建场景选择器。"""
 
     if ctx.invoked_subcommand is not None:
         return
@@ -27,7 +34,7 @@ def launcher(ctx: typer.Context) -> None:
     if not cases:
         typer.echo("没有找到评测任务。", err=True)
         raise typer.Exit(1)
-    typer.echo("\n选择一次 AgentLab 体验测试：\n")
+    typer.echo("\n选择一次 AgentLab 体验测试（legacy 历史实验，不作为当前能力评测）：\n")
     for index, case in enumerate(cases, start=1):
         description = {
             "permission_recovery": "最适合第一次体验：shell 被拒绝后，agent 改用安全的读文件方式。",
@@ -46,7 +53,7 @@ def launcher(ctx: typer.Context) -> None:
 
 @app.command("list")
 def list_cases() -> None:
-    """List available evaluation cases."""
+    """列出 legacy 自建场景，仅供历史复现。"""
 
     cases = EvalRunner().catalog.list_cases()
     if not cases:
@@ -65,7 +72,7 @@ def run_cases(
     headless: bool = typer.Option(False, "--headless", help="Run without the Textual UI."),
     repeat: int = typer.Option(1, "--repeat", min=1, max=20),
 ) -> None:
-    """Run one case in the TUI, or a headless case/suite."""
+    """运行 legacy 自建场景，仅供历史复现，不作为当前能力成绩。"""
 
     runner = EvalRunner()
     if suite and case_id:
@@ -100,7 +107,7 @@ def run_cases(
 
 @app.command("report")
 def show_report(target: str = typer.Argument("latest", help="Run id or latest.")) -> None:
-    """Print a saved evaluation run summary."""
+    """查看 legacy 自建场景的历史报告。"""
 
     runner = EvalRunner()
     try:

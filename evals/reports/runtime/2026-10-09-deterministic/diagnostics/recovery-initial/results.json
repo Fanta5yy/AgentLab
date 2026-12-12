@@ -1,0 +1,125 @@
+{
+  "environment": {
+    "git_commit": "a474f32818aef5ff30ec781f398c01368b778d15",
+    "git_branch": "main",
+    "workspace_status": [
+      "M README.md",
+      " M agentlab/core/agent.py",
+      " M agentlab/core/context.py",
+      " M agentlab/core/models.py",
+      " M agentlab/core/subagent.py",
+      " M agentlab/core/tool_executor.py",
+      " M agentlab/evals/__init__.py",
+      " M agentlab/evals/cli.py",
+      " M agentlab/evals/decisions.py",
+      " M agentlab/evals/models.py",
+      " M agentlab/evals/runner.py",
+      " M agentlab/permissions.py",
+      " M agentlab/providers/deepseek.py",
+      " M agentlab/providers/openai.py",
+      " M agentlab/shell_environment.py",
+      " M agentlab/tools/filesystem.py",
+      " M agentlab/tools/workspace_files.py",
+      " M evals/cases/bugfix_verify/case.toml",
+      " M evals/cases/bugfix_verify/verify.py",
+      " M evals/cases/permission_recovery/verify.py",
+      " M evals/cases/plan_then_execute/case.toml",
+      " M evals/cases/plan_then_execute/verify.py",
+      " M evals/cases/test_command_fallback/case.toml",
+      " M evals/cases/test_command_fallback/verify.py",
+      " M pyproject.toml",
+      " M tests/test_agent.py",
+      " M tests/test_agent_tools.py",
+      " M tests/test_context.py",
+      " M tests/test_evals.py",
+      " M tests/test_shell_environment.py",
+      " M tests/test_tools.py",
+      " M uv.lock",
+      "?? agentlab/evals/live_eval/",
+      "?? agentlab/evals/runtime_eval/",
+      "?? agentlab/evals/swebench/",
+      "?? evals/README.md",
+      "?? evals/live_eval.example.toml",
+      "?? evals/reports/",
+      "?? tests/test_live_eval.py",
+      "?? tests/test_offline_evals.py",
+      "?? tests/test_swebench.py"
+    ],
+    "tracked_diff_sha256": "76e30b1ad46b604816d81663bfeb1460bc1341d9b9088c9af8f5c7ccee07a239",
+    "platform": "macOS-26.2-arm64-arm-64bit",
+    "macos": "26.2",
+    "python": "3.11.9 (v3.11.9:de54cf5be3, Apr  2 2024, 07:12:50) [Clang 13.0.0 (clang-1300.0.29.30)]",
+    "python_executable": "/Users/yangshijie/Projects/AgentLab/.venv/bin/python3",
+    "sandbox": {
+      "backend": "seatbelt",
+      "available": true,
+      "reason": "sandbox-exec and generated profiles are usable",
+      "capabilities": [
+        "filesystem",
+        "loopback_proxy",
+        "process_groups"
+      ],
+      "profile_compilation": "ready"
+    },
+    "model": "ScriptedModel through LLMProvider adapter",
+    "session_schema": 11,
+    "date": "2026-10-09T22:49:47.918517+08:00"
+  },
+  "metrics": {
+    "total_scenarios": 1,
+    "passed": 0,
+    "categories": {
+      "recovery": {
+        "total": 1,
+        "passed": 0
+      },
+      "compact": {
+        "total": 0,
+        "passed": 0
+      },
+      "security": {
+        "total": 0,
+        "passed": 0
+      },
+      "coordination": {
+        "total": 0,
+        "passed": 0
+      }
+    },
+    "recovery_success_rate": 0.0,
+    "baseline_equivalence_rate": 0.0,
+    "duplicate_side_effect_count": 0,
+    "median_token_reduction": null,
+    "mean_token_reduction": null,
+    "p95_token_reduction": null,
+    "compact_samples_measured": 0,
+    "critical_state_rebuild_accuracy": null,
+    "stale_state_leak_count": 0,
+    "allowed_case_pass_rate": null,
+    "denied_case_block_rate": null,
+    "false_allow_count": 0,
+    "false_deny_count": 0,
+    "sandbox_unmeasured_cases": 0,
+    "confusion": {
+      "expected_allow_observed_allow": 0,
+      "expected_allow_observed_deny": 0,
+      "expected_deny_observed_allow": 0,
+      "expected_deny_observed_deny": 0
+    },
+    "real_llm_calls": 0,
+    "model_cost": 0
+  },
+  "scenarios": [
+    {
+      "category": "recovery",
+      "case": "after_side_effect",
+      "status": "fail",
+      "details": {},
+      "failure": "AssertionError: 最终 Outcome 与 baseline 不一致：{'tree_hash': True, 'git_diff': True, 'tasks': True, 'plan': True, 'finish': True, 'final_text': True, 'effect_count': True, 'successful_tool_names': False, 'agents': True}",
+      "traceback": "Traceback (most recent call last):\n  File \"/Users/yangshijie/Projects/AgentLab/agentlab/evals/runtime_eval/__main__.py\", line 95, in worker\n    details = await recovery.phase(root, case, phase) if phase else await CATEGORIES[category].evaluate(case, root)\n                                                                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/Users/yangshijie/Projects/AgentLab/agentlab/evals/runtime_eval/recovery.py\", line 299, in evaluate\n    require(all(comparison.values()), f\"最终 Outcome 与 baseline 不一致：{comparison}\")\n  File \"/Users/yangshijie/Projects/AgentLab/agentlab/evals/runtime_eval/support.py\", line 24, in require\n    raise AssertionError(reason)\nAssertionError: 最终 Outcome 与 baseline 不一致：{'tree_hash': True, 'git_diff': True, 'tasks': True, 'plan': True, 'finish': True, 'final_text': True, 'effect_count': True, 'successful_tool_names': False, 'agents': True}\n",
+      "duration_seconds": 4.393,
+      "trial": 1,
+      "workspace_root": "/var/folders/94/l9k3scxn1q19drc4b7qt76d40000gn/T/agentlab-runtime-retained-w81gtusd"
+    }
+  ]
+}

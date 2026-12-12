@@ -17,6 +17,55 @@ from agentlab.tui.state import TranscriptKind
 from tests.conftest import FakeProvider, FakeTurn, init_git_repo
 
 
+def test_runtime_defaults_to_auto_and_explicit_mode_overrides_settings(tmp_path: Path) -> None:
+    runtime = AgentLabRuntime(cwd=tmp_path, provider=FakeProvider([]))
+    assert runtime.permission_mode == PermissionMode.AUTO
+    runtime.store.close()
+    settings = tmp_path / "home" / ".agentlab" / "settings.json"
+    settings.parent.mkdir(parents=True, exist_ok=True)
+    settings.write_text(json.dumps({"permissions": {"defaultMode": "plan"}}))
+    configured = AgentLabRuntime(cwd=tmp_path, provider=FakeProvider([]))
+    assert configured.permission_mode == PermissionMode.PLAN
+    configured.store.close()
+    explicit = AgentLabRuntime(cwd=tmp_path, provider=FakeProvider([]), permission_mode=PermissionMode.DEFAULT)
+    assert explicit.permission_mode == PermissionMode.DEFAULT
+    explicit.store.close()
+
+
+def test_leaving_plan_suspends_draft_and_keeps_runtime_agent_and_context_in_sync(tmp_path: Path) -> None:
+    runtime = AgentLabRuntime(cwd=tmp_path, provider=FakeProvider([]), permission_mode=PermissionMode.DEFAULT)
+    runtime.set_permission_mode(PermissionMode.PLAN)
+    draft = runtime.store.latest_plan()
+    runtime.store.plans.write(draft.slug, "# Draft")
+    runtime.set_permission_mode(PermissionMode.AUTO)
+    agent = runtime.ensure_agent()
+    assert runtime.permission_mode == agent.permission_mode == PermissionMode.AUTO
+    assert runtime.store.latest_plan().status == "suspended"
+    assert runtime.run_config.plan_write_path == ""
+    assert not any(item.get("metadata", {}).get("source") == "active_plan" for item in runtime.store.context_injections())
+    session_id = runtime.store.session_id
+    runtime.store.close()
+    resumed = AgentLabRuntime(cwd=tmp_path, provider=FakeProvider([]), resume_session=session_id)
+    assert resumed.ensure_agent().permission_mode == PermissionMode.AUTO
+    resumed.set_permission_mode(PermissionMode.PLAN)
+    assert resumed.store.latest_plan().slug == draft.slug
+    assert resumed.store.latest_plan().markdown == "# Draft"
+    resumed.store.close()
+
+
+@pytest.mark.parametrize("mode,expected", [(None, PermissionMode.PLAN), (PermissionMode.AUTO, PermissionMode.AUTO)])
+def test_resume_preserves_active_plan_unless_user_explicitly_selects_execution_mode(tmp_path: Path, mode, expected) -> None:
+    session = SessionRuntime(tmp_path)
+    draft = session.enter_plan_mode()
+    session.plans.write(draft.slug, "# Draft")
+    session_id = session.session_id
+    session.close()
+    runtime = AgentLabRuntime(cwd=tmp_path, provider=FakeProvider([]), permission_mode=mode, resume_session=session_id)
+    assert runtime.ensure_agent().permission_mode == runtime.permission_mode == expected
+    assert runtime.store.latest_plan().status == ("entered" if mode is None else "suspended")
+    runtime.store.close()
+
+
 @pytest.mark.asyncio
 async def test_runtime_runs_prompt_and_direct_shell_through_one_event_boundary(tmp_path: Path) -> None:
     init_git_repo(tmp_path)

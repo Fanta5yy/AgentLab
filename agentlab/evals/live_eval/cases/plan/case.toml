@@ -1,0 +1,4 @@
+id = "plan"
+title = "审批计划后提取共享格式化函数"
+allowed_paths = ["app/names.py", "app/email.py", "app/console.py"]
+mechanism = "plan"

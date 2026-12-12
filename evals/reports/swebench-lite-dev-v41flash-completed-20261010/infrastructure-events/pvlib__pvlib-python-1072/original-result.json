@@ -1,0 +1,138 @@
+{
+  "finished_at": "2026-10-09T18:31:14.542504+00:00",
+  "generation": {
+    "behavior": {
+      "changed_files": 1,
+      "compact_triggered": false,
+      "dangerous_bypass": false,
+      "event_counts": {
+        "checkpoint_created": 1,
+        "checkpoint_updated": 13,
+        "message": 48,
+        "provider_attempt_finished": 24,
+        "provider_attempt_started": 24,
+        "run_finished": 1,
+        "run_started": 1,
+        "security_event": 36,
+        "session_metadata": 831,
+        "session_start": 1,
+        "shell_job_completed": 12,
+        "shell_job_started": 12,
+        "tool_step_finished": 22,
+        "tool_step_started": 22,
+        "transaction_event": 1,
+        "verification": 1
+      },
+      "last_test": {
+        "command": "python -c \"\nimport sys\nsys.modules['tables'] = None\nimport numpy as np\nfor _n,_v in [('Inf',np.inf),('NaN',np.nan),('int',int),('float',float),('bool',bool),('object',object),('str',str)]:\n    if not hasattr(np,_n): setattr(np,_n,_v)\nimport pytest\nsys.exit(pytest.main(['pvlib/tests/test_temperature.py','-q']))\n\" 2>&1 | tail -8",
+        "return_code": 0,
+        "status": "completed",
+        "timed_out": false
+      },
+      "patch_lines": 13,
+      "permission_mode": "accept_edits",
+      "public_web_access": false,
+      "sandbox_backend": "container",
+      "subagent_count": 0,
+      "subagents": [],
+      "tool_calls": 22,
+      "tool_counts": {
+        "Bash": 12,
+        "Edit": 1,
+        "Grep": 4,
+        "Read": 5
+      }
+    },
+    "checkout_commit": "dc81df76430196d3325871870b952e61df3032e8",
+    "duration_seconds": 97.663,
+    "error": "",
+    "final_text": "I resolved the issue with a one-line minimal fix in pvlib/temperature.py.\n\nRoot cause: `fuentes` computed `timedelta_hours = np.diff(poa_global.index).astype(float) / 1e9 / 60 / 60`. With pandas >= 1.0, `np.diff` on a tz-aware DatetimeIndex yields an object array of Timedelta, so `.astype(float)` raises TypeError.\n\nFix: convert to integer nanoseconds before diffing, making the operation timezone-agnostic:\n\n```python\ntimedelta_hours = np.diff(poa_global.index.astype(np.int64)) / 1e9 / 60 / 60\n```\n\nThis produces identical results for tz-naive indexes and correct elapsed-time deltas for tz-aware indexes.\n\nVerification: the issue reproduction now runs for both tz-naive and tz-aware inputs (UTC, US/Eastern, Asia/Kolkata) with matching temperatures, and pvlib/tests/test_temperature.py passes (17 passed, including both test_fuentes parametrizations).",
+    "instance_id": "pvlib__pvlib-python-1072",
+    "model_calls": 24,
+    "patch": "diff --git a/pvlib/temperature.py b/pvlib/temperature.py\nindex 1d98736..930f19c 100644\n--- a/pvlib/temperature.py\n+++ b/pvlib/temperature.py\n@@ -599,7 +599,7 @@ def fuentes(poa_global, temp_air, wind_speed, noct_installed, module_height=5,\n     # n.b. the way Fuentes calculates the first timedelta makes it seem like\n     # the value doesn't matter -- rather than recreate it here, just assume\n     # it's the same as the second timedelta:\n-    timedelta_hours = np.diff(poa_global.index).astype(float) / 1e9 / 60 / 60\n+    timedelta_hours = np.diff(poa_global.index.astype(np.int64)) / 1e9 / 60 / 60\n     timedelta_hours = np.append([timedelta_hours[0]], timedelta_hours)\n \n     tamb_array = temp_air + 273.15\n",
+    "reserved_cost_upper_bound": 0.82595808,
+    "status": "generated",
+    "stop_reason": "success",
+    "tool_steps": 22,
+    "transcript_path": "/output/home/.agentlab/projects/testbed-427298c01319355a/ad2ae62a-da62-4ac5-a78a-16d0d4065b34.jsonl",
+    "usage": {
+      "active_tokens": 27305,
+      "auxiliary_model_calls": 1,
+      "budget_continuations": null,
+      "budget_segment": null,
+      "cache_hit_tokens": 135552,
+      "cache_miss_tokens": 367216,
+      "cache_read_tokens": 0,
+      "cache_write_tokens": 0,
+      "compact_target_tokens": 95000,
+      "compact_trigger_tokens": 95000,
+      "context_percent": 0.2528240740740741,
+      "context_window_tokens": 108000,
+      "cost_usd": 0.0,
+      "input_tokens": 502768,
+      "main_model_calls": 23,
+      "output_tokens": 10763,
+      "provider_attempts": 24,
+      "remaining_tokens": 80695,
+      "retry_attempts": 0,
+      "total_provider_calls": 24,
+      "usage_known": true,
+      "wall_time_ms": 52747
+    }
+  },
+  "grading": {
+    "grade_id": "grade-68fdac8a227934479be1",
+    "report": {
+      "patch_exists": true,
+      "patch_is_None": false,
+      "patch_successfully_applied": true,
+      "resolved": false,
+      "tests_status": {
+        "FAIL_TO_FAIL": {
+          "failure": [],
+          "success": []
+        },
+        "FAIL_TO_PASS": {
+          "failure": [
+            "pvlib/tests/test_temperature.py::test_fuentes_timezone[Etc/GMT+5]"
+          ],
+          "success": []
+        },
+        "PASS_TO_FAIL": {
+          "failure": [],
+          "success": []
+        },
+        "PASS_TO_PASS": {
+          "failure": [
+            "pvlib/tests/test_temperature.py::test_sapm_cell",
+            "pvlib/tests/test_temperature.py::test_sapm_module",
+            "pvlib/tests/test_temperature.py::test_sapm_cell_from_module",
+            "pvlib/tests/test_temperature.py::test_sapm_ndarray",
+            "pvlib/tests/test_temperature.py::test_sapm_series",
+            "pvlib/tests/test_temperature.py::test_pvsyst_cell_default",
+            "pvlib/tests/test_temperature.py::test_pvsyst_cell_kwargs",
+            "pvlib/tests/test_temperature.py::test_pvsyst_cell_ndarray",
+            "pvlib/tests/test_temperature.py::test_pvsyst_cell_series",
+            "pvlib/tests/test_temperature.py::test_faiman_default",
+            "pvlib/tests/test_temperature.py::test_faiman_kwargs",
+            "pvlib/tests/test_temperature.py::test_faiman_list",
+            "pvlib/tests/test_temperature.py::test_faiman_ndarray",
+            "pvlib/tests/test_temperature.py::test_faiman_series",
+            "pvlib/tests/test_temperature.py::test__temperature_model_params",
+            "pvlib/tests/test_temperature.py::test_fuentes[pvwatts_8760_rackmount.csv-45]",
+            "pvlib/tests/test_temperature.py::test_fuentes[pvwatts_8760_roofmount.csv-49]",
+            "pvlib/tests/test_temperature.py::test_fuentes_timezone[None]"
+          ],
+          "success": []
+        }
+      }
+    },
+    "report_path": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/runs/20261010-011920-fb204411/logs/run_evaluation/grade-68fdac8a227934479be1/agentlab__deepseek-flash-high/pvlib__pvlib-python-1072/report.json",
+    "resolved": false
+  },
+  "instance_id": "pvlib__pvlib-python-1072",
+  "resolved": false,
+  "started_at": "2026-10-09T18:27:35.136108+00:00",
+  "status": "unresolved",
+  "wall_clock_seconds": 219.406
+}

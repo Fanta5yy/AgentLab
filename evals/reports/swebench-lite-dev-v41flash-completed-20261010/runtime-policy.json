@@ -1,0 +1,64 @@
+{
+  "provider": "deepseek",
+  "requested_model": "deepseek-flash",
+  "api_parameters": {
+    "max_tokens": 16384,
+    "reasoning_effort": "high",
+    "extra_body": {
+      "thinking": {
+        "type": "enabled"
+      }
+    }
+  },
+  "temperature": "provider default (not supplied)",
+  "main_turn_limit": 80,
+  "shared_actual_provider_call_limit": 80,
+  "main_tool_step_limit": 200,
+  "budget_policy": {
+    "max_total_tokens": 5000000,
+    "max_input_tokens": null,
+    "max_output_tokens": 120000,
+    "max_cost_usd": null,
+    "max_wall_seconds": 1800,
+    "max_turns": 80,
+    "max_tool_steps": 200
+  },
+  "context_window_tokens": 128000,
+  "auto_compact_threshold": 0.8,
+  "reserved_output_tokens": 32000,
+  "max_subagents": 4,
+  "max_parallel_subagents": 2,
+  "max_subagent_depth": 1,
+  "subagent_model_timeout_seconds": 180,
+  "subagent_tool_timeout_seconds": 600,
+  "verification_mode": "always",
+  "permission_mode": "accept_edits",
+  "shell_sandbox_backend": "container",
+  "shell_timeout_ms": 120000,
+  "shell_max_timeout_ms": 600000,
+  "public_web_access": false,
+  "compaction_budget": {
+    "provider_context_tokens": 128000,
+    "effective_context_tokens": 108000,
+    "auto_compact_tokens": 95000,
+    "warning_tokens": 75000,
+    "blocking_tokens": 105000,
+    "summary_reserved_tokens": 20000
+  },
+  "compaction_rule": "effective context minus auto_compact_buffer_tokens; legacy auto_compact_threshold and reserved_output_tokens do not choose this threshold",
+  "target_environment_policy": {
+    "name": "agentlab-python-env-v2",
+    "scope": "all Python target images, by installed dependency/runtime facts",
+    "numpy_major_2_or_later": "numpy<2",
+    "pytest_major_8_or_later": "pytest<8; preserve historical nose-style setup",
+    "vtk_missing_opengl": "libgl1/libxrender1",
+    "old_python_metadata_probe": "stdlib importlib.metadata with pkg_resources fallback",
+    "official_test_scripts_changed": false,
+    "solver_grader_same_target_image": true,
+    "baseline_calibration_tasks": 23,
+    "baseline_p2p_passes": 1392,
+    "baseline_expected_ftp_failures": 34,
+    "final_infrastructure_errors_allowed": 0,
+    "infrastructure_retry_rule": "repair and retry only independent infrastructure failures; normal unresolved/budget/timeout unchanged"
+  }
+}

@@ -1,0 +1,10 @@
+已固定 Lite dev 数据：1/23 题，revision 6ec7bb89b934。
+准备 Docker 环境：sqlfluff__sqlfluff-1625
+$ python -c 'import sys; print(sys.executable)'
+exit=0
+
+STDOUT:
+/opt/miniconda3/envs/testbed/bin/python
+
+STDERR:
+

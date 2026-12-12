@@ -1,0 +1,63 @@
+checked sqlfluff__sqlfluff-1625 {'base_image': 'swebench/sweb.eval.x86_64.sqlfluff_1776_sqlfluff-1625:latest', 'base_image_id': 'sha256:b61e33ddbf217f64b2ce29abc39aa9e577e0eacdbcd1b885d78e4ecdfaff9069', 'constraints': ['pytest<8'], 'installed_vtk': None, 'missing_libgl': False, 'original_numpy': None, 'original_pytest': '8.3.3', 'policy': 'agentlab-python-env-v2'}
+checked sqlfluff__sqlfluff-2419 {'base_image': 'swebench/sweb.eval.x86_64.sqlfluff_1776_sqlfluff-2419:latest', 'base_image_id': 'sha256:881e3b830d8a68b52041b8ec79af813d12adf75d0c1838b17950e5a5b6238353', 'constraints': ['pytest<8'], 'installed_vtk': None, 'missing_libgl': False, 'original_numpy': None, 'original_pytest': '8.3.3', 'policy': 'agentlab-python-env-v2'}
+prepare retry sqlfluff__sqlfluff-1733 1 官方框架 image 失败，详情：/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/campaigns/2026-10-10/final-environments/047951c4bb6e640473eae33a0c0a97b295a21af3967b072f9df4412c86dd5fb5/sqlfluff__sqlfluff-1733/image.log
+prepare retry sqlfluff__sqlfluff-1733 2 构建镜像失败，详情：/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/campaigns/2026-10-10/final-environments/047951c4bb6e640473eae33a0c0a97b295a21af3967b072f9df4412c86dd5fb5/sqlfluff__sqlfluff-1733/overlay-build.log
+checked sqlfluff__sqlfluff-1733 {'base_image': 'swebench/sweb.eval.x86_64.sqlfluff_1776_sqlfluff-1733:latest', 'base_image_id': 'sha256:b440a9c4befe45341ce69f1d4166335b749a28ea8414fdd61dcf715b92d9375e', 'constraints': ['pytest<8'], 'installed_vtk': None, 'missing_libgl': False, 'original_numpy': None, 'original_pytest': '8.3.3', 'policy': 'agentlab-python-env-v2'}
+checked sqlfluff__sqlfluff-1517 {'base_image': 'swebench/sweb.eval.x86_64.sqlfluff_1776_sqlfluff-1517:latest', 'base_image_id': 'sha256:6e93dc479c481210c7a9b8ee6662288bd6b8220203a43074e46b0764729a653b', 'constraints': ['pytest<8'], 'installed_vtk': None, 'missing_libgl': False, 'original_numpy': None, 'original_pytest': '8.3.3', 'policy': 'agentlab-python-env-v2'}
+Traceback (most recent call last):
+  File "/Users/yangshijie/Projects/AgentLab/.venv/lib/python3.11/site-packages/docker/api/client.py", line 275, in _raise_for_status
+    response.raise_for_status()
+  File "/Users/yangshijie/Projects/AgentLab/.venv/lib/python3.11/site-packages/requests/models.py", line 1167, in raise_for_status
+    raise HTTPError(http_error_msg, response=self)
+requests.exceptions.HTTPError: 404 Client Error: Not Found for url: http+docker://localhost/v1.52/images/agentlab-swe-task:e2993445ab95ce40099af075/json
+
+The above exception was the direct cause of the following exception:
+
+Traceback (most recent call last):
+  File "/Users/yangshijie/Projects/AgentLab/agentlab/evals/swebench/docker.py", line 113, in prepare_task
+    built = self.connect().images.get(image)
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/yangshijie/Projects/AgentLab/.venv/lib/python3.11/site-packages/docker/models/images.py", line 333, in get
+    return self.prepare_model(self.client.api.inspect_image(name))
+                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/yangshijie/Projects/AgentLab/.venv/lib/python3.11/site-packages/docker/utils/decorators.py", line 19, in wrapped
+    return f(self, resource_id, *args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/yangshijie/Projects/AgentLab/.venv/lib/python3.11/site-packages/docker/api/image.py", line 251, in inspect_image
+    return self._result(
+           ^^^^^^^^^^^^^
+  File "/Users/yangshijie/Projects/AgentLab/.venv/lib/python3.11/site-packages/docker/api/client.py", line 281, in _result
+    self._raise_for_status(response)
+  File "/Users/yangshijie/Projects/AgentLab/.venv/lib/python3.11/site-packages/docker/api/client.py", line 277, in _raise_for_status
+    raise create_api_error_from_http_exception(e) from e
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/yangshijie/Projects/AgentLab/.venv/lib/python3.11/site-packages/docker/errors.py", line 39, in create_api_error_from_http_exception
+    raise cls(e, response=response, explanation=explanation) from e
+docker.errors.ImageNotFound: 404 Client Error for http+docker://localhost/v1.52/images/agentlab-swe-task:e2993445ab95ce40099af075/json: Not Found ("No such image: agentlab-swe-task:e2993445ab95ce40099af075")
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/campaigns/2026-10-10/prepare_final_environments.py", line 24, in <module>
+    image=b.prepare_task(row,config.arch,runtime,run/'dataset.json',artifact);break
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/yangshijie/Projects/AgentLab/agentlab/evals/swebench/docker.py", line 128, in prepare_task
+    self._build(context, image, arch, artifact / "overlay-build.log")
+  File "/Users/yangshijie/Projects/AgentLab/agentlab/evals/swebench/docker.py", line 63, in _build
+    proc = subprocess.run(["docker", "buildx", "build", "--load", "--progress", "plain", "--platform", platform,
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Library/Frameworks/Python.framework/Versions/3.11/lib/python3.11/subprocess.py", line 550, in run
+    stdout, stderr = process.communicate(input, timeout=timeout)
+                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Library/Frameworks/Python.framework/Versions/3.11/lib/python3.11/subprocess.py", line 1201, in communicate
+    self.wait()
+  File "/Library/Frameworks/Python.framework/Versions/3.11/lib/python3.11/subprocess.py", line 1264, in wait
+    return self._wait(timeout=timeout)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Library/Frameworks/Python.framework/Versions/3.11/lib/python3.11/subprocess.py", line 2053, in _wait
+    (pid, sts) = self._try_wait(0)
+                 ^^^^^^^^^^^^^^^^^
+  File "/Library/Frameworks/Python.framework/Versions/3.11/lib/python3.11/subprocess.py", line 2011, in _try_wait
+    (pid, sts) = os.waitpid(self.pid, wait_flags)
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+KeyboardInterrupt

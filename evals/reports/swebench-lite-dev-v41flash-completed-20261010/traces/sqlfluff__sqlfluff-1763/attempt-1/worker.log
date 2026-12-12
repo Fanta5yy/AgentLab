@@ -1,0 +1,2 @@
+sqlfluff__sqlfluff-1763: generated paused_cost_budget
+下次请求的保守预留超过 Token 或费用预算

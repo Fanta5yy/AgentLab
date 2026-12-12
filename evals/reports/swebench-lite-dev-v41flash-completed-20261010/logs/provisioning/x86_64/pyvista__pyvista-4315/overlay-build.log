@@ -1,0 +1,115 @@
+#0 building with "desktop-linux" instance using docker driver
+
+#1 [internal] load build definition from Dockerfile
+#1 transferring dockerfile: 621B done
+#1 DONE 0.0s
+
+#2 [internal] load metadata for docker.io/library/agentlab-swe-runtime:x86_64-3d2a69ff3426023d14c6
+#2 DONE 0.0s
+
+#3 [internal] load metadata for docker.io/agentlab-compat/sweb.eval.x86_64.pyvista_1776_pyvista-4315:agentlab-python-env-v2-a4db159e27765081
+#3 DONE 0.0s
+
+#4 [internal] load .dockerignore
+#4 transferring context: 50B done
+#4 DONE 0.0s
+
+#5 [runtime 1/1] FROM docker.io/library/agentlab-swe-runtime:x86_64-3d2a69ff3426023d14c6@sha256:dc0bb2cc19d174c55b7260b9c9f1d8fa1f65dde2d36867eda516c4e6860ae725
+#5 resolve docker.io/library/agentlab-swe-runtime:x86_64-3d2a69ff3426023d14c6@sha256:dc0bb2cc19d174c55b7260b9c9f1d8fa1f65dde2d36867eda516c4e6860ae725
+#5 resolve docker.io/library/agentlab-swe-runtime:x86_64-3d2a69ff3426023d14c6@sha256:dc0bb2cc19d174c55b7260b9c9f1d8fa1f65dde2d36867eda516c4e6860ae725 done
+#5 CACHED
+
+#6 [stage-1 1/5] FROM docker.io/agentlab-compat/sweb.eval.x86_64.pyvista_1776_pyvista-4315:agentlab-python-env-v2-a4db159e27765081@sha256:ac1a54a0d60d0a1b4a996f9e458e90c7d3f743b5ebbe79ddee07f15b2c93e179
+#6 resolve docker.io/agentlab-compat/sweb.eval.x86_64.pyvista_1776_pyvista-4315:agentlab-python-env-v2-a4db159e27765081@sha256:ac1a54a0d60d0a1b4a996f9e458e90c7d3f743b5ebbe79ddee07f15b2c93e179 done
+#6 DONE 0.1s
+
+#7 [stage-1 2/5] RUN apt-get update && apt-get install -y --no-install-recommends zsh ripgrep ca-certificates && rm -rf /var/lib/apt/lists/*
+#7 2.046 Get:1 http://archive.ubuntu.com/ubuntu jammy InRelease [270 kB]
+#7 2.143 Get:2 http://security.ubuntu.com/ubuntu jammy-security InRelease [129 kB]
+#7 3.873 Get:3 http://archive.ubuntu.com/ubuntu jammy-updates InRelease [128 kB]
+#7 5.619 Get:4 http://archive.ubuntu.com/ubuntu jammy-backports InRelease [127 kB]
+#7 5.702 Get:5 http://security.ubuntu.com/ubuntu jammy-security/universe amd64 Packages [1323 kB]
+#7 6.866 Get:6 http://security.ubuntu.com/ubuntu jammy-security/multiverse amd64 Packages [96.8 kB]
+#7 8.335 Get:7 http://archive.ubuntu.com/ubuntu jammy/universe amd64 Packages [17.5 MB]
+#7 9.785 Get:8 http://security.ubuntu.com/ubuntu jammy-security/main amd64 Packages [4429 kB]
+#7 10.55 Get:9 http://archive.ubuntu.com/ubuntu jammy/restricted amd64 Packages [164 kB]
+#7 11.91 Get:10 http://security.ubuntu.com/ubuntu jammy-security/restricted amd64 Packages [7955 kB]
+#7 13.18 Get:11 http://archive.ubuntu.com/ubuntu jammy/main amd64 Packages [1792 kB]
+#7 14.82 Get:12 http://archive.ubuntu.com/ubuntu jammy/multiverse amd64 Packages [266 kB]
+#7 16.49 Get:13 http://archive.ubuntu.com/ubuntu jammy-updates/universe amd64 Packages [1624 kB]
+#7 19.14 Get:14 http://archive.ubuntu.com/ubuntu jammy-updates/main amd64 Packages [4757 kB]
+#7 20.57 Get:15 http://archive.ubuntu.com/ubuntu jammy-updates/multiverse amd64 Packages [104 kB]
+#7 23.40 Get:16 http://archive.ubuntu.com/ubuntu jammy-updates/restricted amd64 Packages [8243 kB]
+#7 24.62 Get:17 http://archive.ubuntu.com/ubuntu jammy-backports/universe amd64 Packages [35.6 kB]
+#7 25.57 Get:18 http://archive.ubuntu.com/ubuntu jammy-backports/main amd64 Packages [82.9 kB]
+#7 25.63 Fetched 49.0 MB in 25s (1969 kB/s)
+#7 25.63 Reading package lists...
+#7 26.92 Reading package lists...
+#7 28.17 Building dependency tree...
+#7 28.45 Reading state information...
+#7 28.71 The following additional packages will be installed:
+#7 28.71   zsh-common
+#7 28.72 Suggested packages:
+#7 28.72   zsh-doc
+#7 28.80 The following NEW packages will be installed:
+#7 28.80   ripgrep zsh zsh-common
+#7 28.80 The following packages will be upgraded:
+#7 28.81   ca-certificates
+#7 29.97 1 upgraded, 3 newly installed, 0 to remove and 134 not upgraded.
+#7 29.97 Need to get 6235 kB of archives.
+#7 29.97 After this operation, 22.4 MB of additional disk space will be used.
+#7 29.97 Get:1 http://archive.ubuntu.com/ubuntu jammy-updates/main amd64 ca-certificates all 20260601~22.04.1 [141 kB]
+#7 32.24 Get:2 http://archive.ubuntu.com/ubuntu jammy-updates/universe amd64 ripgrep amd64 13.0.0-2ubuntu0.1 [1300 kB]
+#7 34.75 Get:3 http://archive.ubuntu.com/ubuntu jammy/main amd64 zsh-common all 5.8.1-1 [3985 kB]
+#7 36.81 Get:4 http://archive.ubuntu.com/ubuntu jammy/main amd64 zsh amd64 5.8.1-1 [809 kB]
+#7 37.70 debconf: delaying package configuration, since apt-utils is not installed
+#7 37.88 Fetched 6235 kB in 8s (778 kB/s)
+#7 38.09 (Reading database ... (Reading database ... 5%(Reading database ... 10%(Reading database ... 15%(Reading database ... 20%(Reading database ... 25%(Reading database ... 30%(Reading database ... 35%(Reading database ... 40%(Reading database ... 45%(Reading database ... 50%(Reading database ... 55%(Reading database ... 60%(Reading database ... 65%(Reading database ... 70%(Reading database ... 75%(Reading database ... 80%(Reading database ... 85%(Reading database ... 90%(Reading database ... 95%(Reading database ... 100%(Reading database ... 27227 files and directories currently installed.)
+#7 38.18 Preparing to unpack .../ca-certificates_20260601~22.04.1_all.deb ...
+#7 38.19 Unpacking ca-certificates (20260601~22.04.1) over (20240203~22.04.1) ...
+#7 39.02 Selecting previously unselected package ripgrep.
+#7 39.03 Preparing to unpack .../ripgrep_13.0.0-2ubuntu0.1_amd64.deb ...
+#7 39.04 Unpacking ripgrep (13.0.0-2ubuntu0.1) ...
+#7 39.68 Selecting previously unselected package zsh-common.
+#7 39.68 Preparing to unpack .../zsh-common_5.8.1-1_all.deb ...
+#7 39.80 Unpacking zsh-common (5.8.1-1) ...
+#7 40.20 Selecting previously unselected package zsh.
+#7 40.20 Preparing to unpack .../archives/zsh_5.8.1-1_amd64.deb ...
+#7 40.31 Unpacking zsh (5.8.1-1) ...
+#7 40.65 Setting up zsh-common (5.8.1-1) ...
+#7 41.23 Setting up ca-certificates (20260601~22.04.1) ...
+#7 42.11 debconf: unable to initialize frontend: Dialog
+#7 42.11 debconf: (TERM is not set, so the dialog frontend is not usable.)
+#7 42.11 debconf: falling back to frontend: Readline
+#7 91.22 Updating certificates in /etc/ssl/certs...
+#7 105.5 rehash: warning: skipping ca-certificates.crt,it does not contain exactly one certificate or CRL
+#7 105.5 14 added, 39 removed; done.
+#7 105.6 Setting up ripgrep (13.0.0-2ubuntu0.1) ...
+#7 105.6 Setting up zsh (5.8.1-1) ...
+#7 106.1 Processing triggers for ca-certificates (20260601~22.04.1) ...
+#7 106.2 Updating certificates in /etc/ssl/certs...
+#7 115.1 0 added, 0 removed; done.
+#7 115.1 Running hooks in /etc/ca-certificates/update.d...
+#7 115.2 done.
+#7 DONE 115.6s
+
+#8 [stage-1 3/5] COPY --from=runtime /opt/agentlab /opt/agentlab
+#8 DONE 2.5s
+
+#9 [stage-1 4/5] WORKDIR /testbed
+#9 DONE 0.1s
+
+#10 [stage-1 5/5] RUN groupadd -g 10001 agentlab && useradd -m -u 10001 -g agentlab agentlab && chown -R agentlab:agentlab /testbed
+#10 DONE 7.2s
+
+#11 exporting to image
+#11 exporting layers
+#11 exporting layers 15.1s done
+#11 exporting manifest sha256:8208b8d1d9089eb7e13f1f2830adc0017d18d160fcbf23fe33be1bf1027ae63d done
+#11 exporting config sha256:50ff72f037dbd0ba95411a2fa86d4a0342278bc5cd9d14eac68f4eb1adda6b80 done
+#11 exporting attestation manifest sha256:56ce3a2478346b61f4e56df12f2763c69f59f5e9e7306c81e838788b5fd92505 0.0s done
+#11 exporting manifest list sha256:fbc02b8606d69cbfe0acb89f1a551ef8b4d6085d1edabd37da165e0429ba742f done
+#11 naming to docker.io/library/agentlab-swe-task:f944b8282f2965be41ae4aa0 done
+#11 DONE 15.2s
+
+View build details: docker-desktop://dashboard/build/desktop-linux/desktop-linux/n9sj3ht38yiewhumpm0hd072g

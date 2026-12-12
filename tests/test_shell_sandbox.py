@@ -42,6 +42,25 @@ def test_profile_sensitive_denies_override_workspace_write_root(tmp_path: Path) 
     assert ".env" not in profile
 
 
+def test_profile_allows_loopback_servers_without_public_bind_or_egress(tmp_path: Path) -> None:
+    profile = compile_seatbelt_profile(_policy(tmp_path))
+    assert '(allow network-bind)' in profile
+    assert '(allow network-inbound (local ip "localhost:*"))' in profile
+    assert '(allow network-outbound' not in profile
+    assert '0.0.0.0' not in profile
+
+
+def test_loopback_client_grant_opens_only_the_reviewed_port(tmp_path: Path) -> None:
+    from dataclasses import replace
+
+    policy = _policy(tmp_path)
+    policy = replace(policy, report=replace(policy.report, approved_local_ports=(18081,)))
+    profile = compile_seatbelt_profile(policy)
+    assert '(allow network-outbound (remote ip "localhost:18081"))' in profile
+    assert '(allow network-outbound (remote ip "localhost:*"))' not in profile
+    assert '(allow network-outbound (remote ip "localhost:18082"))' not in profile
+
+
 def test_sandbox_violation_detection_reports_masked_filesystem_failure_and_blocked_host() -> None:
     violations = detect_sandbox_violations(
         sandboxed=True,

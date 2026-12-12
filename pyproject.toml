@@ -23,10 +23,14 @@ dev = [
     "pytest>=8.4.0",
     "pytest-asyncio>=1.0.0",
 ]
+swebench = [
+    "swebench==4.1.0",
+]
 
 [project.scripts]
 agentlab = "agentlab.cli:app"
 agentlab-eval = "agentlab.evals.cli:app"
+agentlab-live-eval = "agentlab.evals.live_eval.cli:app"
 
 [build-system]
 requires = ["hatchling"]

@@ -1,0 +1,145 @@
+[
+  {
+    "id": "f23c16dba1c59031fc7c2f109685a0241cffb2bbe50fce7c89649b6c69b6b714",
+    "name": "agentlab-swe-c031585166543dfae338",
+    "running": false,
+    "image_name": "sha256:c688c5e18dbab74455c85df00a40a485af9ad38b2c48eebbd9650be7e6d7dfd5",
+    "restart_policy": {
+      "Name": "no",
+      "MaximumRetryCount": 0
+    },
+    "ours": true
+  },
+  {
+    "id": "e122732840b26c77aa1e5e9577307363f2c1632c045c9359584b999535d7bedb",
+    "name": "agentlab-swe-c031585166543dfae338-relay",
+    "running": true,
+    "image_name": "sha256:a84eefe039a6fb40a83c9e451715d73a989e80eb5de04dd5c93fd8a42eb17b4a",
+    "restart_policy": {
+      "Name": "no",
+      "MaximumRetryCount": 0
+    },
+    "ours": true
+  },
+  {
+    "id": "d497ce5a7b3376b7a46dcc40fdd380c734fd573b77adbb83f98964b7192cbef8",
+    "name": "expertplatform-current-retrieval-regression-20261008-db",
+    "running": true,
+    "image_name": "paradedb/paradedb:0.26.0-pg18",
+    "restart_policy": {
+      "Name": "no",
+      "MaximumRetryCount": 0
+    },
+    "ours": false
+  },
+  {
+    "id": "aede98ff1512a9639c5138cb2a1882392fcf59a48513dbb9beea703b20bd5963",
+    "name": "planning-e2e-backend-1",
+    "running": true,
+    "image_name": "planning-e2e-backend",
+    "restart_policy": {
+      "Name": "no",
+      "MaximumRetryCount": 0
+    },
+    "ours": false
+  },
+  {
+    "id": "c6f7d1ac4c7c83f35eb33c5fbb299a6b2378e8a16dea82108c04e97e9f94e089",
+    "name": "planning-e2e-frontend-1",
+    "running": true,
+    "image_name": "planning-e2e-frontend",
+    "restart_policy": {
+      "Name": "no",
+      "MaximumRetryCount": 0
+    },
+    "ours": false
+  },
+  {
+    "id": "6d5f347916c0f9e6afcae6596ecaf391c5c8547e3693526cee29e7dadbfd48d5",
+    "name": "planning-e2e-db-1",
+    "running": true,
+    "image_name": "paradedb/paradedb:0.26.0-pg18",
+    "restart_policy": {
+      "Name": "no",
+      "MaximumRetryCount": 0
+    },
+    "ours": false
+  },
+  {
+    "id": "4ddfc533f401d67b88bb0310643534b2ce9e427c34a4c7e0a207df69ec2b446a",
+    "name": "expertplatform-v2-smoke-frontend-1",
+    "running": true,
+    "image_name": "expertplatform-v2-smoke-frontend",
+    "restart_policy": {
+      "Name": "unless-stopped",
+      "MaximumRetryCount": 0
+    },
+    "ours": false
+  },
+  {
+    "id": "be7d0aedca40925cd8e5aff4c2e1aad0b72ee2fc01854c5f10c3ef1989476637",
+    "name": "expertplatform-v2-smoke-backend-1",
+    "running": true,
+    "image_name": "expertplatform-v2-smoke-backend",
+    "restart_policy": {
+      "Name": "unless-stopped",
+      "MaximumRetryCount": 0
+    },
+    "ours": false
+  },
+  {
+    "id": "87f7297af1253ade6a44e5fc3cb3ed0552b1f32610137dfd6491fccfc9a7abc5",
+    "name": "expertplatform-v2-smoke-db-1",
+    "running": true,
+    "image_name": "paradedb/paradedb:0.26.0-pg18",
+    "restart_policy": {
+      "Name": "unless-stopped",
+      "MaximumRetryCount": 0
+    },
+    "ours": false
+  },
+  {
+    "id": "06652a405081a903dd4ffc08baafae2a47ac119579730cc13e38a11e5b126f52",
+    "name": "expert-platform-postgres-eval",
+    "running": true,
+    "image_name": "paradedb/paradedb:0.25.7",
+    "restart_policy": {
+      "Name": "no",
+      "MaximumRetryCount": 0
+    },
+    "ours": false
+  },
+  {
+    "id": "5a59fe3f48b1bf2906baeb2674b86bc667f366bece88c1e66d88df87c166b6ac",
+    "name": "wechatmonitor-postgres-1",
+    "running": true,
+    "image_name": "postgres:16-alpine",
+    "restart_policy": {
+      "Name": "unless-stopped",
+      "MaximumRetryCount": 0
+    },
+    "ours": false
+  },
+  {
+    "id": "097c60758d131e805174dae1c3d31e7676cc4d554b978594531bfe9878eb8e75",
+    "name": "wechatmonitor-redis-1",
+    "running": true,
+    "image_name": "redis:7-alpine",
+    "restart_policy": {
+      "Name": "unless-stopped",
+      "MaximumRetryCount": 0
+    },
+    "ours": false
+  },
+  {
+    "id": "e5566ed0b1a6d597e27f9e1d0d4e7c80bf5d851767962de8850bc01b33c84ecd",
+    "name": "wechatmonitor-postgres-backup-1",
+    "running": true,
+    "image_name": "postgres:16-alpine",
+    "restart_policy": {
+      "Name": "unless-stopped",
+      "MaximumRetryCount": 0
+    },
+    "ours": false
+  }
+]

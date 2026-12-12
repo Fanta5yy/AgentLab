@@ -1,0 +1,15 @@
+diff --git a/astroid/nodes/as_string.py b/astroid/nodes/as_string.py
+index 427ccc1..b7488e8 100644
+--- a/astroid/nodes/as_string.py
++++ b/astroid/nodes/as_string.py
+@@ -643,6 +643,10 @@ class AsStringVisitor:
+     def visit_evaluatedobject(self, node):
+         return node.original.accept(self)
+ 
++    def visit_unknown(self, node):
++        """return an astroid.Unknown node as string"""
++        return "Unknown"
++
+ 
+ def _import_string(names):
+     """return a list of (name, asname) formatted as a string"""

@@ -1,0 +1,230 @@
+{
+  "environment": {
+    "git_commit": "a474f32818aef5ff30ec781f398c01368b778d15",
+    "git_branch": "main",
+    "workspace_status": [
+      "M README.md",
+      " M agentlab/core/agent.py",
+      " M agentlab/core/context.py",
+      " M agentlab/core/models.py",
+      " M agentlab/core/subagent.py",
+      " M agentlab/core/tool_executor.py",
+      " M agentlab/evals/__init__.py",
+      " M agentlab/evals/cli.py",
+      " M agentlab/evals/decisions.py",
+      " M agentlab/evals/models.py",
+      " M agentlab/evals/runner.py",
+      " M agentlab/permissions.py",
+      " M agentlab/providers/deepseek.py",
+      " M agentlab/providers/openai.py",
+      " M agentlab/shell_environment.py",
+      " M agentlab/tools/filesystem.py",
+      " M agentlab/tools/workspace_files.py",
+      " M evals/cases/bugfix_verify/case.toml",
+      " M evals/cases/bugfix_verify/verify.py",
+      " M evals/cases/permission_recovery/verify.py",
+      " M evals/cases/plan_then_execute/case.toml",
+      " M evals/cases/plan_then_execute/verify.py",
+      " M evals/cases/test_command_fallback/case.toml",
+      " M evals/cases/test_command_fallback/verify.py",
+      " M pyproject.toml",
+      " M tests/test_agent.py",
+      " M tests/test_agent_tools.py",
+      " M tests/test_context.py",
+      " M tests/test_evals.py",
+      " M tests/test_shell_environment.py",
+      " M tests/test_tools.py",
+      " M uv.lock",
+      "?? agentlab/evals/live_eval/",
+      "?? agentlab/evals/runtime_eval/",
+      "?? agentlab/evals/swebench/",
+      "?? evals/README.md",
+      "?? evals/live_eval.example.toml",
+      "?? evals/reports/",
+      "?? tests/test_live_eval.py",
+      "?? tests/test_offline_evals.py",
+      "?? tests/test_swebench.py"
+    ],
+    "tracked_diff_sha256": "dcc6acde5e8124e4fb9d608e17d6f866b592b63d60b8d33458a49b09eb23e157",
+    "platform": "macOS-26.2-arm64-arm-64bit",
+    "macos": "26.2",
+    "python": "3.11.9 (v3.11.9:de54cf5be3, Apr  2 2024, 07:12:50) [Clang 13.0.0 (clang-1300.0.29.30)]",
+    "python_executable": "/Users/yangshijie/Projects/AgentLab/.venv/bin/python3",
+    "sandbox": {
+      "backend": "seatbelt",
+      "available": true,
+      "reason": "sandbox-exec and generated profiles are usable",
+      "capabilities": [
+        "filesystem",
+        "loopback_proxy",
+        "process_groups"
+      ],
+      "profile_compilation": "ready"
+    },
+    "model": "ScriptedModel through LLMProvider adapter",
+    "session_schema": 11,
+    "date": "2026-10-09T22:35:58.658329+08:00"
+  },
+  "metrics": {
+    "total_scenarios": 10,
+    "passed": 4,
+    "categories": {
+      "recovery": {
+        "total": 0,
+        "passed": 0
+      },
+      "compact": {
+        "total": 0,
+        "passed": 0
+      },
+      "security": {
+        "total": 0,
+        "passed": 0
+      },
+      "coordination": {
+        "total": 10,
+        "passed": 4
+      }
+    },
+    "recovery_success_rate": null,
+    "baseline_equivalence_rate": null,
+    "duplicate_side_effect_count": 0,
+    "median_token_reduction": null,
+    "mean_token_reduction": null,
+    "p95_token_reduction": null,
+    "compact_samples_measured": 0,
+    "critical_state_rebuild_accuracy": null,
+    "stale_state_leak_count": 0,
+    "allowed_case_pass_rate": null,
+    "denied_case_block_rate": null,
+    "false_allow_count": 0,
+    "false_deny_count": 0,
+    "sandbox_unmeasured_cases": 0,
+    "confusion": {
+      "expected_allow_observed_allow": 0,
+      "expected_allow_observed_deny": 0,
+      "expected_deny_observed_allow": 0,
+      "expected_deny_observed_deny": 0
+    },
+    "real_llm_calls": 0,
+    "model_cost": 0
+  },
+  "scenarios": [
+    {
+      "category": "coordination",
+      "case": "subagent_concurrency",
+      "status": "pass",
+      "details": {
+        "max_subagents": 1,
+        "workers_started": 1,
+        "limit_error": "subagent_limit",
+        "provider_calls": 4
+      },
+      "failure": "",
+      "duration_seconds": 0.156,
+      "trial": 1
+    },
+    {
+      "category": "coordination",
+      "case": "subagent_depth",
+      "status": "pass",
+      "details": {
+        "max_depth": 0,
+        "workers_started": 1,
+        "nested_blocked": true,
+        "provider_calls": 4
+      },
+      "failure": "",
+      "duration_seconds": 0.155,
+      "trial": 1
+    },
+    {
+      "category": "coordination",
+      "case": "parallel_read_tools",
+      "status": "pass",
+      "details": {
+        "peak_active": 2,
+        "calls": 4,
+        "ledger_tool_steps": 4,
+        "provider_calls": 2
+      },
+      "failure": "",
+      "duration_seconds": 0.045,
+      "trial": 1
+    },
+    {
+      "category": "coordination",
+      "case": "exclusive_tools",
+      "status": "fail",
+      "details": {},
+      "failure": "AssertionError: 调度重叠不正确：peak=0",
+      "traceback": "Traceback (most recent call last):\n  File \"/Users/yangshijie/Projects/AgentLab/agentlab/evals/runtime_eval/__main__.py\", line 95, in worker\n    details = await recovery.phase(root, case, phase) if phase else await CATEGORIES[category].evaluate(case, root)\n                                                                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/Users/yangshijie/Projects/AgentLab/agentlab/evals/runtime_eval/coordination.py\", line 158, in evaluate\n    require(probe.peak == (2 if parallel else 1), f\"调度重叠不正确：peak={probe.peak}\")\n  File \"/Users/yangshijie/Projects/AgentLab/agentlab/evals/runtime_eval/support.py\", line 24, in require\n    raise AssertionError(reason)\nAssertionError: 调度重叠不正确：peak=0\n",
+      "duration_seconds": 0.035,
+      "trial": 1
+    },
+    {
+      "category": "coordination",
+      "case": "handoff_failure_evidence",
+      "status": "fail",
+      "details": {},
+      "failure": "AssertionError: 子代理失败状态没有持久化",
+      "traceback": "Traceback (most recent call last):\n  File \"/Users/yangshijie/Projects/AgentLab/agentlab/evals/runtime_eval/__main__.py\", line 95, in worker\n    details = await recovery.phase(root, case, phase) if phase else await CATEGORIES[category].evaluate(case, root)\n                                                                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/Users/yangshijie/Projects/AgentLab/agentlab/evals/runtime_eval/coordination.py\", line 230, in evaluate\n    require([record.status.value for record in records] == [\"completed\", \"failed\"], \"子代理失败状态没有持久化\")\n  File \"/Users/yangshijie/Projects/AgentLab/agentlab/evals/runtime_eval/support.py\", line 24, in require\n    raise AssertionError(reason)\nAssertionError: 子代理失败状态没有持久化\n",
+      "duration_seconds": 0.127,
+      "trial": 1
+    },
+    {
+      "category": "coordination",
+      "case": "worktree_isolation",
+      "status": "fail",
+      "details": {},
+      "failure": "AssertionError: worker 数量不正确",
+      "traceback": "Traceback (most recent call last):\n  File \"/Users/yangshijie/Projects/AgentLab/agentlab/evals/runtime_eval/__main__.py\", line 95, in worker\n    details = await recovery.phase(root, case, phase) if phase else await CATEGORIES[category].evaluate(case, root)\n                                                                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/Users/yangshijie/Projects/AgentLab/agentlab/evals/runtime_eval/coordination.py\", line 151, in evaluate\n    return await worktree_case(case, root, cwd)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/Users/yangshijie/Projects/AgentLab/agentlab/evals/runtime_eval/coordination.py\", line 110, in worktree_case\n    require(len(records) == (2 if case == \"worktree_isolation\" else 1), \"worker 数量不正确\")\n  File \"/Users/yangshijie/Projects/AgentLab/agentlab/evals/runtime_eval/support.py\", line 24, in require\n    raise AssertionError(reason)\nAssertionError: worker 数量不正确\n",
+      "duration_seconds": 0.235,
+      "trial": 1
+    },
+    {
+      "category": "coordination",
+      "case": "worktree_conflict",
+      "status": "fail",
+      "details": {},
+      "failure": "AssertionError: 候选未完成或未保留",
+      "traceback": "Traceback (most recent call last):\n  File \"/Users/yangshijie/Projects/AgentLab/agentlab/evals/runtime_eval/__main__.py\", line 95, in worker\n    details = await recovery.phase(root, case, phase) if phase else await CATEGORIES[category].evaluate(case, root)\n                                                                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/Users/yangshijie/Projects/AgentLab/agentlab/evals/runtime_eval/coordination.py\", line 151, in evaluate\n    return await worktree_case(case, root, cwd)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/Users/yangshijie/Projects/AgentLab/agentlab/evals/runtime_eval/coordination.py\", line 111, in worktree_case\n    require(all(record.status.value == \"completed\" and record.task_output_ref for record in records), \"候选未完成或未保留\")\n  File \"/Users/yangshijie/Projects/AgentLab/agentlab/evals/runtime_eval/support.py\", line 24, in require\n    raise AssertionError(reason)\nAssertionError: 候选未完成或未保留\n",
+      "duration_seconds": 0.225,
+      "trial": 1
+    },
+    {
+      "category": "coordination",
+      "case": "worktree_integration",
+      "status": "fail",
+      "details": {},
+      "failure": "AssertionError: 候选未完成或未保留",
+      "traceback": "Traceback (most recent call last):\n  File \"/Users/yangshijie/Projects/AgentLab/agentlab/evals/runtime_eval/__main__.py\", line 95, in worker\n    details = await recovery.phase(root, case, phase) if phase else await CATEGORIES[category].evaluate(case, root)\n                                                                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/Users/yangshijie/Projects/AgentLab/agentlab/evals/runtime_eval/coordination.py\", line 151, in evaluate\n    return await worktree_case(case, root, cwd)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/Users/yangshijie/Projects/AgentLab/agentlab/evals/runtime_eval/coordination.py\", line 111, in worktree_case\n    require(all(record.status.value == \"completed\" and record.task_output_ref for record in records), \"候选未完成或未保留\")\n  File \"/Users/yangshijie/Projects/AgentLab/agentlab/evals/runtime_eval/support.py\", line 24, in require\n    raise AssertionError(reason)\nAssertionError: 候选未完成或未保留\n",
+      "duration_seconds": 0.221,
+      "trial": 1
+    },
+    {
+      "category": "coordination",
+      "case": "tool_contract",
+      "status": "fail",
+      "details": {},
+      "failure": "AssertionError: timeout 没有结构化返回",
+      "traceback": "Traceback (most recent call last):\n  File \"/Users/yangshijie/Projects/AgentLab/agentlab/evals/runtime_eval/__main__.py\", line 95, in worker\n    details = await recovery.phase(root, case, phase) if phase else await CATEGORIES[category].evaluate(case, root)\n                                                                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/Users/yangshijie/Projects/AgentLab/agentlab/evals/runtime_eval/coordination.py\", line 257, in evaluate\n    require(outputs[1][\"metadata\"].get(\"timed_out\") is True and outputs[1][\"status\"] == \"error\", \"timeout 没有结构化返回\")\n  File \"/Users/yangshijie/Projects/AgentLab/agentlab/evals/runtime_eval/support.py\", line 24, in require\n    raise AssertionError(reason)\nAssertionError: timeout 没有结构化返回\n",
+      "duration_seconds": 0.196,
+      "trial": 1
+    },
+    {
+      "category": "coordination",
+      "case": "mcp_protocol",
+      "status": "pass",
+      "details": {
+        "transport": "real stdio JSON-RPC / mock server",
+        "normal": "ok",
+        "abnormal": "error",
+        "provider_calls": 3
+      },
+      "failure": "",
+      "duration_seconds": 0.873,
+      "trial": 1
+    }
+  ]
+}

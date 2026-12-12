@@ -1,0 +1,11 @@
+{
+  "image": {
+    "agent_image": "agentlab-swe-task:4d321a2ddcbe3b04746618bd",
+    "agent_image_id": "sha256:d64f135601f6190e5428b8cdb0ee634ff68d6ced0738e16cfb19fe5134336a03",
+    "arch": "x86_64",
+    "build_compatibility": null,
+    "image": "swebench/sweb.eval.x86_64.marshmallow-code_1776_marshmallow-1343:latest",
+    "image_id": "sha256:a61197e0b29461e34010cd83570424eb91a7f265574a81c82ff79e55c6c10f29"
+  },
+  "started_at": "2026-10-09T18:19:44.934647+00:00"
+}

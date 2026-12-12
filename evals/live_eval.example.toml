@@ -1,0 +1,22 @@
+# Legacy 历史实验配置，不再作为当前推荐的能力评测入口。
+# 示例默认没有价格：doctor/run 将停止，不发起付费调用。
+# 空 model 表示使用 /model 当前选择；也可写 provider/model。
+model = ""
+repeat = 1
+concurrency = 1
+max_total_tokens = 120000
+request_max_output_tokens = 4096
+max_model_calls = 24
+max_tool_steps = 60
+max_seconds = 240
+verifier_seconds = 30
+currency = "USD"
+max_cost = 0.2
+max_run_cost = 1.0
+# input_price/output_price/cache_price 的单位为 currency/百万 Token。
+# 实际执行前核对官方单价，并填写 price_source（来源 URL 与核对日期）。
+# input_price = ...
+# output_price = ...
+# cache_price = ...
+# price_source = "..."
+# cases = ["bugfix", "cross_file", "plan", "repair", "multi_agent"]

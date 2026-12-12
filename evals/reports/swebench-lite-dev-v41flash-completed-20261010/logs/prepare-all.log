@@ -1,0 +1,111 @@
+已固定 Lite dev 数据：23/23 题，revision 6ec7bb89b934。
+准备 Docker 环境：sqlfluff__sqlfluff-1625
+$ python -c 'import sys; print(sys.executable)'
+exit=0
+
+STDOUT:
+/opt/miniconda3/envs/testbed/bin/python
+
+STDERR:
+
+准备 Docker 环境：sqlfluff__sqlfluff-2419
+$ python -c 'import sys; print(sys.executable)'
+exit=0
+
+STDOUT:
+/opt/miniconda3/envs/testbed/bin/python
+
+STDERR:
+
+准备 Docker 环境：sqlfluff__sqlfluff-1733
+$ python -c 'import sys; print(sys.executable)'
+exit=0
+
+STDOUT:
+/opt/miniconda3/envs/testbed/bin/python
+
+STDERR:
+
+准备 Docker 环境：sqlfluff__sqlfluff-1517
+$ python -c 'import sys; print(sys.executable)'
+exit=0
+
+STDOUT:
+/opt/miniconda3/envs/testbed/bin/python
+
+STDERR:
+
+准备 Docker 环境：sqlfluff__sqlfluff-1763
+$ python -c 'import sys; print(sys.executable)'
+exit=0
+
+STDOUT:
+/opt/miniconda3/envs/testbed/bin/python
+
+STDERR:
+
+准备 Docker 环境：marshmallow-code__marshmallow-1359
+$ python -c 'import sys; print(sys.executable)'
+exit=0
+
+STDOUT:
+/opt/miniconda3/envs/testbed/bin/python
+
+STDERR:
+
+准备 Docker 环境：marshmallow-code__marshmallow-1343
+$ python -c 'import sys; print(sys.executable)'
+exit=0
+
+STDOUT:
+/opt/miniconda3/envs/testbed/bin/python
+
+STDERR:
+
+准备 Docker 环境：pvlib__pvlib-python-1707
+$ python -c 'import sys; print(sys.executable)'
+exit=0
+
+STDOUT:
+/opt/miniconda3/envs/testbed/bin/python
+
+STDERR:
+
+准备 Docker 环境：pvlib__pvlib-python-1072
+$ python -c 'import sys; print(sys.executable)'
+exit=0
+
+STDOUT:
+/opt/miniconda3/envs/testbed/bin/python
+
+STDERR:
+
+准备 Docker 环境：pvlib__pvlib-python-1606
+$ python -c 'import sys; print(sys.executable)'
+exit=0
+
+STDOUT:
+/opt/miniconda3/envs/testbed/bin/python
+
+STDERR:
+
+准备 Docker 环境：pvlib__pvlib-python-1854
+$ python -c 'import sys; print(sys.executable)'
+exit=0
+
+STDOUT:
+/opt/miniconda3/envs/testbed/bin/python
+
+STDERR:
+
+准备 Docker 环境：pvlib__pvlib-python-1154
+$ python -c 'import sys; print(sys.executable)'
+exit=0
+
+STDOUT:
+/opt/miniconda3/envs/testbed/bin/python
+
+STDERR:
+
+准备 Docker 环境：pylint-dev__astroid-1978
+官方框架 image 失败，详情：/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/cache/images/x86_64/pylint-dev__astroid-1978/image.log

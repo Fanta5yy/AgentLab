@@ -1,0 +1,27 @@
+diff --git a/astroid/brain/brain_builtin_inference.py b/astroid/brain/brain_builtin_inference.py
+index af1ddf4..e883976 100644
+--- a/astroid/brain/brain_builtin_inference.py
++++ b/astroid/brain/brain_builtin_inference.py
+@@ -957,6 +957,9 @@ def _infer_str_format_call(
+     except (IndexError, KeyError):
+         # If there is an IndexError there are too few arguments to interpolate
+         return iter([util.Uninferable])
++    except (TypeError, ValueError):
++        # If there is a TypeError or ValueError the format string is invalid
++        return iter([util.Uninferable])
+ 
+     return iter([nodes.const_factory(formatted_string)])
+ 
+diff --git a/tests/unittest_brain_builtin.py b/tests/unittest_brain_builtin.py
+index dd99444..108736a 100644
+--- a/tests/unittest_brain_builtin.py
++++ b/tests/unittest_brain_builtin.py
+@@ -103,6 +103,8 @@ class TestStringNodes:
+             """
+             "My name is {fname}, I'm {age}".format(fsname = "Daniel", age = 12)
+             """,
++            """"{:d}".format(None)""",
++            """"{:s}".format(12)""",
+         ],
+     )
+     def test_string_format_uninferable(self, format_string: str) -> None:

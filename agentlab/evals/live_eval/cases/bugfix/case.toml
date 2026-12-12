@@ -1,0 +1,3 @@
+id = "bugfix"
+title = "修复相邻区间合并"
+allowed_paths = ["intervals.py"]

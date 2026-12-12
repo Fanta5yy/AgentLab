@@ -1,0 +1,788 @@
++ source /opt/miniconda3/bin/activate
+++ _CONDA_ROOT=/opt/miniconda3
+++ . /opt/miniconda3/etc/profile.d/conda.sh
++++ export CONDA_EXE=/opt/miniconda3/bin/conda
++++ CONDA_EXE=/opt/miniconda3/bin/conda
++++ export _CE_M=
++++ _CE_M=
++++ export _CE_CONDA=
++++ _CE_CONDA=
++++ export CONDA_PYTHON_EXE=/opt/miniconda3/bin/python
++++ CONDA_PYTHON_EXE=/opt/miniconda3/bin/python
++++ '[' -z '' ']'
++++ export CONDA_SHLVL=0
++++ CONDA_SHLVL=0
++++ '[' -n '' ']'
++++++ dirname /opt/miniconda3/bin/conda
+++++ dirname /opt/miniconda3/bin
++++ PATH=/opt/miniconda3/condabin:/opt/miniconda3/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
++++ export PATH
++++ '[' -z '' ']'
++++ PS1=
+++ conda activate
+++ local cmd=activate
+++ case "$cmd" in
+++ __conda_activate activate
+++ '[' -n '' ']'
+++ local ask_conda
++++ PS1=
++++ __conda_exe shell.posix activate
++++ /opt/miniconda3/bin/conda shell.posix activate
+++ ask_conda='PS1='\''(base) '\''
+export PATH='\''/opt/miniconda3/bin:/opt/miniconda3/condabin:/opt/miniconda3/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'\''
+export CONDA_PREFIX='\''/opt/miniconda3'\''
+export CONDA_SHLVL='\''1'\''
+export CONDA_DEFAULT_ENV='\''base'\''
+export CONDA_PROMPT_MODIFIER='\''(base) '\''
+export CONDA_EXE='\''/opt/miniconda3/bin/conda'\''
+export _CE_M='\'''\''
+export _CE_CONDA='\'''\''
+export CONDA_PYTHON_EXE='\''/opt/miniconda3/bin/python'\'''
+++ eval 'PS1='\''(base) '\''
+export PATH='\''/opt/miniconda3/bin:/opt/miniconda3/condabin:/opt/miniconda3/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'\''
+export CONDA_PREFIX='\''/opt/miniconda3'\''
+export CONDA_SHLVL='\''1'\''
+export CONDA_DEFAULT_ENV='\''base'\''
+export CONDA_PROMPT_MODIFIER='\''(base) '\''
+export CONDA_EXE='\''/opt/miniconda3/bin/conda'\''
+export _CE_M='\'''\''
+export _CE_CONDA='\'''\''
+export CONDA_PYTHON_EXE='\''/opt/miniconda3/bin/python'\'''
++++ PS1='(base) '
++++ export PATH=/opt/miniconda3/bin:/opt/miniconda3/condabin:/opt/miniconda3/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
++++ PATH=/opt/miniconda3/bin:/opt/miniconda3/condabin:/opt/miniconda3/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
++++ export CONDA_PREFIX=/opt/miniconda3
++++ CONDA_PREFIX=/opt/miniconda3
++++ export CONDA_SHLVL=1
++++ CONDA_SHLVL=1
++++ export CONDA_DEFAULT_ENV=base
++++ CONDA_DEFAULT_ENV=base
++++ export 'CONDA_PROMPT_MODIFIER=(base) '
++++ CONDA_PROMPT_MODIFIER='(base) '
++++ export CONDA_EXE=/opt/miniconda3/bin/conda
++++ CONDA_EXE=/opt/miniconda3/bin/conda
++++ export _CE_M=
++++ _CE_M=
++++ export _CE_CONDA=
++++ _CE_CONDA=
++++ export CONDA_PYTHON_EXE=/opt/miniconda3/bin/python
++++ CONDA_PYTHON_EXE=/opt/miniconda3/bin/python
+++ __conda_hashr
+++ '[' -n '' ']'
+++ '[' -n '' ']'
+++ hash -r
++ conda activate testbed
++ local cmd=activate
++ case "$cmd" in
++ __conda_activate activate testbed
++ '[' -n '' ']'
++ local ask_conda
+++ PS1='(base) '
+++ __conda_exe shell.posix activate testbed
+++ /opt/miniconda3/bin/conda shell.posix activate testbed
++ ask_conda='PS1='\''(testbed) '\''
+export PATH='\''/opt/miniconda3/envs/testbed/bin:/opt/miniconda3/condabin:/opt/miniconda3/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'\''
+export CONDA_PREFIX='\''/opt/miniconda3/envs/testbed'\''
+export CONDA_SHLVL='\''2'\''
+export CONDA_DEFAULT_ENV='\''testbed'\''
+export CONDA_PROMPT_MODIFIER='\''(testbed) '\''
+export CONDA_PREFIX_1='\''/opt/miniconda3'\''
+export CONDA_EXE='\''/opt/miniconda3/bin/conda'\''
+export _CE_M='\'''\''
+export _CE_CONDA='\'''\''
+export CONDA_PYTHON_EXE='\''/opt/miniconda3/bin/python'\'''
++ eval 'PS1='\''(testbed) '\''
+export PATH='\''/opt/miniconda3/envs/testbed/bin:/opt/miniconda3/condabin:/opt/miniconda3/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'\''
+export CONDA_PREFIX='\''/opt/miniconda3/envs/testbed'\''
+export CONDA_SHLVL='\''2'\''
+export CONDA_DEFAULT_ENV='\''testbed'\''
+export CONDA_PROMPT_MODIFIER='\''(testbed) '\''
+export CONDA_PREFIX_1='\''/opt/miniconda3'\''
+export CONDA_EXE='\''/opt/miniconda3/bin/conda'\''
+export _CE_M='\'''\''
+export _CE_CONDA='\'''\''
+export CONDA_PYTHON_EXE='\''/opt/miniconda3/bin/python'\'''
+++ PS1='(testbed) '
+++ export PATH=/opt/miniconda3/envs/testbed/bin:/opt/miniconda3/condabin:/opt/miniconda3/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+++ PATH=/opt/miniconda3/envs/testbed/bin:/opt/miniconda3/condabin:/opt/miniconda3/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+++ export CONDA_PREFIX=/opt/miniconda3/envs/testbed
+++ CONDA_PREFIX=/opt/miniconda3/envs/testbed
+++ export CONDA_SHLVL=2
+++ CONDA_SHLVL=2
+++ export CONDA_DEFAULT_ENV=testbed
+++ CONDA_DEFAULT_ENV=testbed
+++ export 'CONDA_PROMPT_MODIFIER=(testbed) '
+++ CONDA_PROMPT_MODIFIER='(testbed) '
+++ export CONDA_PREFIX_1=/opt/miniconda3
+++ CONDA_PREFIX_1=/opt/miniconda3
+++ export CONDA_EXE=/opt/miniconda3/bin/conda
+++ CONDA_EXE=/opt/miniconda3/bin/conda
+++ export _CE_M=
+++ _CE_M=
+++ export _CE_CONDA=
+++ _CE_CONDA=
+++ export CONDA_PYTHON_EXE=/opt/miniconda3/bin/python
+++ CONDA_PYTHON_EXE=/opt/miniconda3/bin/python
++ __conda_hashr
++ '[' -n '' ']'
++ '[' -n '' ']'
++ hash -r
++ cd /testbed
++ git config --global --add safe.directory /testbed
++ cd /testbed
++ git status
+On branch main
+Changes not staged for commit:
+  (use "git add <file>..." to update what will be committed)
+  (use "git restore <file>..." to discard changes in working directory)
+	modified:   pvlib/pvsystem.py
+
+no changes added to commit (use "git add" and/or "git commit -a")
++ git show
+commit e8e4608f7e3c6ce72a865590bfdd9939ab0f7938
+Author: SWE-bench <setup@swebench.config>
+Date:   Tue May 6 23:25:55 2025 +0000
+
+    SWE-bench
++ git -c core.fileMode=false diff 27a3a07ebc84b11014d3753e4923902adf9a38c0
+diff --git a/pvlib/pvsystem.py b/pvlib/pvsystem.py
+index c277a77..dd2dbf9 100644
+--- a/pvlib/pvsystem.py
++++ b/pvlib/pvsystem.py
+@@ -101,9 +101,9 @@ class PVSystem:
+ 
+     Parameters
+     ----------
+-    arrays : iterable of Array, optional
+-        List of arrays that are part of the system. If not specified
+-        a single array is created from the other parameters (e.g.
++    arrays : Array or iterable of Array, optional
++        An Array or list of arrays that are part of the system. If not
++        specified a single array is created from the other parameters (e.g.
+         `surface_tilt`, `surface_azimuth`). Must contain at least one Array,
+         if length of arrays is 0 a ValueError is raised. If `arrays` is
+         specified the following PVSystem parameters are ignored:
+@@ -220,6 +220,8 @@ class PVSystem:
+                 strings_per_inverter,
+                 array_losses_parameters,
+             ),)
++        elif isinstance(arrays, Array):
++            self.arrays = (arrays,)
+         elif len(arrays) == 0:
+             raise ValueError("PVSystem must have at least one Array. "
+                              "If you want to create a PVSystem instance "
++ source /opt/miniconda3/bin/activate
+++ _CONDA_ROOT=/opt/miniconda3
+++ . /opt/miniconda3/etc/profile.d/conda.sh
++++ export CONDA_EXE=/opt/miniconda3/bin/conda
++++ CONDA_EXE=/opt/miniconda3/bin/conda
++++ export _CE_M=
++++ _CE_M=
++++ export _CE_CONDA=
++++ _CE_CONDA=
++++ export CONDA_PYTHON_EXE=/opt/miniconda3/bin/python
++++ CONDA_PYTHON_EXE=/opt/miniconda3/bin/python
++++ '[' -z x ']'
+++ conda activate
+++ local cmd=activate
+++ case "$cmd" in
+++ __conda_activate activate
+++ '[' -n '' ']'
+++ local ask_conda
++++ PS1='(testbed) '
++++ __conda_exe shell.posix activate
++++ /opt/miniconda3/bin/conda shell.posix activate
+++ ask_conda='PS1='\''(base) '\''
+export PATH='\''/opt/miniconda3/bin:/opt/miniconda3/condabin:/opt/miniconda3/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'\''
+export CONDA_PREFIX='\''/opt/miniconda3'\''
+export CONDA_SHLVL='\''3'\''
+export CONDA_DEFAULT_ENV='\''base'\''
+export CONDA_PROMPT_MODIFIER='\''(base) '\''
+export CONDA_PREFIX_2='\''/opt/miniconda3/envs/testbed'\''
+export CONDA_EXE='\''/opt/miniconda3/bin/conda'\''
+export _CE_M='\'''\''
+export _CE_CONDA='\'''\''
+export CONDA_PYTHON_EXE='\''/opt/miniconda3/bin/python'\'''
+++ eval 'PS1='\''(base) '\''
+export PATH='\''/opt/miniconda3/bin:/opt/miniconda3/condabin:/opt/miniconda3/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'\''
+export CONDA_PREFIX='\''/opt/miniconda3'\''
+export CONDA_SHLVL='\''3'\''
+export CONDA_DEFAULT_ENV='\''base'\''
+export CONDA_PROMPT_MODIFIER='\''(base) '\''
+export CONDA_PREFIX_2='\''/opt/miniconda3/envs/testbed'\''
+export CONDA_EXE='\''/opt/miniconda3/bin/conda'\''
+export _CE_M='\'''\''
+export _CE_CONDA='\'''\''
+export CONDA_PYTHON_EXE='\''/opt/miniconda3/bin/python'\'''
++++ PS1='(base) '
++++ export PATH=/opt/miniconda3/bin:/opt/miniconda3/condabin:/opt/miniconda3/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
++++ PATH=/opt/miniconda3/bin:/opt/miniconda3/condabin:/opt/miniconda3/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
++++ export CONDA_PREFIX=/opt/miniconda3
++++ CONDA_PREFIX=/opt/miniconda3
++++ export CONDA_SHLVL=3
++++ CONDA_SHLVL=3
++++ export CONDA_DEFAULT_ENV=base
++++ CONDA_DEFAULT_ENV=base
++++ export 'CONDA_PROMPT_MODIFIER=(base) '
++++ CONDA_PROMPT_MODIFIER='(base) '
++++ export CONDA_PREFIX_2=/opt/miniconda3/envs/testbed
++++ CONDA_PREFIX_2=/opt/miniconda3/envs/testbed
++++ export CONDA_EXE=/opt/miniconda3/bin/conda
++++ CONDA_EXE=/opt/miniconda3/bin/conda
++++ export _CE_M=
++++ _CE_M=
++++ export _CE_CONDA=
++++ _CE_CONDA=
++++ export CONDA_PYTHON_EXE=/opt/miniconda3/bin/python
++++ CONDA_PYTHON_EXE=/opt/miniconda3/bin/python
+++ __conda_hashr
+++ '[' -n '' ']'
+++ '[' -n '' ']'
+++ hash -r
++ conda activate testbed
++ local cmd=activate
++ case "$cmd" in
++ __conda_activate activate testbed
++ '[' -n '' ']'
++ local ask_conda
+++ PS1='(base) '
+++ __conda_exe shell.posix activate testbed
+++ /opt/miniconda3/bin/conda shell.posix activate testbed
++ ask_conda='PS1='\''(testbed) '\''
+export PATH='\''/opt/miniconda3/envs/testbed/bin:/opt/miniconda3/condabin:/opt/miniconda3/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'\''
+export CONDA_PREFIX='\''/opt/miniconda3/envs/testbed'\''
+export CONDA_SHLVL='\''4'\''
+export CONDA_DEFAULT_ENV='\''testbed'\''
+export CONDA_PROMPT_MODIFIER='\''(testbed) '\''
+export CONDA_PREFIX_3='\''/opt/miniconda3'\''
+export CONDA_EXE='\''/opt/miniconda3/bin/conda'\''
+export _CE_M='\'''\''
+export _CE_CONDA='\'''\''
+export CONDA_PYTHON_EXE='\''/opt/miniconda3/bin/python'\'''
++ eval 'PS1='\''(testbed) '\''
+export PATH='\''/opt/miniconda3/envs/testbed/bin:/opt/miniconda3/condabin:/opt/miniconda3/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'\''
+export CONDA_PREFIX='\''/opt/miniconda3/envs/testbed'\''
+export CONDA_SHLVL='\''4'\''
+export CONDA_DEFAULT_ENV='\''testbed'\''
+export CONDA_PROMPT_MODIFIER='\''(testbed) '\''
+export CONDA_PREFIX_3='\''/opt/miniconda3'\''
+export CONDA_EXE='\''/opt/miniconda3/bin/conda'\''
+export _CE_M='\'''\''
+export _CE_CONDA='\'''\''
+export CONDA_PYTHON_EXE='\''/opt/miniconda3/bin/python'\'''
+++ PS1='(testbed) '
+++ export PATH=/opt/miniconda3/envs/testbed/bin:/opt/miniconda3/condabin:/opt/miniconda3/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+++ PATH=/opt/miniconda3/envs/testbed/bin:/opt/miniconda3/condabin:/opt/miniconda3/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+++ export CONDA_PREFIX=/opt/miniconda3/envs/testbed
+++ CONDA_PREFIX=/opt/miniconda3/envs/testbed
+++ export CONDA_SHLVL=4
+++ CONDA_SHLVL=4
+++ export CONDA_DEFAULT_ENV=testbed
+++ CONDA_DEFAULT_ENV=testbed
+++ export 'CONDA_PROMPT_MODIFIER=(testbed) '
+++ CONDA_PROMPT_MODIFIER='(testbed) '
+++ export CONDA_PREFIX_3=/opt/miniconda3
+++ CONDA_PREFIX_3=/opt/miniconda3
+++ export CONDA_EXE=/opt/miniconda3/bin/conda
+++ CONDA_EXE=/opt/miniconda3/bin/conda
+++ export _CE_M=
+++ _CE_M=
+++ export _CE_CONDA=
+++ _CE_CONDA=
+++ export CONDA_PYTHON_EXE=/opt/miniconda3/bin/python
+++ CONDA_PYTHON_EXE=/opt/miniconda3/bin/python
++ __conda_hashr
++ '[' -n '' ']'
++ '[' -n '' ']'
++ hash -r
++ python -m pip install -e '.[all]'
+Obtaining file:///testbed
+  Installing build dependencies: started
+  Installing build dependencies: finished with status 'done'
+  Checking if build backend supports build_editable: started
+  Checking if build backend supports build_editable: finished with status 'done'
+  Getting requirements to build editable: started
+  Getting requirements to build editable: finished with status 'done'
+  Preparing editable metadata (pyproject.toml): started
+  Preparing editable metadata (pyproject.toml): finished with status 'done'
+Requirement already satisfied: numpy>=1.16.0 in /opt/miniconda3/envs/testbed/lib/python3.9/site-packages (from pvlib==0.10.2.dev17+ge8e4608f7.d20261009) (1.26.4)
+Requirement already satisfied: pandas>=0.25.0 in /opt/miniconda3/envs/testbed/lib/python3.9/site-packages (from pvlib==0.10.2.dev17+ge8e4608f7.d20261009) (2.2.3)
+Requirement already satisfied: pytz in /opt/miniconda3/envs/testbed/lib/python3.9/site-packages (from pvlib==0.10.2.dev17+ge8e4608f7.d20261009) (2024.1)
+Requirement already satisfied: requests in /opt/miniconda3/envs/testbed/lib/python3.9/site-packages (from pvlib==0.10.2.dev17+ge8e4608f7.d20261009) (2.32.3)
+Requirement already satisfied: scipy>=1.4.0 in /opt/miniconda3/envs/testbed/lib/python3.9/site-packages (from pvlib==0.10.2.dev17+ge8e4608f7.d20261009) (1.13.1)
+Requirement already satisfied: h5py in /opt/miniconda3/envs/testbed/lib/python3.9/site-packages (from pvlib==0.10.2.dev17+ge8e4608f7.d20261009) (3.13.0)
+Requirement already satisfied: cython in /opt/miniconda3/envs/testbed/lib/python3.9/site-packages (from pvlib==0.10.2.dev17+ge8e4608f7.d20261009) (3.0.12)
+Requirement already satisfied: docutils==0.15.2 in /opt/miniconda3/envs/testbed/lib/python3.9/site-packages (from pvlib==0.10.2.dev17+ge8e4608f7.d20261009) (0.15.2)
+Requirement already satisfied: ephem in /opt/miniconda3/envs/testbed/lib/python3.9/site-packages (from pvlib==0.10.2.dev17+ge8e4608f7.d20261009) (4.2)
+Requirement already satisfied: ipython in /opt/miniconda3/envs/testbed/lib/python3.9/site-packages (from pvlib==0.10.2.dev17+ge8e4608f7.d20261009) (8.18.1)
+Requirement already satisfied: matplotlib in /opt/miniconda3/envs/testbed/lib/python3.9/site-packages (from pvlib==0.10.2.dev17+ge8e4608f7.d20261009) (3.9.4)
+Requirement already satisfied: nrel-pysam in /opt/miniconda3/envs/testbed/lib/python3.9/site-packages (from pvlib==0.10.2.dev17+ge8e4608f7.d20261009) (7.0.0)
+Requirement already satisfied: numba in /opt/miniconda3/envs/testbed/lib/python3.9/site-packages (from pvlib==0.10.2.dev17+ge8e4608f7.d20261009) (0.60.0)
+Requirement already satisfied: pillow in /opt/miniconda3/envs/testbed/lib/python3.9/site-packages (from pvlib==0.10.2.dev17+ge8e4608f7.d20261009) (11.2.1)
+Requirement already satisfied: pydata-sphinx-theme==0.8.1 in /opt/miniconda3/envs/testbed/lib/python3.9/site-packages (from pvlib==0.10.2.dev17+ge8e4608f7.d20261009) (0.8.1)
+Requirement already satisfied: pytest in /opt/miniconda3/envs/testbed/lib/python3.9/site-packages (from pvlib==0.10.2.dev17+ge8e4608f7.d20261009) (8.3.5)
+Requirement already satisfied: pytest-cov in /opt/miniconda3/envs/testbed/lib/python3.9/site-packages (from pvlib==0.10.2.dev17+ge8e4608f7.d20261009) (6.1.1)
+Requirement already satisfied: pytest-mock in /opt/miniconda3/envs/testbed/lib/python3.9/site-packages (from pvlib==0.10.2.dev17+ge8e4608f7.d20261009) (3.14.0)
+Requirement already satisfied: pytest-remotedata in /opt/miniconda3/envs/testbed/lib/python3.9/site-packages (from pvlib==0.10.2.dev17+ge8e4608f7.d20261009) (0.4.1)
+Requirement already satisfied: pytest-rerunfailures in /opt/miniconda3/envs/testbed/lib/python3.9/site-packages (from pvlib==0.10.2.dev17+ge8e4608f7.d20261009) (15.0)
+Requirement already satisfied: pytest-timeout in /opt/miniconda3/envs/testbed/lib/python3.9/site-packages (from pvlib==0.10.2.dev17+ge8e4608f7.d20261009) (2.4.0)
+Requirement already satisfied: requests-mock in /opt/miniconda3/envs/testbed/lib/python3.9/site-packages (from pvlib==0.10.2.dev17+ge8e4608f7.d20261009) (1.12.1)
+Requirement already satisfied: solarfactors in /opt/miniconda3/envs/testbed/lib/python3.9/site-packages (from pvlib==0.10.2.dev17+ge8e4608f7.d20261009) (1.6.0)
+Requirement already satisfied: sphinx==4.5.0 in /opt/miniconda3/envs/testbed/lib/python3.9/site-packages (from pvlib==0.10.2.dev17+ge8e4608f7.d20261009) (4.5.0)
+Requirement already satisfied: sphinx-gallery in /opt/miniconda3/envs/testbed/lib/python3.9/site-packages (from pvlib==0.10.2.dev17+ge8e4608f7.d20261009) (0.16.0)
+Requirement already satisfied: sphinx-toggleprompt>=0.0.5 in /opt/miniconda3/envs/testbed/lib/python3.9/site-packages (from pvlib==0.10.2.dev17+ge8e4608f7.d20261009) (0.5.2)
+Requirement already satisfied: statsmodels in /opt/miniconda3/envs/testbed/lib/python3.9/site-packages (from pvlib==0.10.2.dev17+ge8e4608f7.d20261009) (0.14.4)
+Requirement already satisfied: beautifulsoup4 in /opt/miniconda3/envs/testbed/lib/python3.9/site-packages (from pydata-sphinx-theme==0.8.1->pvlib==0.10.2.dev17+ge8e4608f7.d20261009) (4.13.4)
+Requirement already satisfied: packaging in /opt/miniconda3/envs/testbed/lib/python3.9/site-packages (from pydata-sphinx-theme==0.8.1->pvlib==0.10.2.dev17+ge8e4608f7.d20261009) (25.0)
+Requirement already satisfied: sphinxcontrib-applehelp in /opt/miniconda3/envs/testbed/lib/python3.9/site-packages (from sphinx==4.5.0->pvlib==0.10.2.dev17+ge8e4608f7.d20261009) (2.0.0)
+Requirement already satisfied: sphinxcontrib-devhelp in /opt/miniconda3/envs/testbed/lib/python3.9/site-packages (from sphinx==4.5.0->pvlib==0.10.2.dev17+ge8e4608f7.d20261009) (2.0.0)
+Requirement already satisfied: sphinxcontrib-jsmath in /opt/miniconda3/envs/testbed/lib/python3.9/site-packages (from sphinx==4.5.0->pvlib==0.10.2.dev17+ge8e4608f7.d20261009) (1.0.1)
+Requirement already satisfied: sphinxcontrib-htmlhelp>=2.0.0 in /opt/miniconda3/envs/testbed/lib/python3.9/site-packages (from sphinx==4.5.0->pvlib==0.10.2.dev17+ge8e4608f7.d20261009) (2.1.0)
+Requirement already satisfied: sphinxcontrib-serializinghtml>=1.1.5 in /opt/miniconda3/envs/testbed/lib/python3.9/site-packages (from sphinx==4.5.0->pvlib==0.10.2.dev17+ge8e4608f7.d20261009) (2.0.0)
+Requirement already satisfied: sphinxcontrib-qthelp in /opt/miniconda3/envs/testbed/lib/python3.9/site-packages (from sphinx==4.5.0->pvlib==0.10.2.dev17+ge8e4608f7.d20261009) (2.0.0)
+Requirement already satisfied: Jinja2>=2.3 in /opt/miniconda3/envs/testbed/lib/python3.9/site-packages (from sphinx==4.5.0->pvlib==0.10.2.dev17+ge8e4608f7.d20261009) (3.1.6)
+Requirement already satisfied: Pygments>=2.0 in /opt/miniconda3/envs/testbed/lib/python3.9/site-packages (from sphinx==4.5.0->pvlib==0.10.2.dev17+ge8e4608f7.d20261009) (2.19.1)
+Requirement already satisfied: snowballstemmer>=1.1 in /opt/miniconda3/envs/testbed/lib/python3.9/site-packages (from sphinx==4.5.0->pvlib==0.10.2.dev17+ge8e4608f7.d20261009) (2.2.0)
+Requirement already satisfied: babel>=1.3 in /opt/miniconda3/envs/testbed/lib/python3.9/site-packages (from sphinx==4.5.0->pvlib==0.10.2.dev17+ge8e4608f7.d20261009) (2.17.0)
+Requirement already satisfied: alabaster<0.8,>=0.7 in /opt/miniconda3/envs/testbed/lib/python3.9/site-packages (from sphinx==4.5.0->pvlib==0.10.2.dev17+ge8e4608f7.d20261009) (0.7.16)
+Requirement already satisfied: imagesize in /opt/miniconda3/envs/testbed/lib/python3.9/site-packages (from sphinx==4.5.0->pvlib==0.10.2.dev17+ge8e4608f7.d20261009) (1.4.1)
+Requirement already satisfied: importlib-metadata>=4.4 in /opt/miniconda3/envs/testbed/lib/python3.9/site-packages (from sphinx==4.5.0->pvlib==0.10.2.dev17+ge8e4608f7.d20261009) (8.7.0)
+Requirement already satisfied: zipp>=3.20 in /opt/miniconda3/envs/testbed/lib/python3.9/site-packages (from importlib-metadata>=4.4->sphinx==4.5.0->pvlib==0.10.2.dev17+ge8e4608f7.d20261009) (3.21.0)
+Requirement already satisfied: MarkupSafe>=2.0 in /opt/miniconda3/envs/testbed/lib/python3.9/site-packages (from Jinja2>=2.3->sphinx==4.5.0->pvlib==0.10.2.dev17+ge8e4608f7.d20261009) (3.0.2)
+Requirement already satisfied: python-dateutil>=2.8.2 in /opt/miniconda3/envs/testbed/lib/python3.9/site-packages (from pandas>=0.25.0->pvlib==0.10.2.dev17+ge8e4608f7.d20261009) (2.9.0.post0)
+Requirement already satisfied: tzdata>=2022.7 in /opt/miniconda3/envs/testbed/lib/python3.9/site-packages (from pandas>=0.25.0->pvlib==0.10.2.dev17+ge8e4608f7.d20261009) (2025.2)
+Requirement already satisfied: six>=1.5 in /opt/miniconda3/envs/testbed/lib/python3.9/site-packages (from python-dateutil>=2.8.2->pandas>=0.25.0->pvlib==0.10.2.dev17+ge8e4608f7.d20261009) (1.17.0)
+Requirement already satisfied: charset-normalizer<4,>=2 in /opt/miniconda3/envs/testbed/lib/python3.9/site-packages (from requests->pvlib==0.10.2.dev17+ge8e4608f7.d20261009) (3.4.2)
+Requirement already satisfied: idna<4,>=2.5 in /opt/miniconda3/envs/testbed/lib/python3.9/site-packages (from requests->pvlib==0.10.2.dev17+ge8e4608f7.d20261009) (3.10)
+Requirement already satisfied: urllib3<3,>=1.21.1 in /opt/miniconda3/envs/testbed/lib/python3.9/site-packages (from requests->pvlib==0.10.2.dev17+ge8e4608f7.d20261009) (2.4.0)
+Requirement already satisfied: certifi>=2017.4.17 in /opt/miniconda3/envs/testbed/lib/python3.9/site-packages (from requests->pvlib==0.10.2.dev17+ge8e4608f7.d20261009) (2025.4.26)
+Requirement already satisfied: soupsieve>1.2 in /opt/miniconda3/envs/testbed/lib/python3.9/site-packages (from beautifulsoup4->pydata-sphinx-theme==0.8.1->pvlib==0.10.2.dev17+ge8e4608f7.d20261009) (2.7)
+Requirement already satisfied: typing-extensions>=4.0.0 in /opt/miniconda3/envs/testbed/lib/python3.9/site-packages (from beautifulsoup4->pydata-sphinx-theme==0.8.1->pvlib==0.10.2.dev17+ge8e4608f7.d20261009) (4.13.2)
+Requirement already satisfied: decorator in /opt/miniconda3/envs/testbed/lib/python3.9/site-packages (from ipython->pvlib==0.10.2.dev17+ge8e4608f7.d20261009) (5.2.1)
+Requirement already satisfied: jedi>=0.16 in /opt/miniconda3/envs/testbed/lib/python3.9/site-packages (from ipython->pvlib==0.10.2.dev17+ge8e4608f7.d20261009) (0.19.2)
+Requirement already satisfied: matplotlib-inline in /opt/miniconda3/envs/testbed/lib/python3.9/site-packages (from ipython->pvlib==0.10.2.dev17+ge8e4608f7.d20261009) (0.1.7)
+Requirement already satisfied: prompt-toolkit<3.1.0,>=3.0.41 in /opt/miniconda3/envs/testbed/lib/python3.9/site-packages (from ipython->pvlib==0.10.2.dev17+ge8e4608f7.d20261009) (3.0.51)
+Requirement already satisfied: stack-data in /opt/miniconda3/envs/testbed/lib/python3.9/site-packages (from ipython->pvlib==0.10.2.dev17+ge8e4608f7.d20261009) (0.6.3)
+Requirement already satisfied: traitlets>=5 in /opt/miniconda3/envs/testbed/lib/python3.9/site-packages (from ipython->pvlib==0.10.2.dev17+ge8e4608f7.d20261009) (5.14.3)
+Requirement already satisfied: exceptiongroup in /opt/miniconda3/envs/testbed/lib/python3.9/site-packages (from ipython->pvlib==0.10.2.dev17+ge8e4608f7.d20261009) (1.2.2)
+Requirement already satisfied: pexpect>4.3 in /opt/miniconda3/envs/testbed/lib/python3.9/site-packages (from ipython->pvlib==0.10.2.dev17+ge8e4608f7.d20261009) (4.9.0)
+Requirement already satisfied: wcwidth in /opt/miniconda3/envs/testbed/lib/python3.9/site-packages (from prompt-toolkit<3.1.0,>=3.0.41->ipython->pvlib==0.10.2.dev17+ge8e4608f7.d20261009) (0.2.13)
+Requirement already satisfied: parso<0.9.0,>=0.8.4 in /opt/miniconda3/envs/testbed/lib/python3.9/site-packages (from jedi>=0.16->ipython->pvlib==0.10.2.dev17+ge8e4608f7.d20261009) (0.8.4)
+Requirement already satisfied: ptyprocess>=0.5 in /opt/miniconda3/envs/testbed/lib/python3.9/site-packages (from pexpect>4.3->ipython->pvlib==0.10.2.dev17+ge8e4608f7.d20261009) (0.7.0)
+Requirement already satisfied: contourpy>=1.0.1 in /opt/miniconda3/envs/testbed/lib/python3.9/site-packages (from matplotlib->pvlib==0.10.2.dev17+ge8e4608f7.d20261009) (1.3.0)
+Requirement already satisfied: cycler>=0.10 in /opt/miniconda3/envs/testbed/lib/python3.9/site-packages (from matplotlib->pvlib==0.10.2.dev17+ge8e4608f7.d20261009) (0.12.1)
+Requirement already satisfied: fonttools>=4.22.0 in /opt/miniconda3/envs/testbed/lib/python3.9/site-packages (from matplotlib->pvlib==0.10.2.dev17+ge8e4608f7.d20261009) (4.57.0)
+Requirement already satisfied: kiwisolver>=1.3.1 in /opt/miniconda3/envs/testbed/lib/python3.9/site-packages (from matplotlib->pvlib==0.10.2.dev17+ge8e4608f7.d20261009) (1.4.7)
+Requirement already satisfied: pyparsing>=2.3.1 in /opt/miniconda3/envs/testbed/lib/python3.9/site-packages (from matplotlib->pvlib==0.10.2.dev17+ge8e4608f7.d20261009) (3.2.3)
+Requirement already satisfied: importlib-resources>=3.2.0 in /opt/miniconda3/envs/testbed/lib/python3.9/site-packages (from matplotlib->pvlib==0.10.2.dev17+ge8e4608f7.d20261009) (6.5.2)
+Requirement already satisfied: llvmlite<0.44,>=0.43.0dev0 in /opt/miniconda3/envs/testbed/lib/python3.9/site-packages (from numba->pvlib==0.10.2.dev17+ge8e4608f7.d20261009) (0.43.0)
+Requirement already satisfied: iniconfig in /opt/miniconda3/envs/testbed/lib/python3.9/site-packages (from pytest->pvlib==0.10.2.dev17+ge8e4608f7.d20261009) (2.1.0)
+Requirement already satisfied: pluggy<2,>=1.5 in /opt/miniconda3/envs/testbed/lib/python3.9/site-packages (from pytest->pvlib==0.10.2.dev17+ge8e4608f7.d20261009) (1.5.0)
+Requirement already satisfied: tomli>=1 in /opt/miniconda3/envs/testbed/lib/python3.9/site-packages (from pytest->pvlib==0.10.2.dev17+ge8e4608f7.d20261009) (2.2.1)
+Requirement already satisfied: coverage>=7.5 in /opt/miniconda3/envs/testbed/lib/python3.9/site-packages (from coverage[toml]>=7.5->pytest-cov->pvlib==0.10.2.dev17+ge8e4608f7.d20261009) (7.8.0)
+Requirement already satisfied: shapely>=2.0 in /opt/miniconda3/envs/testbed/lib/python3.9/site-packages (from solarfactors->pvlib==0.10.2.dev17+ge8e4608f7.d20261009) (2.0.7)
+Requirement already satisfied: executing>=1.2.0 in /opt/miniconda3/envs/testbed/lib/python3.9/site-packages (from stack-data->ipython->pvlib==0.10.2.dev17+ge8e4608f7.d20261009) (2.2.0)
+Requirement already satisfied: asttokens>=2.1.0 in /opt/miniconda3/envs/testbed/lib/python3.9/site-packages (from stack-data->ipython->pvlib==0.10.2.dev17+ge8e4608f7.d20261009) (3.0.0)
+Requirement already satisfied: pure-eval in /opt/miniconda3/envs/testbed/lib/python3.9/site-packages (from stack-data->ipython->pvlib==0.10.2.dev17+ge8e4608f7.d20261009) (0.2.3)
+Requirement already satisfied: patsy>=0.5.6 in /opt/miniconda3/envs/testbed/lib/python3.9/site-packages (from statsmodels->pvlib==0.10.2.dev17+ge8e4608f7.d20261009) (1.0.1)
+Building wheels for collected packages: pvlib
+  Building editable for pvlib (pyproject.toml): started
+  Building editable for pvlib (pyproject.toml): finished with status 'done'
+  Created wheel for pvlib: filename=pvlib-0.10.2.dev17+ge8e4608f7.d20261009-0.editable-py3-none-any.whl size=6206 sha256=33ff3dbd69a246ca9007c7f1b085b217688df383b01a5f13de803b9391c6b828
+  Stored in directory: /tmp/pip-ephem-wheel-cache-l3irgmxv/wheels/7d/66/67/70d1ee2124ccf21d601c352e25cdca10f611f7c8b3f9ffb9e4
+Successfully built pvlib
+Installing collected packages: pvlib
+  Attempting uninstall: pvlib
+    Found existing installation: pvlib 0.10.2.dev16+g27a3a07
+    Uninstalling pvlib-0.10.2.dev16+g27a3a07:
+      Successfully uninstalled pvlib-0.10.2.dev16+g27a3a07
+Successfully installed pvlib-0.10.2.dev17+ge8e4608f7.d20261009
+WARNING: Running pip as the 'root' user can result in broken permissions and conflicting behaviour with the system package manager, possibly rendering your system unusable. It is recommended to use a virtual environment instead: https://pip.pypa.io/warnings/venv. Use the --root-user-action option if you know what you are doing and want to suppress this warning.
++ git checkout 27a3a07ebc84b11014d3753e4923902adf9a38c0 pvlib/tests/test_pvsystem.py
+Updated 0 paths from 93a7b10
++ git apply -v -
+Checking patch pvlib/tests/test_pvsystem.py...
+Applied patch pvlib/tests/test_pvsystem.py cleanly.
++ : '>>>>> Start Test Output'
++ pytest -rA pvlib/tests/test_pvsystem.py
+============================= test session starts ==============================
+platform linux -- Python 3.9.21, pytest-8.3.5, pluggy-1.5.0
+rootdir: /testbed
+configfile: pyproject.toml
+plugins: anyio-4.9.0, rerunfailures-15.0, cov-6.1.1, remotedata-0.4.1, mock-3.14.0, requests-mock-1.12.1, timeout-2.4.0
+collected 282 items
+
+pvlib/tests/test_pvsystem.py ........................................... [ 15%]
+........................................................................ [ 40%]
+........................................................................ [ 66%]
+........................................................................ [ 91%]
+.......................                                                  [100%]
+
+=============================== warnings summary ===============================
+pvlib/iam.py:843
+  /testbed/pvlib/iam.py:843: DeprecationWarning: invalid escape sequence \c
+    """
+
+pvlib/tests/conftest.py:7
+  /testbed/pvlib/tests/conftest.py:7: DeprecationWarning: pkg_resources is deprecated as an API. See https://setuptools.pypa.io/en/latest/pkg_resources.html
+    from pkg_resources import parse_version
+
+../opt/miniconda3/envs/testbed/lib/python3.9/site-packages/pkg_resources/__init__.py:3144
+  /opt/miniconda3/envs/testbed/lib/python3.9/site-packages/pkg_resources/__init__.py:3144: DeprecationWarning: Deprecated call to `pkg_resources.declare_namespace('sphinxcontrib')`.
+  Implementing implicit namespace packages (as specified in PEP 420) is preferred to `pkg_resources.declare_namespace`. See https://setuptools.pypa.io/en/latest/references/keywords.html#keyword-namespace-packages
+    declare_namespace(pkg)
+
+pvlib/tests/test_pvsystem.py::test_sapm
+  /testbed/pvlib/tests/test_pvsystem.py:187: FutureWarning: 'H' is deprecated and will be removed in a future version, please use 'h' instead.
+    times = pd.date_range(start='2015-01-01', periods=5, freq='12H')
+
+pvlib/tests/test_pvsystem.py::test_PVSystem_noct_celltemp
+  /testbed/pvlib/tests/test_pvsystem.py:538: FutureWarning: 'H' is deprecated and will be removed in a future version, please use 'h' instead.
+    dr = pd.date_range(start='2020-01-01 12:00:00', end='2020-01-01 13:00:00',
+
+pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_celltemp_functions[faiman]
+pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_celltemp_functions[pvsyst]
+pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_celltemp_functions[sapm]
+pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_celltemp_functions[fuentes]
+pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_celltemp_functions[noct_sam]
+  /testbed/pvlib/tests/test_pvsystem.py:569: FutureWarning: 'H' is deprecated and will be removed in a future version, please use 'h' instead.
+    times = pd.date_range(start='2020-08-25 11:00', freq='H', periods=3)
+
+pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_celltemp_multi_temp[faiman]
+pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_celltemp_multi_temp[pvsyst]
+pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_celltemp_multi_temp[sapm]
+pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_celltemp_multi_temp[fuentes]
+pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_celltemp_multi_temp[noct_sam]
+  /testbed/pvlib/tests/test_pvsystem.py:583: FutureWarning: 'H' is deprecated and will be removed in a future version, please use 'h' instead.
+    times = pd.date_range(start='2020-08-25 11:00', freq='H', periods=3)
+
+pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_celltemp_multi_wind[faiman]
+pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_celltemp_multi_wind[pvsyst]
+pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_celltemp_multi_wind[sapm]
+pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_celltemp_multi_wind[fuentes]
+pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_celltemp_multi_wind[noct_sam]
+  /testbed/pvlib/tests/test_pvsystem.py:608: FutureWarning: 'H' is deprecated and will be removed in a future version, please use 'h' instead.
+    times = pd.date_range(start='2020-08-25 11:00', freq='H', periods=3)
+
+pvlib/tests/test_pvsystem.py::test_calcparams_desoto
+  /testbed/pvlib/tests/test_pvsystem.py:936: FutureWarning: 'H' is deprecated and will be removed in a future version, please use 'h' instead.
+    times = pd.date_range(start='2015-01-01', periods=3, freq='12H')
+
+pvlib/tests/test_pvsystem.py::test_calcparams_cec
+  /testbed/pvlib/tests/test_pvsystem.py:968: FutureWarning: 'H' is deprecated and will be removed in a future version, please use 'h' instead.
+    times = pd.date_range(start='2015-01-01', periods=3, freq='12H')
+
+pvlib/tests/test_pvsystem.py::test_calcparams_cec_extra_params_propagation
+  /testbed/pvlib/tests/test_pvsystem.py:1011: FutureWarning: 'H' is deprecated and will be removed in a future version, please use 'h' instead.
+    times = pd.date_range(start='2015-01-01', periods=3, freq='12H')
+
+pvlib/tests/test_pvsystem.py::test_calcparams_pvsyst
+  /testbed/pvlib/tests/test_pvsystem.py:1038: FutureWarning: 'H' is deprecated and will be removed in a future version, please use 'h' instead.
+    times = pd.date_range(start='2015-01-01', periods=2, freq='12H')
+
+pvlib/tests/test_pvsystem.py::test_singlediode_series
+  /testbed/pvlib/tests/test_pvsystem.py:1530: FutureWarning: 'H' is deprecated and will be removed in a future version, please use 'h' instead.
+    times = pd.date_range(start='2015-01-01', periods=2, freq='12H')
+
+pvlib/tests/test_pvsystem.py::test_singlediode_series_ivcurve
+  /testbed/pvlib/tests/test_pvsystem.py:1620: FutureWarning: 'H' is deprecated and will be removed in a future version, please use 'h' instead.
+    times = pd.date_range(start='2015-06-01', periods=3, freq='6H')
+
+pvlib/tests/test_pvsystem.py::test_PVSystem_get_irradiance
+pvlib/tests/test_pvsystem.py::test_PVSystem_get_irradiance_albedo
+pvlib/tests/test_pvsystem.py::test_PVSystem_get_irradiance_model
+pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_get_irradiance
+pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_get_irradiance_multi_irrad
+pvlib/tests/test_pvsystem.py::test_Array_get_irradiance
+  /testbed/pvlib/tests/test_pvsystem.py:1913: FutureWarning: 'H' is deprecated and will be removed in a future version, please use 'h' instead.
+    times = pd.date_range(start='20160101 1200-0700',
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+==================================== PASSES ====================================
+=========================== short test summary info ============================
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_get_iam[ashrae-model_params0]
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_get_iam[physical-model_params1]
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_get_iam[martin_ruiz-model_params2]
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_get_iam
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_get_iam_sapm
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_get_iam_interp
+PASSED pvlib/tests/test_pvsystem.py::test__normalize_sam_product_names
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_get_iam_invalid
+PASSED pvlib/tests/test_pvsystem.py::test_retrieve_sam_raise_no_parameters
+PASSED pvlib/tests/test_pvsystem.py::test_retrieve_sam_cecmod
+PASSED pvlib/tests/test_pvsystem.py::test_retrieve_sam_cecinverter
+PASSED pvlib/tests/test_pvsystem.py::test_sapm
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_sapm
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_sapm
+PASSED pvlib/tests/test_pvsystem.py::test_sapm_spectral_loss_deprecated
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_sapm_spectral_loss
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_sapm_spectral_loss
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_first_solar_spectral_loss[module_parameters0-multisi-None]
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_first_solar_spectral_loss[module_parameters1-multisi-None]
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_first_solar_spectral_loss[module_parameters2-None-coefficients2]
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_first_solar_spectral_loss
+PASSED pvlib/tests/test_pvsystem.py::test_sapm_effective_irradiance[test_input0-1140.0510967821876]
+PASSED pvlib/tests/test_pvsystem.py::test_sapm_effective_irradiance[test_input1-expected1]
+PASSED pvlib/tests/test_pvsystem.py::test_sapm_effective_irradiance[test_input2-expected2]
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_sapm_effective_irradiance
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_sapm_effective_irradiance
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_sapm_effective_irradiance_value_error[20-poa_diffuse0-aoi0]
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_sapm_effective_irradiance_value_error[poa_direct1-poa_diffuse1-aoi1]
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_sapm_effective_irradiance_value_error[poa_direct2-poa_diffuse2-20]
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_sapm_celltemp
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_sapm_celltemp_kwargs
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_sapm_celltemp_different_arrays
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_pvsyst_celltemp
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_faiman_celltemp
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_noct_celltemp
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_noct_celltemp_error
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_celltemp_functions[faiman]
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_celltemp_functions[pvsyst]
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_celltemp_functions[sapm]
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_celltemp_functions[fuentes]
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_celltemp_functions[noct_sam]
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_celltemp_multi_temp[faiman]
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_celltemp_multi_temp[pvsyst]
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_celltemp_multi_temp[sapm]
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_celltemp_multi_temp[fuentes]
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_celltemp_multi_temp[noct_sam]
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_celltemp_multi_wind[faiman]
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_celltemp_multi_wind[pvsyst]
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_celltemp_multi_wind[sapm]
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_celltemp_multi_wind[fuentes]
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_celltemp_multi_wind[noct_sam]
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_get_cell_temperature_invalid
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_celltemp_temp_too_short[faiman]
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_celltemp_temp_too_short[pvsyst]
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_celltemp_temp_too_short[sapm]
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_celltemp_temp_too_short[fuentes]
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_celltemp_temp_too_short[noct_sam]
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_celltemp_temp_too_long[faiman]
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_celltemp_temp_too_long[pvsyst]
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_celltemp_temp_too_long[sapm]
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_celltemp_temp_too_long[fuentes]
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_celltemp_temp_too_long[noct_sam]
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_celltemp_wind_too_short[faiman]
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_celltemp_wind_too_short[pvsyst]
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_celltemp_wind_too_short[sapm]
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_celltemp_wind_too_short[fuentes]
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_celltemp_wind_too_short[noct_sam]
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_celltemp_wind_too_long[faiman]
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_celltemp_wind_too_long[pvsyst]
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_celltemp_wind_too_long[sapm]
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_celltemp_wind_too_long[fuentes]
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_celltemp_wind_too_long[noct_sam]
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_celltemp_poa_length_mismatch[faiman]
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_celltemp_poa_length_mismatch[pvsyst]
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_celltemp_poa_length_mismatch[sapm]
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_celltemp_poa_length_mismatch[fuentes]
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_celltemp_poa_length_mismatch[noct_sam]
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_fuentes_celltemp
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_fuentes_module_height
+PASSED pvlib/tests/test_pvsystem.py::test_Array__infer_temperature_model_params
+PASSED pvlib/tests/test_pvsystem.py::test_Array__infer_cell_type
+PASSED pvlib/tests/test_pvsystem.py::test_calcparams_desoto_returns_correct_Python_type[numeric_type_funcs0]
+PASSED pvlib/tests/test_pvsystem.py::test_calcparams_desoto_returns_correct_Python_type[numeric_type_funcs1]
+PASSED pvlib/tests/test_pvsystem.py::test_calcparams_desoto_returns_correct_Python_type[numeric_type_funcs2]
+PASSED pvlib/tests/test_pvsystem.py::test_calcparams_desoto_returns_correct_Python_type[numeric_type_funcs3]
+PASSED pvlib/tests/test_pvsystem.py::test_calcparams_desoto_returns_correct_Python_type[numeric_type_funcs4]
+PASSED pvlib/tests/test_pvsystem.py::test_calcparams_desoto_returns_correct_Python_type[numeric_type_funcs5]
+PASSED pvlib/tests/test_pvsystem.py::test_calcparams_desoto_returns_correct_Python_type[numeric_type_funcs6]
+PASSED pvlib/tests/test_pvsystem.py::test_calcparams_desoto_returns_correct_Python_type[numeric_type_funcs7]
+PASSED pvlib/tests/test_pvsystem.py::test_calcparams_desoto_returns_correct_Python_type[numeric_type_funcs8]
+PASSED pvlib/tests/test_pvsystem.py::test_calcparams_desoto_returns_correct_Python_type[numeric_type_funcs9]
+PASSED pvlib/tests/test_pvsystem.py::test_calcparams_desoto_returns_correct_Python_type[numeric_type_funcs10]
+PASSED pvlib/tests/test_pvsystem.py::test_calcparams_desoto_returns_correct_Python_type[numeric_type_funcs11]
+PASSED pvlib/tests/test_pvsystem.py::test_calcparams_desoto_returns_correct_Python_type[numeric_type_funcs12]
+PASSED pvlib/tests/test_pvsystem.py::test_calcparams_desoto_returns_correct_Python_type[numeric_type_funcs13]
+PASSED pvlib/tests/test_pvsystem.py::test_calcparams_desoto_returns_correct_Python_type[numeric_type_funcs14]
+PASSED pvlib/tests/test_pvsystem.py::test_calcparams_desoto_returns_correct_Python_type[numeric_type_funcs15]
+PASSED pvlib/tests/test_pvsystem.py::test_calcparams_cec_returns_correct_Python_type[numeric_type_funcs0]
+PASSED pvlib/tests/test_pvsystem.py::test_calcparams_cec_returns_correct_Python_type[numeric_type_funcs1]
+PASSED pvlib/tests/test_pvsystem.py::test_calcparams_cec_returns_correct_Python_type[numeric_type_funcs2]
+PASSED pvlib/tests/test_pvsystem.py::test_calcparams_cec_returns_correct_Python_type[numeric_type_funcs3]
+PASSED pvlib/tests/test_pvsystem.py::test_calcparams_cec_returns_correct_Python_type[numeric_type_funcs4]
+PASSED pvlib/tests/test_pvsystem.py::test_calcparams_cec_returns_correct_Python_type[numeric_type_funcs5]
+PASSED pvlib/tests/test_pvsystem.py::test_calcparams_cec_returns_correct_Python_type[numeric_type_funcs6]
+PASSED pvlib/tests/test_pvsystem.py::test_calcparams_cec_returns_correct_Python_type[numeric_type_funcs7]
+PASSED pvlib/tests/test_pvsystem.py::test_calcparams_cec_returns_correct_Python_type[numeric_type_funcs8]
+PASSED pvlib/tests/test_pvsystem.py::test_calcparams_cec_returns_correct_Python_type[numeric_type_funcs9]
+PASSED pvlib/tests/test_pvsystem.py::test_calcparams_cec_returns_correct_Python_type[numeric_type_funcs10]
+PASSED pvlib/tests/test_pvsystem.py::test_calcparams_cec_returns_correct_Python_type[numeric_type_funcs11]
+PASSED pvlib/tests/test_pvsystem.py::test_calcparams_cec_returns_correct_Python_type[numeric_type_funcs12]
+PASSED pvlib/tests/test_pvsystem.py::test_calcparams_cec_returns_correct_Python_type[numeric_type_funcs13]
+PASSED pvlib/tests/test_pvsystem.py::test_calcparams_cec_returns_correct_Python_type[numeric_type_funcs14]
+PASSED pvlib/tests/test_pvsystem.py::test_calcparams_cec_returns_correct_Python_type[numeric_type_funcs15]
+PASSED pvlib/tests/test_pvsystem.py::test_calcparams_pvsyst_returns_correct_Python_type[numeric_type_funcs0]
+PASSED pvlib/tests/test_pvsystem.py::test_calcparams_pvsyst_returns_correct_Python_type[numeric_type_funcs1]
+PASSED pvlib/tests/test_pvsystem.py::test_calcparams_pvsyst_returns_correct_Python_type[numeric_type_funcs2]
+PASSED pvlib/tests/test_pvsystem.py::test_calcparams_pvsyst_returns_correct_Python_type[numeric_type_funcs3]
+PASSED pvlib/tests/test_pvsystem.py::test_calcparams_pvsyst_returns_correct_Python_type[numeric_type_funcs4]
+PASSED pvlib/tests/test_pvsystem.py::test_calcparams_pvsyst_returns_correct_Python_type[numeric_type_funcs5]
+PASSED pvlib/tests/test_pvsystem.py::test_calcparams_pvsyst_returns_correct_Python_type[numeric_type_funcs6]
+PASSED pvlib/tests/test_pvsystem.py::test_calcparams_pvsyst_returns_correct_Python_type[numeric_type_funcs7]
+PASSED pvlib/tests/test_pvsystem.py::test_calcparams_pvsyst_returns_correct_Python_type[numeric_type_funcs8]
+PASSED pvlib/tests/test_pvsystem.py::test_calcparams_pvsyst_returns_correct_Python_type[numeric_type_funcs9]
+PASSED pvlib/tests/test_pvsystem.py::test_calcparams_pvsyst_returns_correct_Python_type[numeric_type_funcs10]
+PASSED pvlib/tests/test_pvsystem.py::test_calcparams_pvsyst_returns_correct_Python_type[numeric_type_funcs11]
+PASSED pvlib/tests/test_pvsystem.py::test_calcparams_pvsyst_returns_correct_Python_type[numeric_type_funcs12]
+PASSED pvlib/tests/test_pvsystem.py::test_calcparams_pvsyst_returns_correct_Python_type[numeric_type_funcs13]
+PASSED pvlib/tests/test_pvsystem.py::test_calcparams_pvsyst_returns_correct_Python_type[numeric_type_funcs14]
+PASSED pvlib/tests/test_pvsystem.py::test_calcparams_pvsyst_returns_correct_Python_type[numeric_type_funcs15]
+PASSED pvlib/tests/test_pvsystem.py::test_calcparams_desoto_all_scalars
+PASSED pvlib/tests/test_pvsystem.py::test_calcparams_cec_all_scalars
+PASSED pvlib/tests/test_pvsystem.py::test_calcparams_pvsyst_all_scalars
+PASSED pvlib/tests/test_pvsystem.py::test_calcparams_desoto
+PASSED pvlib/tests/test_pvsystem.py::test_calcparams_cec
+PASSED pvlib/tests/test_pvsystem.py::test_calcparams_cec_extra_params_propagation
+PASSED pvlib/tests/test_pvsystem.py::test_calcparams_pvsyst
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_calcparams_desoto
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_calcparams_pvsyst
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_calcparams[calcparams_pvsyst]
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_calcparams[calcparams_desoto]
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_calcparams[calcparams_cec]
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_calcparams_value_error[calcparams_desoto-1-celltemp0]
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_calcparams_value_error[calcparams_desoto-irrad1-1]
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_calcparams_value_error[calcparams_cec-1-celltemp2]
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_calcparams_value_error[calcparams_cec-irrad3-1]
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_calcparams_value_error[calcparams_pvsyst-1-celltemp4]
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_calcparams_value_error[calcparams_pvsyst-irrad5-1]
+PASSED pvlib/tests/test_pvsystem.py::test_v_from_i[fixture_v_from_i0-lambertw-1e-11]
+PASSED pvlib/tests/test_pvsystem.py::test_v_from_i[fixture_v_from_i0-brentq-1e-11]
+PASSED pvlib/tests/test_pvsystem.py::test_v_from_i[fixture_v_from_i0-newton-1e-08]
+PASSED pvlib/tests/test_pvsystem.py::test_v_from_i[fixture_v_from_i1-lambertw-1e-11]
+PASSED pvlib/tests/test_pvsystem.py::test_v_from_i[fixture_v_from_i1-brentq-1e-11]
+PASSED pvlib/tests/test_pvsystem.py::test_v_from_i[fixture_v_from_i1-newton-1e-08]
+PASSED pvlib/tests/test_pvsystem.py::test_v_from_i[fixture_v_from_i2-lambertw-1e-11]
+PASSED pvlib/tests/test_pvsystem.py::test_v_from_i[fixture_v_from_i2-brentq-1e-11]
+PASSED pvlib/tests/test_pvsystem.py::test_v_from_i[fixture_v_from_i2-newton-1e-08]
+PASSED pvlib/tests/test_pvsystem.py::test_v_from_i[fixture_v_from_i3-lambertw-1e-11]
+PASSED pvlib/tests/test_pvsystem.py::test_v_from_i[fixture_v_from_i3-brentq-1e-11]
+PASSED pvlib/tests/test_pvsystem.py::test_v_from_i[fixture_v_from_i3-newton-1e-08]
+PASSED pvlib/tests/test_pvsystem.py::test_v_from_i[fixture_v_from_i4-lambertw-1e-11]
+PASSED pvlib/tests/test_pvsystem.py::test_v_from_i[fixture_v_from_i4-brentq-1e-11]
+PASSED pvlib/tests/test_pvsystem.py::test_v_from_i[fixture_v_from_i4-newton-1e-08]
+PASSED pvlib/tests/test_pvsystem.py::test_v_from_i[fixture_v_from_i5-lambertw-1e-11]
+PASSED pvlib/tests/test_pvsystem.py::test_v_from_i[fixture_v_from_i5-brentq-1e-11]
+PASSED pvlib/tests/test_pvsystem.py::test_v_from_i[fixture_v_from_i5-newton-1e-08]
+PASSED pvlib/tests/test_pvsystem.py::test_v_from_i[fixture_v_from_i6-lambertw-1e-11]
+PASSED pvlib/tests/test_pvsystem.py::test_v_from_i[fixture_v_from_i6-brentq-1e-11]
+PASSED pvlib/tests/test_pvsystem.py::test_v_from_i[fixture_v_from_i6-newton-1e-08]
+PASSED pvlib/tests/test_pvsystem.py::test_v_from_i[fixture_v_from_i7-lambertw-1e-11]
+PASSED pvlib/tests/test_pvsystem.py::test_v_from_i[fixture_v_from_i7-brentq-1e-11]
+PASSED pvlib/tests/test_pvsystem.py::test_v_from_i[fixture_v_from_i7-newton-1e-08]
+PASSED pvlib/tests/test_pvsystem.py::test_v_from_i[fixture_v_from_i8-lambertw-1e-11]
+PASSED pvlib/tests/test_pvsystem.py::test_v_from_i[fixture_v_from_i8-brentq-1e-11]
+PASSED pvlib/tests/test_pvsystem.py::test_v_from_i[fixture_v_from_i8-newton-1e-08]
+PASSED pvlib/tests/test_pvsystem.py::test_v_from_i[fixture_v_from_i9-lambertw-1e-11]
+PASSED pvlib/tests/test_pvsystem.py::test_v_from_i[fixture_v_from_i9-brentq-1e-11]
+PASSED pvlib/tests/test_pvsystem.py::test_v_from_i[fixture_v_from_i9-newton-1e-08]
+PASSED pvlib/tests/test_pvsystem.py::test_v_from_i[fixture_v_from_i10-lambertw-1e-11]
+PASSED pvlib/tests/test_pvsystem.py::test_v_from_i[fixture_v_from_i10-brentq-1e-11]
+PASSED pvlib/tests/test_pvsystem.py::test_v_from_i[fixture_v_from_i10-newton-1e-08]
+PASSED pvlib/tests/test_pvsystem.py::test_i_from_v_from_i[fixture_v_from_i0]
+PASSED pvlib/tests/test_pvsystem.py::test_i_from_v_from_i[fixture_v_from_i1]
+PASSED pvlib/tests/test_pvsystem.py::test_i_from_v_from_i[fixture_v_from_i2]
+PASSED pvlib/tests/test_pvsystem.py::test_i_from_v_from_i[fixture_v_from_i3]
+PASSED pvlib/tests/test_pvsystem.py::test_i_from_v_from_i[fixture_v_from_i4]
+PASSED pvlib/tests/test_pvsystem.py::test_i_from_v_from_i[fixture_v_from_i5]
+PASSED pvlib/tests/test_pvsystem.py::test_i_from_v_from_i[fixture_v_from_i6]
+PASSED pvlib/tests/test_pvsystem.py::test_i_from_v_from_i[fixture_v_from_i7]
+PASSED pvlib/tests/test_pvsystem.py::test_i_from_v_from_i[fixture_v_from_i8]
+PASSED pvlib/tests/test_pvsystem.py::test_i_from_v_from_i[fixture_v_from_i9]
+PASSED pvlib/tests/test_pvsystem.py::test_i_from_v_from_i[fixture_v_from_i10]
+PASSED pvlib/tests/test_pvsystem.py::test_i_from_v[fixture_i_from_v0-lambertw-1e-11]
+PASSED pvlib/tests/test_pvsystem.py::test_i_from_v[fixture_i_from_v0-brentq-1e-11]
+PASSED pvlib/tests/test_pvsystem.py::test_i_from_v[fixture_i_from_v0-newton-1e-11]
+PASSED pvlib/tests/test_pvsystem.py::test_i_from_v[fixture_i_from_v1-lambertw-1e-11]
+PASSED pvlib/tests/test_pvsystem.py::test_i_from_v[fixture_i_from_v1-brentq-1e-11]
+PASSED pvlib/tests/test_pvsystem.py::test_i_from_v[fixture_i_from_v1-newton-1e-11]
+PASSED pvlib/tests/test_pvsystem.py::test_i_from_v[fixture_i_from_v2-lambertw-1e-11]
+PASSED pvlib/tests/test_pvsystem.py::test_i_from_v[fixture_i_from_v2-brentq-1e-11]
+PASSED pvlib/tests/test_pvsystem.py::test_i_from_v[fixture_i_from_v2-newton-1e-11]
+PASSED pvlib/tests/test_pvsystem.py::test_i_from_v[fixture_i_from_v3-lambertw-1e-11]
+PASSED pvlib/tests/test_pvsystem.py::test_i_from_v[fixture_i_from_v3-brentq-1e-11]
+PASSED pvlib/tests/test_pvsystem.py::test_i_from_v[fixture_i_from_v3-newton-1e-11]
+PASSED pvlib/tests/test_pvsystem.py::test_i_from_v[fixture_i_from_v4-lambertw-1e-11]
+PASSED pvlib/tests/test_pvsystem.py::test_i_from_v[fixture_i_from_v4-brentq-1e-11]
+PASSED pvlib/tests/test_pvsystem.py::test_i_from_v[fixture_i_from_v4-newton-1e-11]
+PASSED pvlib/tests/test_pvsystem.py::test_i_from_v[fixture_i_from_v5-lambertw-1e-11]
+PASSED pvlib/tests/test_pvsystem.py::test_i_from_v[fixture_i_from_v5-brentq-1e-11]
+PASSED pvlib/tests/test_pvsystem.py::test_i_from_v[fixture_i_from_v5-newton-1e-11]
+PASSED pvlib/tests/test_pvsystem.py::test_i_from_v[fixture_i_from_v6-lambertw-1e-11]
+PASSED pvlib/tests/test_pvsystem.py::test_i_from_v[fixture_i_from_v6-brentq-1e-11]
+PASSED pvlib/tests/test_pvsystem.py::test_i_from_v[fixture_i_from_v6-newton-1e-11]
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_i_from_v
+PASSED pvlib/tests/test_pvsystem.py::test_i_from_v_size
+PASSED pvlib/tests/test_pvsystem.py::test_v_from_i_size
+PASSED pvlib/tests/test_pvsystem.py::test_mpp_floats
+PASSED pvlib/tests/test_pvsystem.py::test_mpp_recombination
+PASSED pvlib/tests/test_pvsystem.py::test_mpp_array
+PASSED pvlib/tests/test_pvsystem.py::test_mpp_series
+PASSED pvlib/tests/test_pvsystem.py::test_singlediode_series
+PASSED pvlib/tests/test_pvsystem.py::test_singlediode_array
+PASSED pvlib/tests/test_pvsystem.py::test_singlediode_floats
+PASSED pvlib/tests/test_pvsystem.py::test_singlediode_floats_ivcurve
+PASSED pvlib/tests/test_pvsystem.py::test_singlediode_series_ivcurve
+PASSED pvlib/tests/test_pvsystem.py::test_singlediode_ivcurvepnts_deprecation_warning[lambertw]
+PASSED pvlib/tests/test_pvsystem.py::test_singlediode_ivcurvepnts_deprecation_warning[brentq]
+PASSED pvlib/tests/test_pvsystem.py::test_singlediode_ivcurvepnts_deprecation_warning[newton]
+PASSED pvlib/tests/test_pvsystem.py::test_scale_voltage_current_power
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_scale_voltage_current_power
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_multi_scale_voltage_current_power
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_get_ac_sandia
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_get_ac_sandia_multi
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_get_ac_pvwatts
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_get_ac_pvwatts_kwargs
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_get_ac_pvwatts_multi
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_get_ac_single_array_tuple_input[sandia]
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_get_ac_single_array_tuple_input[adr]
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_get_ac_single_array_tuple_input[pvwatts]
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_get_ac_adr
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_get_ac_adr_multi
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_get_ac_invalid
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_creation
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_multiple_array_creation
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_get_aoi
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_multiple_array_get_aoi
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_get_irradiance
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_get_irradiance_albedo
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_get_irradiance_model
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_get_irradiance
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_get_irradiance_multi_irrad
+PASSED pvlib/tests/test_pvsystem.py::test_Array_get_irradiance
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem___repr__
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array___repr__
+PASSED pvlib/tests/test_pvsystem.py::test_Array___repr__
+PASSED pvlib/tests/test_pvsystem.py::test_pvwatts_dc_scalars
+PASSED pvlib/tests/test_pvsystem.py::test_pvwatts_dc_arrays
+PASSED pvlib/tests/test_pvsystem.py::test_pvwatts_dc_series
+PASSED pvlib/tests/test_pvsystem.py::test_pvwatts_losses_default
+PASSED pvlib/tests/test_pvsystem.py::test_pvwatts_losses_arrays
+PASSED pvlib/tests/test_pvsystem.py::test_pvwatts_losses_series
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_pvwatts_dc
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_pvwatts_dc_kwargs
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_multiple_array_pvwatts_dc
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_multiple_array_pvwatts_dc_value_error
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_pvwatts_losses
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_num_arrays
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_at_least_one_array
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_single_array
+PASSED pvlib/tests/test_pvsystem.py::test_combine_loss_factors
+PASSED pvlib/tests/test_pvsystem.py::test_no_extra_kwargs
+PASSED pvlib/tests/test_pvsystem.py::test_AbstractMount_constructor
+PASSED pvlib/tests/test_pvsystem.py::test_FixedMount_constructor
+PASSED pvlib/tests/test_pvsystem.py::test_FixedMount_get_orientation
+PASSED pvlib/tests/test_pvsystem.py::test_SingleAxisTrackerMount_constructor
+PASSED pvlib/tests/test_pvsystem.py::test_SingleAxisTrackerMount_get_orientation
+PASSED pvlib/tests/test_pvsystem.py::test_dc_ohms_from_percent
+PASSED pvlib/tests/test_pvsystem.py::test_PVSystem_dc_ohms_from_percent
+PASSED pvlib/tests/test_pvsystem.py::test_dc_ohmic_losses
+PASSED pvlib/tests/test_pvsystem.py::test_Array_dc_ohms_from_percent
+PASSED pvlib/tests/test_pvsystem.py::test_Array_temperature_missing_parameters[sapm-keys0]
+PASSED pvlib/tests/test_pvsystem.py::test_Array_temperature_missing_parameters[fuentes-keys1]
+PASSED pvlib/tests/test_pvsystem.py::test_Array_temperature_missing_parameters[noct_sam-keys2]
+======================= 282 passed, 32 warnings in 2.75s =======================
++ : '>>>>> End Test Output'
++ git checkout 27a3a07ebc84b11014d3753e4923902adf9a38c0 pvlib/tests/test_pvsystem.py
+Updated 1 path from 93a7b10

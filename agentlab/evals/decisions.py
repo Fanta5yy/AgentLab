@@ -10,6 +10,9 @@ from agentlab.permissions import PermissionDecision
 from agentlab.providers import ToolCall
 
 
+TOOL_ALIASES = {"Read": "read_file", "Write": "write_file", "Edit": "edit_file"}
+
+
 class ScriptedDecisionDriver:
     def __init__(self, config: DecisionConfig) -> None:
         self.config = config
@@ -19,8 +22,9 @@ class ScriptedDecisionDriver:
         self.guidance = 0
 
     async def approve_tool(self, tool_call: ToolCall, _: PermissionDecision) -> ApprovalDecision:
-        self._occurrences[tool_call.name] += 1
-        occurrence = self._occurrences[tool_call.name]
+        name = TOOL_ALIASES.get(tool_call.name, tool_call.name)
+        self._occurrences[name] += 1
+        occurrence = self._occurrences[name]
         rule = next((item for item in self.config.tools if self._matches(item, tool_call, occurrence)), None)
         if rule is None or rule.action == "deny":
             self.denials += 1
@@ -49,7 +53,7 @@ class ScriptedDecisionDriver:
         return SandboxReviewDecision(approved=self.config.sandbox == "approve")
 
     def _matches(self, rule: ToolDecisionRule, call: ToolCall, occurrence: int) -> bool:
-        if rule.name != call.name:
+        if TOOL_ALIASES.get(rule.name, rule.name) != TOOL_ALIASES.get(call.name, call.name):
             return False
         if rule.occurrence is not None and rule.occurrence != occurrence:
             return False

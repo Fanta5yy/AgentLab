@@ -1,0 +1,27 @@
+diff --git a/pydicom/config.py b/pydicom/config.py
+index ae9c8bd..a94f3cd 100644
+--- a/pydicom/config.py
++++ b/pydicom/config.py
+@@ -62,10 +62,10 @@ and datetime.time respectively. Default: False
+ 
+ # Logging system and debug function to change logging level
+ logger = logging.getLogger('pydicom')
+-handler = logging.StreamHandler()
+-formatter = logging.Formatter("%(message)s")
+-handler.setFormatter(formatter)
+-logger.addHandler(handler)
++logger.addHandler(logging.NullHandler())
++
++# Default debugging state; changed by debug()
++debugging = False
+ 
+ 
+ import pydicom.pixel_data_handlers.numpy_handler as np_handler  # noqa
+@@ -126,7 +126,3 @@ def debug(debug_on=True):
+     else:
+         logger.setLevel(logging.WARNING)
+         debugging = False
+-
+-
+-# force level=WARNING, in case logging default is set differently (issue 103)
+-debug(False)

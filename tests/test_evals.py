@@ -1,3 +1,5 @@
+"""Legacy 自建 Harness 的回归检查，不作为当前能力成绩。"""
+
 from __future__ import annotations
 
 import json
@@ -20,6 +22,20 @@ from tests.conftest import FakeProvider, FakeTurn
 
 def cases_root() -> Path:
     return Path(__file__).resolve().parents[1] / "evals" / "cases"
+
+
+def test_cli_marks_only_custom_scenarios_as_legacy() -> None:
+    result = CliRunner().invoke(app, ["--help"])
+
+    assert result.exit_code == 0
+    assert "legacy" in result.output.lower()
+    assert "swebench" in result.output
+    assert app.registered_groups[0].typer_instance is cli.swebench_app
+
+    for command in ("list", "run", "report"):
+        help_result = CliRunner().invoke(app, [command, "--help"])
+        assert help_result.exit_code == 0
+        assert "legacy" in help_result.output.lower()
 
 
 def test_catalog_loads_v1_cases() -> None:
@@ -105,6 +121,25 @@ async def test_scripted_decisions_default_to_deny_and_honor_guidance() -> None:
     assert denied.action.value == "deny"
     assert approved.action.value == "approve"
     assert (driver.approvals, driver.denials, driver.guidance) == (1, 1, 1)
+
+
+@pytest.mark.parametrize(("configured", "called"), [("write_file", "Write"), ("edit_file", "Edit"), ("Write", "write_file")])
+async def test_scripted_decisions_accept_canonical_file_tool_aliases(configured: str, called: str) -> None:
+    driver = ScriptedDecisionDriver(DecisionConfig(tools=[ToolDecisionRule(name=configured, action="approve")]))
+
+    decision = await driver.approve_tool(ToolCall("edit-1", called, {"file_path": "/tmp/a.py"}), PermissionDecision.ASK)
+
+    assert decision.approved
+
+
+async def test_scripted_aliases_share_the_same_occurrence_counter() -> None:
+    driver = ScriptedDecisionDriver(DecisionConfig(tools=[ToolDecisionRule(name="write_file", action="approve", occurrence=1)]))
+
+    first = await driver.approve_tool(ToolCall("1", "Write", {}), PermissionDecision.ASK)
+    second = await driver.approve_tool(ToolCall("2", "write_file", {}), PermissionDecision.ASK)
+
+    assert first.approved
+    assert not second.approved
 
 
 @pytest.mark.asyncio

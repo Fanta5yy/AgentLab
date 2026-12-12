@@ -1,0 +1,48 @@
+checked sqlfluff__sqlfluff-1625 {'base_image': 'swebench/sweb.eval.x86_64.sqlfluff_1776_sqlfluff-1625:latest', 'base_image_id': 'sha256:b61e33ddbf217f64b2ce29abc39aa9e577e0eacdbcd1b885d78e4ecdfaff9069', 'constraints': ['pytest<8'], 'installed_vtk': None, 'missing_libgl': False, 'original_numpy': None, 'original_pytest': '8.3.3', 'policy': 'agentlab-python-env-v2'}
+checked sqlfluff__sqlfluff-2419 {'base_image': 'swebench/sweb.eval.x86_64.sqlfluff_1776_sqlfluff-2419:latest', 'base_image_id': 'sha256:881e3b830d8a68b52041b8ec79af813d12adf75d0c1838b17950e5a5b6238353', 'constraints': ['pytest<8'], 'installed_vtk': None, 'missing_libgl': False, 'original_numpy': None, 'original_pytest': '8.3.3', 'policy': 'agentlab-python-env-v2'}
+checked sqlfluff__sqlfluff-1733 {'base_image': 'swebench/sweb.eval.x86_64.sqlfluff_1776_sqlfluff-1733:latest', 'base_image_id': 'sha256:b440a9c4befe45341ce69f1d4166335b749a28ea8414fdd61dcf715b92d9375e', 'constraints': ['pytest<8'], 'installed_vtk': None, 'missing_libgl': False, 'original_numpy': None, 'original_pytest': '8.3.3', 'policy': 'agentlab-python-env-v2'}
+checked sqlfluff__sqlfluff-1517 {'base_image': 'swebench/sweb.eval.x86_64.sqlfluff_1776_sqlfluff-1517:latest', 'base_image_id': 'sha256:6e93dc479c481210c7a9b8ee6662288bd6b8220203a43074e46b0764729a653b', 'constraints': ['pytest<8'], 'installed_vtk': None, 'missing_libgl': False, 'original_numpy': None, 'original_pytest': '8.3.3', 'policy': 'agentlab-python-env-v2'}
+checked sqlfluff__sqlfluff-1763 {'base_image': 'swebench/sweb.eval.x86_64.sqlfluff_1776_sqlfluff-1763:latest', 'base_image_id': 'sha256:6fed0c9e91988d87b75b0f77fcc6fcdcb4a35ecfc5ba20c902b0656d5855570b', 'constraints': ['pytest<8'], 'installed_vtk': None, 'missing_libgl': False, 'original_numpy': None, 'original_pytest': '8.3.3', 'policy': 'agentlab-python-env-v2'}
+checked marshmallow-code__marshmallow-1359 {'base_image': 'swebench/sweb.eval.x86_64.marshmallow-code_1776_marshmallow-1359:latest', 'base_image_id': 'sha256:440807ded8d239ea71daaf31d3158013e58b9cdfad8a56d4f82e646426d3f4e6', 'constraints': ['pytest<8'], 'installed_vtk': None, 'missing_libgl': False, 'original_numpy': None, 'original_pytest': '8.3.5', 'policy': 'agentlab-python-env-v2'}
+checked marshmallow-code__marshmallow-1343 {'base_image': 'swebench/sweb.eval.x86_64.marshmallow-code_1776_marshmallow-1343:latest', 'base_image_id': 'sha256:a61197e0b29461e34010cd83570424eb91a7f265574a81c82ff79e55c6c10f29', 'constraints': ['pytest<8'], 'installed_vtk': None, 'missing_libgl': False, 'original_numpy': None, 'original_pytest': '8.3.5', 'policy': 'agentlab-python-env-v2'}
+checked pvlib__pvlib-python-1707 {'base_image': 'swebench/sweb.eval.x86_64.pvlib_1776_pvlib-python-1707:latest', 'base_image_id': 'sha256:3c103594eb39c0564cfd71f12ecca0d75a9a4a821f33c6e43b036d2271e75de7', 'constraints': ['numpy<2', 'pytest<8'], 'installed_vtk': None, 'missing_libgl': False, 'original_numpy': '2.0.2', 'original_pytest': '8.3.5', 'policy': 'agentlab-python-env-v2'}
+checked pvlib__pvlib-python-1072 {'base_image': 'swebench/sweb.eval.x86_64.pvlib_1776_pvlib-python-1072:latest', 'base_image_id': 'sha256:c8e43bebd10d7d2330820af520361dc6adc9642f98c7b7b7c415cca39852ffdd', 'constraints': ['numpy<2', 'pytest<8'], 'installed_vtk': None, 'missing_libgl': False, 'original_numpy': '2.0.2', 'original_pytest': '8.3.5', 'policy': 'agentlab-python-env-v2'}
+checked pvlib__pvlib-python-1606 {'base_image': 'swebench/sweb.eval.x86_64.pvlib_1776_pvlib-python-1606:latest', 'base_image_id': 'sha256:67af22e57989f01d55a8e783ce6afeacfecdf439bf3cba65f53eb5f0a311eb3e', 'constraints': ['numpy<2', 'pytest<8'], 'installed_vtk': None, 'missing_libgl': False, 'original_numpy': '2.0.2', 'original_pytest': '8.3.5', 'policy': 'agentlab-python-env-v2'}
+checked pvlib__pvlib-python-1854 {'base_image': 'swebench/sweb.eval.x86_64.pvlib_1776_pvlib-python-1854:latest', 'base_image_id': 'sha256:f62b71ab45fcb517347f95cac86241e5a8d342daeb93319dcc9ca368d93ab92e', 'constraints': ['numpy<2', 'pytest<8'], 'installed_vtk': None, 'missing_libgl': False, 'original_numpy': '2.0.2', 'original_pytest': '8.3.5', 'policy': 'agentlab-python-env-v2'}
+checked pvlib__pvlib-python-1154 {'base_image': 'sweb.eval.x86_64.pvlib__pvlib-python-1154:latest', 'base_image_id': 'sha256:d0be09da9b5e47c851f420a71705bab060af815e9a3caac6aad0c82e6a0e4f73', 'constraints': ['numpy<2', 'pytest<8'], 'installed_vtk': None, 'missing_libgl': False, 'original_numpy': '2.0.2', 'original_pytest': '8.4.2', 'policy': 'agentlab-python-env-v2'}
+prepare retry pylint-dev__astroid-1978 1 构建镜像失败，详情：/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/campaigns/2026-10-10/final-environments/41eca0e9439f6e8f3c569688a1b9806dca959fbff9a7a6a6861803b795a35059/pylint-dev__astroid-1978/overlay-build.log
+prepare retry pylint-dev__astroid-1978 2 500 Server Error for http+docker://localhost/v1.52/images/agentlab-swe-runtime:x86_64-41eca0e9439f6e8f3c56/json: Internal Server Error ("rpc error: code = Unknown desc = blob sha256:e4bbc11dd175f60dea2cb09c7ab300ad1146a3156818ce778f83138e3fdf4b2e expected at /var/lib/desktop-containerd/daemon/io.containerd.content.v1.content/blobs/sha256/e4bbc11dd175f60dea2cb09c7ab300ad1146a3156818ce778f83138e3fdf4b2e: open /var/lib/desktop-containerd/daemon/io.containerd.content.v1.content/blobs/sha256/e4bbc11dd175f60dea2cb09c7ab300ad1146a3156818ce778f83138e3fdf4b2e: input/output error")
+prepare retry pylint-dev__astroid-1978 3 500 Server Error for http+docker://localhost/v1.52/images/agentlab-swe-runtime:x86_64-41eca0e9439f6e8f3c56/json: Internal Server Error ("rpc error: code = Unknown desc = blob sha256:e4bbc11dd175f60dea2cb09c7ab300ad1146a3156818ce778f83138e3fdf4b2e expected at /var/lib/desktop-containerd/daemon/io.containerd.content.v1.content/blobs/sha256/e4bbc11dd175f60dea2cb09c7ab300ad1146a3156818ce778f83138e3fdf4b2e: open /var/lib/desktop-containerd/daemon/io.containerd.content.v1.content/blobs/sha256/e4bbc11dd175f60dea2cb09c7ab300ad1146a3156818ce778f83138e3fdf4b2e: input/output error")
+Traceback (most recent call last):
+  File "/Users/yangshijie/Projects/AgentLab/.venv/lib/python3.11/site-packages/docker/api/client.py", line 275, in _raise_for_status
+    response.raise_for_status()
+  File "/Users/yangshijie/Projects/AgentLab/.venv/lib/python3.11/site-packages/requests/models.py", line 1167, in raise_for_status
+    raise HTTPError(http_error_msg, response=self)
+requests.exceptions.HTTPError: 500 Server Error: Internal Server Error for url: http+docker://localhost/v1.52/images/agentlab-swe-runtime:x86_64-41eca0e9439f6e8f3c56/json
+
+The above exception was the direct cause of the following exception:
+
+Traceback (most recent call last):
+  File "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/campaigns/2026-10-10/prepare_final_environments.py", line 24, in <module>
+    image=b.prepare_task(row,config.arch,runtime,run/'dataset.json',artifact);break
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/yangshijie/Projects/AgentLab/agentlab/evals/swebench/docker.py", line 107, in prepare_task
+    if self.connect().images.get(runtime["image"]).id != runtime["image_id"]:
+       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/yangshijie/Projects/AgentLab/.venv/lib/python3.11/site-packages/docker/models/images.py", line 333, in get
+    return self.prepare_model(self.client.api.inspect_image(name))
+                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/yangshijie/Projects/AgentLab/.venv/lib/python3.11/site-packages/docker/utils/decorators.py", line 19, in wrapped
+    return f(self, resource_id, *args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/yangshijie/Projects/AgentLab/.venv/lib/python3.11/site-packages/docker/api/image.py", line 251, in inspect_image
+    return self._result(
+           ^^^^^^^^^^^^^
+  File "/Users/yangshijie/Projects/AgentLab/.venv/lib/python3.11/site-packages/docker/api/client.py", line 281, in _result
+    self._raise_for_status(response)
+  File "/Users/yangshijie/Projects/AgentLab/.venv/lib/python3.11/site-packages/docker/api/client.py", line 277, in _raise_for_status
+    raise create_api_error_from_http_exception(e) from e
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/yangshijie/Projects/AgentLab/.venv/lib/python3.11/site-packages/docker/errors.py", line 39, in create_api_error_from_http_exception
+    raise cls(e, response=response, explanation=explanation) from e
+docker.errors.APIError: 500 Server Error for http+docker://localhost/v1.52/images/agentlab-swe-runtime:x86_64-41eca0e9439f6e8f3c56/json: Internal Server Error ("rpc error: code = Unknown desc = blob sha256:e4bbc11dd175f60dea2cb09c7ab300ad1146a3156818ce778f83138e3fdf4b2e expected at /var/lib/desktop-containerd/daemon/io.containerd.content.v1.content/blobs/sha256/e4bbc11dd175f60dea2cb09c7ab300ad1146a3156818ce778f83138e3fdf4b2e: open /var/lib/desktop-containerd/daemon/io.containerd.content.v1.content/blobs/sha256/e4bbc11dd175f60dea2cb09c7ab300ad1146a3156818ce778f83138e3fdf4b2e: input/output error")

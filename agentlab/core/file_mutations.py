@@ -605,6 +605,19 @@ def commit_prepared(plan: PreparedMutation, *, session: Any, read_cache: ReadSta
     return transaction.transaction_id
 
 
+def _generated_checkpoint_directories(directory: Path) -> set[str]:
+    """Regenerable build output is not source-code rewind data."""
+
+    names = {".cache"}
+    if (directory / "pom.xml").is_file() or (directory / "Cargo.toml").is_file():
+        names.add("target")
+    if any((directory / name).is_file() for name in ("build.gradle", "build.gradle.kts")):
+        names.update({"build", ".gradle"})
+    if any((directory / name).is_file() for name in ("pyproject.toml", "setup.py", "package.json")):
+        names.update({"build", "dist"})
+    return names
+
+
 def snapshot_write_roots(
     workspace: Path,
     write_paths: Iterable[str],
@@ -616,7 +629,7 @@ def snapshot_write_roots(
     allow_environment_paths: bool = False,
     allow_workspace_root: bool = False,
 ) -> tuple[list[Path], dict[str, FileSnapshot]]:
-    """Capture regular files under shell-authorized roots before or after a run."""
+    """Capture ordinary files, excluding dependency caches and known build outputs."""
 
     workspace = workspace.resolve()
     roots: list[Path] = []
@@ -658,10 +671,11 @@ def snapshot_write_roots(
             excluded.update({"__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache"})
         for current, directories, filenames in os.walk(root, followlinks=False):
             current_path = Path(current)
+            generated = _generated_checkpoint_directories(current_path)
             directories[:] = [
                 name
                 for name in directories
-                if name not in excluded and not is_sensitive_path(current_path / name, workspace)
+                if name not in excluded | generated and not is_sensitive_path(current_path / name, workspace)
             ]
             for filename in filenames:
                 candidate = current_path / filename

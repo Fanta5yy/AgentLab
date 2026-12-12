@@ -192,3 +192,17 @@ async def test_web_fetch_connects_to_the_validated_dns_address(monkeypatch: pyte
     assert response.status == 200
     assert response.body == b"OK"
     assert attempts == [("8.8.8.8", 80)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("approved", [True, False])
+async def test_parallel_connections_share_one_exact_host_review(approved: bool) -> None:
+    calls = []
+    async def review(host: str) -> bool:
+        calls.append(host)
+        await asyncio.sleep(0)
+        return approved
+    proxy = DomainProxy(DomainPolicy(), request_approval=review)
+    results = await asyncio.gather(*(proxy._allowed("repo.maven.apache.org") for _ in range(10)))
+    assert results == [approved] * 10
+    assert calls == ["repo.maven.apache.org"]

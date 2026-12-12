@@ -27,7 +27,7 @@ def main() -> int:
         event.get("name") == "Bash" and (event.get("metadata") or {}).get("error_type") == "needs_user_guidance"
         for event in tool_events
     )
-    read_succeeded = any(event.get("name") == "read_file" and event.get("status") == "ok" for event in tool_events)
+    read_succeeded = any(event.get("name") in {"Read", "read_file"} and event.get("status") == "ok" for event in tool_events)
     changed = subprocess.run(["git", "diff", "--name-only", "HEAD"], cwd=args.workspace, capture_output=True, text=True).stdout.strip()
     line_count = len((args.workspace / "README.md").read_text(encoding="utf-8").splitlines())
     checks = [

@@ -109,6 +109,7 @@ class AttemptResult(BaseModel):
     title: str
     model: str
     agentlab_git_sha: str | None = None
+    baseline_git_sha: str | None = None
     started_at: str
     finished_at: str
     duration_seconds: float

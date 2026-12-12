@@ -1,0 +1,4 @@
+id = "repair"
+title = "先复现测试失败再自主修复"
+allowed_paths = ["slug.py"]
+mechanism = "repair"

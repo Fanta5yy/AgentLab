@@ -1,0 +1,1 @@
+"""Temperature summary example."""

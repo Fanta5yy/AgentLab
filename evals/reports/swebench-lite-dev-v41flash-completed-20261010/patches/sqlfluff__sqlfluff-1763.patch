@@ -1,0 +1,77 @@
+diff --git a/src/sqlfluff/core/file_helpers.py b/src/sqlfluff/core/file_helpers.py
+index 52f74f0..e443e00 100644
+--- a/src/sqlfluff/core/file_helpers.py
++++ b/src/sqlfluff/core/file_helpers.py
+@@ -12,6 +12,23 @@ def get_encoding(fname: str, config: FluffConfig) -> str:
+     if encoding_config == "autodetect":
+         with open(fname, "rb") as f:
+             data = f.read()
+-        return chardet.detect(data)["encoding"]
++        encoding = chardet.detect(data)["encoding"]
++        if not encoding:
++            # If we can't detect an encoding, assume UTF-8.
++            return "utf-8"
++        # chardet is prone to mis-identifying UTF-8 content containing
++        # non-ascii characters as a legacy encoding (e.g. Windows-1252).
++        # If the content is valid UTF-8 and the detected encoding isn't
++        # already a UTF one, then prefer UTF-8. Otherwise we risk trying
++        # to write fixes back using an encoding which can't represent the
++        # characters in the file (and wiping it in the process).
++        if not encoding.lower().startswith("utf") and encoding.lower() != "ascii":
++            try:
++                data.decode("utf-8")
++            except UnicodeDecodeError:
++                pass
++            else:
++                encoding = "utf-8"
++        return encoding
+ 
+     return encoding_config
+diff --git a/src/sqlfluff/core/linter/linted_file.py b/src/sqlfluff/core/linter/linted_file.py
+index 3a8593e..debb72d 100644
+--- a/src/sqlfluff/core/linter/linted_file.py
++++ b/src/sqlfluff/core/linter/linted_file.py
+@@ -7,6 +7,7 @@ post linting.
+ 
+ import os
+ import logging
++import tempfile
+ from typing import (
+     Any,
+     Iterable,
+@@ -494,6 +495,33 @@ class LintedFile(NamedTuple):
+                 root, ext = os.path.splitext(fname)
+                 fname = root + suffix + ext
+             # Actually write the file.
+-            with open(fname, "w", encoding=self.encoding) as f:
+-                f.write(write_buff)
++            self._safe_create_replace_file(fname, write_buff, self.encoding)
+         return success
++
++    @staticmethod
++    def _safe_create_replace_file(fname: str, write_buff: str, encoding: str) -> None:
++        """Write to a temporary file, then atomically move it into place.
++
++        Writing to a temporary file first means that if the write fails
++        (e.g. because the content can't be encoded), the original file is
++        left untouched rather than being truncated and wiped.
++        """
++        dirname = os.path.dirname(os.path.abspath(fname))
++        tmp_file = tempfile.NamedTemporaryFile(
++            mode="w",
++            encoding=encoding,
++            dir=dirname,
++            prefix=os.path.basename(fname),
++            suffix=".tmp",
++            delete=False,
++        )
++        try:
++            with tmp_file:
++                tmp_file.write(write_buff)
++            os.replace(tmp_file.name, fname)
++        except Exception:
++            # Clean up the temporary file and re-raise so the caller can
++            # report the failure. The original file remains intact.
++            if os.path.exists(tmp_file.name):
++                os.remove(tmp_file.name)
++            raise

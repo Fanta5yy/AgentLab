@@ -35,7 +35,7 @@ _TREE_SITTER_INITIALIZED = False
 _READ_ONLY = {
     "ls", "pwd", "cat", "head", "tail", "rg", "grep", "find", "printf", "echo",
     "wc", "stat", "file", "strings", "jq", "awk", "cut", "sort", "uniq", "tr",
-    "true", "false", ":", "which", "whereis", "tree", "du",
+    "true", "false", ":", "which", "whereis", "tree", "du", "lsof",
     "yes", "sleep",
 }
 _DISPLAY_LIST_COMMANDS = {"ls", "tree", "du"}
@@ -197,6 +197,20 @@ class ShellParserDiagnostic:
 
 def normalize_shell_command(command: str) -> str:
     return " ".join(command.strip().split())
+
+
+def loopback_ports_for_command(command: str) -> tuple[int, ...]:
+    ports: set[int] = set()
+    for match in _URL_RE.finditer(command):
+        try:
+            url = urlparse(match.group(0))
+            if url.hostname in {"localhost", "127.0.0.1", "::1"}:
+                port = url.port if url.port is not None else (443 if url.scheme.lower() == "https" else 80)
+                if 1 <= port <= 65_535:
+                    ports.add(port)
+        except ValueError:
+            continue
+    return tuple(sorted(ports))
 
 
 def strip_noop_cwd_prefix(command: str, cwd: Path) -> str:
@@ -440,6 +454,23 @@ def _classify_simple(executable: str, argv: tuple[str, ...], normalized: str) ->
         return "unknown", False, False, False, False
     if _ROOT_REMOVAL_RE.search(normalized):
         return "dangerous", False, False, True, False
+    # Version-only probes do not run a build, application, or user script.
+    # Match the complete argv so e.g. `java -version -jar app.jar` cannot hide
+    # a program behind a harmless-looking flag.
+    version_flags = {
+        "java": {"-version", "--version"},
+        "javac": {"-version", "--version"},
+        "mvn": {"-version", "--version", "-v"},
+        "gradle": {"-version", "--version", "-v"},
+        "python": {"--version", "-V"},
+        "python3": {"--version", "-V"},
+        "node": {"--version", "-v"},
+        "npm": {"--version", "-v"},
+    }
+    if len(argv) == 1 and argv[0] in version_flags.get(executable, set()):
+        return "read_only", True, False, False, False
+    if executable == "java_home" and argv in {(), ("-V",), ("--verbose",)}:
+        return "read_only", True, False, False, False
     if executable in _NETWORK:
         return "network", False, True, False, False
     if executable in _DEPENDENCY:

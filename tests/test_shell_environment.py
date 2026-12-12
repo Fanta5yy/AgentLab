@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import stat
 from pathlib import Path
 
@@ -52,6 +53,21 @@ def test_shell_environment_capture_replays_bootstrap_only_when_explicitly_truste
     snapshot = ShellEnvironmentSnapshot.capture(trusted_bootstrap=True)
 
     assert snapshot.bootstrap == "alias ll='ls -l'\n"
+
+
+@pytest.mark.parametrize("variable", ["VIRTUAL_ENV", "CONDA_PREFIX"])
+def test_login_shell_keeps_activated_python_environment(tmp_path: Path, monkeypatch, variable: str) -> None:
+    prefix = tmp_path / "active-python"
+    monkeypatch.delenv("VIRTUAL_ENV", raising=False)
+    monkeypatch.delenv("CONDA_PREFIX", raising=False)
+    monkeypatch.setenv(variable, str(prefix))
+    monkeypatch.setenv("PATH", os.pathsep.join([str(prefix / "bin"), "/usr/bin", "/bin"]))
+    monkeypatch.setattr(shell_environment, "_capture_login_environment", lambda _shell: {"PATH": "/opt/tools/bin:/usr/bin:/bin", variable: "/old/env"})
+
+    snapshot = ShellEnvironmentSnapshot.capture()
+
+    assert snapshot.environment[variable] == str(prefix)
+    assert snapshot.environment["PATH"].split(os.pathsep) == [str(prefix / "bin"), "/opt/tools/bin", "/usr/bin", "/bin"]
 
 
 def test_session_persists_empty_bootstrap_by_default(tmp_path: Path, monkeypatch) -> None:
@@ -110,3 +126,18 @@ def test_session_recaptures_bootstrap_after_explicit_trust(tmp_path: Path, monke
     assert (runtime_root / "bootstrap.zsh").read_text(encoding="utf-8") == "alias ll='ls -l'\n"
     assert json.loads((runtime_root / "environment.json").read_text(encoding="utf-8"))["trusted_bootstrap"] is True
     session.close()
+
+
+def test_java_and_maven_use_runtime_home_and_reviewed_proxy(tmp_path: Path) -> None:
+    from xml.etree import ElementTree
+
+    snapshot = ShellEnvironmentSnapshot.minimal()
+    runtime = tmp_path / "runtime with spaces"
+    environment = snapshot.runtime_env(runtime, proxy_url="http://127.0.0.1:12345")
+    options = environment["JAVA_TOOL_OPTIONS"]
+    assert f'-Duser.home="{runtime / "home"}"' in options
+    assert "-Dhttps.proxyHost=127.0.0.1 -Dhttps.proxyPort=12345" in options
+    settings = ElementTree.parse(runtime / "home" / ".m2" / "settings.xml")
+    assert settings.findtext("proxies/proxy/host") == "127.0.0.1"
+    assert settings.findtext("proxies/proxy/port") == "12345"
+    assert "JAVA_TOOL_OPTIONS" not in snapshot.runtime_env(tmp_path / "no-proxy")

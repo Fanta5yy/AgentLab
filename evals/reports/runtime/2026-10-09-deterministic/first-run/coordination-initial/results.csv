@@ -1,0 +1,11 @@
+category,case,trial,status,failure,details
+coordination,subagent_concurrency,1,pass,,"{""limit_error"": ""subagent_limit"", ""max_subagents"": 1, ""provider_calls"": 4, ""workers_started"": 1}"
+coordination,subagent_depth,1,pass,,"{""max_depth"": 0, ""nested_blocked"": true, ""provider_calls"": 4, ""workers_started"": 1}"
+coordination,parallel_read_tools,1,pass,,"{""calls"": 4, ""ledger_tool_steps"": 4, ""peak_active"": 2, ""provider_calls"": 2}"
+coordination,exclusive_tools,1,fail,AssertionError: 调度重叠不正确：peak=0,{}
+coordination,handoff_failure_evidence,1,fail,AssertionError: 子代理失败状态没有持久化,{}
+coordination,worktree_isolation,1,fail,AssertionError: worker 数量不正确,{}
+coordination,worktree_conflict,1,fail,AssertionError: 候选未完成或未保留,{}
+coordination,worktree_integration,1,fail,AssertionError: 候选未完成或未保留,{}
+coordination,tool_contract,1,fail,AssertionError: timeout 没有结构化返回,{}
+coordination,mcp_protocol,1,pass,,"{""abnormal"": ""error"", ""normal"": ""ok"", ""provider_calls"": 3, ""transport"": ""real stdio JSON-RPC / mock server""}"

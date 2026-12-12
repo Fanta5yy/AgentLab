@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+
 from agentlab.core.file_mutations import FileMutationError, ReadStateCache, commit_prepared, prepare_edit
 from agentlab.core.models import AgentRunConfig
 from agentlab.permissions import PermissionMode
@@ -13,6 +14,31 @@ from agentlab.session_runtime import SessionRuntime
 from agentlab.tools.base import ToolExecutionContext, ToolStatus
 from agentlab.tools.registry import create_default_registry
 from tests.conftest import init_git_repo
+
+
+def test_shell_checkpoint_excludes_maven_outputs_and_cache_but_keeps_source_budget(tmp_path: Path) -> None:
+    from agentlab.core.file_mutations import FileMutationError, snapshot_write_roots
+
+    (tmp_path / "pom.xml").write_text("<project/>")
+    (tmp_path / "App.java").write_text("class App {}")
+    for directory in ("target", ".cache/maven"):
+        root = tmp_path / directory
+        root.mkdir(parents=True)
+        (root / "large.jar").write_bytes(b"x" * 100)
+    _, captured = snapshot_write_roots(tmp_path, ["."], max_file_bytes=30, allow_workspace_root=True)
+    assert set(captured) == {"pom.xml", "App.java"}
+    (tmp_path / "ordinary.bin").write_bytes(b"x" * 100)
+    with pytest.raises(FileMutationError, match="ordinary.bin"):
+        snapshot_write_roots(tmp_path, ["."], max_file_bytes=30, allow_workspace_root=True)
+
+
+def test_shell_checkpoint_does_not_assume_arbitrary_target_directory_is_generated(tmp_path: Path) -> None:
+    from agentlab.core.file_mutations import FileMutationError, snapshot_write_roots
+
+    (tmp_path / "target").mkdir()
+    (tmp_path / "target" / "data.bin").write_bytes(b"x" * 100)
+    with pytest.raises(FileMutationError, match="data.bin"):
+        snapshot_write_roots(tmp_path, ["."], max_file_bytes=30, allow_workspace_root=True)
 
 
 @pytest.fixture

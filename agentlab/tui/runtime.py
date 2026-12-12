@@ -103,7 +103,7 @@ class AgentLabRuntime:
         *,
         cwd: Path,
         model: str | None = None,
-        permission_mode: PermissionMode = PermissionMode.DEFAULT,
+        permission_mode: PermissionMode | None = None,
         resume_session: str | None = None,
         debug: bool = False,
         provider: LLMProvider | None = None,
@@ -145,7 +145,7 @@ class AgentLabRuntime:
                     self.model_selection = fallback
                     break
         self.model = self.model_selection.model_id
-        self.permission_mode = PermissionMode.normalize(permission_mode)
+        self.permission_mode = PermissionMode.normalize(permission_mode) if permission_mode is not None else PermissionMode.AUTO
         self.dangerously_skip_permissions = dangerously_skip_permissions
         self.debug = debug
         self.provider = provider
@@ -216,9 +216,11 @@ class AgentLabRuntime:
         self.run_config.model_selection = self.model_selection
         context = self.run_config.permission_context
         if isinstance(context, PermissionContext):
-            configured_mode = context.mode if self.permission_mode == PermissionMode.DEFAULT else self.permission_mode
+            configured_mode = context.mode if permission_mode is None else self.permission_mode
             if configured_mode == PermissionMode.AUTO and context.disable_auto_mode:
                 configured_mode = PermissionMode.DEFAULT
+            if self.startup_profile is not None:
+                configured_mode = effective_subagent_permission(configured_mode, self.startup_profile.permission_mode)
             if dangerously_skip_permissions and context.disable_dangerous_bypass:
                 raise ValueError("dangerous permission bypass is disabled by AgentLab settings")
             self.permission_mode = configured_mode
@@ -235,6 +237,9 @@ class AgentLabRuntime:
             model=self.model,
             model_connection_id=self.model_selection.native_connection_id,
         )
+        if resume_session and permission_mode is not None and self.permission_mode != PermissionMode.PLAN:
+            self.store.suspend_plan_mode()
+            self.run_config.plan_write_path = ""
         # This object is retained as a compatibility projection for callers
         # that display cumulative diagnostics. It is never a dispatch gate.
         self.session_budget = SessionBudgetController()
@@ -448,6 +453,10 @@ class AgentLabRuntime:
                 debug=self.debug,
                 run_config=self.run_config,
             )
+            self.permission_mode = self.agent.permission_mode
+            context = self.run_config.permission_context
+            if isinstance(context, PermissionContext):
+                self.run_config.permission_context = replace(context, mode=self.permission_mode)
             if self.startup_profile is not None:
                 from agentlab.core.prompting import PromptBuilder
                 self.agent.context.prompt_builder = PromptBuilder(
@@ -891,18 +900,18 @@ class AgentLabRuntime:
     def set_permission_mode(self, mode: PermissionMode | str) -> PermissionMode:
         if isinstance(mode, str) and mode not in {item.value for item in PermissionMode}:
             raise ValueError(f"Unknown permission mode: {mode}")
-        self.permission_mode = PermissionMode.normalize(mode)
+        normalized = PermissionMode.normalize(mode)
+        context = self.run_config.permission_context
+        if normalized == PermissionMode.AUTO and isinstance(context, PermissionContext) and context.disable_auto_mode:
+            raise ValueError("auto mode is disabled by AgentLab settings")
+        self.permission_mode = normalized
         if self.permission_mode == PermissionMode.PLAN:
             plan = self.store.enter_plan_mode()
             self.run_config.plan_write_path = str(self.store.plans.read(plan.slug).path)
         else:
-            plan = self.store.latest_plan()
-            if plan is None or plan.status == "approved":
-                self.run_config.plan_write_path = ""
-        context = self.run_config.permission_context
+            self.store.suspend_plan_mode()
+            self.run_config.plan_write_path = ""
         if isinstance(context, PermissionContext):
-            if self.permission_mode == PermissionMode.AUTO and context.disable_auto_mode:
-                raise ValueError("auto mode is disabled by AgentLab settings")
             self.run_config.permission_context = replace(context, mode=self.permission_mode)
         if self.agent is not None:
             self.agent.set_permission_mode(self.permission_mode)

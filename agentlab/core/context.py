@@ -58,6 +58,7 @@ class ContextManager:
     permission_mode: str = "default"
     prompt_builder: PromptBuilder = field(default_factory=PromptBuilder)
     model_max_output_tokens: int | None = None
+    agent_id: str = ""
     _last_prompt_sections: tuple[PromptSection, ...] = field(default_factory=tuple, init=False)
     _project_instruction_bytes: int = field(default=0, init=False)
     _project_instruction_truncated: bool = field(default=False, init=False)
@@ -330,14 +331,20 @@ class ContextManager:
         )
 
     def _format_environment_snapshot(self) -> str:
-        return "\n".join(
-            [
-                "# Environment",
-                f"- Workspace: {self.cwd}",
-                f"- Platform: {platform.system()} {platform.release()}",
-                "- Run commands from the current workspace unless a tool explicitly reports an isolated sandbox path.",
-            ]
-        )
+        lines = [
+            "# Environment",
+            f"- Workspace: {self.cwd}",
+            f"- Platform: {platform.system()} {platform.release()}",
+            "- Run commands from the current workspace unless a tool explicitly reports an isolated sandbox path.",
+        ]
+        if self.agent_id:
+            lines.extend(
+                [
+                    f"- Current subagent: {self.agent_id}. This is your own worker ID, not a sibling agent.",
+                    "- Complete the delegated task from workspace evidence and messages in this context. Your own transcript is not an additional evidence source; do not read or poll it.",
+                ]
+            )
+        return "\n".join(lines)
 
     def _format_permission_policy_snapshot(self) -> str:
         mode = self.permission_mode
@@ -355,6 +362,14 @@ class ContextManager:
                     "- Plan mode is active: investigate with read-only tools and do not modify ordinary workspace files.",
                     "- Write the complete implementation plan only to the exact active plan path shown in session state.",
                     "- Resolve material ambiguity with AskUserQuestion, then call ExitPlanMode for approval. Do not substitute a normal final answer for plan approval.",
+                ]
+            )
+        elif mode == PermissionMode.AUTO.value:
+            lines.extend(
+                [
+                    "- Auto mode executes the user's task autonomously. Use reasonable, reversible defaults for ordinary implementation choices and briefly state them; AskUserQuestion is for a material blocker, not routine preferences.",
+                    "- An independent reviewer assesses eligible approval requests using the user's retained intent. It does not answer business questions or weaken the sandbox.",
+                    "- Do not enter plan mode just because a task has several steps. Enter it when the user requests a plan or a high-impact ambiguity actually blocks implementation.",
                 ]
             )
         return "\n".join(lines)
@@ -404,16 +419,19 @@ class ContextManager:
         visible = [
             record
             for record in records
-            if record.status.value in {"queued", "running", "waiting_permission", "idle", "completed", "blocked", "failed", "paused", "cancelled", "interrupted", "dismissed"}
+            if record.agent_id != self.agent_id
+            and record.status.value in {"queued", "running", "waiting_permission", "idle", "completed", "blocked", "failed", "paused", "cancelled", "interrupted", "dismissed"}
         ]
         if not visible and not (team is not None and team.enabled):
             return ""
         active = [record for record in visible if record.status.value in {"queued", "running", "waiting_permission", "idle"}]
+        # The current worker is omitted from join targets, but still uses quota.
+        active_count = sum(record.status.value in {"queued", "running", "waiting_permission", "idle"} for record in records)
         recent_done = [record for record in visible if record.status.value in {"completed", "blocked", "failed", "paused", "cancelled", "interrupted", "dismissed"}][-5:]
         lines = [
             "Background subagents:",
             "Status source of truth for background subagents. Use SendMessage(agent_id=..., wait=true) to join a running worker or read a terminal result; do not poll result files.",
-            f"Subagent quota: {len(active)}/{getattr(self.run_config, 'max_subagents', 20)} active; max depth={getattr(self.run_config, 'max_subagent_depth', 3)}.",
+            f"Subagent quota: {active_count}/{getattr(self.run_config, 'max_subagents', 20)} active; max depth={getattr(self.run_config, 'max_subagent_depth', 3)}.",
         ]
         if active:
             lines.append("Active:")

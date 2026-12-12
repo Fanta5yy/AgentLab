@@ -1,0 +1,7 @@
+{
+  "tested_at": "2026-10-09T19:17:02.194245+00:00",
+  "source_sha256": "41eca0e9439f6e8f3c569688a1b9806dca959fbff9a7a6a6861803b795a35059",
+  "pytest": "886 passed in 138.86s",
+  "log": "pytest-legacy-python-final.log",
+  "archive": "candidate-source.tar.gz"
+}

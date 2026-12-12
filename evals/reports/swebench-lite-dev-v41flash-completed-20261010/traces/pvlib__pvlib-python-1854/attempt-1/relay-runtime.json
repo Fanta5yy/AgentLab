@@ -1,0 +1,5 @@
+{
+  "image": "agentlab-swe-runtime:x86_64-e82702eba90eb405be87",
+  "image_id": "sha256:a84eefe039a6fb40a83c9e451715d73a989e80eb5de04dd5c93fd8a42eb17b4a",
+  "source_sha256": "e82702eba90eb405be87af036333dc655a82f1b5a7065d5b29e02317f00847d9"
+}

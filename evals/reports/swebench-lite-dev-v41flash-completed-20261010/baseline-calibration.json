@@ -1,0 +1,2667 @@
+{
+  "all_baselines_valid": true,
+  "rows": [
+    {
+      "baseline_resolved": false,
+      "baseline_valid": true,
+      "ftp_failed_count": 1,
+      "ftp_passed": 0,
+      "grading": {
+        "environment_compatibility": {
+          "base_image": "swebench/sweb.eval.x86_64.marshmallow-code_1776_marshmallow-1343:latest",
+          "base_image_id": "sha256:a61197e0b29461e34010cd83570424eb91a7f265574a81c82ff79e55c6c10f29",
+          "constraints": [
+            "pytest<8"
+          ],
+          "installed_vtk": null,
+          "missing_libgl": false,
+          "original_numpy": null,
+          "original_pytest": "8.3.5",
+          "policy": "agentlab-python-env-v2"
+        },
+        "grade_id": "grade-7a076bd6141d21271083",
+        "image": "agentlab-compat/sweb.eval.x86_64.marshmallow-code_1776_marshmallow-1343:agentlab-python-env-v2-a61197e0b29461e3",
+        "image_id": "sha256:f0d9b711f9f61dcab591e81484bf59901e83be9eaf5fdd7a4c9d2696ae159b77",
+        "report": {
+          "patch_exists": true,
+          "patch_is_None": false,
+          "patch_successfully_applied": true,
+          "resolved": false,
+          "tests_status": {
+            "FAIL_TO_FAIL": {
+              "failure": [],
+              "success": []
+            },
+            "FAIL_TO_PASS": {
+              "failure": [
+                "tests/test_marshalling.py::TestUnmarshaller::test_deserialize_wrong_nested_type_with_validates_method"
+              ],
+              "success": []
+            },
+            "PASS_TO_FAIL": {
+              "failure": [],
+              "success": []
+            },
+            "PASS_TO_PASS": {
+              "failure": [],
+              "success": [
+                "tests/test_marshalling.py::test_missing_is_falsy",
+                "tests/test_marshalling.py::TestMarshaller::test_prefix",
+                "tests/test_marshalling.py::TestMarshaller::test_marshalling_generator",
+                "tests/test_marshalling.py::TestMarshaller::test_default_to_missing",
+                "tests/test_marshalling.py::TestMarshaller::test_serialize_fields_with_load_only_param",
+                "tests/test_marshalling.py::TestMarshaller::test_missing_data_are_skipped",
+                "tests/test_marshalling.py::TestMarshaller::test_serialize_with_load_only_doesnt_validate",
+                "tests/test_marshalling.py::TestMarshaller::test_serialize_fields_with_dump_to_param",
+                "tests/test_marshalling.py::TestMarshaller::test_serialize_fields_with_dump_to_and_prefix_params",
+                "tests/test_marshalling.py::TestMarshaller::test_stores_indices_of_errors_when_many_equals_true",
+                "tests/test_marshalling.py::TestMarshaller::test_doesnt_store_errors_when_index_errors_equals_false",
+                "tests/test_marshalling.py::TestUnmarshaller::test_extra_data_is_ignored",
+                "tests/test_marshalling.py::TestUnmarshaller::test_stores_errors",
+                "tests/test_marshalling.py::TestUnmarshaller::test_stores_indices_of_errors_when_many_equals_true",
+                "tests/test_marshalling.py::TestUnmarshaller::test_doesnt_store_errors_when_index_errors_equals_false",
+                "tests/test_marshalling.py::TestUnmarshaller::test_deserialize",
+                "tests/test_marshalling.py::TestUnmarshaller::test_extra_fields",
+                "tests/test_marshalling.py::TestUnmarshaller::test_deserialize_many",
+                "tests/test_marshalling.py::TestUnmarshaller::test_deserialize_stores_errors",
+                "tests/test_marshalling.py::TestUnmarshaller::test_deserialize_fields_with_attribute_param",
+                "tests/test_marshalling.py::TestUnmarshaller::test_deserialize_fields_with_load_from_param",
+                "tests/test_marshalling.py::TestUnmarshaller::test_deserialize_fields_with_dump_only_param",
+                "tests/test_marshalling.py::TestUnmarshaller::test_deserialize_wrong_type_root_data",
+                "tests/test_marshalling.py::TestUnmarshaller::test_deserialize_wrong_type_nested_data"
+              ]
+            }
+          }
+        },
+        "report_path": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/campaigns/2026-10-10/baseline-calibration/logs/run_evaluation/grade-7a076bd6141d21271083/agentlab__environment-calibration/marshmallow-code__marshmallow-1343/report.json",
+        "resolved": false
+      },
+      "instance_id": "marshmallow-code__marshmallow-1343",
+      "p2p_failed": [],
+      "p2p_passed": 24
+    },
+    {
+      "baseline_resolved": false,
+      "baseline_valid": true,
+      "ftp_failed_count": 1,
+      "ftp_passed": 0,
+      "grading": {
+        "environment_compatibility": {
+          "base_image": "swebench/sweb.eval.x86_64.marshmallow-code_1776_marshmallow-1359:latest",
+          "base_image_id": "sha256:440807ded8d239ea71daaf31d3158013e58b9cdfad8a56d4f82e646426d3f4e6",
+          "constraints": [
+            "pytest<8"
+          ],
+          "installed_vtk": null,
+          "missing_libgl": false,
+          "original_numpy": null,
+          "original_pytest": "8.3.5",
+          "policy": "agentlab-python-env-v2"
+        },
+        "grade_id": "grade-bcf7181ecb4a4e15872c",
+        "image": "agentlab-compat/sweb.eval.x86_64.marshmallow-code_1776_marshmallow-1359:agentlab-python-env-v2-440807ded8d239ea",
+        "image_id": "sha256:17946a4ce0374890c7d8213a5bf90a58ad6af330eba0f66fa234ff0348842ae6",
+        "report": {
+          "patch_exists": true,
+          "patch_is_None": false,
+          "patch_successfully_applied": true,
+          "resolved": false,
+          "tests_status": {
+            "FAIL_TO_FAIL": {
+              "failure": [],
+              "success": []
+            },
+            "FAIL_TO_PASS": {
+              "failure": [
+                "tests/test_fields.py::TestParentAndName::test_datetime_list_inner_format"
+              ],
+              "success": []
+            },
+            "PASS_TO_FAIL": {
+              "failure": [],
+              "success": []
+            },
+            "PASS_TO_PASS": {
+              "failure": [],
+              "success": [
+                "tests/test_fields.py::test_field_aliases[Integer-Integer]",
+                "tests/test_fields.py::test_field_aliases[String-String]",
+                "tests/test_fields.py::test_field_aliases[Boolean-Boolean]",
+                "tests/test_fields.py::test_field_aliases[Url-Url]",
+                "tests/test_fields.py::TestField::test_repr",
+                "tests/test_fields.py::TestField::test_error_raised_if_uncallable_validator_passed",
+                "tests/test_fields.py::TestField::test_error_raised_if_missing_is_set_on_required_field",
+                "tests/test_fields.py::TestField::test_custom_field_receives_attr_and_obj",
+                "tests/test_fields.py::TestField::test_custom_field_receives_data_key_if_set",
+                "tests/test_fields.py::TestField::test_custom_field_follows_data_key_if_set",
+                "tests/test_fields.py::TestParentAndName::test_simple_field_parent_and_name",
+                "tests/test_fields.py::TestParentAndName::test_unbound_field_root_returns_none",
+                "tests/test_fields.py::TestParentAndName::test_list_field_inner_parent_and_name",
+                "tests/test_fields.py::TestParentAndName::test_tuple_field_inner_parent_and_name",
+                "tests/test_fields.py::TestParentAndName::test_mapping_field_inner_parent_and_name",
+                "tests/test_fields.py::TestParentAndName::test_simple_field_root",
+                "tests/test_fields.py::TestParentAndName::test_list_field_inner_root",
+                "tests/test_fields.py::TestParentAndName::test_tuple_field_inner_root",
+                "tests/test_fields.py::TestParentAndName::test_list_root_inheritance",
+                "tests/test_fields.py::TestParentAndName::test_dict_root_inheritance",
+                "tests/test_fields.py::TestMetadata::test_extra_metadata_may_be_added_to_field[String]",
+                "tests/test_fields.py::TestMetadata::test_extra_metadata_may_be_added_to_field[Integer]",
+                "tests/test_fields.py::TestMetadata::test_extra_metadata_may_be_added_to_field[Boolean]",
+                "tests/test_fields.py::TestMetadata::test_extra_metadata_may_be_added_to_field[Float]",
+                "tests/test_fields.py::TestMetadata::test_extra_metadata_may_be_added_to_field[Number]",
+                "tests/test_fields.py::TestMetadata::test_extra_metadata_may_be_added_to_field[DateTime]",
+                "tests/test_fields.py::TestMetadata::test_extra_metadata_may_be_added_to_field[Time]",
+                "tests/test_fields.py::TestMetadata::test_extra_metadata_may_be_added_to_field[Date]",
+                "tests/test_fields.py::TestMetadata::test_extra_metadata_may_be_added_to_field[TimeDelta]",
+                "tests/test_fields.py::TestMetadata::test_extra_metadata_may_be_added_to_field[Dict]",
+                "tests/test_fields.py::TestMetadata::test_extra_metadata_may_be_added_to_field[Url]",
+                "tests/test_fields.py::TestMetadata::test_extra_metadata_may_be_added_to_field[Email]",
+                "tests/test_fields.py::TestMetadata::test_extra_metadata_may_be_added_to_field[UUID]",
+                "tests/test_fields.py::TestMetadata::test_extra_metadata_may_be_added_to_field[Decimal]",
+                "tests/test_fields.py::TestErrorMessages::test_default_error_messages_get_merged_with_parent_error_messages_cstm_msg",
+                "tests/test_fields.py::TestErrorMessages::test_default_error_messages_get_merged_with_parent_error_messages",
+                "tests/test_fields.py::TestErrorMessages::test_make_error[required-Missing",
+                "tests/test_fields.py::TestErrorMessages::test_make_error[null-Field",
+                "tests/test_fields.py::TestErrorMessages::test_make_error[custom-Custom",
+                "tests/test_fields.py::TestErrorMessages::test_make_error[validator_failed-Invalid",
+                "tests/test_fields.py::TestErrorMessages::test_fail[required-Missing",
+                "tests/test_fields.py::TestErrorMessages::test_fail[null-Field",
+                "tests/test_fields.py::TestErrorMessages::test_fail[custom-Custom",
+                "tests/test_fields.py::TestErrorMessages::test_fail[validator_failed-Invalid",
+                "tests/test_fields.py::TestErrorMessages::test_make_error_key_doesnt_exist",
+                "tests/test_fields.py::TestNestedField::test_nested_only_and_exclude_as_string[only]",
+                "tests/test_fields.py::TestNestedField::test_nested_only_and_exclude_as_string[exclude]",
+                "tests/test_fields.py::TestNestedField::test_nested_unknown_override[None-exclude]",
+                "tests/test_fields.py::TestNestedField::test_nested_unknown_override[None-include]",
+                "tests/test_fields.py::TestNestedField::test_nested_unknown_override[None-raise]",
+                "tests/test_fields.py::TestNestedField::test_nested_unknown_override[exclude-exclude]",
+                "tests/test_fields.py::TestNestedField::test_nested_unknown_override[exclude-include]",
+                "tests/test_fields.py::TestNestedField::test_nested_unknown_override[exclude-raise]",
+                "tests/test_fields.py::TestNestedField::test_nested_unknown_override[include-exclude]",
+                "tests/test_fields.py::TestNestedField::test_nested_unknown_override[include-include]",
+                "tests/test_fields.py::TestNestedField::test_nested_unknown_override[include-raise]",
+                "tests/test_fields.py::TestNestedField::test_nested_unknown_override[raise-exclude]",
+                "tests/test_fields.py::TestNestedField::test_nested_unknown_override[raise-include]",
+                "tests/test_fields.py::TestNestedField::test_nested_unknown_override[raise-raise]",
+                "tests/test_fields.py::TestListNested::test_list_nested_only_exclude_dump_only_load_only_propagated_to_nested[only]",
+                "tests/test_fields.py::TestListNested::test_list_nested_only_exclude_dump_only_load_only_propagated_to_nested[exclude]",
+                "tests/test_fields.py::TestListNested::test_list_nested_only_exclude_dump_only_load_only_propagated_to_nested[dump_only]",
+                "tests/test_fields.py::TestListNested::test_list_nested_only_exclude_dump_only_load_only_propagated_to_nested[load_only]",
+                "tests/test_fields.py::TestListNested::test_list_nested_only_and_exclude_merged_with_nested[only-expected0]",
+                "tests/test_fields.py::TestListNested::test_list_nested_only_and_exclude_merged_with_nested[exclude-expected1]",
+                "tests/test_fields.py::TestListNested::test_list_nested_partial_propagated_to_nested",
+                "tests/test_fields.py::TestTupleNested::test_tuple_nested_only_exclude_dump_only_load_only_propagated_to_nested[dump_only]",
+                "tests/test_fields.py::TestTupleNested::test_tuple_nested_only_exclude_dump_only_load_only_propagated_to_nested[load_only]",
+                "tests/test_fields.py::TestTupleNested::test_tuple_nested_partial_propagated_to_nested",
+                "tests/test_fields.py::TestDictNested::test_dict_nested_only_exclude_dump_only_load_only_propagated_to_nested[only]",
+                "tests/test_fields.py::TestDictNested::test_dict_nested_only_exclude_dump_only_load_only_propagated_to_nested[exclude]",
+                "tests/test_fields.py::TestDictNested::test_dict_nested_only_exclude_dump_only_load_only_propagated_to_nested[dump_only]",
+                "tests/test_fields.py::TestDictNested::test_dict_nested_only_exclude_dump_only_load_only_propagated_to_nested[load_only]",
+                "tests/test_fields.py::TestDictNested::test_dict_nested_only_and_exclude_merged_with_nested[only-expected0]",
+                "tests/test_fields.py::TestDictNested::test_dict_nested_only_and_exclude_merged_with_nested[exclude-expected1]",
+                "tests/test_fields.py::TestDictNested::test_dict_nested_partial_propagated_to_nested"
+              ]
+            }
+          }
+        },
+        "report_path": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/campaigns/2026-10-10/baseline-calibration/logs/run_evaluation/grade-bcf7181ecb4a4e15872c/agentlab__environment-calibration/marshmallow-code__marshmallow-1359/report.json",
+        "resolved": false
+      },
+      "instance_id": "marshmallow-code__marshmallow-1359",
+      "p2p_failed": [],
+      "p2p_passed": 76
+    },
+    {
+      "baseline_resolved": false,
+      "baseline_valid": true,
+      "ftp_failed_count": 1,
+      "ftp_passed": 0,
+      "grading": {
+        "environment_compatibility": {
+          "base_image": "swebench/sweb.eval.x86_64.pvlib_1776_pvlib-python-1072:latest",
+          "base_image_id": "sha256:c8e43bebd10d7d2330820af520361dc6adc9642f98c7b7b7c415cca39852ffdd",
+          "constraints": [
+            "numpy<2",
+            "pytest<8"
+          ],
+          "installed_vtk": null,
+          "missing_libgl": false,
+          "original_numpy": "2.0.2",
+          "original_pytest": "8.3.5",
+          "policy": "agentlab-python-env-v2"
+        },
+        "grade_id": "grade-246ca1c5fd718878b1eb",
+        "image": "agentlab-compat/sweb.eval.x86_64.pvlib_1776_pvlib-python-1072:agentlab-python-env-v2-c8e43bebd10d7d23",
+        "image_id": "sha256:427b194f01b0a7e0783297e00c67a314e5b23f4a117ea858e9a2b465d6495fb1",
+        "report": {
+          "patch_exists": true,
+          "patch_is_None": false,
+          "patch_successfully_applied": true,
+          "resolved": false,
+          "tests_status": {
+            "FAIL_TO_FAIL": {
+              "failure": [],
+              "success": []
+            },
+            "FAIL_TO_PASS": {
+              "failure": [
+                "pvlib/tests/test_temperature.py::test_fuentes_timezone[Etc/GMT+5]"
+              ],
+              "success": []
+            },
+            "PASS_TO_FAIL": {
+              "failure": [],
+              "success": []
+            },
+            "PASS_TO_PASS": {
+              "failure": [],
+              "success": [
+                "pvlib/tests/test_temperature.py::test_sapm_cell",
+                "pvlib/tests/test_temperature.py::test_sapm_module",
+                "pvlib/tests/test_temperature.py::test_sapm_cell_from_module",
+                "pvlib/tests/test_temperature.py::test_sapm_ndarray",
+                "pvlib/tests/test_temperature.py::test_sapm_series",
+                "pvlib/tests/test_temperature.py::test_pvsyst_cell_default",
+                "pvlib/tests/test_temperature.py::test_pvsyst_cell_kwargs",
+                "pvlib/tests/test_temperature.py::test_pvsyst_cell_ndarray",
+                "pvlib/tests/test_temperature.py::test_pvsyst_cell_series",
+                "pvlib/tests/test_temperature.py::test_faiman_default",
+                "pvlib/tests/test_temperature.py::test_faiman_kwargs",
+                "pvlib/tests/test_temperature.py::test_faiman_list",
+                "pvlib/tests/test_temperature.py::test_faiman_ndarray",
+                "pvlib/tests/test_temperature.py::test_faiman_series",
+                "pvlib/tests/test_temperature.py::test__temperature_model_params",
+                "pvlib/tests/test_temperature.py::test_fuentes[pvwatts_8760_rackmount.csv-45]",
+                "pvlib/tests/test_temperature.py::test_fuentes[pvwatts_8760_roofmount.csv-49]",
+                "pvlib/tests/test_temperature.py::test_fuentes_timezone[None]"
+              ]
+            }
+          }
+        },
+        "report_path": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/campaigns/2026-10-10/baseline-calibration/logs/run_evaluation/grade-246ca1c5fd718878b1eb/agentlab__environment-calibration/pvlib__pvlib-python-1072/report.json",
+        "resolved": false
+      },
+      "instance_id": "pvlib__pvlib-python-1072",
+      "p2p_failed": [],
+      "p2p_passed": 18
+    },
+    {
+      "baseline_resolved": false,
+      "baseline_valid": true,
+      "ftp_failed_count": 1,
+      "ftp_passed": 0,
+      "grading": {
+        "environment_compatibility": {
+          "base_image": "sweb.eval.x86_64.pvlib__pvlib-python-1154:latest",
+          "base_image_id": "sha256:d0be09da9b5e47c851f420a71705bab060af815e9a3caac6aad0c82e6a0e4f73",
+          "constraints": [
+            "numpy<2",
+            "pytest<8"
+          ],
+          "installed_vtk": null,
+          "missing_libgl": false,
+          "original_numpy": "2.0.2",
+          "original_pytest": "8.4.2",
+          "policy": "agentlab-python-env-v2"
+        },
+        "grade_id": "grade-3df89eef5a3da50cb949",
+        "image": "agentlab-compat/sweb.eval.x86_64.pvlib_1776_pvlib-python-1154:agentlab-python-env-v2-d0be09da9b5e47c8",
+        "image_id": "sha256:ead0d83f08dd142d87741942dd60387323de571ed8fa7ac98957e8414b00e8f9",
+        "report": {
+          "patch_exists": true,
+          "patch_is_None": false,
+          "patch_successfully_applied": true,
+          "resolved": false,
+          "tests_status": {
+            "FAIL_TO_FAIL": {
+              "failure": [],
+              "success": []
+            },
+            "FAIL_TO_PASS": {
+              "failure": [
+                "pvlib/tests/test_irradiance.py::test_reindl"
+              ],
+              "success": []
+            },
+            "PASS_TO_FAIL": {
+              "failure": [],
+              "success": []
+            },
+            "PASS_TO_PASS": {
+              "failure": [],
+              "success": [
+                "pvlib/tests/test_irradiance.py::test_get_extra_radiation[asce-300-1383.636203]",
+                "pvlib/tests/test_irradiance.py::test_get_extra_radiation[asce-300.0-1383.636203]",
+                "pvlib/tests/test_irradiance.py::test_get_extra_radiation[asce-testval2-1383.636203]",
+                "pvlib/tests/test_irradiance.py::test_get_extra_radiation[asce-testval3-1383.636203]",
+                "pvlib/tests/test_irradiance.py::test_get_extra_radiation[asce-testval4-1383.636203]",
+                "pvlib/tests/test_irradiance.py::test_get_extra_radiation[asce-testval5-expected5]",
+                "pvlib/tests/test_irradiance.py::test_get_extra_radiation[asce-testval6-expected6]",
+                "pvlib/tests/test_irradiance.py::test_get_extra_radiation[asce-testval7-expected7]",
+                "pvlib/tests/test_irradiance.py::test_get_extra_radiation[asce-testval8-1383.636203]",
+                "pvlib/tests/test_irradiance.py::test_get_extra_radiation[spencer-300-1383.636203]",
+                "pvlib/tests/test_irradiance.py::test_get_extra_radiation[spencer-300.0-1383.636203]",
+                "pvlib/tests/test_irradiance.py::test_get_extra_radiation[spencer-testval2-1383.636203]",
+                "pvlib/tests/test_irradiance.py::test_get_extra_radiation[spencer-testval3-1383.636203]",
+                "pvlib/tests/test_irradiance.py::test_get_extra_radiation[spencer-testval4-1383.636203]",
+                "pvlib/tests/test_irradiance.py::test_get_extra_radiation[spencer-testval5-expected5]",
+                "pvlib/tests/test_irradiance.py::test_get_extra_radiation[spencer-testval6-expected6]",
+                "pvlib/tests/test_irradiance.py::test_get_extra_radiation[spencer-testval7-expected7]",
+                "pvlib/tests/test_irradiance.py::test_get_extra_radiation[spencer-testval8-1383.636203]",
+                "pvlib/tests/test_irradiance.py::test_get_extra_radiation[nrel-300-1383.636203]",
+                "pvlib/tests/test_irradiance.py::test_get_extra_radiation[nrel-300.0-1383.636203]",
+                "pvlib/tests/test_irradiance.py::test_get_extra_radiation[nrel-testval2-1383.636203]",
+                "pvlib/tests/test_irradiance.py::test_get_extra_radiation[nrel-testval3-1383.636203]",
+                "pvlib/tests/test_irradiance.py::test_get_extra_radiation[nrel-testval4-1383.636203]",
+                "pvlib/tests/test_irradiance.py::test_get_extra_radiation[nrel-testval5-expected5]",
+                "pvlib/tests/test_irradiance.py::test_get_extra_radiation[nrel-testval6-expected6]",
+                "pvlib/tests/test_irradiance.py::test_get_extra_radiation[nrel-testval7-expected7]",
+                "pvlib/tests/test_irradiance.py::test_get_extra_radiation[nrel-testval8-1383.636203]",
+                "pvlib/tests/test_irradiance.py::test_get_extra_radiation[pyephem-300-1383.636203]",
+                "pvlib/tests/test_irradiance.py::test_get_extra_radiation[pyephem-300.0-1383.636203]",
+                "pvlib/tests/test_irradiance.py::test_get_extra_radiation[pyephem-testval2-1383.636203]",
+                "pvlib/tests/test_irradiance.py::test_get_extra_radiation[pyephem-testval3-1383.636203]",
+                "pvlib/tests/test_irradiance.py::test_get_extra_radiation[pyephem-testval4-1383.636203]",
+                "pvlib/tests/test_irradiance.py::test_get_extra_radiation[pyephem-testval5-expected5]",
+                "pvlib/tests/test_irradiance.py::test_get_extra_radiation[pyephem-testval6-expected6]",
+                "pvlib/tests/test_irradiance.py::test_get_extra_radiation[pyephem-testval7-expected7]",
+                "pvlib/tests/test_irradiance.py::test_get_extra_radiation[pyephem-testval8-1383.636203]",
+                "pvlib/tests/test_irradiance.py::test_get_extra_radiation_epoch_year",
+                "pvlib/tests/test_irradiance.py::test_get_extra_radiation_nrel_numba",
+                "pvlib/tests/test_irradiance.py::test_get_extra_radiation_invalid",
+                "pvlib/tests/test_irradiance.py::test_grounddiffuse_simple_float",
+                "pvlib/tests/test_irradiance.py::test_grounddiffuse_simple_series",
+                "pvlib/tests/test_irradiance.py::test_grounddiffuse_albedo_0",
+                "pvlib/tests/test_irradiance.py::test_grounddiffuse_albedo_invalid_surface",
+                "pvlib/tests/test_irradiance.py::test_grounddiffuse_albedo_surface",
+                "pvlib/tests/test_irradiance.py::test_isotropic_float",
+                "pvlib/tests/test_irradiance.py::test_isotropic_series",
+                "pvlib/tests/test_irradiance.py::test_klucher_series_float",
+                "pvlib/tests/test_irradiance.py::test_klucher_series",
+                "pvlib/tests/test_irradiance.py::test_haydavies",
+                "pvlib/tests/test_irradiance.py::test_king",
+                "pvlib/tests/test_irradiance.py::test_perez",
+                "pvlib/tests/test_irradiance.py::test_perez_components",
+                "pvlib/tests/test_irradiance.py::test_perez_arrays",
+                "pvlib/tests/test_irradiance.py::test_perez_scalar",
+                "pvlib/tests/test_irradiance.py::test_sky_diffuse_zenith_close_to_90[isotropic]",
+                "pvlib/tests/test_irradiance.py::test_sky_diffuse_zenith_close_to_90[klucher]",
+                "pvlib/tests/test_irradiance.py::test_sky_diffuse_zenith_close_to_90[haydavies]",
+                "pvlib/tests/test_irradiance.py::test_sky_diffuse_zenith_close_to_90[reindl]",
+                "pvlib/tests/test_irradiance.py::test_sky_diffuse_zenith_close_to_90[king]",
+                "pvlib/tests/test_irradiance.py::test_sky_diffuse_zenith_close_to_90[perez]",
+                "pvlib/tests/test_irradiance.py::test_get_sky_diffuse_invalid",
+                "pvlib/tests/test_irradiance.py::test_campbell_norman",
+                "pvlib/tests/test_irradiance.py::test_get_total_irradiance",
+                "pvlib/tests/test_irradiance.py::test_get_total_irradiance_scalars[isotropic]",
+                "pvlib/tests/test_irradiance.py::test_get_total_irradiance_scalars[klucher]",
+                "pvlib/tests/test_irradiance.py::test_get_total_irradiance_scalars[haydavies]",
+                "pvlib/tests/test_irradiance.py::test_get_total_irradiance_scalars[reindl]",
+                "pvlib/tests/test_irradiance.py::test_get_total_irradiance_scalars[king]",
+                "pvlib/tests/test_irradiance.py::test_get_total_irradiance_scalars[perez]",
+                "pvlib/tests/test_irradiance.py::test_poa_components",
+                "pvlib/tests/test_irradiance.py::test_disc_value[93193-expected0]",
+                "pvlib/tests/test_irradiance.py::test_disc_value[None-expected1]",
+                "pvlib/tests/test_irradiance.py::test_disc_value[101325-expected2]",
+                "pvlib/tests/test_irradiance.py::test_disc_overirradiance",
+                "pvlib/tests/test_irradiance.py::test_disc_min_cos_zenith_max_zenith",
+                "pvlib/tests/test_irradiance.py::test_dirint_value",
+                "pvlib/tests/test_irradiance.py::test_dirint_nans",
+                "pvlib/tests/test_irradiance.py::test_dirint_tdew",
+                "pvlib/tests/test_irradiance.py::test_dirint_no_delta_kt",
+                "pvlib/tests/test_irradiance.py::test_dirint_coeffs",
+                "pvlib/tests/test_irradiance.py::test_dirint_min_cos_zenith_max_zenith",
+                "pvlib/tests/test_irradiance.py::test_gti_dirint",
+                "pvlib/tests/test_irradiance.py::test_erbs",
+                "pvlib/tests/test_irradiance.py::test_erbs_min_cos_zenith_max_zenith",
+                "pvlib/tests/test_irradiance.py::test_erbs_all_scalar",
+                "pvlib/tests/test_irradiance.py::test_dirindex",
+                "pvlib/tests/test_irradiance.py::test_dirindex_min_cos_zenith_max_zenith",
+                "pvlib/tests/test_irradiance.py::test_dni",
+                "pvlib/tests/test_irradiance.py::test_aoi_and_aoi_projection[0-0-0-0-0-1]",
+                "pvlib/tests/test_irradiance.py::test_aoi_and_aoi_projection[30-180-30-180-0-1]",
+                "pvlib/tests/test_irradiance.py::test_aoi_and_aoi_projection[30-180-150-0-180--1]",
+                "pvlib/tests/test_irradiance.py::test_aoi_and_aoi_projection[90-0-30-60-75.5224878-0.25]",
+                "pvlib/tests/test_irradiance.py::test_aoi_and_aoi_projection[90-0-30-170-119.4987042--0.4924038]",
+                "pvlib/tests/test_irradiance.py::test_kt_kt_prime_factor",
+                "pvlib/tests/test_irradiance.py::test_clearsky_index",
+                "pvlib/tests/test_irradiance.py::test_clearness_index",
+                "pvlib/tests/test_irradiance.py::test_clearness_index_zenith_independent"
+              ]
+            }
+          }
+        },
+        "report_path": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/campaigns/2026-10-10/baseline-calibration/logs/run_evaluation/grade-3df89eef5a3da50cb949/agentlab__environment-calibration/pvlib__pvlib-python-1154/report.json",
+        "resolved": false
+      },
+      "instance_id": "pvlib__pvlib-python-1154",
+      "p2p_failed": [],
+      "p2p_passed": 97
+    },
+    {
+      "baseline_resolved": false,
+      "baseline_valid": true,
+      "ftp_failed_count": 1,
+      "ftp_passed": 0,
+      "grading": {
+        "environment_compatibility": {
+          "base_image": "swebench/sweb.eval.x86_64.pvlib_1776_pvlib-python-1606:latest",
+          "base_image_id": "sha256:67af22e57989f01d55a8e783ce6afeacfecdf439bf3cba65f53eb5f0a311eb3e",
+          "constraints": [
+            "numpy<2",
+            "pytest<8"
+          ],
+          "installed_vtk": null,
+          "missing_libgl": false,
+          "original_numpy": "2.0.2",
+          "original_pytest": "8.3.5",
+          "policy": "agentlab-python-env-v2"
+        },
+        "grade_id": "grade-da752bc496cdf70778a3",
+        "image": "agentlab-compat/sweb.eval.x86_64.pvlib_1776_pvlib-python-1606:agentlab-python-env-v2-67af22e57989f01d",
+        "image_id": "sha256:65f3a2bb134acc3f10ca80e1c41d45878c7696792e36a02745798508c99f2c04",
+        "report": {
+          "patch_exists": true,
+          "patch_is_None": false,
+          "patch_successfully_applied": true,
+          "resolved": false,
+          "tests_status": {
+            "FAIL_TO_FAIL": {
+              "failure": [],
+              "success": []
+            },
+            "FAIL_TO_PASS": {
+              "failure": [
+                "pvlib/tests/test_tools.py::test__golden_sect_DataFrame_vector"
+              ],
+              "success": []
+            },
+            "PASS_TO_FAIL": {
+              "failure": [],
+              "success": []
+            },
+            "PASS_TO_PASS": {
+              "failure": [],
+              "success": [
+                "pvlib/tests/test_tools.py::test_build_kwargs[keys0-input_dict0-expected0]",
+                "pvlib/tests/test_tools.py::test_build_kwargs[keys1-input_dict1-expected1]",
+                "pvlib/tests/test_tools.py::test_build_kwargs[keys2-input_dict2-expected2]",
+                "pvlib/tests/test_tools.py::test_build_kwargs[keys3-input_dict3-expected3]",
+                "pvlib/tests/test_tools.py::test__golden_sect_DataFrame[params0-0.0-1.0-0.5-_obj_test_golden_sect]",
+                "pvlib/tests/test_tools.py::test__golden_sect_DataFrame[params1-0.0-1.0-0.07230200263994839-_obj_test_golden_sect]",
+                "pvlib/tests/test_tools.py::test__golden_sect_DataFrame[params2-0.0-100.0-89.14332727531685-_obj_test_golden_sect]",
+                "pvlib/tests/test_tools.py::test__golden_sect_DataFrame_atol",
+                "pvlib/tests/test_tools.py::test__golden_sect_DataFrame_nans",
+                "pvlib/tests/test_tools.py::test_degrees_to_index_1"
+              ]
+            }
+          }
+        },
+        "report_path": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/campaigns/2026-10-10/baseline-calibration/logs/run_evaluation/grade-da752bc496cdf70778a3/agentlab__environment-calibration/pvlib__pvlib-python-1606/report.json",
+        "resolved": false
+      },
+      "instance_id": "pvlib__pvlib-python-1606",
+      "p2p_failed": [],
+      "p2p_passed": 10
+    },
+    {
+      "baseline_resolved": false,
+      "baseline_valid": true,
+      "ftp_failed_count": 1,
+      "ftp_passed": 0,
+      "grading": {
+        "environment_compatibility": {
+          "base_image": "swebench/sweb.eval.x86_64.pvlib_1776_pvlib-python-1707:latest",
+          "base_image_id": "sha256:3c103594eb39c0564cfd71f12ecca0d75a9a4a821f33c6e43b036d2271e75de7",
+          "constraints": [
+            "numpy<2",
+            "pytest<8"
+          ],
+          "installed_vtk": null,
+          "missing_libgl": false,
+          "original_numpy": "2.0.2",
+          "original_pytest": "8.3.5",
+          "policy": "agentlab-python-env-v2"
+        },
+        "grade_id": "grade-b61cc8cbba352534729c",
+        "image": "agentlab-compat/sweb.eval.x86_64.pvlib_1776_pvlib-python-1707:agentlab-python-env-v2-3c103594eb39c056",
+        "image_id": "sha256:91fb08f9f052d5401c7fc38428315b281260aa74f133322f0682599811af0c27",
+        "report": {
+          "patch_exists": true,
+          "patch_is_None": false,
+          "patch_successfully_applied": true,
+          "resolved": false,
+          "tests_status": {
+            "FAIL_TO_FAIL": {
+              "failure": [],
+              "success": []
+            },
+            "FAIL_TO_PASS": {
+              "failure": [
+                "pvlib/tests/test_iam.py::test_physical_n1_L0"
+              ],
+              "success": []
+            },
+            "PASS_TO_FAIL": {
+              "failure": [],
+              "success": []
+            },
+            "PASS_TO_PASS": {
+              "failure": [],
+              "success": [
+                "pvlib/tests/test_iam.py::test_ashrae",
+                "pvlib/tests/test_iam.py::test_ashrae_scalar",
+                "pvlib/tests/test_iam.py::test_physical",
+                "pvlib/tests/test_iam.py::test_physical_ar",
+                "pvlib/tests/test_iam.py::test_physical_noar",
+                "pvlib/tests/test_iam.py::test_physical_scalar",
+                "pvlib/tests/test_iam.py::test_martin_ruiz",
+                "pvlib/tests/test_iam.py::test_martin_ruiz_exception",
+                "pvlib/tests/test_iam.py::test_martin_ruiz_diffuse",
+                "pvlib/tests/test_iam.py::test_iam_interp",
+                "pvlib/tests/test_iam.py::test_sapm[45-0.9975036250000002]",
+                "pvlib/tests/test_iam.py::test_sapm[aoi1-expected1]",
+                "pvlib/tests/test_iam.py::test_sapm[aoi2-expected2]",
+                "pvlib/tests/test_iam.py::test_sapm_limits",
+                "pvlib/tests/test_iam.py::test_marion_diffuse_model",
+                "pvlib/tests/test_iam.py::test_marion_diffuse_kwargs",
+                "pvlib/tests/test_iam.py::test_marion_diffuse_invalid",
+                "pvlib/tests/test_iam.py::test_marion_integrate_scalar[sky-180-0.9596085829811408]",
+                "pvlib/tests/test_iam.py::test_marion_integrate_scalar[horizon-1800-0.8329070417832541]",
+                "pvlib/tests/test_iam.py::test_marion_integrate_scalar[ground-180-0.719823559106309]",
+                "pvlib/tests/test_iam.py::test_marion_integrate_list[sky-180-expected0]",
+                "pvlib/tests/test_iam.py::test_marion_integrate_list[horizon-1800-expected1]",
+                "pvlib/tests/test_iam.py::test_marion_integrate_list[ground-180-expected2]",
+                "pvlib/tests/test_iam.py::test_marion_integrate_series[sky-180-expected0]",
+                "pvlib/tests/test_iam.py::test_marion_integrate_series[horizon-1800-expected1]",
+                "pvlib/tests/test_iam.py::test_marion_integrate_series[ground-180-expected2]",
+                "pvlib/tests/test_iam.py::test_marion_integrate_ground_flat",
+                "pvlib/tests/test_iam.py::test_marion_integrate_invalid",
+                "pvlib/tests/test_iam.py::test_schlick",
+                "pvlib/tests/test_iam.py::test_schlick_diffuse"
+              ]
+            }
+          }
+        },
+        "report_path": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/campaigns/2026-10-10/baseline-calibration/logs/run_evaluation/grade-b61cc8cbba352534729c/agentlab__environment-calibration/pvlib__pvlib-python-1707/report.json",
+        "resolved": false
+      },
+      "instance_id": "pvlib__pvlib-python-1707",
+      "p2p_failed": [],
+      "p2p_passed": 30
+    },
+    {
+      "baseline_resolved": false,
+      "baseline_valid": true,
+      "ftp_failed_count": 1,
+      "ftp_passed": 0,
+      "grading": {
+        "environment_compatibility": {
+          "base_image": "swebench/sweb.eval.x86_64.pvlib_1776_pvlib-python-1854:latest",
+          "base_image_id": "sha256:f62b71ab45fcb517347f95cac86241e5a8d342daeb93319dcc9ca368d93ab92e",
+          "constraints": [
+            "numpy<2",
+            "pytest<8"
+          ],
+          "installed_vtk": null,
+          "missing_libgl": false,
+          "original_numpy": "2.0.2",
+          "original_pytest": "8.3.5",
+          "policy": "agentlab-python-env-v2"
+        },
+        "grade_id": "grade-63b50a4c9af7903106be",
+        "image": "agentlab-compat/sweb.eval.x86_64.pvlib_1776_pvlib-python-1854:agentlab-python-env-v2-f62b71ab45fcb517",
+        "image_id": "sha256:4baf57223db31a3119c8afc8d01bc817594436a0e0aeb19f272daec47f3a8411",
+        "report": {
+          "patch_exists": true,
+          "patch_is_None": false,
+          "patch_successfully_applied": true,
+          "resolved": false,
+          "tests_status": {
+            "FAIL_TO_FAIL": {
+              "failure": [],
+              "success": []
+            },
+            "FAIL_TO_PASS": {
+              "failure": [
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_single_array"
+              ],
+              "success": []
+            },
+            "PASS_TO_FAIL": {
+              "failure": [],
+              "success": []
+            },
+            "PASS_TO_PASS": {
+              "failure": [],
+              "success": [
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_get_iam[ashrae-model_params0]",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_get_iam[physical-model_params1]",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_get_iam[martin_ruiz-model_params2]",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_get_iam",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_get_iam_sapm",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_get_iam_interp",
+                "pvlib/tests/test_pvsystem.py::test__normalize_sam_product_names",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_get_iam_invalid",
+                "pvlib/tests/test_pvsystem.py::test_retrieve_sam_raise_no_parameters",
+                "pvlib/tests/test_pvsystem.py::test_retrieve_sam_cecmod",
+                "pvlib/tests/test_pvsystem.py::test_retrieve_sam_cecinverter",
+                "pvlib/tests/test_pvsystem.py::test_sapm",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_sapm",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_sapm",
+                "pvlib/tests/test_pvsystem.py::test_sapm_spectral_loss_deprecated",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_sapm_spectral_loss",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_sapm_spectral_loss",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_first_solar_spectral_loss[module_parameters0-multisi-None]",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_first_solar_spectral_loss[module_parameters1-multisi-None]",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_first_solar_spectral_loss[module_parameters2-None-coefficients2]",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_first_solar_spectral_loss",
+                "pvlib/tests/test_pvsystem.py::test_sapm_effective_irradiance[test_input0-1140.0510967821876]",
+                "pvlib/tests/test_pvsystem.py::test_sapm_effective_irradiance[test_input1-expected1]",
+                "pvlib/tests/test_pvsystem.py::test_sapm_effective_irradiance[test_input2-expected2]",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_sapm_effective_irradiance",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_sapm_effective_irradiance",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_sapm_effective_irradiance_value_error[20-poa_diffuse0-aoi0]",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_sapm_effective_irradiance_value_error[poa_direct1-poa_diffuse1-aoi1]",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_sapm_effective_irradiance_value_error[poa_direct2-poa_diffuse2-20]",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_sapm_celltemp",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_sapm_celltemp_kwargs",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_sapm_celltemp_different_arrays",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_pvsyst_celltemp",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_faiman_celltemp",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_noct_celltemp",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_noct_celltemp_error",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_celltemp_functions[faiman]",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_celltemp_functions[pvsyst]",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_celltemp_functions[sapm]",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_celltemp_functions[fuentes]",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_celltemp_functions[noct_sam]",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_celltemp_multi_temp[faiman]",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_celltemp_multi_temp[pvsyst]",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_celltemp_multi_temp[sapm]",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_celltemp_multi_temp[fuentes]",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_celltemp_multi_temp[noct_sam]",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_celltemp_multi_wind[faiman]",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_celltemp_multi_wind[pvsyst]",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_celltemp_multi_wind[sapm]",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_celltemp_multi_wind[fuentes]",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_celltemp_multi_wind[noct_sam]",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_get_cell_temperature_invalid",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_celltemp_temp_too_short[faiman]",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_celltemp_temp_too_short[pvsyst]",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_celltemp_temp_too_short[sapm]",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_celltemp_temp_too_short[fuentes]",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_celltemp_temp_too_short[noct_sam]",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_celltemp_temp_too_long[faiman]",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_celltemp_temp_too_long[pvsyst]",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_celltemp_temp_too_long[sapm]",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_celltemp_temp_too_long[fuentes]",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_celltemp_temp_too_long[noct_sam]",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_celltemp_wind_too_short[faiman]",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_celltemp_wind_too_short[pvsyst]",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_celltemp_wind_too_short[sapm]",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_celltemp_wind_too_short[fuentes]",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_celltemp_wind_too_short[noct_sam]",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_celltemp_wind_too_long[faiman]",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_celltemp_wind_too_long[pvsyst]",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_celltemp_wind_too_long[sapm]",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_celltemp_wind_too_long[fuentes]",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_celltemp_wind_too_long[noct_sam]",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_celltemp_poa_length_mismatch[faiman]",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_celltemp_poa_length_mismatch[pvsyst]",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_celltemp_poa_length_mismatch[sapm]",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_celltemp_poa_length_mismatch[fuentes]",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_celltemp_poa_length_mismatch[noct_sam]",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_fuentes_celltemp",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_fuentes_module_height",
+                "pvlib/tests/test_pvsystem.py::test_Array__infer_temperature_model_params",
+                "pvlib/tests/test_pvsystem.py::test_Array__infer_cell_type",
+                "pvlib/tests/test_pvsystem.py::test_calcparams_desoto_returns_correct_Python_type[numeric_type_funcs0]",
+                "pvlib/tests/test_pvsystem.py::test_calcparams_desoto_returns_correct_Python_type[numeric_type_funcs1]",
+                "pvlib/tests/test_pvsystem.py::test_calcparams_desoto_returns_correct_Python_type[numeric_type_funcs2]",
+                "pvlib/tests/test_pvsystem.py::test_calcparams_desoto_returns_correct_Python_type[numeric_type_funcs3]",
+                "pvlib/tests/test_pvsystem.py::test_calcparams_desoto_returns_correct_Python_type[numeric_type_funcs4]",
+                "pvlib/tests/test_pvsystem.py::test_calcparams_desoto_returns_correct_Python_type[numeric_type_funcs5]",
+                "pvlib/tests/test_pvsystem.py::test_calcparams_desoto_returns_correct_Python_type[numeric_type_funcs6]",
+                "pvlib/tests/test_pvsystem.py::test_calcparams_desoto_returns_correct_Python_type[numeric_type_funcs7]",
+                "pvlib/tests/test_pvsystem.py::test_calcparams_desoto_returns_correct_Python_type[numeric_type_funcs8]",
+                "pvlib/tests/test_pvsystem.py::test_calcparams_desoto_returns_correct_Python_type[numeric_type_funcs9]",
+                "pvlib/tests/test_pvsystem.py::test_calcparams_desoto_returns_correct_Python_type[numeric_type_funcs10]",
+                "pvlib/tests/test_pvsystem.py::test_calcparams_desoto_returns_correct_Python_type[numeric_type_funcs11]",
+                "pvlib/tests/test_pvsystem.py::test_calcparams_desoto_returns_correct_Python_type[numeric_type_funcs12]",
+                "pvlib/tests/test_pvsystem.py::test_calcparams_desoto_returns_correct_Python_type[numeric_type_funcs13]",
+                "pvlib/tests/test_pvsystem.py::test_calcparams_desoto_returns_correct_Python_type[numeric_type_funcs14]",
+                "pvlib/tests/test_pvsystem.py::test_calcparams_desoto_returns_correct_Python_type[numeric_type_funcs15]",
+                "pvlib/tests/test_pvsystem.py::test_calcparams_cec_returns_correct_Python_type[numeric_type_funcs0]",
+                "pvlib/tests/test_pvsystem.py::test_calcparams_cec_returns_correct_Python_type[numeric_type_funcs1]",
+                "pvlib/tests/test_pvsystem.py::test_calcparams_cec_returns_correct_Python_type[numeric_type_funcs2]",
+                "pvlib/tests/test_pvsystem.py::test_calcparams_cec_returns_correct_Python_type[numeric_type_funcs3]",
+                "pvlib/tests/test_pvsystem.py::test_calcparams_cec_returns_correct_Python_type[numeric_type_funcs4]",
+                "pvlib/tests/test_pvsystem.py::test_calcparams_cec_returns_correct_Python_type[numeric_type_funcs5]",
+                "pvlib/tests/test_pvsystem.py::test_calcparams_cec_returns_correct_Python_type[numeric_type_funcs6]",
+                "pvlib/tests/test_pvsystem.py::test_calcparams_cec_returns_correct_Python_type[numeric_type_funcs7]",
+                "pvlib/tests/test_pvsystem.py::test_calcparams_cec_returns_correct_Python_type[numeric_type_funcs8]",
+                "pvlib/tests/test_pvsystem.py::test_calcparams_cec_returns_correct_Python_type[numeric_type_funcs9]",
+                "pvlib/tests/test_pvsystem.py::test_calcparams_cec_returns_correct_Python_type[numeric_type_funcs10]",
+                "pvlib/tests/test_pvsystem.py::test_calcparams_cec_returns_correct_Python_type[numeric_type_funcs11]",
+                "pvlib/tests/test_pvsystem.py::test_calcparams_cec_returns_correct_Python_type[numeric_type_funcs12]",
+                "pvlib/tests/test_pvsystem.py::test_calcparams_cec_returns_correct_Python_type[numeric_type_funcs13]",
+                "pvlib/tests/test_pvsystem.py::test_calcparams_cec_returns_correct_Python_type[numeric_type_funcs14]",
+                "pvlib/tests/test_pvsystem.py::test_calcparams_cec_returns_correct_Python_type[numeric_type_funcs15]",
+                "pvlib/tests/test_pvsystem.py::test_calcparams_pvsyst_returns_correct_Python_type[numeric_type_funcs0]",
+                "pvlib/tests/test_pvsystem.py::test_calcparams_pvsyst_returns_correct_Python_type[numeric_type_funcs1]",
+                "pvlib/tests/test_pvsystem.py::test_calcparams_pvsyst_returns_correct_Python_type[numeric_type_funcs2]",
+                "pvlib/tests/test_pvsystem.py::test_calcparams_pvsyst_returns_correct_Python_type[numeric_type_funcs3]",
+                "pvlib/tests/test_pvsystem.py::test_calcparams_pvsyst_returns_correct_Python_type[numeric_type_funcs4]",
+                "pvlib/tests/test_pvsystem.py::test_calcparams_pvsyst_returns_correct_Python_type[numeric_type_funcs5]",
+                "pvlib/tests/test_pvsystem.py::test_calcparams_pvsyst_returns_correct_Python_type[numeric_type_funcs6]",
+                "pvlib/tests/test_pvsystem.py::test_calcparams_pvsyst_returns_correct_Python_type[numeric_type_funcs7]",
+                "pvlib/tests/test_pvsystem.py::test_calcparams_pvsyst_returns_correct_Python_type[numeric_type_funcs8]",
+                "pvlib/tests/test_pvsystem.py::test_calcparams_pvsyst_returns_correct_Python_type[numeric_type_funcs9]",
+                "pvlib/tests/test_pvsystem.py::test_calcparams_pvsyst_returns_correct_Python_type[numeric_type_funcs10]",
+                "pvlib/tests/test_pvsystem.py::test_calcparams_pvsyst_returns_correct_Python_type[numeric_type_funcs11]",
+                "pvlib/tests/test_pvsystem.py::test_calcparams_pvsyst_returns_correct_Python_type[numeric_type_funcs12]",
+                "pvlib/tests/test_pvsystem.py::test_calcparams_pvsyst_returns_correct_Python_type[numeric_type_funcs13]",
+                "pvlib/tests/test_pvsystem.py::test_calcparams_pvsyst_returns_correct_Python_type[numeric_type_funcs14]",
+                "pvlib/tests/test_pvsystem.py::test_calcparams_pvsyst_returns_correct_Python_type[numeric_type_funcs15]",
+                "pvlib/tests/test_pvsystem.py::test_calcparams_desoto_all_scalars",
+                "pvlib/tests/test_pvsystem.py::test_calcparams_cec_all_scalars",
+                "pvlib/tests/test_pvsystem.py::test_calcparams_pvsyst_all_scalars",
+                "pvlib/tests/test_pvsystem.py::test_calcparams_desoto",
+                "pvlib/tests/test_pvsystem.py::test_calcparams_cec",
+                "pvlib/tests/test_pvsystem.py::test_calcparams_cec_extra_params_propagation",
+                "pvlib/tests/test_pvsystem.py::test_calcparams_pvsyst",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_calcparams_desoto",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_calcparams_pvsyst",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_calcparams[calcparams_pvsyst]",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_calcparams[calcparams_desoto]",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_calcparams[calcparams_cec]",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_calcparams_value_error[calcparams_desoto-1-celltemp0]",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_calcparams_value_error[calcparams_desoto-irrad1-1]",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_calcparams_value_error[calcparams_cec-1-celltemp2]",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_calcparams_value_error[calcparams_cec-irrad3-1]",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_calcparams_value_error[calcparams_pvsyst-1-celltemp4]",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_calcparams_value_error[calcparams_pvsyst-irrad5-1]",
+                "pvlib/tests/test_pvsystem.py::test_v_from_i[fixture_v_from_i0-lambertw-1e-11]",
+                "pvlib/tests/test_pvsystem.py::test_v_from_i[fixture_v_from_i0-brentq-1e-11]",
+                "pvlib/tests/test_pvsystem.py::test_v_from_i[fixture_v_from_i0-newton-1e-08]",
+                "pvlib/tests/test_pvsystem.py::test_v_from_i[fixture_v_from_i1-lambertw-1e-11]",
+                "pvlib/tests/test_pvsystem.py::test_v_from_i[fixture_v_from_i1-brentq-1e-11]",
+                "pvlib/tests/test_pvsystem.py::test_v_from_i[fixture_v_from_i1-newton-1e-08]",
+                "pvlib/tests/test_pvsystem.py::test_v_from_i[fixture_v_from_i2-lambertw-1e-11]",
+                "pvlib/tests/test_pvsystem.py::test_v_from_i[fixture_v_from_i2-brentq-1e-11]",
+                "pvlib/tests/test_pvsystem.py::test_v_from_i[fixture_v_from_i2-newton-1e-08]",
+                "pvlib/tests/test_pvsystem.py::test_v_from_i[fixture_v_from_i3-lambertw-1e-11]",
+                "pvlib/tests/test_pvsystem.py::test_v_from_i[fixture_v_from_i3-brentq-1e-11]",
+                "pvlib/tests/test_pvsystem.py::test_v_from_i[fixture_v_from_i3-newton-1e-08]",
+                "pvlib/tests/test_pvsystem.py::test_v_from_i[fixture_v_from_i4-lambertw-1e-11]",
+                "pvlib/tests/test_pvsystem.py::test_v_from_i[fixture_v_from_i4-brentq-1e-11]",
+                "pvlib/tests/test_pvsystem.py::test_v_from_i[fixture_v_from_i4-newton-1e-08]",
+                "pvlib/tests/test_pvsystem.py::test_v_from_i[fixture_v_from_i5-lambertw-1e-11]",
+                "pvlib/tests/test_pvsystem.py::test_v_from_i[fixture_v_from_i5-brentq-1e-11]",
+                "pvlib/tests/test_pvsystem.py::test_v_from_i[fixture_v_from_i5-newton-1e-08]",
+                "pvlib/tests/test_pvsystem.py::test_v_from_i[fixture_v_from_i6-lambertw-1e-11]",
+                "pvlib/tests/test_pvsystem.py::test_v_from_i[fixture_v_from_i6-brentq-1e-11]",
+                "pvlib/tests/test_pvsystem.py::test_v_from_i[fixture_v_from_i6-newton-1e-08]",
+                "pvlib/tests/test_pvsystem.py::test_v_from_i[fixture_v_from_i7-lambertw-1e-11]",
+                "pvlib/tests/test_pvsystem.py::test_v_from_i[fixture_v_from_i7-brentq-1e-11]",
+                "pvlib/tests/test_pvsystem.py::test_v_from_i[fixture_v_from_i7-newton-1e-08]",
+                "pvlib/tests/test_pvsystem.py::test_v_from_i[fixture_v_from_i8-lambertw-1e-11]",
+                "pvlib/tests/test_pvsystem.py::test_v_from_i[fixture_v_from_i8-brentq-1e-11]",
+                "pvlib/tests/test_pvsystem.py::test_v_from_i[fixture_v_from_i8-newton-1e-08]",
+                "pvlib/tests/test_pvsystem.py::test_v_from_i[fixture_v_from_i9-lambertw-1e-11]",
+                "pvlib/tests/test_pvsystem.py::test_v_from_i[fixture_v_from_i9-brentq-1e-11]",
+                "pvlib/tests/test_pvsystem.py::test_v_from_i[fixture_v_from_i9-newton-1e-08]",
+                "pvlib/tests/test_pvsystem.py::test_v_from_i[fixture_v_from_i10-lambertw-1e-11]",
+                "pvlib/tests/test_pvsystem.py::test_v_from_i[fixture_v_from_i10-brentq-1e-11]",
+                "pvlib/tests/test_pvsystem.py::test_v_from_i[fixture_v_from_i10-newton-1e-08]",
+                "pvlib/tests/test_pvsystem.py::test_i_from_v_from_i[fixture_v_from_i0]",
+                "pvlib/tests/test_pvsystem.py::test_i_from_v_from_i[fixture_v_from_i1]",
+                "pvlib/tests/test_pvsystem.py::test_i_from_v_from_i[fixture_v_from_i2]",
+                "pvlib/tests/test_pvsystem.py::test_i_from_v_from_i[fixture_v_from_i3]",
+                "pvlib/tests/test_pvsystem.py::test_i_from_v_from_i[fixture_v_from_i4]",
+                "pvlib/tests/test_pvsystem.py::test_i_from_v_from_i[fixture_v_from_i5]",
+                "pvlib/tests/test_pvsystem.py::test_i_from_v_from_i[fixture_v_from_i6]",
+                "pvlib/tests/test_pvsystem.py::test_i_from_v_from_i[fixture_v_from_i7]",
+                "pvlib/tests/test_pvsystem.py::test_i_from_v_from_i[fixture_v_from_i8]",
+                "pvlib/tests/test_pvsystem.py::test_i_from_v_from_i[fixture_v_from_i9]",
+                "pvlib/tests/test_pvsystem.py::test_i_from_v_from_i[fixture_v_from_i10]",
+                "pvlib/tests/test_pvsystem.py::test_i_from_v[fixture_i_from_v0-lambertw-1e-11]",
+                "pvlib/tests/test_pvsystem.py::test_i_from_v[fixture_i_from_v0-brentq-1e-11]",
+                "pvlib/tests/test_pvsystem.py::test_i_from_v[fixture_i_from_v0-newton-1e-11]",
+                "pvlib/tests/test_pvsystem.py::test_i_from_v[fixture_i_from_v1-lambertw-1e-11]",
+                "pvlib/tests/test_pvsystem.py::test_i_from_v[fixture_i_from_v1-brentq-1e-11]",
+                "pvlib/tests/test_pvsystem.py::test_i_from_v[fixture_i_from_v1-newton-1e-11]",
+                "pvlib/tests/test_pvsystem.py::test_i_from_v[fixture_i_from_v2-lambertw-1e-11]",
+                "pvlib/tests/test_pvsystem.py::test_i_from_v[fixture_i_from_v2-brentq-1e-11]",
+                "pvlib/tests/test_pvsystem.py::test_i_from_v[fixture_i_from_v2-newton-1e-11]",
+                "pvlib/tests/test_pvsystem.py::test_i_from_v[fixture_i_from_v3-lambertw-1e-11]",
+                "pvlib/tests/test_pvsystem.py::test_i_from_v[fixture_i_from_v3-brentq-1e-11]",
+                "pvlib/tests/test_pvsystem.py::test_i_from_v[fixture_i_from_v3-newton-1e-11]",
+                "pvlib/tests/test_pvsystem.py::test_i_from_v[fixture_i_from_v4-lambertw-1e-11]",
+                "pvlib/tests/test_pvsystem.py::test_i_from_v[fixture_i_from_v4-brentq-1e-11]",
+                "pvlib/tests/test_pvsystem.py::test_i_from_v[fixture_i_from_v4-newton-1e-11]",
+                "pvlib/tests/test_pvsystem.py::test_i_from_v[fixture_i_from_v5-lambertw-1e-11]",
+                "pvlib/tests/test_pvsystem.py::test_i_from_v[fixture_i_from_v5-brentq-1e-11]",
+                "pvlib/tests/test_pvsystem.py::test_i_from_v[fixture_i_from_v5-newton-1e-11]",
+                "pvlib/tests/test_pvsystem.py::test_i_from_v[fixture_i_from_v6-lambertw-1e-11]",
+                "pvlib/tests/test_pvsystem.py::test_i_from_v[fixture_i_from_v6-brentq-1e-11]",
+                "pvlib/tests/test_pvsystem.py::test_i_from_v[fixture_i_from_v6-newton-1e-11]",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_i_from_v",
+                "pvlib/tests/test_pvsystem.py::test_i_from_v_size",
+                "pvlib/tests/test_pvsystem.py::test_v_from_i_size",
+                "pvlib/tests/test_pvsystem.py::test_mpp_floats",
+                "pvlib/tests/test_pvsystem.py::test_mpp_recombination",
+                "pvlib/tests/test_pvsystem.py::test_mpp_array",
+                "pvlib/tests/test_pvsystem.py::test_mpp_series",
+                "pvlib/tests/test_pvsystem.py::test_singlediode_series",
+                "pvlib/tests/test_pvsystem.py::test_singlediode_array",
+                "pvlib/tests/test_pvsystem.py::test_singlediode_floats",
+                "pvlib/tests/test_pvsystem.py::test_singlediode_floats_ivcurve",
+                "pvlib/tests/test_pvsystem.py::test_singlediode_series_ivcurve",
+                "pvlib/tests/test_pvsystem.py::test_singlediode_ivcurvepnts_deprecation_warning[lambertw]",
+                "pvlib/tests/test_pvsystem.py::test_singlediode_ivcurvepnts_deprecation_warning[brentq]",
+                "pvlib/tests/test_pvsystem.py::test_singlediode_ivcurvepnts_deprecation_warning[newton]",
+                "pvlib/tests/test_pvsystem.py::test_scale_voltage_current_power",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_scale_voltage_current_power",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_multi_scale_voltage_current_power",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_get_ac_sandia",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_get_ac_sandia_multi",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_get_ac_pvwatts",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_get_ac_pvwatts_kwargs",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_get_ac_pvwatts_multi",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_get_ac_single_array_tuple_input[sandia]",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_get_ac_single_array_tuple_input[adr]",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_get_ac_single_array_tuple_input[pvwatts]",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_get_ac_adr",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_get_ac_adr_multi",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_get_ac_invalid",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_creation",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_multiple_array_creation",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_get_aoi",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_multiple_array_get_aoi",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_get_irradiance",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_get_irradiance_albedo",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_get_irradiance_model",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_get_irradiance",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array_get_irradiance_multi_irrad",
+                "pvlib/tests/test_pvsystem.py::test_Array_get_irradiance",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem___repr__",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_multi_array___repr__",
+                "pvlib/tests/test_pvsystem.py::test_Array___repr__",
+                "pvlib/tests/test_pvsystem.py::test_pvwatts_dc_scalars",
+                "pvlib/tests/test_pvsystem.py::test_pvwatts_dc_arrays",
+                "pvlib/tests/test_pvsystem.py::test_pvwatts_dc_series",
+                "pvlib/tests/test_pvsystem.py::test_pvwatts_losses_default",
+                "pvlib/tests/test_pvsystem.py::test_pvwatts_losses_arrays",
+                "pvlib/tests/test_pvsystem.py::test_pvwatts_losses_series",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_pvwatts_dc",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_pvwatts_dc_kwargs",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_multiple_array_pvwatts_dc",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_multiple_array_pvwatts_dc_value_error",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_pvwatts_losses",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_num_arrays",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_at_least_one_array",
+                "pvlib/tests/test_pvsystem.py::test_combine_loss_factors",
+                "pvlib/tests/test_pvsystem.py::test_no_extra_kwargs",
+                "pvlib/tests/test_pvsystem.py::test_AbstractMount_constructor",
+                "pvlib/tests/test_pvsystem.py::test_FixedMount_constructor",
+                "pvlib/tests/test_pvsystem.py::test_FixedMount_get_orientation",
+                "pvlib/tests/test_pvsystem.py::test_SingleAxisTrackerMount_constructor",
+                "pvlib/tests/test_pvsystem.py::test_SingleAxisTrackerMount_get_orientation",
+                "pvlib/tests/test_pvsystem.py::test_dc_ohms_from_percent",
+                "pvlib/tests/test_pvsystem.py::test_PVSystem_dc_ohms_from_percent",
+                "pvlib/tests/test_pvsystem.py::test_dc_ohmic_losses",
+                "pvlib/tests/test_pvsystem.py::test_Array_dc_ohms_from_percent",
+                "pvlib/tests/test_pvsystem.py::test_Array_temperature_missing_parameters[sapm-keys0]",
+                "pvlib/tests/test_pvsystem.py::test_Array_temperature_missing_parameters[fuentes-keys1]",
+                "pvlib/tests/test_pvsystem.py::test_Array_temperature_missing_parameters[noct_sam-keys2]"
+              ]
+            }
+          }
+        },
+        "report_path": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/campaigns/2026-10-10/baseline-calibration/logs/run_evaluation/grade-63b50a4c9af7903106be/agentlab__environment-calibration/pvlib__pvlib-python-1854/report.json",
+        "resolved": false
+      },
+      "instance_id": "pvlib__pvlib-python-1854",
+      "p2p_failed": [],
+      "p2p_passed": 281
+    },
+    {
+      "baseline_resolved": false,
+      "baseline_valid": true,
+      "ftp_failed_count": 3,
+      "ftp_passed": 0,
+      "grading": {
+        "environment_compatibility": {
+          "base_image": "swebench/sweb.eval.x86_64.pydicom_1776_pydicom-1139:latest",
+          "base_image_id": "sha256:a2344b4b6db428913523e14f576fe358d6ae0c349cd77ac82e616188955ddb3b",
+          "constraints": [
+            "pytest<8"
+          ],
+          "installed_vtk": null,
+          "missing_libgl": false,
+          "original_numpy": "1.24.3",
+          "original_pytest": "8.3.5",
+          "policy": "agentlab-python-env-v2"
+        },
+        "grade_id": "grade-8ae7d1a1c5f1c32f888e",
+        "image": "agentlab-compat/sweb.eval.x86_64.pydicom_1776_pydicom-1139:agentlab-python-env-v2-a2344b4b6db42891",
+        "image_id": "sha256:27583e09217cc494ea781cd63e9d36437b7a261382da1f9ef72029a4d248d7c6",
+        "report": {
+          "patch_exists": true,
+          "patch_is_None": false,
+          "patch_successfully_applied": true,
+          "resolved": false,
+          "tests_status": {
+            "FAIL_TO_FAIL": {
+              "failure": [],
+              "success": []
+            },
+            "FAIL_TO_PASS": {
+              "failure": [
+                "pydicom/tests/test_valuerep.py::TestPersonName::test_next",
+                "pydicom/tests/test_valuerep.py::TestPersonName::test_iterator",
+                "pydicom/tests/test_valuerep.py::TestPersonName::test_contains"
+              ],
+              "success": []
+            },
+            "PASS_TO_FAIL": {
+              "failure": [],
+              "success": []
+            },
+            "PASS_TO_PASS": {
+              "failure": [],
+              "success": [
+                "pydicom/tests/test_valuerep.py::TestTM::test_pickling",
+                "pydicom/tests/test_valuerep.py::TestDT::test_pickling",
+                "pydicom/tests/test_valuerep.py::TestDA::test_pickling",
+                "pydicom/tests/test_valuerep.py::TestDS::test_empty_value",
+                "pydicom/tests/test_valuerep.py::TestDS::test_float_values",
+                "pydicom/tests/test_valuerep.py::TestDSfloat::test_pickling",
+                "pydicom/tests/test_valuerep.py::TestDSfloat::test_str",
+                "pydicom/tests/test_valuerep.py::TestDSfloat::test_repr",
+                "pydicom/tests/test_valuerep.py::TestDSdecimal::test_pickling",
+                "pydicom/tests/test_valuerep.py::TestDSdecimal::test_float_value",
+                "pydicom/tests/test_valuerep.py::TestIS::test_empty_value",
+                "pydicom/tests/test_valuerep.py::TestIS::test_valid_value",
+                "pydicom/tests/test_valuerep.py::TestIS::test_invalid_value",
+                "pydicom/tests/test_valuerep.py::TestIS::test_pickling",
+                "pydicom/tests/test_valuerep.py::TestIS::test_longint",
+                "pydicom/tests/test_valuerep.py::TestIS::test_overflow",
+                "pydicom/tests/test_valuerep.py::TestIS::test_str",
+                "pydicom/tests/test_valuerep.py::TestIS::test_repr",
+                "pydicom/tests/test_valuerep.py::TestBadValueRead::test_read_bad_value_in_VR_default",
+                "pydicom/tests/test_valuerep.py::TestBadValueRead::test_read_bad_value_in_VR_enforce_valid_value",
+                "pydicom/tests/test_valuerep.py::TestDecimalString::test_DS_decimal_set",
+                "pydicom/tests/test_valuerep.py::TestDecimalString::test_valid_decimal_strings",
+                "pydicom/tests/test_valuerep.py::TestDecimalString::test_invalid_decimal_strings",
+                "pydicom/tests/test_valuerep.py::TestPersonName::test_last_first",
+                "pydicom/tests/test_valuerep.py::TestPersonName::test_copy",
+                "pydicom/tests/test_valuerep.py::TestPersonName::test_three_component",
+                "pydicom/tests/test_valuerep.py::TestPersonName::test_formatting",
+                "pydicom/tests/test_valuerep.py::TestPersonName::test_unicode_kr",
+                "pydicom/tests/test_valuerep.py::TestPersonName::test_unicode_jp_from_bytes",
+                "pydicom/tests/test_valuerep.py::TestPersonName::test_unicode_jp_from_bytes_comp_delimiter",
+                "pydicom/tests/test_valuerep.py::TestPersonName::test_unicode_jp_from_bytes_caret_delimiter",
+                "pydicom/tests/test_valuerep.py::TestPersonName::test_unicode_jp_from_unicode",
+                "pydicom/tests/test_valuerep.py::TestPersonName::test_not_equal",
+                "pydicom/tests/test_valuerep.py::TestPersonName::test_encoding_carried",
+                "pydicom/tests/test_valuerep.py::TestPersonName::test_hash",
+                "pydicom/tests/test_valuerep.py::TestDateTime::test_date",
+                "pydicom/tests/test_valuerep.py::TestDateTime::test_date_time",
+                "pydicom/tests/test_valuerep.py::TestDateTime::test_time"
+              ]
+            }
+          }
+        },
+        "report_path": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/campaigns/2026-10-10/baseline-calibration/logs/run_evaluation/grade-8ae7d1a1c5f1c32f888e/agentlab__environment-calibration/pydicom__pydicom-1139/report.json",
+        "resolved": false
+      },
+      "instance_id": "pydicom__pydicom-1139",
+      "p2p_failed": [],
+      "p2p_passed": 38
+    },
+    {
+      "baseline_resolved": false,
+      "baseline_valid": true,
+      "ftp_failed_count": 1,
+      "ftp_passed": 0,
+      "grading": {
+        "environment_compatibility": {
+          "base_image": "swebench/sweb.eval.x86_64.pydicom_1776_pydicom-1256:latest",
+          "base_image_id": "sha256:6443432fb247833fa2a2158e751ef62817e36d0a0219aa89ada44bfe7129a3fd",
+          "constraints": [
+            "numpy<2",
+            "pytest<8"
+          ],
+          "installed_vtk": null,
+          "missing_libgl": false,
+          "original_numpy": "2.0.2",
+          "original_pytest": "8.3.5",
+          "policy": "agentlab-python-env-v2"
+        },
+        "grade_id": "grade-8088497392f48f65869f",
+        "image": "agentlab-compat/sweb.eval.x86_64.pydicom_1776_pydicom-1256:agentlab-python-env-v2-6443432fb247833f",
+        "image_id": "sha256:ad083ad5676e52e4ffae6ccb40814e096a81f4b7a97c9de70a9b158c3dd598d5",
+        "report": {
+          "patch_exists": true,
+          "patch_is_None": false,
+          "patch_successfully_applied": true,
+          "resolved": false,
+          "tests_status": {
+            "FAIL_TO_FAIL": {
+              "failure": [],
+              "success": []
+            },
+            "FAIL_TO_PASS": {
+              "failure": [
+                "pydicom/tests/test_json.py::TestBinary::test_bulk_data_reader_is_called_within_SQ"
+              ],
+              "success": []
+            },
+            "PASS_TO_FAIL": {
+              "failure": [],
+              "success": []
+            },
+            "PASS_TO_PASS": {
+              "failure": [],
+              "success": [
+                "pydicom/tests/test_json.py::TestPersonName::test_json_pn_from_file",
+                "pydicom/tests/test_json.py::TestPersonName::test_pn_components_to_json",
+                "pydicom/tests/test_json.py::TestPersonName::test_pn_components_from_json",
+                "pydicom/tests/test_json.py::TestPersonName::test_empty_value",
+                "pydicom/tests/test_json.py::TestPersonName::test_multi_value_to_json",
+                "pydicom/tests/test_json.py::TestPersonName::test_dataelem_from_json",
+                "pydicom/tests/test_json.py::TestAT::test_to_json",
+                "pydicom/tests/test_json.py::TestAT::test_from_json",
+                "pydicom/tests/test_json.py::TestAT::test_invalid_value_in_json",
+                "pydicom/tests/test_json.py::TestAT::test_invalid_tag_in_json",
+                "pydicom/tests/test_json.py::TestDataSetToJson::test_json_from_dicom_file",
+                "pydicom/tests/test_json.py::TestDataSetToJson::test_roundtrip",
+                "pydicom/tests/test_json.py::TestDataSetToJson::test_dataset_dumphandler",
+                "pydicom/tests/test_json.py::TestDataSetToJson::test_dataelement_dumphandler",
+                "pydicom/tests/test_json.py::TestDataSetToJson::test_sort_order",
+                "pydicom/tests/test_json.py::TestSequence::test_nested_sequences",
+                "pydicom/tests/test_json.py::TestBinary::test_inline_binary",
+                "pydicom/tests/test_json.py::TestBinary::test_invalid_inline_binary",
+                "pydicom/tests/test_json.py::TestBinary::test_valid_bulkdata_uri",
+                "pydicom/tests/test_json.py::TestBinary::test_invalid_bulkdata_uri",
+                "pydicom/tests/test_json.py::TestBinary::test_bulk_data_reader_is_called",
+                "pydicom/tests/test_json.py::TestBinary::test_bulk_data_reader_is_called_2"
+              ]
+            }
+          }
+        },
+        "report_path": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/campaigns/2026-10-10/baseline-calibration/logs/run_evaluation/grade-8088497392f48f65869f/agentlab__environment-calibration/pydicom__pydicom-1256/report.json",
+        "resolved": false
+      },
+      "instance_id": "pydicom__pydicom-1256",
+      "p2p_failed": [],
+      "p2p_passed": 22
+    },
+    {
+      "baseline_resolved": false,
+      "baseline_valid": true,
+      "ftp_failed_count": 3,
+      "ftp_passed": 0,
+      "grading": {
+        "environment_compatibility": {
+          "base_image": "swebench/sweb.eval.x86_64.pydicom_1776_pydicom-1413:latest",
+          "base_image_id": "sha256:1e091a2e42b92bec0be650972b22a320489225c4258e5211c07c9f592a9a2460",
+          "constraints": [
+            "numpy<2",
+            "pytest<8"
+          ],
+          "installed_vtk": null,
+          "missing_libgl": false,
+          "original_numpy": "2.0.2",
+          "original_pytest": "8.3.5",
+          "policy": "agentlab-python-env-v2"
+        },
+        "grade_id": "grade-1f8f2ca2cf63444adb8b",
+        "image": "agentlab-compat/sweb.eval.x86_64.pydicom_1776_pydicom-1413:agentlab-python-env-v2-1e091a2e42b92bec",
+        "image_id": "sha256:61e844d81946f06e86b2a4a0770fa8eaf2e0b7119dd2a96fe37e204c806bd8fc",
+        "report": {
+          "patch_exists": true,
+          "patch_is_None": false,
+          "patch_successfully_applied": true,
+          "resolved": false,
+          "tests_status": {
+            "FAIL_TO_FAIL": {
+              "failure": [],
+              "success": []
+            },
+            "FAIL_TO_PASS": {
+              "failure": [
+                "pydicom/tests/test_valuerep.py::test_assigning_bytes[OD-bytes-vm017-vmN17-DoubleFloatPixelData]",
+                "pydicom/tests/test_valuerep.py::test_assigning_bytes[OL-bytes-vm019-vmN19-TrackPointIndexList]",
+                "pydicom/tests/test_valuerep.py::test_assigning_bytes[OV-bytes-vm020-vmN20-SelectorOVValue]"
+              ],
+              "success": []
+            },
+            "PASS_TO_FAIL": {
+              "failure": [],
+              "success": []
+            },
+            "PASS_TO_PASS": {
+              "failure": [],
+              "success": [
+                "pydicom/tests/test_valuerep.py::TestTM::test_pickling",
+                "pydicom/tests/test_valuerep.py::TestTM::test_pickling_tm_from_time",
+                "pydicom/tests/test_valuerep.py::TestTM::test_str_and_repr",
+                "pydicom/tests/test_valuerep.py::TestTM::test_new_empty_str",
+                "pydicom/tests/test_valuerep.py::TestTM::test_new_str_conversion",
+                "pydicom/tests/test_valuerep.py::TestTM::test_new_obj_conversion",
+                "pydicom/tests/test_valuerep.py::TestTM::test_comparison",
+                "pydicom/tests/test_valuerep.py::TestTM::test_time_behavior",
+                "pydicom/tests/test_valuerep.py::TestDT::test_pickling",
+                "pydicom/tests/test_valuerep.py::TestDT::test_pickling_with_timezone",
+                "pydicom/tests/test_valuerep.py::TestDT::test_pickling_dt_from_datetime",
+                "pydicom/tests/test_valuerep.py::TestDT::test_pickling_dt_from_datetime_with_timezone",
+                "pydicom/tests/test_valuerep.py::TestDT::test_new_empty_str",
+                "pydicom/tests/test_valuerep.py::TestDT::test_new_obj_conversion",
+                "pydicom/tests/test_valuerep.py::TestDT::test_new_str_conversion",
+                "pydicom/tests/test_valuerep.py::TestDT::test_str_and_repr",
+                "pydicom/tests/test_valuerep.py::TestDT::test_comparison",
+                "pydicom/tests/test_valuerep.py::TestDT::test_datetime_behavior",
+                "pydicom/tests/test_valuerep.py::TestDA::test_pickling",
+                "pydicom/tests/test_valuerep.py::TestDA::test_new_obj_conversion",
+                "pydicom/tests/test_valuerep.py::TestDA::test_str_and_repr",
+                "pydicom/tests/test_valuerep.py::TestDA::test_comparison",
+                "pydicom/tests/test_valuerep.py::TestDA::test_date_behavior",
+                "pydicom/tests/test_valuerep.py::TestIsValidDS::test_valid[1]",
+                "pydicom/tests/test_valuerep.py::TestIsValidDS::test_valid[3.14159265358979]",
+                "pydicom/tests/test_valuerep.py::TestIsValidDS::test_valid[-1234.456e78]",
+                "pydicom/tests/test_valuerep.py::TestIsValidDS::test_valid[1.234E-5]",
+                "pydicom/tests/test_valuerep.py::TestIsValidDS::test_valid[1.234E+5]",
+                "pydicom/tests/test_valuerep.py::TestIsValidDS::test_valid[+1]",
+                "pydicom/tests/test_valuerep.py::TestIsValidDS::test_valid[",
+                "pydicom/tests/test_valuerep.py::TestIsValidDS::test_valid[42",
+                "pydicom/tests/test_valuerep.py::TestIsValidDS::test_invalid[nan]",
+                "pydicom/tests/test_valuerep.py::TestIsValidDS::test_invalid[-inf]",
+                "pydicom/tests/test_valuerep.py::TestIsValidDS::test_invalid[3.141592653589793]",
+                "pydicom/tests/test_valuerep.py::TestIsValidDS::test_invalid[1,000]",
+                "pydicom/tests/test_valuerep.py::TestIsValidDS::test_invalid[1",
+                "pydicom/tests/test_valuerep.py::TestIsValidDS::test_invalid[127.0.0.1]",
+                "pydicom/tests/test_valuerep.py::TestIsValidDS::test_invalid[1.e]",
+                "pydicom/tests/test_valuerep.py::TestIsValidDS::test_invalid[]",
+                "pydicom/tests/test_valuerep.py::TestTruncateFloatForDS::test_auto_format[1.0-1.0]",
+                "pydicom/tests/test_valuerep.py::TestTruncateFloatForDS::test_auto_format[0.0-0.0]",
+                "pydicom/tests/test_valuerep.py::TestTruncateFloatForDS::test_auto_format[-0.0--0.0]",
+                "pydicom/tests/test_valuerep.py::TestTruncateFloatForDS::test_auto_format[0.123-0.123]",
+                "pydicom/tests/test_valuerep.py::TestTruncateFloatForDS::test_auto_format[-0.321--0.321]",
+                "pydicom/tests/test_valuerep.py::TestTruncateFloatForDS::test_auto_format[1e-05-1e-05]",
+                "pydicom/tests/test_valuerep.py::TestTruncateFloatForDS::test_auto_format[3.141592653589793-3.14159265358979]",
+                "pydicom/tests/test_valuerep.py::TestTruncateFloatForDS::test_auto_format[-3.141592653589793--3.1415926535898]",
+                "pydicom/tests/test_valuerep.py::TestTruncateFloatForDS::test_auto_format[5.385940192876374e-07-5.3859401929e-07]",
+                "pydicom/tests/test_valuerep.py::TestTruncateFloatForDS::test_auto_format[-5.385940192876374e-07--5.385940193e-07]",
+                "pydicom/tests/test_valuerep.py::TestTruncateFloatForDS::test_auto_format[12342534378.125532-12342534378.1255]",
+                "pydicom/tests/test_valuerep.py::TestTruncateFloatForDS::test_auto_format[64070869985876.78-64070869985876.8]",
+                "pydicom/tests/test_valuerep.py::TestTruncateFloatForDS::test_auto_format[1.7976931348623157e+308-1.797693135e+308]",
+                "pydicom/tests/test_valuerep.py::TestTruncateFloatForDS::test_powers_of_pi[-101]",
+                "pydicom/tests/test_valuerep.py::TestTruncateFloatForDS::test_powers_of_pi[-100]",
+                "pydicom/tests/test_valuerep.py::TestTruncateFloatForDS::test_powers_of_pi[100]",
+                "pydicom/tests/test_valuerep.py::TestTruncateFloatForDS::test_powers_of_pi[101]",
+                "pydicom/tests/test_valuerep.py::TestTruncateFloatForDS::test_powers_of_pi[-16]",
+                "pydicom/tests/test_valuerep.py::TestTruncateFloatForDS::test_powers_of_pi[-15]",
+                "pydicom/tests/test_valuerep.py::TestTruncateFloatForDS::test_powers_of_pi[-14]",
+                "pydicom/tests/test_valuerep.py::TestTruncateFloatForDS::test_powers_of_pi[-13]",
+                "pydicom/tests/test_valuerep.py::TestTruncateFloatForDS::test_powers_of_pi[-12]",
+                "pydicom/tests/test_valuerep.py::TestTruncateFloatForDS::test_powers_of_pi[-11]",
+                "pydicom/tests/test_valuerep.py::TestTruncateFloatForDS::test_powers_of_pi[-10]",
+                "pydicom/tests/test_valuerep.py::TestTruncateFloatForDS::test_powers_of_pi[-9]",
+                "pydicom/tests/test_valuerep.py::TestTruncateFloatForDS::test_powers_of_pi[-8]",
+                "pydicom/tests/test_valuerep.py::TestTruncateFloatForDS::test_powers_of_pi[-7]",
+                "pydicom/tests/test_valuerep.py::TestTruncateFloatForDS::test_powers_of_pi[-6]",
+                "pydicom/tests/test_valuerep.py::TestTruncateFloatForDS::test_powers_of_pi[-5]",
+                "pydicom/tests/test_valuerep.py::TestTruncateFloatForDS::test_powers_of_pi[-4]",
+                "pydicom/tests/test_valuerep.py::TestTruncateFloatForDS::test_powers_of_pi[-3]",
+                "pydicom/tests/test_valuerep.py::TestTruncateFloatForDS::test_powers_of_pi[-2]",
+                "pydicom/tests/test_valuerep.py::TestTruncateFloatForDS::test_powers_of_pi[-1]",
+                "pydicom/tests/test_valuerep.py::TestTruncateFloatForDS::test_powers_of_pi[0]",
+                "pydicom/tests/test_valuerep.py::TestTruncateFloatForDS::test_powers_of_pi[1]",
+                "pydicom/tests/test_valuerep.py::TestTruncateFloatForDS::test_powers_of_pi[2]",
+                "pydicom/tests/test_valuerep.py::TestTruncateFloatForDS::test_powers_of_pi[3]",
+                "pydicom/tests/test_valuerep.py::TestTruncateFloatForDS::test_powers_of_pi[4]",
+                "pydicom/tests/test_valuerep.py::TestTruncateFloatForDS::test_powers_of_pi[5]",
+                "pydicom/tests/test_valuerep.py::TestTruncateFloatForDS::test_powers_of_pi[6]",
+                "pydicom/tests/test_valuerep.py::TestTruncateFloatForDS::test_powers_of_pi[7]",
+                "pydicom/tests/test_valuerep.py::TestTruncateFloatForDS::test_powers_of_pi[8]",
+                "pydicom/tests/test_valuerep.py::TestTruncateFloatForDS::test_powers_of_pi[9]",
+                "pydicom/tests/test_valuerep.py::TestTruncateFloatForDS::test_powers_of_pi[10]",
+                "pydicom/tests/test_valuerep.py::TestTruncateFloatForDS::test_powers_of_pi[11]",
+                "pydicom/tests/test_valuerep.py::TestTruncateFloatForDS::test_powers_of_pi[12]",
+                "pydicom/tests/test_valuerep.py::TestTruncateFloatForDS::test_powers_of_pi[13]",
+                "pydicom/tests/test_valuerep.py::TestTruncateFloatForDS::test_powers_of_pi[14]",
+                "pydicom/tests/test_valuerep.py::TestTruncateFloatForDS::test_powers_of_pi[15]",
+                "pydicom/tests/test_valuerep.py::TestTruncateFloatForDS::test_powers_of_pi[16]",
+                "pydicom/tests/test_valuerep.py::TestTruncateFloatForDS::test_powers_of_negative_pi[-101]",
+                "pydicom/tests/test_valuerep.py::TestTruncateFloatForDS::test_powers_of_negative_pi[-100]",
+                "pydicom/tests/test_valuerep.py::TestTruncateFloatForDS::test_powers_of_negative_pi[100]",
+                "pydicom/tests/test_valuerep.py::TestTruncateFloatForDS::test_powers_of_negative_pi[101]",
+                "pydicom/tests/test_valuerep.py::TestTruncateFloatForDS::test_powers_of_negative_pi[-16]",
+                "pydicom/tests/test_valuerep.py::TestTruncateFloatForDS::test_powers_of_negative_pi[-15]",
+                "pydicom/tests/test_valuerep.py::TestTruncateFloatForDS::test_powers_of_negative_pi[-14]",
+                "pydicom/tests/test_valuerep.py::TestTruncateFloatForDS::test_powers_of_negative_pi[-13]",
+                "pydicom/tests/test_valuerep.py::TestTruncateFloatForDS::test_powers_of_negative_pi[-12]",
+                "pydicom/tests/test_valuerep.py::TestTruncateFloatForDS::test_powers_of_negative_pi[-11]",
+                "pydicom/tests/test_valuerep.py::TestTruncateFloatForDS::test_powers_of_negative_pi[-10]",
+                "pydicom/tests/test_valuerep.py::TestTruncateFloatForDS::test_powers_of_negative_pi[-9]",
+                "pydicom/tests/test_valuerep.py::TestTruncateFloatForDS::test_powers_of_negative_pi[-8]",
+                "pydicom/tests/test_valuerep.py::TestTruncateFloatForDS::test_powers_of_negative_pi[-7]",
+                "pydicom/tests/test_valuerep.py::TestTruncateFloatForDS::test_powers_of_negative_pi[-6]",
+                "pydicom/tests/test_valuerep.py::TestTruncateFloatForDS::test_powers_of_negative_pi[-5]",
+                "pydicom/tests/test_valuerep.py::TestTruncateFloatForDS::test_powers_of_negative_pi[-4]",
+                "pydicom/tests/test_valuerep.py::TestTruncateFloatForDS::test_powers_of_negative_pi[-3]",
+                "pydicom/tests/test_valuerep.py::TestTruncateFloatForDS::test_powers_of_negative_pi[-2]",
+                "pydicom/tests/test_valuerep.py::TestTruncateFloatForDS::test_powers_of_negative_pi[-1]",
+                "pydicom/tests/test_valuerep.py::TestTruncateFloatForDS::test_powers_of_negative_pi[0]",
+                "pydicom/tests/test_valuerep.py::TestTruncateFloatForDS::test_powers_of_negative_pi[1]",
+                "pydicom/tests/test_valuerep.py::TestTruncateFloatForDS::test_powers_of_negative_pi[2]",
+                "pydicom/tests/test_valuerep.py::TestTruncateFloatForDS::test_powers_of_negative_pi[3]",
+                "pydicom/tests/test_valuerep.py::TestTruncateFloatForDS::test_powers_of_negative_pi[4]",
+                "pydicom/tests/test_valuerep.py::TestTruncateFloatForDS::test_powers_of_negative_pi[5]",
+                "pydicom/tests/test_valuerep.py::TestTruncateFloatForDS::test_powers_of_negative_pi[6]",
+                "pydicom/tests/test_valuerep.py::TestTruncateFloatForDS::test_powers_of_negative_pi[7]",
+                "pydicom/tests/test_valuerep.py::TestTruncateFloatForDS::test_powers_of_negative_pi[8]",
+                "pydicom/tests/test_valuerep.py::TestTruncateFloatForDS::test_powers_of_negative_pi[9]",
+                "pydicom/tests/test_valuerep.py::TestTruncateFloatForDS::test_powers_of_negative_pi[10]",
+                "pydicom/tests/test_valuerep.py::TestTruncateFloatForDS::test_powers_of_negative_pi[11]",
+                "pydicom/tests/test_valuerep.py::TestTruncateFloatForDS::test_powers_of_negative_pi[12]",
+                "pydicom/tests/test_valuerep.py::TestTruncateFloatForDS::test_powers_of_negative_pi[13]",
+                "pydicom/tests/test_valuerep.py::TestTruncateFloatForDS::test_powers_of_negative_pi[14]",
+                "pydicom/tests/test_valuerep.py::TestTruncateFloatForDS::test_powers_of_negative_pi[15]",
+                "pydicom/tests/test_valuerep.py::TestTruncateFloatForDS::test_powers_of_negative_pi[16]",
+                "pydicom/tests/test_valuerep.py::TestTruncateFloatForDS::test_invalid[nan0]",
+                "pydicom/tests/test_valuerep.py::TestTruncateFloatForDS::test_invalid[nan1]",
+                "pydicom/tests/test_valuerep.py::TestTruncateFloatForDS::test_invalid[-inf]",
+                "pydicom/tests/test_valuerep.py::TestTruncateFloatForDS::test_invalid[inf]",
+                "pydicom/tests/test_valuerep.py::TestTruncateFloatForDS::test_wrong_type",
+                "pydicom/tests/test_valuerep.py::TestDS::test_empty_value",
+                "pydicom/tests/test_valuerep.py::TestDS::test_float_values",
+                "pydicom/tests/test_valuerep.py::TestDSfloat::test_pickling",
+                "pydicom/tests/test_valuerep.py::TestDSfloat::test_new_empty",
+                "pydicom/tests/test_valuerep.py::TestDSfloat::test_str_value",
+                "pydicom/tests/test_valuerep.py::TestDSfloat::test_str",
+                "pydicom/tests/test_valuerep.py::TestDSfloat::test_repr",
+                "pydicom/tests/test_valuerep.py::TestDSfloat::test_DSfloat",
+                "pydicom/tests/test_valuerep.py::TestDSfloat::test_DSdecimal",
+                "pydicom/tests/test_valuerep.py::TestDSfloat::test_auto_format[True]",
+                "pydicom/tests/test_valuerep.py::TestDSfloat::test_auto_format[False]",
+                "pydicom/tests/test_valuerep.py::TestDSfloat::test_auto_format_from_invalid_DS",
+                "pydicom/tests/test_valuerep.py::TestDSfloat::test_auto_format_invalid_string[True]",
+                "pydicom/tests/test_valuerep.py::TestDSfloat::test_auto_format_invalid_string[False]",
+                "pydicom/tests/test_valuerep.py::TestDSfloat::test_auto_format_valid_string[True]",
+                "pydicom/tests/test_valuerep.py::TestDSfloat::test_auto_format_valid_string[False]",
+                "pydicom/tests/test_valuerep.py::TestDSfloat::test_enforce_valid_values_length",
+                "pydicom/tests/test_valuerep.py::TestDSfloat::test_DSfloat_auto_format",
+                "pydicom/tests/test_valuerep.py::TestDSfloat::test_enforce_valid_values_value[nan0]",
+                "pydicom/tests/test_valuerep.py::TestDSfloat::test_enforce_valid_values_value[-nan]",
+                "pydicom/tests/test_valuerep.py::TestDSfloat::test_enforce_valid_values_value[inf0]",
+                "pydicom/tests/test_valuerep.py::TestDSfloat::test_enforce_valid_values_value[-inf0]",
+                "pydicom/tests/test_valuerep.py::TestDSfloat::test_enforce_valid_values_value[nan1]",
+                "pydicom/tests/test_valuerep.py::TestDSfloat::test_enforce_valid_values_value[nan2]",
+                "pydicom/tests/test_valuerep.py::TestDSfloat::test_enforce_valid_values_value[-inf1]",
+                "pydicom/tests/test_valuerep.py::TestDSfloat::test_enforce_valid_values_value[inf1]",
+                "pydicom/tests/test_valuerep.py::TestDSfloat::test_comparison_operators",
+                "pydicom/tests/test_valuerep.py::TestDSfloat::test_hash",
+                "pydicom/tests/test_valuerep.py::TestDSdecimal::test_pickling",
+                "pydicom/tests/test_valuerep.py::TestDSdecimal::test_float_value",
+                "pydicom/tests/test_valuerep.py::TestDSdecimal::test_new_empty",
+                "pydicom/tests/test_valuerep.py::TestDSdecimal::test_str_value",
+                "pydicom/tests/test_valuerep.py::TestDSdecimal::test_DSfloat",
+                "pydicom/tests/test_valuerep.py::TestDSdecimal::test_DSdecimal",
+                "pydicom/tests/test_valuerep.py::TestDSdecimal::test_repr",
+                "pydicom/tests/test_valuerep.py::TestDSdecimal::test_auto_format[True]",
+                "pydicom/tests/test_valuerep.py::TestDSdecimal::test_auto_format[False]",
+                "pydicom/tests/test_valuerep.py::TestDSdecimal::test_auto_format_from_invalid_DS",
+                "pydicom/tests/test_valuerep.py::TestDSdecimal::test_auto_format_invalid_string[True]",
+                "pydicom/tests/test_valuerep.py::TestDSdecimal::test_auto_format_invalid_string[False]",
+                "pydicom/tests/test_valuerep.py::TestDSdecimal::test_enforce_valid_values_value[NaN]",
+                "pydicom/tests/test_valuerep.py::TestDSdecimal::test_enforce_valid_values_value[-NaN]",
+                "pydicom/tests/test_valuerep.py::TestDSdecimal::test_enforce_valid_values_value[Infinity]",
+                "pydicom/tests/test_valuerep.py::TestDSdecimal::test_enforce_valid_values_value[-Infinity]",
+                "pydicom/tests/test_valuerep.py::TestDSdecimal::test_enforce_valid_values_value[val4]",
+                "pydicom/tests/test_valuerep.py::TestDSdecimal::test_enforce_valid_values_value[val5]",
+                "pydicom/tests/test_valuerep.py::TestDSdecimal::test_enforce_valid_values_value[val6]",
+                "pydicom/tests/test_valuerep.py::TestDSdecimal::test_enforce_valid_values_value[val7]",
+                "pydicom/tests/test_valuerep.py::TestDSdecimal::test_auto_format_valid_string[True]",
+                "pydicom/tests/test_valuerep.py::TestDSdecimal::test_auto_format_valid_string[False]",
+                "pydicom/tests/test_valuerep.py::TestDSdecimal::test_DSdecimal_auto_format",
+                "pydicom/tests/test_valuerep.py::TestDSdecimal::test_comparison_operators",
+                "pydicom/tests/test_valuerep.py::TestDSdecimal::test_hash",
+                "pydicom/tests/test_valuerep.py::TestIS::test_empty_value",
+                "pydicom/tests/test_valuerep.py::TestIS::test_str_value",
+                "pydicom/tests/test_valuerep.py::TestIS::test_valid_value",
+                "pydicom/tests/test_valuerep.py::TestIS::test_invalid_value",
+                "pydicom/tests/test_valuerep.py::TestIS::test_pickling",
+                "pydicom/tests/test_valuerep.py::TestIS::test_longint",
+                "pydicom/tests/test_valuerep.py::TestIS::test_overflow",
+                "pydicom/tests/test_valuerep.py::TestIS::test_str",
+                "pydicom/tests/test_valuerep.py::TestIS::test_repr",
+                "pydicom/tests/test_valuerep.py::TestIS::test_comparison_operators",
+                "pydicom/tests/test_valuerep.py::TestIS::test_hash",
+                "pydicom/tests/test_valuerep.py::TestBadValueRead::test_read_bad_value_in_VR_default",
+                "pydicom/tests/test_valuerep.py::TestBadValueRead::test_read_bad_value_in_VR_enforce_valid_value",
+                "pydicom/tests/test_valuerep.py::TestDecimalString::test_DS_decimal_set",
+                "pydicom/tests/test_valuerep.py::TestDecimalString::test_valid_decimal_strings",
+                "pydicom/tests/test_valuerep.py::TestDecimalString::test_invalid_decimal_strings",
+                "pydicom/tests/test_valuerep.py::TestPersonName::test_last_first",
+                "pydicom/tests/test_valuerep.py::TestPersonName::test_copy",
+                "pydicom/tests/test_valuerep.py::TestPersonName::test_three_component",
+                "pydicom/tests/test_valuerep.py::TestPersonName::test_formatting",
+                "pydicom/tests/test_valuerep.py::TestPersonName::test_unicode_kr",
+                "pydicom/tests/test_valuerep.py::TestPersonName::test_unicode_jp_from_bytes",
+                "pydicom/tests/test_valuerep.py::TestPersonName::test_unicode_jp_from_bytes_comp_delimiter",
+                "pydicom/tests/test_valuerep.py::TestPersonName::test_unicode_jp_from_bytes_caret_delimiter",
+                "pydicom/tests/test_valuerep.py::TestPersonName::test_unicode_jp_from_unicode",
+                "pydicom/tests/test_valuerep.py::TestPersonName::test_not_equal",
+                "pydicom/tests/test_valuerep.py::TestPersonName::test_encoding_carried",
+                "pydicom/tests/test_valuerep.py::TestPersonName::test_hash",
+                "pydicom/tests/test_valuerep.py::TestPersonName::test_next",
+                "pydicom/tests/test_valuerep.py::TestPersonName::test_iterator",
+                "pydicom/tests/test_valuerep.py::TestPersonName::test_contains",
+                "pydicom/tests/test_valuerep.py::TestPersonName::test_length",
+                "pydicom/tests/test_valuerep.py::TestPersonName::test_from_named_components",
+                "pydicom/tests/test_valuerep.py::TestPersonName::test_from_named_components_kr_from_bytes",
+                "pydicom/tests/test_valuerep.py::TestPersonName::test_from_named_components_kr_from_unicode",
+                "pydicom/tests/test_valuerep.py::TestPersonName::test_from_named_components_jp_from_bytes",
+                "pydicom/tests/test_valuerep.py::TestPersonName::test_from_named_components_jp_from_unicode",
+                "pydicom/tests/test_valuerep.py::TestPersonName::test_from_named_components_veterinary",
+                "pydicom/tests/test_valuerep.py::TestPersonName::test_from_named_components_with_separator",
+                "pydicom/tests/test_valuerep.py::TestPersonName::test_from_named_components_with_separator_from_bytes",
+                "pydicom/tests/test_valuerep.py::TestDateTime::test_date",
+                "pydicom/tests/test_valuerep.py::TestDateTime::test_date_time",
+                "pydicom/tests/test_valuerep.py::TestDateTime::test_time",
+                "pydicom/tests/test_valuerep.py::test_person_name_unicode_warns",
+                "pydicom/tests/test_valuerep.py::test_set_value[AE-str-vm00-vmN0-Receiver]",
+                "pydicom/tests/test_valuerep.py::test_set_value[AS-str-vm01-vmN1-PatientAge]",
+                "pydicom/tests/test_valuerep.py::test_set_value[AT-int-vm02-vmN2-OffendingElement]",
+                "pydicom/tests/test_valuerep.py::test_set_value[CS-str-vm03-vmN3-QualityControlSubject]",
+                "pydicom/tests/test_valuerep.py::test_set_value[DA-str-vm04-vmN4-PatientBirthDate]",
+                "pydicom/tests/test_valuerep.py::test_set_value[DS-str-vm05-vmN5-PatientWeight]",
+                "pydicom/tests/test_valuerep.py::test_set_value[DS-int-vm06-vmN6-PatientWeight]",
+                "pydicom/tests/test_valuerep.py::test_set_value[DS-float-vm07-vmN7-PatientWeight]",
+                "pydicom/tests/test_valuerep.py::test_set_value[DT-str-vm08-vmN8-AcquisitionDateTime]",
+                "pydicom/tests/test_valuerep.py::test_set_value[FD-float-vm09-vmN9-RealWorldValueLUTData]",
+                "pydicom/tests/test_valuerep.py::test_set_value[FL-float-vm010-vmN10-VectorAccuracy]",
+                "pydicom/tests/test_valuerep.py::test_set_value[IS-str-vm011-vmN11-BeamNumber]",
+                "pydicom/tests/test_valuerep.py::test_set_value[IS-int-vm012-vmN12-BeamNumber]",
+                "pydicom/tests/test_valuerep.py::test_set_value[IS-float-vm013-vmN13-BeamNumber]",
+                "pydicom/tests/test_valuerep.py::test_set_value[LO-str-vm014-vmN14-DataSetSubtype]",
+                "pydicom/tests/test_valuerep.py::test_set_value[LT-str-vm015-vmN15-ExtendedCodeMeaning]",
+                "pydicom/tests/test_valuerep.py::test_set_value[OB-bytes-vm016-vmN16-FillPattern]",
+                "pydicom/tests/test_valuerep.py::test_set_value[OD-bytes-vm017-vmN17-DoubleFloatPixelData]",
+                "pydicom/tests/test_valuerep.py::test_set_value[OF-bytes-vm018-vmN18-UValueData]",
+                "pydicom/tests/test_valuerep.py::test_set_value[OL-bytes-vm019-vmN19-TrackPointIndexList]",
+                "pydicom/tests/test_valuerep.py::test_set_value[OV-bytes-vm020-vmN20-SelectorOVValue]",
+                "pydicom/tests/test_valuerep.py::test_set_value[OW-bytes-vm021-vmN21-TrianglePointIndexList]",
+                "pydicom/tests/test_valuerep.py::test_set_value[PN-str-vm022-vmN22-PatientName]",
+                "pydicom/tests/test_valuerep.py::test_set_value[SH-str-vm023-vmN23-CodeValue]",
+                "pydicom/tests/test_valuerep.py::test_set_value[SL-int-vm024-vmN24-RationalNumeratorValue]",
+                "pydicom/tests/test_valuerep.py::test_set_value[SQ-list-vm025-vmN25-BeamSequence]",
+                "pydicom/tests/test_valuerep.py::test_set_value[SS-int-vm026-vmN26-SelectorSSValue]",
+                "pydicom/tests/test_valuerep.py::test_set_value[ST-str-vm027-vmN27-InstitutionAddress]",
+                "pydicom/tests/test_valuerep.py::test_set_value[SV-int-vm028-vmN28-SelectorSVValue]",
+                "pydicom/tests/test_valuerep.py::test_set_value[TM-str-vm029-vmN29-StudyTime]",
+                "pydicom/tests/test_valuerep.py::test_set_value[UC-str-vm030-vmN30-LongCodeValue]",
+                "pydicom/tests/test_valuerep.py::test_set_value[UI-str-vm031-vmN31-SOPClassUID]",
+                "pydicom/tests/test_valuerep.py::test_set_value[UL-int-vm032-vmN32-SimpleFrameList]",
+                "pydicom/tests/test_valuerep.py::test_set_value[UN-bytes-vm033-vmN33-SelectorUNValue]",
+                "pydicom/tests/test_valuerep.py::test_set_value[UR-str-vm034-vmN34-CodingSchemeURL]",
+                "pydicom/tests/test_valuerep.py::test_set_value[US-int-vm035-vmN35-SourceAcquisitionBeamNumber]",
+                "pydicom/tests/test_valuerep.py::test_set_value[UT-str-vm036-vmN36-StrainAdditionalInformation]",
+                "pydicom/tests/test_valuerep.py::test_set_value[UV-int-vm037-vmN37-SelectorUVValue]",
+                "pydicom/tests/test_valuerep.py::test_assigning_bytes[AE-str-vm00-vmN0-Receiver]",
+                "pydicom/tests/test_valuerep.py::test_assigning_bytes[AS-str-vm01-vmN1-PatientAge]",
+                "pydicom/tests/test_valuerep.py::test_assigning_bytes[AT-int-vm02-vmN2-OffendingElement]",
+                "pydicom/tests/test_valuerep.py::test_assigning_bytes[CS-str-vm03-vmN3-QualityControlSubject]",
+                "pydicom/tests/test_valuerep.py::test_assigning_bytes[DA-str-vm04-vmN4-PatientBirthDate]",
+                "pydicom/tests/test_valuerep.py::test_assigning_bytes[DS-str-vm05-vmN5-PatientWeight]",
+                "pydicom/tests/test_valuerep.py::test_assigning_bytes[DS-int-vm06-vmN6-PatientWeight]",
+                "pydicom/tests/test_valuerep.py::test_assigning_bytes[DS-float-vm07-vmN7-PatientWeight]",
+                "pydicom/tests/test_valuerep.py::test_assigning_bytes[DT-str-vm08-vmN8-AcquisitionDateTime]",
+                "pydicom/tests/test_valuerep.py::test_assigning_bytes[FD-float-vm09-vmN9-RealWorldValueLUTData]",
+                "pydicom/tests/test_valuerep.py::test_assigning_bytes[FL-float-vm010-vmN10-VectorAccuracy]",
+                "pydicom/tests/test_valuerep.py::test_assigning_bytes[IS-str-vm011-vmN11-BeamNumber]",
+                "pydicom/tests/test_valuerep.py::test_assigning_bytes[IS-int-vm012-vmN12-BeamNumber]",
+                "pydicom/tests/test_valuerep.py::test_assigning_bytes[IS-float-vm013-vmN13-BeamNumber]",
+                "pydicom/tests/test_valuerep.py::test_assigning_bytes[LO-str-vm014-vmN14-DataSetSubtype]",
+                "pydicom/tests/test_valuerep.py::test_assigning_bytes[LT-str-vm015-vmN15-ExtendedCodeMeaning]",
+                "pydicom/tests/test_valuerep.py::test_assigning_bytes[OB-bytes-vm016-vmN16-FillPattern]",
+                "pydicom/tests/test_valuerep.py::test_assigning_bytes[OF-bytes-vm018-vmN18-UValueData]",
+                "pydicom/tests/test_valuerep.py::test_assigning_bytes[OW-bytes-vm021-vmN21-TrianglePointIndexList]",
+                "pydicom/tests/test_valuerep.py::test_assigning_bytes[PN-str-vm022-vmN22-PatientName]",
+                "pydicom/tests/test_valuerep.py::test_assigning_bytes[SH-str-vm023-vmN23-CodeValue]",
+                "pydicom/tests/test_valuerep.py::test_assigning_bytes[SL-int-vm024-vmN24-RationalNumeratorValue]",
+                "pydicom/tests/test_valuerep.py::test_assigning_bytes[SQ-list-vm025-vmN25-BeamSequence]",
+                "pydicom/tests/test_valuerep.py::test_assigning_bytes[SS-int-vm026-vmN26-SelectorSSValue]",
+                "pydicom/tests/test_valuerep.py::test_assigning_bytes[ST-str-vm027-vmN27-InstitutionAddress]",
+                "pydicom/tests/test_valuerep.py::test_assigning_bytes[SV-int-vm028-vmN28-SelectorSVValue]",
+                "pydicom/tests/test_valuerep.py::test_assigning_bytes[TM-str-vm029-vmN29-StudyTime]",
+                "pydicom/tests/test_valuerep.py::test_assigning_bytes[UC-str-vm030-vmN30-LongCodeValue]",
+                "pydicom/tests/test_valuerep.py::test_assigning_bytes[UI-str-vm031-vmN31-SOPClassUID]",
+                "pydicom/tests/test_valuerep.py::test_assigning_bytes[UL-int-vm032-vmN32-SimpleFrameList]",
+                "pydicom/tests/test_valuerep.py::test_assigning_bytes[UN-bytes-vm033-vmN33-SelectorUNValue]",
+                "pydicom/tests/test_valuerep.py::test_assigning_bytes[UR-str-vm034-vmN34-CodingSchemeURL]",
+                "pydicom/tests/test_valuerep.py::test_assigning_bytes[US-int-vm035-vmN35-SourceAcquisitionBeamNumber]",
+                "pydicom/tests/test_valuerep.py::test_assigning_bytes[UT-str-vm036-vmN36-StrainAdditionalInformation]",
+                "pydicom/tests/test_valuerep.py::test_assigning_bytes[UV-int-vm037-vmN37-SelectorUVValue]"
+              ]
+            }
+          }
+        },
+        "report_path": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/campaigns/2026-10-10/baseline-calibration/logs/run_evaluation/grade-1f8f2ca2cf63444adb8b/agentlab__environment-calibration/pydicom__pydicom-1413/report.json",
+        "resolved": false
+      },
+      "instance_id": "pydicom__pydicom-1413",
+      "p2p_failed": [],
+      "p2p_passed": 301
+    },
+    {
+      "baseline_resolved": false,
+      "baseline_valid": true,
+      "ftp_failed_count": 1,
+      "ftp_passed": 0,
+      "grading": {
+        "environment_compatibility": {
+          "base_image": "swebench/sweb.eval.x86_64.pydicom_1776_pydicom-1694:latest",
+          "base_image_id": "sha256:80521627a8f3f69682f16743158b1bc8555c9253c42164a4b59050293d84ba12",
+          "constraints": [
+            "numpy<2",
+            "pytest<8"
+          ],
+          "installed_vtk": null,
+          "missing_libgl": false,
+          "original_numpy": "2.2.4",
+          "original_pytest": "8.3.5",
+          "policy": "agentlab-python-env-v2"
+        },
+        "grade_id": "grade-98b8398c310d2e4df799",
+        "image": "agentlab-compat/sweb.eval.x86_64.pydicom_1776_pydicom-1694:agentlab-python-env-v2-80521627a8f3f696",
+        "image_id": "sha256:048d39d662492798de2ef5b91a3d9c7e15a4ce43d857c19250ccb71459259255",
+        "report": {
+          "patch_exists": true,
+          "patch_is_None": false,
+          "patch_successfully_applied": true,
+          "resolved": false,
+          "tests_status": {
+            "FAIL_TO_FAIL": {
+              "failure": [],
+              "success": []
+            },
+            "FAIL_TO_PASS": {
+              "failure": [
+                "pydicom/tests/test_json.py::TestDataSetToJson::test_suppress_invalid_tags_with_failed_dataelement"
+              ],
+              "success": []
+            },
+            "PASS_TO_FAIL": {
+              "failure": [],
+              "success": []
+            },
+            "PASS_TO_PASS": {
+              "failure": [],
+              "success": [
+                "pydicom/tests/test_json.py::TestPersonName::test_json_pn_from_file",
+                "pydicom/tests/test_json.py::TestPersonName::test_pn_components_to_json",
+                "pydicom/tests/test_json.py::TestPersonName::test_pn_components_from_json",
+                "pydicom/tests/test_json.py::TestPersonName::test_empty_value",
+                "pydicom/tests/test_json.py::TestPersonName::test_multi_value_to_json",
+                "pydicom/tests/test_json.py::TestPersonName::test_dataelem_from_json",
+                "pydicom/tests/test_json.py::TestAT::test_to_json",
+                "pydicom/tests/test_json.py::TestAT::test_from_json",
+                "pydicom/tests/test_json.py::TestAT::test_invalid_value_in_json",
+                "pydicom/tests/test_json.py::TestAT::test_invalid_tag_in_json",
+                "pydicom/tests/test_json.py::TestDataSetToJson::test_json_from_dicom_file",
+                "pydicom/tests/test_json.py::TestDataSetToJson::test_roundtrip",
+                "pydicom/tests/test_json.py::TestDataSetToJson::test_dataset_dumphandler",
+                "pydicom/tests/test_json.py::TestDataSetToJson::test_dataelement_dumphandler",
+                "pydicom/tests/test_json.py::TestDataSetToJson::test_sort_order",
+                "pydicom/tests/test_json.py::TestDataSetToJson::test_suppress_invalid_tags",
+                "pydicom/tests/test_json.py::TestSequence::test_nested_sequences",
+                "pydicom/tests/test_json.py::TestBinary::test_inline_binary",
+                "pydicom/tests/test_json.py::TestBinary::test_invalid_inline_binary",
+                "pydicom/tests/test_json.py::TestBinary::test_valid_bulkdata_uri",
+                "pydicom/tests/test_json.py::TestBinary::test_invalid_bulkdata_uri",
+                "pydicom/tests/test_json.py::TestBinary::test_bulk_data_reader_is_called",
+                "pydicom/tests/test_json.py::TestBinary::test_bulk_data_reader_is_called_2",
+                "pydicom/tests/test_json.py::TestBinary::test_bulk_data_reader_is_called_within_SQ",
+                "pydicom/tests/test_json.py::TestNumeric::test_numeric_values",
+                "pydicom/tests/test_json.py::TestNumeric::test_numeric_types"
+              ]
+            }
+          }
+        },
+        "report_path": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/campaigns/2026-10-10/baseline-calibration/logs/run_evaluation/grade-98b8398c310d2e4df799/agentlab__environment-calibration/pydicom__pydicom-1694/report.json",
+        "resolved": false
+      },
+      "instance_id": "pydicom__pydicom-1694",
+      "p2p_failed": [],
+      "p2p_passed": 26
+    },
+    {
+      "baseline_resolved": false,
+      "baseline_valid": true,
+      "ftp_failed_count": 5,
+      "ftp_passed": 0,
+      "grading": {
+        "environment_compatibility": null,
+        "grade_id": "grade-d78f7b30ef7780f689c8",
+        "image": "swebench/sweb.eval.x86_64.pydicom_1776_pydicom-901:latest",
+        "image_id": "sha256:9eefbfc3074839815a9f3a319a78980aa2d568b828087457df54e11caf849865",
+        "report": {
+          "patch_exists": true,
+          "patch_is_None": false,
+          "patch_successfully_applied": true,
+          "resolved": false,
+          "tests_status": {
+            "FAIL_TO_FAIL": {
+              "failure": [],
+              "success": []
+            },
+            "FAIL_TO_PASS": {
+              "failure": [
+                "pydicom/tests/test_config.py::TestDebug::test_default",
+                "pydicom/tests/test_config.py::TestDebug::test_debug_on_handler_null",
+                "pydicom/tests/test_config.py::TestDebug::test_debug_off_handler_null",
+                "pydicom/tests/test_config.py::TestDebug::test_debug_on_handler_stream",
+                "pydicom/tests/test_config.py::TestDebug::test_debug_off_handler_stream"
+              ],
+              "success": []
+            },
+            "PASS_TO_FAIL": {
+              "failure": [],
+              "success": []
+            },
+            "PASS_TO_PASS": {
+              "failure": [],
+              "success": []
+            }
+          }
+        },
+        "report_path": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/campaigns/2026-10-10/baseline-calibration/logs/run_evaluation/grade-d78f7b30ef7780f689c8/agentlab__environment-calibration/pydicom__pydicom-901/report.json",
+        "resolved": false
+      },
+      "instance_id": "pydicom__pydicom-901",
+      "p2p_failed": [],
+      "p2p_passed": 0
+    },
+    {
+      "baseline_resolved": false,
+      "baseline_valid": true,
+      "ftp_failed_count": 2,
+      "ftp_passed": 0,
+      "grading": {
+        "environment_compatibility": {
+          "base_image": "swebench/sweb.eval.x86_64.pylint-dev_1776_astroid-1196:latest",
+          "base_image_id": "sha256:ddf6350d124714cb8cc0f100e536479fa6376130ea4ec3afbd112debac4ac9b9",
+          "constraints": [
+            "pytest<8"
+          ],
+          "installed_vtk": null,
+          "missing_libgl": false,
+          "original_numpy": null,
+          "original_pytest": "8.3.5",
+          "policy": "agentlab-python-env-v2"
+        },
+        "grade_id": "grade-ec28c3649014ac8ae076",
+        "image": "agentlab-compat/sweb.eval.x86_64.pylint-dev_1776_astroid-1196:agentlab-python-env-v2-ddf6350d124714cb",
+        "image_id": "sha256:d0c681dc3762f748afce990076efdf92c832b4bc38a4fd9b44fc3cc065d3fa7e",
+        "report": {
+          "patch_exists": true,
+          "patch_is_None": false,
+          "patch_successfully_applied": true,
+          "resolved": false,
+          "tests_status": {
+            "FAIL_TO_FAIL": {
+              "failure": [],
+              "success": []
+            },
+            "FAIL_TO_PASS": {
+              "failure": [
+                "tests/unittest_python3.py::Python3TC::test_unpacking_in_dict_getitem_uninferable",
+                "tests/unittest_python3.py::Python3TC::test_unpacking_in_dict_getitem_with_ref"
+              ],
+              "success": []
+            },
+            "PASS_TO_FAIL": {
+              "failure": [],
+              "success": []
+            },
+            "PASS_TO_PASS": {
+              "failure": [],
+              "success": [
+                "tests/unittest_python3.py::Python3TC::test_annotation_as_string",
+                "tests/unittest_python3.py::Python3TC::test_annotation_support",
+                "tests/unittest_python3.py::Python3TC::test_as_string",
+                "tests/unittest_python3.py::Python3TC::test_async_comprehensions",
+                "tests/unittest_python3.py::Python3TC::test_async_comprehensions_as_string",
+                "tests/unittest_python3.py::Python3TC::test_async_comprehensions_outside_coroutine",
+                "tests/unittest_python3.py::Python3TC::test_format_string",
+                "tests/unittest_python3.py::Python3TC::test_kwonlyargs_annotations_supper",
+                "tests/unittest_python3.py::Python3TC::test_metaclass_ancestors",
+                "tests/unittest_python3.py::Python3TC::test_metaclass_error",
+                "tests/unittest_python3.py::Python3TC::test_metaclass_imported",
+                "tests/unittest_python3.py::Python3TC::test_metaclass_multiple_keywords",
+                "tests/unittest_python3.py::Python3TC::test_metaclass_yes_leak",
+                "tests/unittest_python3.py::Python3TC::test_nested_unpacking_in_dicts",
+                "tests/unittest_python3.py::Python3TC::test_old_syntax_works",
+                "tests/unittest_python3.py::Python3TC::test_parent_metaclass",
+                "tests/unittest_python3.py::Python3TC::test_simple_metaclass",
+                "tests/unittest_python3.py::Python3TC::test_starred_notation",
+                "tests/unittest_python3.py::Python3TC::test_underscores_in_numeral_literal",
+                "tests/unittest_python3.py::Python3TC::test_unpacking_in_dict_getitem",
+                "tests/unittest_python3.py::Python3TC::test_unpacking_in_dicts",
+                "tests/unittest_python3.py::Python3TC::test_yield_from",
+                "tests/unittest_python3.py::Python3TC::test_yield_from_as_string",
+                "tests/unittest_python3.py::Python3TC::test_yield_from_is_generator"
+              ]
+            }
+          }
+        },
+        "report_path": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/campaigns/2026-10-10/baseline-calibration/logs/run_evaluation/grade-ec28c3649014ac8ae076/agentlab__environment-calibration/pylint-dev__astroid-1196/report.json",
+        "resolved": false
+      },
+      "instance_id": "pylint-dev__astroid-1196",
+      "p2p_failed": [],
+      "p2p_passed": 24
+    },
+    {
+      "baseline_resolved": false,
+      "baseline_valid": true,
+      "ftp_failed_count": 1,
+      "ftp_passed": 0,
+      "grading": {
+        "environment_compatibility": {
+          "base_image": "swebench/sweb.eval.x86_64.pylint-dev_1776_astroid-1268:latest",
+          "base_image_id": "sha256:d74f2a1e66901d51d7f8d9809838ea6fceb330b2b90a6866ff3982b83bf72245",
+          "constraints": [
+            "pytest<8"
+          ],
+          "installed_vtk": null,
+          "missing_libgl": false,
+          "original_numpy": null,
+          "original_pytest": "8.3.5",
+          "policy": "agentlab-python-env-v2"
+        },
+        "grade_id": "grade-6a376ed99d4e5c1bf032",
+        "image": "agentlab-compat/sweb.eval.x86_64.pylint-dev_1776_astroid-1268:agentlab-python-env-v2-d74f2a1e66901d51",
+        "image_id": "sha256:4d9db33c07b959113b6f3e3c36d77e47a3ad89c308663e56e0ab8c7febae8fa7",
+        "report": {
+          "patch_exists": true,
+          "patch_is_None": false,
+          "patch_successfully_applied": true,
+          "resolved": false,
+          "tests_status": {
+            "FAIL_TO_FAIL": {
+              "failure": [],
+              "success": []
+            },
+            "FAIL_TO_PASS": {
+              "failure": [
+                "tests/unittest_nodes.py::AsStringTest::test_as_string_unknown"
+              ],
+              "success": []
+            },
+            "PASS_TO_FAIL": {
+              "failure": [],
+              "success": []
+            },
+            "PASS_TO_PASS": {
+              "failure": [],
+              "success": [
+                "tests/unittest_nodes.py::AsStringTest::test_3k_annotations_and_metaclass",
+                "tests/unittest_nodes.py::AsStringTest::test_3k_as_string",
+                "tests/unittest_nodes.py::AsStringTest::test_as_string",
+                "tests/unittest_nodes.py::AsStringTest::test_as_string_for_list_containing_uninferable",
+                "tests/unittest_nodes.py::AsStringTest::test_class_def",
+                "tests/unittest_nodes.py::AsStringTest::test_ellipsis",
+                "tests/unittest_nodes.py::AsStringTest::test_f_strings",
+                "tests/unittest_nodes.py::AsStringTest::test_frozenset_as_string",
+                "tests/unittest_nodes.py::AsStringTest::test_func_signature_issue_185",
+                "tests/unittest_nodes.py::AsStringTest::test_int_attribute",
+                "tests/unittest_nodes.py::AsStringTest::test_module2_as_string",
+                "tests/unittest_nodes.py::AsStringTest::test_module_as_string",
+                "tests/unittest_nodes.py::AsStringTest::test_operator_precedence",
+                "tests/unittest_nodes.py::AsStringTest::test_slice_and_subscripts",
+                "tests/unittest_nodes.py::AsStringTest::test_slices",
+                "tests/unittest_nodes.py::AsStringTest::test_tuple_as_string",
+                "tests/unittest_nodes.py::AsStringTest::test_varargs_kwargs_as_string",
+                "tests/unittest_nodes.py::IfNodeTest::test_block_range",
+                "tests/unittest_nodes.py::IfNodeTest::test_if_elif_else_node",
+                "tests/unittest_nodes.py::IfNodeTest::test_if_sys_guard",
+                "tests/unittest_nodes.py::IfNodeTest::test_if_typing_guard",
+                "tests/unittest_nodes.py::TryExceptNodeTest::test_block_range",
+                "tests/unittest_nodes.py::TryFinallyNodeTest::test_block_range",
+                "tests/unittest_nodes.py::TryExceptFinallyNodeTest::test_block_range",
+                "tests/unittest_nodes.py::ImportNodeTest::test_absolute_import",
+                "tests/unittest_nodes.py::ImportNodeTest::test_as_string",
+                "tests/unittest_nodes.py::ImportNodeTest::test_bad_import_inference",
+                "tests/unittest_nodes.py::ImportNodeTest::test_conditional",
+                "tests/unittest_nodes.py::ImportNodeTest::test_conditional_import",
+                "tests/unittest_nodes.py::ImportNodeTest::test_from_self_resolve",
+                "tests/unittest_nodes.py::ImportNodeTest::test_import_self_resolve",
+                "tests/unittest_nodes.py::ImportNodeTest::test_more_absolute_import",
+                "tests/unittest_nodes.py::ImportNodeTest::test_real_name",
+                "tests/unittest_nodes.py::CmpNodeTest::test_as_string",
+                "tests/unittest_nodes.py::ConstNodeTest::test_bool",
+                "tests/unittest_nodes.py::ConstNodeTest::test_complex",
+                "tests/unittest_nodes.py::ConstNodeTest::test_copy",
+                "tests/unittest_nodes.py::ConstNodeTest::test_float",
+                "tests/unittest_nodes.py::ConstNodeTest::test_int",
+                "tests/unittest_nodes.py::ConstNodeTest::test_none",
+                "tests/unittest_nodes.py::ConstNodeTest::test_str",
+                "tests/unittest_nodes.py::ConstNodeTest::test_str_kind",
+                "tests/unittest_nodes.py::ConstNodeTest::test_unicode",
+                "tests/unittest_nodes.py::NameNodeTest::test_assign_to_true",
+                "tests/unittest_nodes.py::TestNamedExprNode::test_frame",
+                "tests/unittest_nodes.py::TestNamedExprNode::test_scope",
+                "tests/unittest_nodes.py::AnnAssignNodeTest::test_as_string",
+                "tests/unittest_nodes.py::AnnAssignNodeTest::test_complex",
+                "tests/unittest_nodes.py::AnnAssignNodeTest::test_primitive",
+                "tests/unittest_nodes.py::AnnAssignNodeTest::test_primitive_without_initial_value",
+                "tests/unittest_nodes.py::ArgumentsNodeTC::test_kwoargs",
+                "tests/unittest_nodes.py::ArgumentsNodeTC::test_positional_only",
+                "tests/unittest_nodes.py::UnboundMethodNodeTest::test_no_super_getattr",
+                "tests/unittest_nodes.py::BoundMethodNodeTest::test_is_property",
+                "tests/unittest_nodes.py::AliasesTest::test_aliases",
+                "tests/unittest_nodes.py::Python35AsyncTest::test_async_await_keywords",
+                "tests/unittest_nodes.py::Python35AsyncTest::test_asyncfor_as_string",
+                "tests/unittest_nodes.py::Python35AsyncTest::test_asyncwith_as_string",
+                "tests/unittest_nodes.py::Python35AsyncTest::test_await_as_string",
+                "tests/unittest_nodes.py::Python35AsyncTest::test_decorated_async_def_as_string",
+                "tests/unittest_nodes.py::ContextTest::test_list_del",
+                "tests/unittest_nodes.py::ContextTest::test_list_load",
+                "tests/unittest_nodes.py::ContextTest::test_list_store",
+                "tests/unittest_nodes.py::ContextTest::test_starred_load",
+                "tests/unittest_nodes.py::ContextTest::test_starred_store",
+                "tests/unittest_nodes.py::ContextTest::test_subscript_del",
+                "tests/unittest_nodes.py::ContextTest::test_subscript_load",
+                "tests/unittest_nodes.py::ContextTest::test_subscript_store",
+                "tests/unittest_nodes.py::ContextTest::test_tuple_load",
+                "tests/unittest_nodes.py::ContextTest::test_tuple_store",
+                "tests/unittest_nodes.py::test_unknown",
+                "tests/unittest_nodes.py::test_type_comments_with",
+                "tests/unittest_nodes.py::test_type_comments_for",
+                "tests/unittest_nodes.py::test_type_coments_assign",
+                "tests/unittest_nodes.py::test_type_comments_invalid_expression",
+                "tests/unittest_nodes.py::test_type_comments_invalid_function_comments",
+                "tests/unittest_nodes.py::test_type_comments_function",
+                "tests/unittest_nodes.py::test_type_comments_arguments",
+                "tests/unittest_nodes.py::test_type_comments_posonly_arguments",
+                "tests/unittest_nodes.py::test_correct_function_type_comment_parent",
+                "tests/unittest_nodes.py::test_is_generator_for_yield_assignments",
+                "tests/unittest_nodes.py::test_f_string_correct_line_numbering",
+                "tests/unittest_nodes.py::test_assignment_expression",
+                "tests/unittest_nodes.py::test_assignment_expression_in_functiondef",
+                "tests/unittest_nodes.py::test_get_doc",
+                "tests/unittest_nodes.py::test_parse_fstring_debug_mode",
+                "tests/unittest_nodes.py::test_parse_type_comments_with_proper_parent",
+                "tests/unittest_nodes.py::test_const_itered",
+                "tests/unittest_nodes.py::test_is_generator_for_yield_in_while",
+                "tests/unittest_nodes.py::test_is_generator_for_yield_in_if",
+                "tests/unittest_nodes.py::test_is_generator_for_yield_in_aug_assign"
+              ]
+            }
+          }
+        },
+        "report_path": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/campaigns/2026-10-10/baseline-calibration/logs/run_evaluation/grade-6a376ed99d4e5c1bf032/agentlab__environment-calibration/pylint-dev__astroid-1268/report.json",
+        "resolved": false
+      },
+      "instance_id": "pylint-dev__astroid-1268",
+      "p2p_failed": [],
+      "p2p_passed": 91
+    },
+    {
+      "baseline_resolved": false,
+      "baseline_valid": true,
+      "ftp_failed_count": 1,
+      "ftp_passed": 0,
+      "grading": {
+        "environment_compatibility": {
+          "base_image": "swebench/sweb.eval.x86_64.pylint-dev_1776_astroid-1333:latest",
+          "base_image_id": "sha256:4014d41119b96aa182d1c2b1299c3ec32a6b36ea9ef03e8e90f053b4a535b2b4",
+          "constraints": [
+            "pytest<8"
+          ],
+          "installed_vtk": null,
+          "missing_libgl": false,
+          "original_numpy": null,
+          "original_pytest": "8.3.5",
+          "policy": "agentlab-python-env-v2"
+        },
+        "grade_id": "grade-1b3feaa1df09b2355597",
+        "image": "agentlab-compat/sweb.eval.x86_64.pylint-dev_1776_astroid-1333:agentlab-python-env-v2-4014d41119b96aa1",
+        "image_id": "sha256:b762a086bcc0da4c43836a583f93737f9f2ffc0ba41e8660a003053fafd33cea",
+        "report": {
+          "patch_exists": true,
+          "patch_is_None": false,
+          "patch_successfully_applied": true,
+          "resolved": false,
+          "tests_status": {
+            "FAIL_TO_FAIL": {
+              "failure": [],
+              "success": []
+            },
+            "FAIL_TO_PASS": {
+              "failure": [
+                "tests/unittest_modutils.py::ModPathFromFileTest::test_load_packages_without_init"
+              ],
+              "success": []
+            },
+            "PASS_TO_FAIL": {
+              "failure": [],
+              "success": []
+            },
+            "PASS_TO_PASS": {
+              "failure": [],
+              "success": [
+                "tests/unittest_modutils.py::ModuleFileTest::test_find_egg_module",
+                "tests/unittest_modutils.py::ModuleFileTest::test_find_zipped_module",
+                "tests/unittest_modutils.py::LoadModuleFromNameTest::test_known_values_load_module_from_name_1",
+                "tests/unittest_modutils.py::LoadModuleFromNameTest::test_known_values_load_module_from_name_2",
+                "tests/unittest_modutils.py::LoadModuleFromNameTest::test_raise_load_module_from_name_1",
+                "tests/unittest_modutils.py::GetModulePartTest::test_get_module_part_exception",
+                "tests/unittest_modutils.py::GetModulePartTest::test_known_values_get_builtin_module_part",
+                "tests/unittest_modutils.py::GetModulePartTest::test_known_values_get_compiled_module_part",
+                "tests/unittest_modutils.py::GetModulePartTest::test_known_values_get_module_part_1",
+                "tests/unittest_modutils.py::GetModulePartTest::test_known_values_get_module_part_2",
+                "tests/unittest_modutils.py::GetModulePartTest::test_known_values_get_module_part_3",
+                "tests/unittest_modutils.py::ModPathFromFileTest::test_import_symlink_both_outside_of_path",
+                "tests/unittest_modutils.py::ModPathFromFileTest::test_import_symlink_with_source_outside_of_path",
+                "tests/unittest_modutils.py::ModPathFromFileTest::test_known_values_modpath_from_file_1",
+                "tests/unittest_modutils.py::ModPathFromFileTest::test_load_from_module_symlink_on_symlinked_paths_in_syspath",
+                "tests/unittest_modutils.py::ModPathFromFileTest::test_raise_modpath_from_file_exception",
+                "tests/unittest_modutils.py::LoadModuleFromPathTest::test_do_not_load_twice",
+                "tests/unittest_modutils.py::FileFromModPathTest::test_builtin",
+                "tests/unittest_modutils.py::FileFromModPathTest::test_site_packages",
+                "tests/unittest_modutils.py::FileFromModPathTest::test_std_lib",
+                "tests/unittest_modutils.py::FileFromModPathTest::test_unexisting",
+                "tests/unittest_modutils.py::FileFromModPathTest::test_unicode_in_package_init",
+                "tests/unittest_modutils.py::GetSourceFileTest::test",
+                "tests/unittest_modutils.py::GetSourceFileTest::test_raise",
+                "tests/unittest_modutils.py::StandardLibModuleTest::test_4",
+                "tests/unittest_modutils.py::StandardLibModuleTest::test_builtin",
+                "tests/unittest_modutils.py::StandardLibModuleTest::test_builtins",
+                "tests/unittest_modutils.py::StandardLibModuleTest::test_custom_path",
+                "tests/unittest_modutils.py::StandardLibModuleTest::test_datetime",
+                "tests/unittest_modutils.py::StandardLibModuleTest::test_failing_edge_cases",
+                "tests/unittest_modutils.py::StandardLibModuleTest::test_nonstandard",
+                "tests/unittest_modutils.py::StandardLibModuleTest::test_unknown",
+                "tests/unittest_modutils.py::IsRelativeTest::test_deep_relative",
+                "tests/unittest_modutils.py::IsRelativeTest::test_deep_relative2",
+                "tests/unittest_modutils.py::IsRelativeTest::test_deep_relative3",
+                "tests/unittest_modutils.py::IsRelativeTest::test_deep_relative4",
+                "tests/unittest_modutils.py::IsRelativeTest::test_is_relative_bad_path",
+                "tests/unittest_modutils.py::IsRelativeTest::test_known_values_is_relative_1",
+                "tests/unittest_modutils.py::IsRelativeTest::test_known_values_is_relative_3",
+                "tests/unittest_modutils.py::IsRelativeTest::test_known_values_is_relative_4",
+                "tests/unittest_modutils.py::IsRelativeTest::test_known_values_is_relative_5",
+                "tests/unittest_modutils.py::GetModuleFilesTest::test_get_all_files",
+                "tests/unittest_modutils.py::GetModuleFilesTest::test_get_module_files_1",
+                "tests/unittest_modutils.py::GetModuleFilesTest::test_load_module_set_attribute",
+                "tests/unittest_modutils.py::ExtensionPackageWhitelistTest::test_is_module_name_part_of_extension_package_whitelist_success",
+                "tests/unittest_modutils.py::ExtensionPackageWhitelistTest::test_is_module_name_part_of_extension_package_whitelist_true"
+              ]
+            }
+          }
+        },
+        "report_path": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/campaigns/2026-10-10/baseline-calibration/logs/run_evaluation/grade-1b3feaa1df09b2355597/agentlab__environment-calibration/pylint-dev__astroid-1333/report.json",
+        "resolved": false
+      },
+      "instance_id": "pylint-dev__astroid-1333",
+      "p2p_failed": [],
+      "p2p_passed": 46
+    },
+    {
+      "baseline_resolved": false,
+      "baseline_valid": true,
+      "ftp_failed_count": 1,
+      "ftp_passed": 0,
+      "grading": {
+        "environment_compatibility": {
+          "base_image": "swebench/sweb.eval.x86_64.pylint-dev_1776_astroid-1866:latest",
+          "base_image_id": "sha256:f80f6f74c03a54262d6e7b368453ad2cdc35991b4b7b88f3882f1ed11e484269",
+          "constraints": [
+            "pytest<8"
+          ],
+          "installed_vtk": null,
+          "missing_libgl": false,
+          "original_numpy": null,
+          "original_pytest": "8.3.5",
+          "policy": "agentlab-python-env-v2"
+        },
+        "grade_id": "grade-4dcf2ed45f8fc8a5f9de",
+        "image": "agentlab-compat/sweb.eval.x86_64.pylint-dev_1776_astroid-1866:agentlab-python-env-v2-f80f6f74c03a5426",
+        "image_id": "sha256:167e0c8e5f85de9434ed48364e259e9a1763acb6bd86dad77823ff9cc9de5d5e",
+        "report": {
+          "patch_exists": true,
+          "patch_is_None": false,
+          "patch_successfully_applied": true,
+          "resolved": false,
+          "tests_status": {
+            "FAIL_TO_FAIL": {
+              "failure": [],
+              "success": []
+            },
+            "FAIL_TO_PASS": {
+              "failure": [
+                "tests/unittest_brain_builtin.py::TestStringNodes::test_string_format_uninferable[\\n"
+              ],
+              "success": []
+            },
+            "PASS_TO_FAIL": {
+              "failure": [],
+              "success": []
+            },
+            "PASS_TO_PASS": {
+              "failure": [],
+              "success": [
+                "tests/unittest_brain_builtin.py::BuiltinsTest::test_infer_property",
+                "tests/unittest_brain_builtin.py::TestStringNodes::test_string_format[empty-indexes]",
+                "tests/unittest_brain_builtin.py::TestStringNodes::test_string_format[numbered-indexes]",
+                "tests/unittest_brain_builtin.py::TestStringNodes::test_string_format[named-indexes]",
+                "tests/unittest_brain_builtin.py::TestStringNodes::test_string_format[numbered-indexes-from-positional]",
+                "tests/unittest_brain_builtin.py::TestStringNodes::test_string_format[named-indexes-from-keyword]",
+                "tests/unittest_brain_builtin.py::TestStringNodes::test_string_format[mixed-indexes-from-mixed]",
+                "tests/unittest_brain_builtin.py::TestStringNodes::test_string_format[empty-indexes-on-variable]",
+                "tests/unittest_brain_builtin.py::TestStringNodes::test_string_format_uninferable[\"I",
+                "tests/unittest_brain_builtin.py::TestStringNodes::test_string_format_with_specs"
+              ]
+            }
+          }
+        },
+        "report_path": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/campaigns/2026-10-10/baseline-calibration/logs/run_evaluation/grade-4dcf2ed45f8fc8a5f9de/agentlab__environment-calibration/pylint-dev__astroid-1866/report.json",
+        "resolved": false
+      },
+      "instance_id": "pylint-dev__astroid-1866",
+      "p2p_failed": [],
+      "p2p_passed": 10
+    },
+    {
+      "baseline_resolved": false,
+      "baseline_valid": true,
+      "ftp_failed_count": 1,
+      "ftp_passed": 0,
+      "grading": {
+        "environment_compatibility": {
+          "base_image": "swebench/sweb.eval.x86_64.pylint-dev_1776_astroid-1978:latest",
+          "base_image_id": "sha256:c8c32dfa1bb2ac5bf5b52e2c96fbd18b0a3a8a864b30e757b03f5a79a6e6a685",
+          "constraints": [
+            "pytest<8"
+          ],
+          "installed_vtk": null,
+          "missing_libgl": false,
+          "original_numpy": null,
+          "original_pytest": "8.3.5",
+          "policy": "agentlab-python-env-v2"
+        },
+        "grade_id": "grade-303d96b2e429997b5478",
+        "image": "agentlab-compat/sweb.eval.x86_64.pylint-dev_1776_astroid-1978:agentlab-python-env-v2-c8c32dfa1bb2ac5b",
+        "image_id": "sha256:c5ee75dab218c50fb4e57ccb68485843ca6392c30844b14aaf09e032d5c56f8c",
+        "report": {
+          "patch_exists": true,
+          "patch_is_None": false,
+          "patch_successfully_applied": true,
+          "resolved": false,
+          "tests_status": {
+            "FAIL_TO_FAIL": {
+              "failure": [],
+              "success": []
+            },
+            "FAIL_TO_PASS": {
+              "failure": [
+                "tests/unittest_raw_building.py::test_build_module_getattr_catch_output"
+              ],
+              "success": []
+            },
+            "PASS_TO_FAIL": {
+              "failure": [],
+              "success": []
+            },
+            "PASS_TO_PASS": {
+              "failure": [],
+              "success": [
+                "tests/unittest_raw_building.py::RawBuildingTC::test_attach_dummy_node",
+                "tests/unittest_raw_building.py::RawBuildingTC::test_build_class",
+                "tests/unittest_raw_building.py::RawBuildingTC::test_build_from_import",
+                "tests/unittest_raw_building.py::RawBuildingTC::test_build_function",
+                "tests/unittest_raw_building.py::RawBuildingTC::test_build_function_args",
+                "tests/unittest_raw_building.py::RawBuildingTC::test_build_function_deepinspect_deprecation",
+                "tests/unittest_raw_building.py::RawBuildingTC::test_build_function_defaults",
+                "tests/unittest_raw_building.py::RawBuildingTC::test_build_function_kwonlyargs",
+                "tests/unittest_raw_building.py::RawBuildingTC::test_build_function_posonlyargs",
+                "tests/unittest_raw_building.py::RawBuildingTC::test_build_module",
+                "tests/unittest_raw_building.py::RawBuildingTC::test_io_is__io",
+                "tests/unittest_raw_building.py::RawBuildingTC::test_module_object_with_broken_getattr"
+              ]
+            }
+          }
+        },
+        "report_path": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/campaigns/2026-10-10/baseline-calibration/logs/run_evaluation/grade-303d96b2e429997b5478/agentlab__environment-calibration/pylint-dev__astroid-1978/report.json",
+        "resolved": false
+      },
+      "instance_id": "pylint-dev__astroid-1978",
+      "p2p_failed": [],
+      "p2p_passed": 12
+    },
+    {
+      "baseline_resolved": false,
+      "baseline_valid": true,
+      "ftp_failed_count": 1,
+      "ftp_passed": 0,
+      "grading": {
+        "environment_compatibility": {
+          "base_image": "swebench/sweb.eval.x86_64.pyvista_1776_pyvista-4315:latest",
+          "base_image_id": "sha256:a4db159e27765081415adca36618f098657ed77ea3f8b5b384e0a5c17cccbabb",
+          "constraints": [],
+          "installed_vtk": "9.3.1",
+          "missing_libgl": true,
+          "original_numpy": "1.24.4",
+          "original_pytest": "7.3.2",
+          "policy": "agentlab-python-env-v2"
+        },
+        "grade_id": "grade-a72eb0a678811c470e47",
+        "image": "agentlab-compat/sweb.eval.x86_64.pyvista_1776_pyvista-4315:agentlab-python-env-v2-a4db159e27765081",
+        "image_id": "sha256:ac1a54a0d60d0a1b4a996f9e458e90c7d3f743b5ebbe79ddee07f15b2c93e179",
+        "report": {
+          "patch_exists": true,
+          "patch_is_None": false,
+          "patch_successfully_applied": true,
+          "resolved": false,
+          "tests_status": {
+            "FAIL_TO_FAIL": {
+              "failure": [],
+              "success": []
+            },
+            "FAIL_TO_PASS": {
+              "failure": [
+                "tests/test_grid.py::test_create_rectilinear_grid_from_specs"
+              ],
+              "success": []
+            },
+            "PASS_TO_FAIL": {
+              "failure": [],
+              "success": []
+            },
+            "PASS_TO_PASS": {
+              "failure": [],
+              "success": [
+                "tests/test_grid.py::test_volume",
+                "tests/test_grid.py::test_init_from_polydata",
+                "tests/test_grid.py::test_init_from_structured",
+                "tests/test_grid.py::test_init_from_unstructured",
+                "tests/test_grid.py::test_init_from_numpy_arrays",
+                "tests/test_grid.py::test_init_bad_input",
+                "tests/test_grid.py::test_init_from_arrays[False]",
+                "tests/test_grid.py::test_init_from_arrays[True]",
+                "tests/test_grid.py::test_init_from_dict[False-False]",
+                "tests/test_grid.py::test_init_from_dict[False-True]",
+                "tests/test_grid.py::test_init_from_dict[True-False]",
+                "tests/test_grid.py::test_init_from_dict[True-True]",
+                "tests/test_grid.py::test_init_polyhedron",
+                "tests/test_grid.py::test_cells_dict_hexbeam_file",
+                "tests/test_grid.py::test_cells_dict_variable_length",
+                "tests/test_grid.py::test_cells_dict_empty_grid",
+                "tests/test_grid.py::test_cells_dict_alternating_cells",
+                "tests/test_grid.py::test_destructor",
+                "tests/test_grid.py::test_surface_indices",
+                "tests/test_grid.py::test_extract_feature_edges",
+                "tests/test_grid.py::test_triangulate_inplace",
+                "tests/test_grid.py::test_save[.vtu-True]",
+                "tests/test_grid.py::test_save[.vtu-False]",
+                "tests/test_grid.py::test_save[.vtk-True]",
+                "tests/test_grid.py::test_save[.vtk-False]",
+                "tests/test_grid.py::test_pathlib_read_write",
+                "tests/test_grid.py::test_init_bad_filename",
+                "tests/test_grid.py::test_save_bad_extension",
+                "tests/test_grid.py::test_linear_copy",
+                "tests/test_grid.py::test_linear_copy_surf_elem",
+                "tests/test_grid.py::test_extract_cells[True]",
+                "tests/test_grid.py::test_extract_cells[False]",
+                "tests/test_grid.py::test_merge",
+                "tests/test_grid.py::test_merge_not_main",
+                "tests/test_grid.py::test_merge_list",
+                "tests/test_grid.py::test_merge_invalid",
+                "tests/test_grid.py::test_init_structured_raise",
+                "tests/test_grid.py::test_init_structured",
+                "tests/test_grid.py::test_no_copy_polydata_init",
+                "tests/test_grid.py::test_no_copy_polydata_points_setter",
+                "tests/test_grid.py::test_no_copy_structured_mesh_init",
+                "tests/test_grid.py::test_no_copy_structured_mesh_points_setter",
+                "tests/test_grid.py::test_no_copy_pointset_init",
+                "tests/test_grid.py::test_no_copy_pointset_points_setter",
+                "tests/test_grid.py::test_no_copy_unstructured_grid_points_setter",
+                "tests/test_grid.py::test_no_copy_rectilinear_grid",
+                "tests/test_grid.py::test_grid_repr",
+                "tests/test_grid.py::test_slice_structured",
+                "tests/test_grid.py::test_invalid_init_structured",
+                "tests/test_grid.py::test_save_structured[.vtk-True]",
+                "tests/test_grid.py::test_save_structured[.vtk-False]",
+                "tests/test_grid.py::test_save_structured[.vts-True]",
+                "tests/test_grid.py::test_save_structured[.vts-False]",
+                "tests/test_grid.py::test_load_structured_bad_filename",
+                "tests/test_grid.py::test_instantiate_by_filename",
+                "tests/test_grid.py::test_create_rectilinear_after_init",
+                "tests/test_grid.py::test_create_rectilinear_grid_from_file",
+                "tests/test_grid.py::test_read_rectilinear_grid_from_file",
+                "tests/test_grid.py::test_read_rectilinear_grid_from_pathlib",
+                "tests/test_grid.py::test_raise_rectilinear_grid_non_unique",
+                "tests/test_grid.py::test_cast_rectilinear_grid",
+                "tests/test_grid.py::test_create_uniform_grid_from_specs",
+                "tests/test_grid.py::test_uniform_grid_invald_args",
+                "tests/test_grid.py::test_uniform_setters",
+                "tests/test_grid.py::test_create_uniform_grid_from_file",
+                "tests/test_grid.py::test_read_uniform_grid_from_file",
+                "tests/test_grid.py::test_read_uniform_grid_from_pathlib",
+                "tests/test_grid.py::test_cast_uniform_to_structured",
+                "tests/test_grid.py::test_cast_uniform_to_rectilinear",
+                "tests/test_grid.py::test_uniform_grid_to_tetrahedra",
+                "tests/test_grid.py::test_fft_and_rfft",
+                "tests/test_grid.py::test_fft_low_pass",
+                "tests/test_grid.py::test_fft_high_pass",
+                "tests/test_grid.py::test_save_rectilinear[.vtk-True]",
+                "tests/test_grid.py::test_save_rectilinear[.vtk-False]",
+                "tests/test_grid.py::test_save_rectilinear[.vtr-True]",
+                "tests/test_grid.py::test_save_rectilinear[.vtr-False]",
+                "tests/test_grid.py::test_save_uniform[.vtk-True]",
+                "tests/test_grid.py::test_save_uniform[.vtk-False]",
+                "tests/test_grid.py::test_save_uniform[.vti-True]",
+                "tests/test_grid.py::test_save_uniform[.vti-False]",
+                "tests/test_grid.py::test_grid_points",
+                "tests/test_grid.py::test_grid_extract_selection_points",
+                "tests/test_grid.py::test_gaussian_smooth",
+                "tests/test_grid.py::test_remove_cells[ind0]",
+                "tests/test_grid.py::test_remove_cells[ind1]",
+                "tests/test_grid.py::test_remove_cells[ind2]",
+                "tests/test_grid.py::test_remove_cells_not_inplace[ind0]",
+                "tests/test_grid.py::test_remove_cells_not_inplace[ind1]",
+                "tests/test_grid.py::test_remove_cells_not_inplace[ind2]",
+                "tests/test_grid.py::test_remove_cells_invalid",
+                "tests/test_grid.py::test_hide_cells[ind0]",
+                "tests/test_grid.py::test_hide_cells[ind1]",
+                "tests/test_grid.py::test_hide_cells[ind2]",
+                "tests/test_grid.py::test_hide_points[ind0]",
+                "tests/test_grid.py::test_hide_points[ind1]",
+                "tests/test_grid.py::test_hide_points[ind2]",
+                "tests/test_grid.py::test_set_extent",
+                "tests/test_grid.py::test_UnstructuredGrid_cast_to_explicit_structured_grid",
+                "tests/test_grid.py::test_ExplicitStructuredGrid_init",
+                "tests/test_grid.py::test_ExplicitStructuredGrid_cast_to_unstructured_grid",
+                "tests/test_grid.py::test_ExplicitStructuredGrid_save",
+                "tests/test_grid.py::test_ExplicitStructuredGrid_hide_cells",
+                "tests/test_grid.py::test_ExplicitStructuredGrid_show_cells",
+                "tests/test_grid.py::test_ExplicitStructuredGrid_dimensions",
+                "tests/test_grid.py::test_ExplicitStructuredGrid_visible_bounds",
+                "tests/test_grid.py::test_ExplicitStructuredGrid_cell_id",
+                "tests/test_grid.py::test_ExplicitStructuredGrid_cell_coords",
+                "tests/test_grid.py::test_ExplicitStructuredGrid_neighbors",
+                "tests/test_grid.py::test_ExplicitStructuredGrid_compute_connectivity",
+                "tests/test_grid.py::test_ExplicitStructuredGrid_compute_connections",
+                "tests/test_grid.py::test_ExplicitStructuredGrid_raise_init",
+                "tests/test_grid.py::test_copy_no_copy_wrap_object",
+                "tests/test_grid.py::test_copy_no_copy_wrap_object_vtk9"
+              ]
+            }
+          }
+        },
+        "report_path": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/campaigns/2026-10-10/baseline-calibration/logs/run_evaluation/grade-a72eb0a678811c470e47/agentlab__environment-calibration/pyvista__pyvista-4315/report.json",
+        "resolved": false
+      },
+      "instance_id": "pyvista__pyvista-4315",
+      "p2p_failed": [],
+      "p2p_passed": 114
+    },
+    {
+      "baseline_resolved": false,
+      "baseline_valid": true,
+      "ftp_failed_count": 1,
+      "ftp_passed": 0,
+      "grading": {
+        "environment_compatibility": {
+          "base_image": "swebench/sweb.eval.x86_64.sqlfluff_1776_sqlfluff-1517:latest",
+          "base_image_id": "sha256:6e93dc479c481210c7a9b8ee6662288bd6b8220203a43074e46b0764729a653b",
+          "constraints": [
+            "pytest<8"
+          ],
+          "installed_vtk": null,
+          "missing_libgl": false,
+          "original_numpy": null,
+          "original_pytest": "8.3.3",
+          "policy": "agentlab-python-env-v2"
+        },
+        "grade_id": "grade-53a5d31f26292f786a39",
+        "image": "agentlab-compat/sweb.eval.x86_64.sqlfluff_1776_sqlfluff-1517:agentlab-python-env-v2-6e93dc479c481210",
+        "image_id": "sha256:63c01d0170ee8a22d2335b88b9586e735fcf708098c3c176956c774db4fd646b",
+        "report": {
+          "patch_exists": true,
+          "patch_is_None": false,
+          "patch_successfully_applied": true,
+          "resolved": false,
+          "tests_status": {
+            "FAIL_TO_FAIL": {
+              "failure": [],
+              "success": []
+            },
+            "FAIL_TO_PASS": {
+              "failure": [
+                "test/dialects/ansi_test.py::test__dialect__ansi_multiple_semicolons[select"
+              ],
+              "success": []
+            },
+            "PASS_TO_FAIL": {
+              "failure": [],
+              "success": []
+            },
+            "PASS_TO_PASS": {
+              "failure": [],
+              "success": [
+                "test/dialects/ansi_test.py::test__dialect__ansi__file_lex[a",
+                "test/dialects/ansi_test.py::test__dialect__ansi__file_lex[b.c-res1]",
+                "test/dialects/ansi_test.py::test__dialect__ansi__file_lex[abc",
+                "test/dialects/ansi_test.py::test__dialect__ansi_specific_segment_parses[SelectKeywordSegment-select]",
+                "test/dialects/ansi_test.py::test__dialect__ansi_specific_segment_parses[NakedIdentifierSegment-online_sales]",
+                "test/dialects/ansi_test.py::test__dialect__ansi_specific_segment_parses[BareFunctionSegment-current_timestamp]",
+                "test/dialects/ansi_test.py::test__dialect__ansi_specific_segment_parses[FunctionSegment-current_timestamp()]",
+                "test/dialects/ansi_test.py::test__dialect__ansi_specific_segment_parses[NumericLiteralSegment-1000.0]",
+                "test/dialects/ansi_test.py::test__dialect__ansi_specific_segment_parses[ExpressionSegment-online_sales",
+                "test/dialects/ansi_test.py::test__dialect__ansi_specific_segment_parses[IntervalExpressionSegment-INTERVAL",
+                "test/dialects/ansi_test.py::test__dialect__ansi_specific_segment_parses[ExpressionSegment-CASE",
+                "test/dialects/ansi_test.py::test__dialect__ansi_specific_segment_parses[ExpressionSegment-CAST(ROUND(online_sales",
+                "test/dialects/ansi_test.py::test__dialect__ansi_specific_segment_parses[ExpressionSegment-name",
+                "test/dialects/ansi_test.py::test__dialect__ansi_specific_segment_parses[SelectClauseElementSegment-MIN",
+                "test/dialects/ansi_test.py::test__dialect__ansi_specific_segment_parses[ExpressionSegment-DATE_ADD(CURRENT_DATE('America/New_York'),",
+                "test/dialects/ansi_test.py::test__dialect__ansi_specific_segment_parses[ExpressionSegment-my_array[1]]",
+                "test/dialects/ansi_test.py::test__dialect__ansi_specific_segment_parses[ExpressionSegment-my_array[OFFSET(1)]]",
+                "test/dialects/ansi_test.py::test__dialect__ansi_specific_segment_parses[ExpressionSegment-my_array[5:8]]",
+                "test/dialects/ansi_test.py::test__dialect__ansi_specific_segment_parses[ExpressionSegment-4",
+                "test/dialects/ansi_test.py::test__dialect__ansi_specific_segment_parses[ExpressionSegment-bits[OFFSET(0)]",
+                "test/dialects/ansi_test.py::test__dialect__ansi_specific_segment_parses[SelectClauseElementSegment-(count_18_24",
+                "test/dialects/ansi_test.py::test__dialect__ansi_specific_segment_parses[ExpressionSegment-count_18_24",
+                "test/dialects/ansi_test.py::test__dialect__ansi_specific_segment_parses[SelectStatementSegment-SELECT",
+                "test/dialects/ansi_test.py::test__dialect__ansi_specific_segment_parses[SelectClauseElementSegment-t.val/t.id]",
+                "test/dialects/ansi_test.py::test__dialect__ansi_specific_segment_parses[SelectClauseElementSegment-CAST(num",
+                "test/dialects/ansi_test.py::test__dialect__ansi_specific_segment_parses[SelectClauseElementSegment-a.*]",
+                "test/dialects/ansi_test.py::test__dialect__ansi_specific_segment_parses[SelectClauseElementSegment-a.b.*]",
+                "test/dialects/ansi_test.py::test__dialect__ansi_specific_segment_parses[SelectClauseElementSegment-a.b.c.*]",
+                "test/dialects/ansi_test.py::test__dialect__ansi_specific_segment_parses[ObjectReferenceSegment-a..c.*]",
+                "test/dialects/ansi_test.py::test__dialect__ansi_specific_segment_parses[SelectClauseElementSegment--some_variable]",
+                "test/dialects/ansi_test.py::test__dialect__ansi_specific_segment_parses[SelectClauseElementSegment--",
+                "test/dialects/ansi_test.py::test__dialect__ansi_specific_segment_parses[ExpressionSegment-concat(left(uaid,",
+                "test/dialects/ansi_test.py::test__dialect__ansi_specific_segment_parses[ExpressionSegment-c",
+                "test/dialects/ansi_test.py::test__dialect__ansi_specific_segment_parses[SelectClauseElementSegment-c",
+                "test/dialects/ansi_test.py::test__dialect__ansi_specific_segment_parses[ExpressionSegment-NULL::INT]",
+                "test/dialects/ansi_test.py::test__dialect__ansi_specific_segment_parses[SelectClauseElementSegment-NULL::INT",
+                "test/dialects/ansi_test.py::test__dialect__ansi_specific_segment_parses[TruncateStatementSegment-TRUNCATE",
+                "test/dialects/ansi_test.py::test__dialect__ansi_specific_segment_not_match[ObjectReferenceSegment-\\n",
+                "test/dialects/ansi_test.py::test__dialect__ansi_specific_segment_not_parse[SELECT",
+                "test/dialects/ansi_test.py::test__dialect__ansi_is_whitespace",
+                "test/dialects/ansi_test.py::test__dialect__ansi_parse_indented_joins[select",
+                "test/dialects/ansi_test.py::test__dialect__ansi_multiple_semicolons[;;-Line"
+              ]
+            }
+          }
+        },
+        "report_path": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/campaigns/2026-10-10/baseline-calibration/logs/run_evaluation/grade-53a5d31f26292f786a39/agentlab__environment-calibration/sqlfluff__sqlfluff-1517/report.json",
+        "resolved": false
+      },
+      "instance_id": "sqlfluff__sqlfluff-1517",
+      "p2p_failed": [],
+      "p2p_passed": 42
+    },
+    {
+      "baseline_resolved": false,
+      "baseline_valid": true,
+      "ftp_failed_count": 1,
+      "ftp_passed": 0,
+      "grading": {
+        "environment_compatibility": {
+          "base_image": "swebench/sweb.eval.x86_64.sqlfluff_1776_sqlfluff-1625:latest",
+          "base_image_id": "sha256:b61e33ddbf217f64b2ce29abc39aa9e577e0eacdbcd1b885d78e4ecdfaff9069",
+          "constraints": [
+            "pytest<8"
+          ],
+          "installed_vtk": null,
+          "missing_libgl": false,
+          "original_numpy": null,
+          "original_pytest": "8.3.3",
+          "policy": "agentlab-python-env-v2"
+        },
+        "grade_id": "grade-1d3b3f8be71bf69e5c9f",
+        "image": "agentlab-compat/sweb.eval.x86_64.sqlfluff_1776_sqlfluff-1625:agentlab-python-env-v2-b61e33ddbf217f64",
+        "image_id": "sha256:a2c2dbd7e594617a8d33092b662fb7dc310dd2c2382a1390b003b15787cb60ca",
+        "report": {
+          "patch_exists": true,
+          "patch_is_None": false,
+          "patch_successfully_applied": true,
+          "resolved": false,
+          "tests_status": {
+            "FAIL_TO_FAIL": {
+              "failure": [],
+              "success": []
+            },
+            "FAIL_TO_PASS": {
+              "failure": [
+                "test/cli/commands_test.py::test__cli__command_directed"
+              ],
+              "success": []
+            },
+            "PASS_TO_FAIL": {
+              "failure": [],
+              "success": []
+            },
+            "PASS_TO_PASS": {
+              "failure": [],
+              "success": [
+                "test/cli/commands_test.py::test__cli__command_dialect",
+                "test/cli/commands_test.py::test__cli__command_dialect_legacy",
+                "test/cli/commands_test.py::test__cli__command_lint_stdin[command0]",
+                "test/cli/commands_test.py::test__cli__command_lint_stdin[command1]",
+                "test/cli/commands_test.py::test__cli__command_lint_stdin[command2]",
+                "test/cli/commands_test.py::test__cli__command_lint_stdin[command3]",
+                "test/cli/commands_test.py::test__cli__command_lint_parse[command0]",
+                "test/cli/commands_test.py::test__cli__command_lint_parse[command1]",
+                "test/cli/commands_test.py::test__cli__command_lint_parse[command2]",
+                "test/cli/commands_test.py::test__cli__command_lint_parse[command3]",
+                "test/cli/commands_test.py::test__cli__command_lint_parse[command4]",
+                "test/cli/commands_test.py::test__cli__command_lint_parse[command5]",
+                "test/cli/commands_test.py::test__cli__command_lint_parse[command6]",
+                "test/cli/commands_test.py::test__cli__command_lint_parse[command7]",
+                "test/cli/commands_test.py::test__cli__command_lint_parse[command8]",
+                "test/cli/commands_test.py::test__cli__command_lint_parse[command9]",
+                "test/cli/commands_test.py::test__cli__command_lint_parse[command10]",
+                "test/cli/commands_test.py::test__cli__command_lint_parse[command11]",
+                "test/cli/commands_test.py::test__cli__command_lint_parse[command12]",
+                "test/cli/commands_test.py::test__cli__command_lint_parse[command13]",
+                "test/cli/commands_test.py::test__cli__command_lint_parse[command14]",
+                "test/cli/commands_test.py::test__cli__command_lint_parse[command15]",
+                "test/cli/commands_test.py::test__cli__command_lint_parse[command16]",
+                "test/cli/commands_test.py::test__cli__command_lint_parse[command17]",
+                "test/cli/commands_test.py::test__cli__command_lint_parse[command18]",
+                "test/cli/commands_test.py::test__cli__command_lint_parse[command19]",
+                "test/cli/commands_test.py::test__cli__command_lint_parse[command20]",
+                "test/cli/commands_test.py::test__cli__command_lint_parse[command21]",
+                "test/cli/commands_test.py::test__cli__command_lint_parse_with_retcode[command0-1]",
+                "test/cli/commands_test.py::test__cli__command_lint_parse_with_retcode[command1-1]",
+                "test/cli/commands_test.py::test__cli__command_lint_parse_with_retcode[command2-1]",
+                "test/cli/commands_test.py::test__cli__command_lint_warning_explicit_file_ignored",
+                "test/cli/commands_test.py::test__cli__command_lint_skip_ignore_files",
+                "test/cli/commands_test.py::test__cli__command_versioning",
+                "test/cli/commands_test.py::test__cli__command_version",
+                "test/cli/commands_test.py::test__cli__command_rules",
+                "test/cli/commands_test.py::test__cli__command_dialects",
+                "test/cli/commands_test.py::test__cli__command__fix[L001-test/fixtures/linter/indentation_errors.sql]",
+                "test/cli/commands_test.py::test__cli__command__fix[L008-test/fixtures/linter/whitespace_errors.sql]",
+                "test/cli/commands_test.py::test__cli__command__fix[L008-test/fixtures/linter/indentation_errors.sql]",
+                "test/cli/commands_test.py::test__cli__command__fix[L003-test/fixtures/linter/indentation_error_hard.sql]",
+                "test/cli/commands_test.py::test__cli__command_fix_stdin[select",
+                "test/cli/commands_test.py::test__cli__command_fix_stdin[",
+                "test/cli/commands_test.py::test__cli__command_fix_stdin[SELECT",
+                "test/cli/commands_test.py::test__cli__command_fix_stdin_logging_to_stderr",
+                "test/cli/commands_test.py::test__cli__command_fix_stdin_safety",
+                "test/cli/commands_test.py::test__cli__command_fix_stdin_error_exit_code[create",
+                "test/cli/commands_test.py::test__cli__command_fix_stdin_error_exit_code[select",
+                "test/cli/commands_test.py::test__cli__command__fix_no_force[L001-test/fixtures/linter/indentation_errors.sql-y-0-0]",
+                "test/cli/commands_test.py::test__cli__command__fix_no_force[L001-test/fixtures/linter/indentation_errors.sql-n-65-1]",
+                "test/cli/commands_test.py::test__cli__command_parse_serialize_from_stdin[yaml]",
+                "test/cli/commands_test.py::test__cli__command_parse_serialize_from_stdin[json]",
+                "test/cli/commands_test.py::test__cli__command_lint_serialize_from_stdin[select",
+                "test/cli/commands_test.py::test__cli__command_lint_serialize_from_stdin[SElect",
+                "test/cli/commands_test.py::test__cli__command_fail_nice_not_found[command0]",
+                "test/cli/commands_test.py::test__cli__command_fail_nice_not_found[command1]",
+                "test/cli/commands_test.py::test__cli__command_lint_serialize_multiple_files[yaml]",
+                "test/cli/commands_test.py::test__cli__command_lint_serialize_multiple_files[json]",
+                "test/cli/commands_test.py::test__cli__command_lint_serialize_multiple_files[github-annotation]",
+                "test/cli/commands_test.py::test__cli__command_lint_serialize_github_annotation",
+                "test/cli/commands_test.py::test___main___help",
+                "test/cli/commands_test.py::test_encoding[utf-8-ascii]",
+                "test/cli/commands_test.py::test_encoding[utf-8-sig-UTF-8-SIG]",
+                "test/cli/commands_test.py::test_encoding[utf-32-UTF-32]"
+              ]
+            }
+          }
+        },
+        "report_path": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/campaigns/2026-10-10/baseline-calibration/logs/run_evaluation/grade-1d3b3f8be71bf69e5c9f/agentlab__environment-calibration/sqlfluff__sqlfluff-1625/report.json",
+        "resolved": false
+      },
+      "instance_id": "sqlfluff__sqlfluff-1625",
+      "p2p_failed": [],
+      "p2p_passed": 64
+    },
+    {
+      "baseline_resolved": false,
+      "baseline_valid": true,
+      "ftp_failed_count": 1,
+      "ftp_passed": 0,
+      "grading": {
+        "environment_compatibility": {
+          "base_image": "swebench/sweb.eval.x86_64.sqlfluff_1776_sqlfluff-1733:latest",
+          "base_image_id": "sha256:b440a9c4befe45341ce69f1d4166335b749a28ea8414fdd61dcf715b92d9375e",
+          "constraints": [
+            "pytest<8"
+          ],
+          "installed_vtk": null,
+          "missing_libgl": false,
+          "original_numpy": null,
+          "original_pytest": "8.3.3",
+          "policy": "agentlab-python-env-v2"
+        },
+        "grade_id": "grade-dc1861d131faec539c04",
+        "image": "agentlab-compat/sweb.eval.x86_64.sqlfluff_1776_sqlfluff-1733:agentlab-python-env-v2-b440a9c4befe4534",
+        "image_id": "sha256:24dda65bcdda1c116dfcd4aa4f6ac3efaa79bf64e62cca1abec149dd7c3a3a03",
+        "report": {
+          "patch_exists": true,
+          "patch_is_None": false,
+          "patch_successfully_applied": true,
+          "resolved": false,
+          "tests_status": {
+            "FAIL_TO_FAIL": {
+              "failure": [],
+              "success": []
+            },
+            "FAIL_TO_PASS": {
+              "failure": [
+                "test/rules/std_L003_L036_L039_combo_test.py::test__rules__std_L003_L036_L039"
+              ],
+              "success": []
+            },
+            "PASS_TO_FAIL": {
+              "failure": [],
+              "success": []
+            },
+            "PASS_TO_PASS": {
+              "failure": [],
+              "success": [
+                "test/rules/std_L016_L36_combo_test.py::test__rules__std_L016_L036_long_line_lint",
+                "test/rules/std_L016_L36_combo_test.py::test__rules__std_L016_L036_long_line_fix",
+                "test/rules/std_L016_L36_combo_test.py::test__rules__std_L016_L036_long_line_fix2"
+              ]
+            }
+          }
+        },
+        "report_path": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/campaigns/2026-10-10/baseline-calibration/logs/run_evaluation/grade-dc1861d131faec539c04/agentlab__environment-calibration/sqlfluff__sqlfluff-1733/report.json",
+        "resolved": false
+      },
+      "instance_id": "sqlfluff__sqlfluff-1733",
+      "p2p_failed": [],
+      "p2p_passed": 3
+    },
+    {
+      "baseline_resolved": false,
+      "baseline_valid": true,
+      "ftp_failed_count": 3,
+      "ftp_passed": 0,
+      "grading": {
+        "environment_compatibility": {
+          "base_image": "swebench/sweb.eval.x86_64.sqlfluff_1776_sqlfluff-1763:latest",
+          "base_image_id": "sha256:6fed0c9e91988d87b75b0f77fcc6fcdcb4a35ecfc5ba20c902b0656d5855570b",
+          "constraints": [
+            "pytest<8"
+          ],
+          "installed_vtk": null,
+          "missing_libgl": false,
+          "original_numpy": null,
+          "original_pytest": "8.3.3",
+          "policy": "agentlab-python-env-v2"
+        },
+        "grade_id": "grade-6df145e25ac092fb2d8a",
+        "image": "agentlab-compat/sweb.eval.x86_64.sqlfluff_1776_sqlfluff-1763:agentlab-python-env-v2-6fed0c9e91988d87",
+        "image_id": "sha256:ac4ba05ed95dc2035e12af094edc1e0ff1f582406d4f9fdad675fb3bbc49a571",
+        "report": {
+          "patch_exists": true,
+          "patch_is_None": false,
+          "patch_successfully_applied": true,
+          "resolved": false,
+          "tests_status": {
+            "FAIL_TO_FAIL": {
+              "failure": [],
+              "success": []
+            },
+            "FAIL_TO_PASS": {
+              "failure": [
+                "test/core/linter_test.py::test_safe_create_replace_file[utf8_create]",
+                "test/core/linter_test.py::test_safe_create_replace_file[utf8_update]",
+                "test/core/linter_test.py::test_safe_create_replace_file[utf8_special_char]"
+              ],
+              "success": []
+            },
+            "PASS_TO_FAIL": {
+              "failure": [],
+              "success": []
+            },
+            "PASS_TO_PASS": {
+              "failure": [],
+              "success": [
+                "test/core/linter_test.py::test__linter__path_from_paths__dir",
+                "test/core/linter_test.py::test__linter__path_from_paths__default",
+                "test/core/linter_test.py::test__linter__path_from_paths__exts",
+                "test/core/linter_test.py::test__linter__path_from_paths__file",
+                "test/core/linter_test.py::test__linter__path_from_paths__not_exist",
+                "test/core/linter_test.py::test__linter__path_from_paths__not_exist_ignore",
+                "test/core/linter_test.py::test__linter__path_from_paths__explicit_ignore",
+                "test/core/linter_test.py::test__linter__path_from_paths__dot",
+                "test/core/linter_test.py::test__linter__path_from_paths__ignore[test/fixtures/linter/sqlfluffignore]",
+                "test/core/linter_test.py::test__linter__path_from_paths__ignore[test/fixtures/linter/sqlfluffignore/]",
+                "test/core/linter_test.py::test__linter__path_from_paths__ignore[test/fixtures/linter/sqlfluffignore/.]",
+                "test/core/linter_test.py::test__linter__lint_string_vs_file[test/fixtures/linter/indentation_errors.sql]",
+                "test/core/linter_test.py::test__linter__lint_string_vs_file[test/fixtures/linter/whitespace_errors.sql]",
+                "test/core/linter_test.py::test__linter__get_violations_filter_rules[None-7]",
+                "test/core/linter_test.py::test__linter__get_violations_filter_rules[L010-2]",
+                "test/core/linter_test.py::test__linter__get_violations_filter_rules[rules2-2]",
+                "test/core/linter_test.py::test__linter__linting_result__sum_dicts",
+                "test/core/linter_test.py::test__linter__linting_result__combine_dicts",
+                "test/core/linter_test.py::test__linter__linting_result_check_tuples_by_path[False-list]",
+                "test/core/linter_test.py::test__linter__linting_result_check_tuples_by_path[True-dict]",
+                "test/core/linter_test.py::test__linter__linting_result_get_violations[1]",
+                "test/core/linter_test.py::test__linter__linting_result_get_violations[2]",
+                "test/core/linter_test.py::test__linter__linting_parallel_thread[False]",
+                "test/core/linter_test.py::test__linter__linting_parallel_thread[True]",
+                "test/core/linter_test.py::test_lint_path_parallel_wrapper_exception",
+                "test/core/linter_test.py::test__linter__linting_unexpected_error_handled_gracefully",
+                "test/core/linter_test.py::test__linter__raises_malformed_noqa",
+                "test/core/linter_test.py::test__linter__empty_file",
+                "test/core/linter_test.py::test__linter__mask_templated_violations[True-check_tuples0]",
+                "test/core/linter_test.py::test__linter__mask_templated_violations[False-check_tuples1]",
+                "test/core/linter_test.py::test__linter__encoding[test/fixtures/linter/encoding-utf-8.sql-autodetect-False]",
+                "test/core/linter_test.py::test__linter__encoding[test/fixtures/linter/encoding-utf-8-sig.sql-autodetect-False]",
+                "test/core/linter_test.py::test__linter__encoding[test/fixtures/linter/encoding-utf-8.sql-utf-8-False]",
+                "test/core/linter_test.py::test__linter__encoding[test/fixtures/linter/encoding-utf-8-sig.sql-utf-8-True]",
+                "test/core/linter_test.py::test__linter__encoding[test/fixtures/linter/encoding-utf-8.sql-utf-8-sig-False]",
+                "test/core/linter_test.py::test__linter__encoding[test/fixtures/linter/encoding-utf-8-sig.sql-utf-8-sig-False]",
+                "test/core/linter_test.py::test_parse_noqa[-None]",
+                "test/core/linter_test.py::test_parse_noqa[noqa-expected1]",
+                "test/core/linter_test.py::test_parse_noqa[noqa?-SQLParseError]",
+                "test/core/linter_test.py::test_parse_noqa[noqa:-expected3]",
+                "test/core/linter_test.py::test_parse_noqa[noqa:L001,L002-expected4]",
+                "test/core/linter_test.py::test_parse_noqa[noqa:",
+                "test/core/linter_test.py::test_linted_file_ignore_masked_violations[1_violation_no_ignore]",
+                "test/core/linter_test.py::test_linted_file_ignore_masked_violations[1_violation_ignore_specific_line]",
+                "test/core/linter_test.py::test_linted_file_ignore_masked_violations[1_violation_ignore_different_specific_line]",
+                "test/core/linter_test.py::test_linted_file_ignore_masked_violations[1_violation_ignore_different_specific_rule]",
+                "test/core/linter_test.py::test_linted_file_ignore_masked_violations[1_violation_ignore_enable_this_range]",
+                "test/core/linter_test.py::test_linted_file_ignore_masked_violations[1_violation_ignore_disable_this_range]",
+                "test/core/linter_test.py::test_linted_file_ignore_masked_violations[1_violation_line_1_ignore_disable_specific_2_3]",
+                "test/core/linter_test.py::test_linted_file_ignore_masked_violations[1_violation_line_2_ignore_disable_specific_2_3]",
+                "test/core/linter_test.py::test_linted_file_ignore_masked_violations[1_violation_line_3_ignore_disable_specific_2_3]",
+                "test/core/linter_test.py::test_linted_file_ignore_masked_violations[1_violation_line_4_ignore_disable_specific_2_3]",
+                "test/core/linter_test.py::test_linted_file_ignore_masked_violations[1_violation_line_1_ignore_disable_all_2_3]",
+                "test/core/linter_test.py::test_linted_file_ignore_masked_violations[1_violation_line_2_ignore_disable_all_2_3]",
+                "test/core/linter_test.py::test_linted_file_ignore_masked_violations[1_violation_line_3_ignore_disable_all_2_3]",
+                "test/core/linter_test.py::test_linted_file_ignore_masked_violations[1_violation_line_4_ignore_disable_all_2_3]",
+                "test/core/linter_test.py::test_linted_file_ignore_masked_violations[4_violations_two_types_disable_specific_enable_all]",
+                "test/core/linter_test.py::test_linted_file_ignore_masked_violations[4_violations_two_types_disable_all_enable_specific]",
+                "test/core/linter_test.py::test_linter_noqa",
+                "test/core/linter_test.py::test_linter_noqa_with_templating",
+                "test/core/linter_test.py::test_delayed_exception",
+                "test/core/linter_test.py::test__attempt_to_change_templater_warning",
+                "test/core/linter_test.py::test_safe_create_replace_file[incorrect_encoding]"
+              ]
+            }
+          }
+        },
+        "report_path": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/campaigns/2026-10-10/baseline-calibration/logs/run_evaluation/grade-6df145e25ac092fb2d8a/agentlab__environment-calibration/sqlfluff__sqlfluff-1763/report.json",
+        "resolved": false
+      },
+      "instance_id": "sqlfluff__sqlfluff-1763",
+      "p2p_failed": [],
+      "p2p_passed": 63
+    },
+    {
+      "baseline_resolved": false,
+      "baseline_valid": true,
+      "ftp_failed_count": 1,
+      "ftp_passed": 0,
+      "grading": {
+        "environment_compatibility": {
+          "base_image": "swebench/sweb.eval.x86_64.sqlfluff_1776_sqlfluff-2419:latest",
+          "base_image_id": "sha256:881e3b830d8a68b52041b8ec79af813d12adf75d0c1838b17950e5a5b6238353",
+          "constraints": [
+            "pytest<8"
+          ],
+          "installed_vtk": null,
+          "missing_libgl": false,
+          "original_numpy": null,
+          "original_pytest": "8.3.3",
+          "policy": "agentlab-python-env-v2"
+        },
+        "grade_id": "grade-e8d881ccd35fe5bd5356",
+        "image": "agentlab-compat/sweb.eval.x86_64.sqlfluff_1776_sqlfluff-2419:agentlab-python-env-v2-881e3b830d8a68b5",
+        "image_id": "sha256:32dd1d2d591c546fa4b83be457a8447dc2d3ef6549e86758221820089c3ad978",
+        "report": {
+          "patch_exists": true,
+          "patch_is_None": false,
+          "patch_successfully_applied": true,
+          "resolved": false,
+          "tests_status": {
+            "FAIL_TO_FAIL": {
+              "failure": [],
+              "success": []
+            },
+            "FAIL_TO_PASS": {
+              "failure": [
+                "test/rules/std_L060_test.py::test__rules__std_L060_raised"
+              ],
+              "success": []
+            },
+            "PASS_TO_FAIL": {
+              "failure": [],
+              "success": []
+            },
+            "PASS_TO_PASS": {
+              "failure": [],
+              "success": []
+            }
+          }
+        },
+        "report_path": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/campaigns/2026-10-10/baseline-calibration/logs/run_evaluation/grade-e8d881ccd35fe5bd5356/agentlab__environment-calibration/sqlfluff__sqlfluff-2419/report.json",
+        "resolved": false
+      },
+      "instance_id": "sqlfluff__sqlfluff-2419",
+      "p2p_failed": [],
+      "p2p_passed": 0
+    }
+  ],
+  "tasks": 23
+}

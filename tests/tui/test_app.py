@@ -209,12 +209,14 @@ async def test_fresh_session_renders_two_column_welcome_panel(tmp_path: Path) ->
         assert "More controls" in welcome
         assert "Shift+Tab changes permission mode." in welcome
         assert "test-model" in welcome
-        assert "default mode" in welcome
+        assert "auto mode" in welcome
 
 
 @pytest.mark.asyncio
 async def test_shift_tab_uses_claude_code_mode_labels_and_colors(tmp_path: Path) -> None:
-    app = AgentLabApp(cwd=tmp_path, model="test-model", provider=FakeProvider([]))
+    from agentlab.permissions import PermissionMode
+
+    app = AgentLabApp(cwd=tmp_path, model="test-model", provider=FakeProvider([]), permission_mode=PermissionMode.DEFAULT)
     async with app.run_test(size=(100, 30)) as pilot:
         footer = app.query_one(TwoLineFooter)
         primary = footer.query_one("#footer-primary", Static)
@@ -249,6 +251,7 @@ async def test_theme_picker_lists_named_themes_and_applies_selection(tmp_path: P
         assert overlay.current is not None and overlay.current.kind == "theme"
         assert [item.value for item in overlay.current.items] == [name.value for name in ThemeName]
         overlay.close_all(cancelled=True)
+        await pilot.pause()
 
         for name in ThemeName:
             await app._cmd_theme(name.value)
@@ -1085,6 +1088,162 @@ async def test_question_panel_renders_questions_array(tmp_path: Path) -> None:
         panel._selections = {1: ["Auth"]}
         _, _, actions = panel._question_view(request)
         assert any(label == "✓ Auth" for label, _ in actions)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("key", ["1", "enter"])
+async def test_question_keyboard_answers_all_questions_and_resumes_agent(tmp_path: Path, key: str) -> None:
+    from agentlab.providers import ToolCall
+    from agentlab.tui.components import DecisionPanel
+
+    questions = [
+        {"question": text, "options": [{"label": first}, {"label": "Other"}]}
+        for text, first in [("Database?", "H2"), ("UI?", "Thymeleaf"), ("Entity?", "User")]
+    ]
+    provider = FakeProvider([
+        FakeTurn(tool_calls=[ToolCall("ask", "AskUserQuestion", {"questions": questions})]),
+        FakeTurn(tool_calls=[ToolCall("write", "Write", {"file_path": str(tmp_path / "done.txt"), "content": "confirmed"})]),
+        FakeTurn(content="done"),
+    ])
+    app = AgentLabApp(cwd=tmp_path, provider=provider)
+    async with app.run_test(size=(100, 35)) as pilot:
+        app.query_one(PromptEditor).load_text("Create the project")
+        await pilot.press("enter")
+        for _ in range(30):
+            await pilot.pause(0.02)
+            if app.broker.current is not None:
+                break
+        panel = app.query_one(DecisionPanel)
+        assert panel.has_focus
+        for index in range(3):
+            assert panel._q_index == index
+            await pilot.press(key)
+            await pilot.pause()
+        for _ in range(30):
+            await pilot.pause(0.02)
+            if app.current_task is None:
+                break
+        assert app.broker.current is None
+        assert (tmp_path / "done.txt").read_text() == "confirmed"
+        answers = next(item for item in provider.requests[1]["messages"] if item.get("tool_call_id") == "ask")
+        assert all(label in answers["content"] for label in ("H2", "Thymeleaf", "User"))
+        assert app.query_one(PromptEditor).has_focus
+
+
+@pytest.mark.asyncio
+async def test_question_custom_answer_keeps_digits_and_continues_to_next_question(tmp_path: Path) -> None:
+    from agentlab.tui.components import DecisionPanel
+    from textual.widgets import TextArea
+
+    app = AgentLabApp(cwd=tmp_path, provider=FakeProvider([]))
+    async with app.run_test(size=(100, 35)) as pilot:
+        task = asyncio.create_task(app.broker.request_user_input({"questions": [
+            {"question": "Port?", "options": [{"label": "8080"}, {"label": "8090"}]},
+            {"question": "Database?", "options": [{"label": "H2"}, {"label": "MySQL"}]},
+        ]}))
+        await pilot.pause()
+        await pilot.press("3")
+        await pilot.pause()
+        assert app.query_one("#decision-editor", TextArea).has_focus
+        await pilot.press("8", "0", "8", "1", "enter")
+        await pilot.pause()
+        panel = app.query_one(DecisionPanel)
+        assert panel._q_index == 1 and panel.has_focus
+        assert not task.done()
+        await pilot.press("enter")
+        result = await asyncio.wait_for(task, 1)
+        assert result["questions"] == [
+            {"question": "Port?", "selected": [], "answer": "8081"},
+            {"question": "Database?", "selected": ["H2"], "answer": "H2"},
+        ]
+
+
+@pytest.mark.asyncio
+async def test_question_multiselect_and_back_preserve_answers(tmp_path: Path) -> None:
+    from agentlab.tui.components import DecisionPanel
+
+    app = AgentLabApp(cwd=tmp_path, provider=FakeProvider([]))
+    async with app.run_test() as pilot:
+        task = asyncio.create_task(app.broker.request_user_input({"questions": [
+            {"question": "Features?", "options": [{"label": "A"}, {"label": "B"}], "multiSelect": True},
+            {"question": "Stack?", "options": [{"label": "Java"}, {"label": "Go"}]},
+        ]}))
+        await pilot.pause()
+        await pilot.press("1", "2", "3")
+        await pilot.pause()
+        panel = app.query_one(DecisionPanel)
+        assert panel._q_index == 1
+        await pilot.press("4")  # Back is after options and custom input.
+        await pilot.pause()
+        assert panel._q_index == 0
+        assert panel._selections[0] == ["A", "B"]
+        await pilot.press("3", "enter")
+        result = await asyncio.wait_for(task, 1)
+        assert result["questions"][0]["selected"] == ["A", "B"]
+        assert result["questions"][1]["answer"] == "Java"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancel_first", [False, True])
+async def test_transcript_refresh_serializes_mounts_when_visible_rows_change(tmp_path: Path, monkeypatch, cancel_first: bool) -> None:
+    from agentlab.tui.state import TranscriptEntry
+
+    app = AgentLabApp(cwd=tmp_path, provider=FakeProvider([]))
+    async with app.run_test() as pilot:
+        view = app.query_one(TranscriptView)
+        transcript = app.state.transcript
+        transcript.entries.clear()
+        transcript.order.clear()
+        transcript.presentation = type(transcript.presentation)()
+        await view.sync()
+        entered = asyncio.Event()
+        release = asyncio.Event()
+        mount = view.mount
+
+        async def delayed_mount(*args, **kwargs):
+            entered.set()
+            await release.wait()
+            return await mount(*args, **kwargs)
+
+        monkeypatch.setattr(view, "mount", delayed_mount)
+        transcript.upsert(TranscriptEntry(id="first", kind=TranscriptKind.ASSISTANT, content="first"))
+        first = asyncio.create_task(view.sync())
+        await asyncio.wait_for(entered.wait(), 1)
+        if cancel_first:
+            first.cancel()
+        transcript.order.clear()
+        transcript.upsert(TranscriptEntry(id="second", kind=TranscriptKind.ASSISTANT, content="second"))
+        second = asyncio.create_task(view.sync())
+        release.set()
+        results = await asyncio.wait_for(asyncio.gather(first, second, return_exceptions=True), 2)
+        assert (isinstance(results[0], asyncio.CancelledError) if cancel_first else results[0] is None)
+        assert results[1] is None
+        await pilot.pause()
+        assert list(view.widgets) == ["second"]
+        assert view.widgets["second"] in view.children
+
+
+@pytest.mark.asyncio
+async def test_model_entering_plan_updates_runtime_footer_and_can_switch_back_to_auto(tmp_path: Path) -> None:
+    from agentlab.providers import ToolCall
+    from agentlab.permissions import PermissionMode
+
+    app = AgentLabApp(cwd=tmp_path, provider=FakeProvider([
+        FakeTurn(tool_calls=[ToolCall("plan", "EnterPlanMode", {})]), FakeTurn(content="plan ready"),
+    ]))
+    async with app.run_test() as pilot:
+        app.query_one(PromptEditor).load_text("Create a plan")
+        await pilot.press("enter")
+        for _ in range(30):
+            await pilot.pause(0.02)
+            if app.current_task is None:
+                break
+        assert app.runtime.permission_mode == app.agent.permission_mode == PermissionMode.PLAN
+        assert app.state.footer.mode == "plan"
+        await pilot.press("shift+tab")
+        assert app.runtime.permission_mode == app.agent.permission_mode == PermissionMode.AUTO
+        assert app.state.footer.mode == "auto"
+        assert app.store.latest_plan().status == "suspended"
 
 
 @pytest.mark.asyncio

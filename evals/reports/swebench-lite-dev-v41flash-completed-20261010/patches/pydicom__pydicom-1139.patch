@@ -1,0 +1,17 @@
+diff --git a/pydicom/valuerep.py b/pydicom/valuerep.py
+index e992f78..0c27b3d 100644
+--- a/pydicom/valuerep.py
++++ b/pydicom/valuerep.py
+@@ -756,6 +756,12 @@ class PersonName:
+     def __hash__(self):
+         return hash(self.components)
+ 
++    def __contains__(self, item):
++        return item in str(self)
++
++    def __iter__(self):
++        yield from str(self)
++
+     def decode(self, encodings=None):
+         """Return the patient name decoded by the given `encodings`.
+ 

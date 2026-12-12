@@ -1,0 +1,668 @@
+{
+  "tasks": 23,
+  "all_results_binary": true,
+  "uniform_model_and_budget": true,
+  "new_full_final_run_started": false,
+  "gold_patch_exposed_to_agent": false,
+  "public_web_access_during_solving": false,
+  "distinct_task_sessions": true,
+  "target_environment_comparison_counts": {
+    "same": 13,
+    "documented_dependency_change": 4,
+    "not_recorded": 6
+  },
+  "rows": [
+    {
+      "instance_id": "sqlfluff__sqlfluff-1625",
+      "raw_attempts": 1,
+      "selected_attempt": 1,
+      "session_ids": [
+        "68315b29-6111-49ba-b7a6-a967b674e8d3"
+      ],
+      "solver_target_image_id": "sha256:b61e33ddbf217f64b2ce29abc39aa9e577e0eacdbcd1b885d78e4ecdfaff9069",
+      "grader_target_image_id": null,
+      "environment_repair": null,
+      "target_environment_comparison": "not_recorded",
+      "solver_environment_compatibility": null,
+      "grader_environment_compatibility": null,
+      "resolved": false
+    },
+    {
+      "instance_id": "sqlfluff__sqlfluff-2419",
+      "raw_attempts": 1,
+      "selected_attempt": 1,
+      "session_ids": [
+        "4f505079-2e71-4a8a-8d94-f69ec87841e6"
+      ],
+      "solver_target_image_id": "sha256:881e3b830d8a68b52041b8ec79af813d12adf75d0c1838b17950e5a5b6238353",
+      "grader_target_image_id": null,
+      "environment_repair": null,
+      "target_environment_comparison": "not_recorded",
+      "solver_environment_compatibility": null,
+      "grader_environment_compatibility": null,
+      "resolved": true
+    },
+    {
+      "instance_id": "sqlfluff__sqlfluff-1733",
+      "raw_attempts": 1,
+      "selected_attempt": 1,
+      "session_ids": [
+        "b6f6264a-0422-4898-b08e-bf9ae0cc7814"
+      ],
+      "solver_target_image_id": "sha256:b440a9c4befe45341ce69f1d4166335b749a28ea8414fdd61dcf715b92d9375e",
+      "grader_target_image_id": null,
+      "environment_repair": null,
+      "target_environment_comparison": "not_recorded",
+      "solver_environment_compatibility": null,
+      "grader_environment_compatibility": null,
+      "resolved": true
+    },
+    {
+      "instance_id": "sqlfluff__sqlfluff-1517",
+      "raw_attempts": 1,
+      "selected_attempt": 1,
+      "session_ids": [
+        "10510c62-02bd-434d-a6f7-541246ddb544"
+      ],
+      "solver_target_image_id": "sha256:6e93dc479c481210c7a9b8ee6662288bd6b8220203a43074e46b0764729a653b",
+      "grader_target_image_id": null,
+      "environment_repair": null,
+      "target_environment_comparison": "not_recorded",
+      "solver_environment_compatibility": null,
+      "grader_environment_compatibility": null,
+      "resolved": false
+    },
+    {
+      "instance_id": "sqlfluff__sqlfluff-1763",
+      "raw_attempts": 1,
+      "selected_attempt": 1,
+      "session_ids": [
+        "0f8b7413-9afa-4a61-842f-eaaa772003f7"
+      ],
+      "solver_target_image_id": "sha256:6fed0c9e91988d87b75b0f77fcc6fcdcb4a35ecfc5ba20c902b0656d5855570b",
+      "grader_target_image_id": null,
+      "environment_repair": null,
+      "target_environment_comparison": "not_recorded",
+      "solver_environment_compatibility": null,
+      "grader_environment_compatibility": null,
+      "resolved": true
+    },
+    {
+      "instance_id": "marshmallow-code__marshmallow-1359",
+      "raw_attempts": 2,
+      "selected_attempt": 2,
+      "session_ids": [
+        "061e69be-954a-495a-8c41-5dcd432ac4a5"
+      ],
+      "solver_target_image_id": "sha256:17946a4ce0374890c7d8213a5bf90a58ad6af330eba0f66fa234ff0348842ae6",
+      "grader_target_image_id": "sha256:17946a4ce0374890c7d8213a5bf90a58ad6af330eba0f66fa234ff0348842ae6",
+      "environment_repair": null,
+      "target_environment_comparison": "same",
+      "solver_environment_compatibility": {
+        "base_image": "swebench/sweb.eval.x86_64.marshmallow-code_1776_marshmallow-1359:latest",
+        "base_image_id": "sha256:440807ded8d239ea71daaf31d3158013e58b9cdfad8a56d4f82e646426d3f4e6",
+        "constraints": [
+          "pytest<8"
+        ],
+        "installed_vtk": null,
+        "missing_libgl": false,
+        "original_numpy": null,
+        "original_pytest": "8.3.5",
+        "policy": "agentlab-python-env-v2"
+      },
+      "grader_environment_compatibility": {
+        "base_image": "swebench/sweb.eval.x86_64.marshmallow-code_1776_marshmallow-1359:latest",
+        "base_image_id": "sha256:440807ded8d239ea71daaf31d3158013e58b9cdfad8a56d4f82e646426d3f4e6",
+        "constraints": [
+          "pytest<8"
+        ],
+        "installed_vtk": null,
+        "missing_libgl": false,
+        "original_numpy": null,
+        "original_pytest": "8.3.5",
+        "policy": "agentlab-python-env-v2"
+      },
+      "resolved": true
+    },
+    {
+      "instance_id": "marshmallow-code__marshmallow-1343",
+      "raw_attempts": 1,
+      "selected_attempt": 1,
+      "session_ids": [
+        "4d2098ea-7bbc-48fe-906b-b04f35cf5814"
+      ],
+      "solver_target_image_id": "sha256:a61197e0b29461e34010cd83570424eb91a7f265574a81c82ff79e55c6c10f29",
+      "grader_target_image_id": null,
+      "environment_repair": null,
+      "target_environment_comparison": "not_recorded",
+      "solver_environment_compatibility": null,
+      "grader_environment_compatibility": null,
+      "resolved": true
+    },
+    {
+      "instance_id": "pvlib__pvlib-python-1707",
+      "raw_attempts": 1,
+      "selected_attempt": 1,
+      "session_ids": [
+        "83035289-4bfd-4a4e-82c9-50c596ab96c3"
+      ],
+      "solver_target_image_id": "sha256:3c103594eb39c0564cfd71f12ecca0d75a9a4a821f33c6e43b036d2271e75de7",
+      "grader_target_image_id": "sha256:0b49e2737110d446659df41ae2c2bf30f204009536425a3d01a4e704f8dcc597",
+      "environment_repair": {
+        "model_called_again": false,
+        "original_result_path": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/campaigns/2026-10-10/infrastructure-events/pvlib__pvlib-python-1707/original-result.json",
+        "prediction_changed": false,
+        "reason": "historical NumPy API incompatible with floating NumPy 2 dependency",
+        "repair_seconds": 45.434,
+        "rescored_at": "2026-10-09T18:36:25.883216+00:00"
+      },
+      "target_environment_comparison": "documented_dependency_change",
+      "solver_environment_compatibility": null,
+      "grader_environment_compatibility": {
+        "base_image": "swebench/sweb.eval.x86_64.pvlib_1776_pvlib-python-1707:latest",
+        "base_image_id": "sha256:3c103594eb39c0564cfd71f12ecca0d75a9a4a821f33c6e43b036d2271e75de7",
+        "constraint": "numpy<2",
+        "original_numpy": "2.0.2",
+        "policy": "agentlab-numpy-lt2-v1"
+      },
+      "resolved": true
+    },
+    {
+      "instance_id": "pvlib__pvlib-python-1072",
+      "raw_attempts": 1,
+      "selected_attempt": 1,
+      "session_ids": [
+        "ad2ae62a-da62-4ac5-a78a-16d0d4065b34"
+      ],
+      "solver_target_image_id": "sha256:c8e43bebd10d7d2330820af520361dc6adc9642f98c7b7b7c415cca39852ffdd",
+      "grader_target_image_id": "sha256:3621dbb03fa982b550ec72a6d98c21d186c2e86db44f12b3561952f5e906e42a",
+      "environment_repair": {
+        "model_called_again": false,
+        "original_result_path": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/campaigns/2026-10-10/infrastructure-events/pvlib__pvlib-python-1072/original-result.json",
+        "prediction_changed": false,
+        "reason": "historical NumPy API incompatible with floating NumPy 2 dependency",
+        "repair_seconds": 58.279,
+        "rescored_at": "2026-10-09T18:37:24.168385+00:00"
+      },
+      "target_environment_comparison": "documented_dependency_change",
+      "solver_environment_compatibility": null,
+      "grader_environment_compatibility": {
+        "base_image": "swebench/sweb.eval.x86_64.pvlib_1776_pvlib-python-1072:latest",
+        "base_image_id": "sha256:c8e43bebd10d7d2330820af520361dc6adc9642f98c7b7b7c415cca39852ffdd",
+        "constraint": "numpy<2",
+        "original_numpy": "2.0.2",
+        "policy": "agentlab-numpy-lt2-v1"
+      },
+      "resolved": true
+    },
+    {
+      "instance_id": "pvlib__pvlib-python-1606",
+      "raw_attempts": 1,
+      "selected_attempt": 1,
+      "session_ids": [
+        "b9e3a3a9-21e4-4f18-ba04-7ff434860ea1"
+      ],
+      "solver_target_image_id": "sha256:67af22e57989f01d55a8e783ce6afeacfecdf439bf3cba65f53eb5f0a311eb3e",
+      "grader_target_image_id": "sha256:795fca91df1a60bf8e4c47066dba2071b1793622a799205989e47846923bf0fd",
+      "environment_repair": null,
+      "target_environment_comparison": "documented_dependency_change",
+      "solver_environment_compatibility": null,
+      "grader_environment_compatibility": {
+        "base_image": "swebench/sweb.eval.x86_64.pvlib_1776_pvlib-python-1606:latest",
+        "base_image_id": "sha256:67af22e57989f01d55a8e783ce6afeacfecdf439bf3cba65f53eb5f0a311eb3e",
+        "constraint": "numpy<2",
+        "original_numpy": "2.0.2",
+        "policy": "agentlab-numpy-lt2-v1"
+      },
+      "resolved": true
+    },
+    {
+      "instance_id": "pvlib__pvlib-python-1854",
+      "raw_attempts": 1,
+      "selected_attempt": 1,
+      "session_ids": [
+        "ce048cb5-7af4-4ec5-9896-3aba624b5bba"
+      ],
+      "solver_target_image_id": "sha256:5093676cd5d2c0e4a4e08b55d5669b92ebeb74cbbed1008d8c6ee1baeabd19e2",
+      "grader_target_image_id": "sha256:5093676cd5d2c0e4a4e08b55d5669b92ebeb74cbbed1008d8c6ee1baeabd19e2",
+      "environment_repair": null,
+      "target_environment_comparison": "same",
+      "solver_environment_compatibility": {
+        "base_image": "swebench/sweb.eval.x86_64.pvlib_1776_pvlib-python-1854:latest",
+        "base_image_id": "sha256:f62b71ab45fcb517347f95cac86241e5a8d342daeb93319dcc9ca368d93ab92e",
+        "constraint": "numpy<2",
+        "original_numpy": "2.0.2",
+        "policy": "agentlab-numpy-lt2-v1"
+      },
+      "grader_environment_compatibility": {
+        "base_image": "swebench/sweb.eval.x86_64.pvlib_1776_pvlib-python-1854:latest",
+        "base_image_id": "sha256:f62b71ab45fcb517347f95cac86241e5a8d342daeb93319dcc9ca368d93ab92e",
+        "constraint": "numpy<2",
+        "original_numpy": "2.0.2",
+        "policy": "agentlab-numpy-lt2-v1"
+      },
+      "resolved": true
+    },
+    {
+      "instance_id": "pvlib__pvlib-python-1154",
+      "raw_attempts": 1,
+      "selected_attempt": 1,
+      "session_ids": [
+        "1a19fcbe-07b7-489d-bdd1-656d4b6f7a3b"
+      ],
+      "solver_target_image_id": "sha256:523031932195712b0ee35247dc00c09fd724f9527e12ff6e8fe322162f508d6f",
+      "grader_target_image_id": "sha256:ead0d83f08dd142d87741942dd60387323de571ed8fa7ac98957e8414b00e8f9",
+      "environment_repair": null,
+      "target_environment_comparison": "documented_dependency_change",
+      "solver_environment_compatibility": {
+        "base_image": "sweb.eval.x86_64.pvlib__pvlib-python-1154:latest",
+        "base_image_id": "sha256:d0be09da9b5e47c851f420a71705bab060af815e9a3caac6aad0c82e6a0e4f73",
+        "constraint": "numpy<2",
+        "original_numpy": "2.0.2",
+        "policy": "agentlab-numpy-lt2-v1"
+      },
+      "grader_environment_compatibility": {
+        "base_image": "sweb.eval.x86_64.pvlib__pvlib-python-1154:latest",
+        "base_image_id": "sha256:d0be09da9b5e47c851f420a71705bab060af815e9a3caac6aad0c82e6a0e4f73",
+        "constraints": [
+          "numpy<2",
+          "pytest<8"
+        ],
+        "installed_vtk": null,
+        "missing_libgl": false,
+        "original_numpy": "2.0.2",
+        "original_pytest": "8.4.2",
+        "policy": "agentlab-python-env-v2"
+      },
+      "resolved": true
+    },
+    {
+      "instance_id": "pylint-dev__astroid-1978",
+      "raw_attempts": 1,
+      "selected_attempt": 1,
+      "session_ids": [
+        "aa7f59bb-3647-4443-806a-8b5b798c9c01"
+      ],
+      "solver_target_image_id": "sha256:c5ee75dab218c50fb4e57ccb68485843ca6392c30844b14aaf09e032d5c56f8c",
+      "grader_target_image_id": "sha256:c5ee75dab218c50fb4e57ccb68485843ca6392c30844b14aaf09e032d5c56f8c",
+      "environment_repair": null,
+      "target_environment_comparison": "same",
+      "solver_environment_compatibility": {
+        "base_image": "swebench/sweb.eval.x86_64.pylint-dev_1776_astroid-1978:latest",
+        "base_image_id": "sha256:c8c32dfa1bb2ac5bf5b52e2c96fbd18b0a3a8a864b30e757b03f5a79a6e6a685",
+        "constraints": [
+          "pytest<8"
+        ],
+        "installed_vtk": null,
+        "missing_libgl": false,
+        "original_numpy": null,
+        "original_pytest": "8.3.5",
+        "policy": "agentlab-python-env-v2"
+      },
+      "grader_environment_compatibility": {
+        "base_image": "swebench/sweb.eval.x86_64.pylint-dev_1776_astroid-1978:latest",
+        "base_image_id": "sha256:c8c32dfa1bb2ac5bf5b52e2c96fbd18b0a3a8a864b30e757b03f5a79a6e6a685",
+        "constraints": [
+          "pytest<8"
+        ],
+        "installed_vtk": null,
+        "missing_libgl": false,
+        "original_numpy": null,
+        "original_pytest": "8.3.5",
+        "policy": "agentlab-python-env-v2"
+      },
+      "resolved": false
+    },
+    {
+      "instance_id": "pylint-dev__astroid-1333",
+      "raw_attempts": 1,
+      "selected_attempt": 1,
+      "session_ids": [
+        "3f8a0693-cade-4ad3-b079-091acbd1d672"
+      ],
+      "solver_target_image_id": "sha256:b762a086bcc0da4c43836a583f93737f9f2ffc0ba41e8660a003053fafd33cea",
+      "grader_target_image_id": "sha256:b762a086bcc0da4c43836a583f93737f9f2ffc0ba41e8660a003053fafd33cea",
+      "environment_repair": null,
+      "target_environment_comparison": "same",
+      "solver_environment_compatibility": {
+        "base_image": "swebench/sweb.eval.x86_64.pylint-dev_1776_astroid-1333:latest",
+        "base_image_id": "sha256:4014d41119b96aa182d1c2b1299c3ec32a6b36ea9ef03e8e90f053b4a535b2b4",
+        "constraints": [
+          "pytest<8"
+        ],
+        "installed_vtk": null,
+        "missing_libgl": false,
+        "original_numpy": null,
+        "original_pytest": "8.3.5",
+        "policy": "agentlab-python-env-v2"
+      },
+      "grader_environment_compatibility": {
+        "base_image": "swebench/sweb.eval.x86_64.pylint-dev_1776_astroid-1333:latest",
+        "base_image_id": "sha256:4014d41119b96aa182d1c2b1299c3ec32a6b36ea9ef03e8e90f053b4a535b2b4",
+        "constraints": [
+          "pytest<8"
+        ],
+        "installed_vtk": null,
+        "missing_libgl": false,
+        "original_numpy": null,
+        "original_pytest": "8.3.5",
+        "policy": "agentlab-python-env-v2"
+      },
+      "resolved": false
+    },
+    {
+      "instance_id": "pylint-dev__astroid-1196",
+      "raw_attempts": 1,
+      "selected_attempt": 1,
+      "session_ids": [
+        "de25ca33-9f63-4448-ba6b-9cc042d9b483"
+      ],
+      "solver_target_image_id": "sha256:d0c681dc3762f748afce990076efdf92c832b4bc38a4fd9b44fc3cc065d3fa7e",
+      "grader_target_image_id": "sha256:d0c681dc3762f748afce990076efdf92c832b4bc38a4fd9b44fc3cc065d3fa7e",
+      "environment_repair": null,
+      "target_environment_comparison": "same",
+      "solver_environment_compatibility": {
+        "base_image": "swebench/sweb.eval.x86_64.pylint-dev_1776_astroid-1196:latest",
+        "base_image_id": "sha256:ddf6350d124714cb8cc0f100e536479fa6376130ea4ec3afbd112debac4ac9b9",
+        "constraints": [
+          "pytest<8"
+        ],
+        "installed_vtk": null,
+        "missing_libgl": false,
+        "original_numpy": null,
+        "original_pytest": "8.3.5",
+        "policy": "agentlab-python-env-v2"
+      },
+      "grader_environment_compatibility": {
+        "base_image": "swebench/sweb.eval.x86_64.pylint-dev_1776_astroid-1196:latest",
+        "base_image_id": "sha256:ddf6350d124714cb8cc0f100e536479fa6376130ea4ec3afbd112debac4ac9b9",
+        "constraints": [
+          "pytest<8"
+        ],
+        "installed_vtk": null,
+        "missing_libgl": false,
+        "original_numpy": null,
+        "original_pytest": "8.3.5",
+        "policy": "agentlab-python-env-v2"
+      },
+      "resolved": true
+    },
+    {
+      "instance_id": "pylint-dev__astroid-1866",
+      "raw_attempts": 1,
+      "selected_attempt": 1,
+      "session_ids": [
+        "19012e91-c1f1-40ac-b7bb-10b6a4271f3e"
+      ],
+      "solver_target_image_id": "sha256:167e0c8e5f85de9434ed48364e259e9a1763acb6bd86dad77823ff9cc9de5d5e",
+      "grader_target_image_id": "sha256:167e0c8e5f85de9434ed48364e259e9a1763acb6bd86dad77823ff9cc9de5d5e",
+      "environment_repair": null,
+      "target_environment_comparison": "same",
+      "solver_environment_compatibility": {
+        "base_image": "swebench/sweb.eval.x86_64.pylint-dev_1776_astroid-1866:latest",
+        "base_image_id": "sha256:f80f6f74c03a54262d6e7b368453ad2cdc35991b4b7b88f3882f1ed11e484269",
+        "constraints": [
+          "pytest<8"
+        ],
+        "installed_vtk": null,
+        "missing_libgl": false,
+        "original_numpy": null,
+        "original_pytest": "8.3.5",
+        "policy": "agentlab-python-env-v2"
+      },
+      "grader_environment_compatibility": {
+        "base_image": "swebench/sweb.eval.x86_64.pylint-dev_1776_astroid-1866:latest",
+        "base_image_id": "sha256:f80f6f74c03a54262d6e7b368453ad2cdc35991b4b7b88f3882f1ed11e484269",
+        "constraints": [
+          "pytest<8"
+        ],
+        "installed_vtk": null,
+        "missing_libgl": false,
+        "original_numpy": null,
+        "original_pytest": "8.3.5",
+        "policy": "agentlab-python-env-v2"
+      },
+      "resolved": true
+    },
+    {
+      "instance_id": "pylint-dev__astroid-1268",
+      "raw_attempts": 1,
+      "selected_attempt": 1,
+      "session_ids": [
+        "d5ddab03-6fe7-449e-b008-0b277aca931a"
+      ],
+      "solver_target_image_id": "sha256:4d9db33c07b959113b6f3e3c36d77e47a3ad89c308663e56e0ab8c7febae8fa7",
+      "grader_target_image_id": "sha256:4d9db33c07b959113b6f3e3c36d77e47a3ad89c308663e56e0ab8c7febae8fa7",
+      "environment_repair": null,
+      "target_environment_comparison": "same",
+      "solver_environment_compatibility": {
+        "base_image": "swebench/sweb.eval.x86_64.pylint-dev_1776_astroid-1268:latest",
+        "base_image_id": "sha256:d74f2a1e66901d51d7f8d9809838ea6fceb330b2b90a6866ff3982b83bf72245",
+        "constraints": [
+          "pytest<8"
+        ],
+        "installed_vtk": null,
+        "missing_libgl": false,
+        "original_numpy": null,
+        "original_pytest": "8.3.5",
+        "policy": "agentlab-python-env-v2"
+      },
+      "grader_environment_compatibility": {
+        "base_image": "swebench/sweb.eval.x86_64.pylint-dev_1776_astroid-1268:latest",
+        "base_image_id": "sha256:d74f2a1e66901d51d7f8d9809838ea6fceb330b2b90a6866ff3982b83bf72245",
+        "constraints": [
+          "pytest<8"
+        ],
+        "installed_vtk": null,
+        "missing_libgl": false,
+        "original_numpy": null,
+        "original_pytest": "8.3.5",
+        "policy": "agentlab-python-env-v2"
+      },
+      "resolved": false
+    },
+    {
+      "instance_id": "pyvista__pyvista-4315",
+      "raw_attempts": 1,
+      "selected_attempt": 1,
+      "session_ids": [
+        "5dd87756-4bee-4da2-af98-2263393a294b"
+      ],
+      "solver_target_image_id": "sha256:ac1a54a0d60d0a1b4a996f9e458e90c7d3f743b5ebbe79ddee07f15b2c93e179",
+      "grader_target_image_id": "sha256:ac1a54a0d60d0a1b4a996f9e458e90c7d3f743b5ebbe79ddee07f15b2c93e179",
+      "environment_repair": null,
+      "target_environment_comparison": "same",
+      "solver_environment_compatibility": {
+        "base_image": "swebench/sweb.eval.x86_64.pyvista_1776_pyvista-4315:latest",
+        "base_image_id": "sha256:a4db159e27765081415adca36618f098657ed77ea3f8b5b384e0a5c17cccbabb",
+        "constraints": [],
+        "installed_vtk": "9.3.1",
+        "missing_libgl": true,
+        "original_numpy": "1.24.4",
+        "original_pytest": "7.3.2",
+        "policy": "agentlab-python-env-v2"
+      },
+      "grader_environment_compatibility": {
+        "base_image": "swebench/sweb.eval.x86_64.pyvista_1776_pyvista-4315:latest",
+        "base_image_id": "sha256:a4db159e27765081415adca36618f098657ed77ea3f8b5b384e0a5c17cccbabb",
+        "constraints": [],
+        "installed_vtk": "9.3.1",
+        "missing_libgl": true,
+        "original_numpy": "1.24.4",
+        "original_pytest": "7.3.2",
+        "policy": "agentlab-python-env-v2"
+      },
+      "resolved": true
+    },
+    {
+      "instance_id": "pydicom__pydicom-1694",
+      "raw_attempts": 1,
+      "selected_attempt": 1,
+      "session_ids": [
+        "d6e531ab-bb4f-48a5-aa42-11227d9c374f"
+      ],
+      "solver_target_image_id": "sha256:048d39d662492798de2ef5b91a3d9c7e15a4ce43d857c19250ccb71459259255",
+      "grader_target_image_id": "sha256:048d39d662492798de2ef5b91a3d9c7e15a4ce43d857c19250ccb71459259255",
+      "environment_repair": null,
+      "target_environment_comparison": "same",
+      "solver_environment_compatibility": {
+        "base_image": "swebench/sweb.eval.x86_64.pydicom_1776_pydicom-1694:latest",
+        "base_image_id": "sha256:80521627a8f3f69682f16743158b1bc8555c9253c42164a4b59050293d84ba12",
+        "constraints": [
+          "numpy<2",
+          "pytest<8"
+        ],
+        "installed_vtk": null,
+        "missing_libgl": false,
+        "original_numpy": "2.2.4",
+        "original_pytest": "8.3.5",
+        "policy": "agentlab-python-env-v2"
+      },
+      "grader_environment_compatibility": {
+        "base_image": "swebench/sweb.eval.x86_64.pydicom_1776_pydicom-1694:latest",
+        "base_image_id": "sha256:80521627a8f3f69682f16743158b1bc8555c9253c42164a4b59050293d84ba12",
+        "constraints": [
+          "numpy<2",
+          "pytest<8"
+        ],
+        "installed_vtk": null,
+        "missing_libgl": false,
+        "original_numpy": "2.2.4",
+        "original_pytest": "8.3.5",
+        "policy": "agentlab-python-env-v2"
+      },
+      "resolved": true
+    },
+    {
+      "instance_id": "pydicom__pydicom-1413",
+      "raw_attempts": 2,
+      "selected_attempt": 2,
+      "session_ids": [
+        "75bc3e36-83bf-463a-90e3-a250a606b359"
+      ],
+      "solver_target_image_id": "sha256:61e844d81946f06e86b2a4a0770fa8eaf2e0b7119dd2a96fe37e204c806bd8fc",
+      "grader_target_image_id": "sha256:61e844d81946f06e86b2a4a0770fa8eaf2e0b7119dd2a96fe37e204c806bd8fc",
+      "environment_repair": null,
+      "target_environment_comparison": "same",
+      "solver_environment_compatibility": {
+        "base_image": "swebench/sweb.eval.x86_64.pydicom_1776_pydicom-1413:latest",
+        "base_image_id": "sha256:1e091a2e42b92bec0be650972b22a320489225c4258e5211c07c9f592a9a2460",
+        "constraints": [
+          "numpy<2",
+          "pytest<8"
+        ],
+        "installed_vtk": null,
+        "missing_libgl": false,
+        "original_numpy": "2.0.2",
+        "original_pytest": "8.3.5",
+        "policy": "agentlab-python-env-v2"
+      },
+      "grader_environment_compatibility": {
+        "base_image": "swebench/sweb.eval.x86_64.pydicom_1776_pydicom-1413:latest",
+        "base_image_id": "sha256:1e091a2e42b92bec0be650972b22a320489225c4258e5211c07c9f592a9a2460",
+        "constraints": [
+          "numpy<2",
+          "pytest<8"
+        ],
+        "installed_vtk": null,
+        "missing_libgl": false,
+        "original_numpy": "2.0.2",
+        "original_pytest": "8.3.5",
+        "policy": "agentlab-python-env-v2"
+      },
+      "resolved": true
+    },
+    {
+      "instance_id": "pydicom__pydicom-901",
+      "raw_attempts": 1,
+      "selected_attempt": 1,
+      "session_ids": [
+        "f8d9d260-6c82-466c-8be5-8936045401ef"
+      ],
+      "solver_target_image_id": "sha256:9eefbfc3074839815a9f3a319a78980aa2d568b828087457df54e11caf849865",
+      "grader_target_image_id": "sha256:9eefbfc3074839815a9f3a319a78980aa2d568b828087457df54e11caf849865",
+      "environment_repair": null,
+      "target_environment_comparison": "same",
+      "solver_environment_compatibility": null,
+      "grader_environment_compatibility": null,
+      "resolved": false
+    },
+    {
+      "instance_id": "pydicom__pydicom-1139",
+      "raw_attempts": 1,
+      "selected_attempt": 1,
+      "session_ids": [
+        "435a16d4-6c70-4595-8e25-3bb19967e42a"
+      ],
+      "solver_target_image_id": "sha256:27583e09217cc494ea781cd63e9d36437b7a261382da1f9ef72029a4d248d7c6",
+      "grader_target_image_id": "sha256:27583e09217cc494ea781cd63e9d36437b7a261382da1f9ef72029a4d248d7c6",
+      "environment_repair": null,
+      "target_environment_comparison": "same",
+      "solver_environment_compatibility": {
+        "base_image": "swebench/sweb.eval.x86_64.pydicom_1776_pydicom-1139:latest",
+        "base_image_id": "sha256:a2344b4b6db428913523e14f576fe358d6ae0c349cd77ac82e616188955ddb3b",
+        "constraints": [
+          "pytest<8"
+        ],
+        "installed_vtk": null,
+        "missing_libgl": false,
+        "original_numpy": "1.24.3",
+        "original_pytest": "8.3.5",
+        "policy": "agentlab-python-env-v2"
+      },
+      "grader_environment_compatibility": {
+        "base_image": "swebench/sweb.eval.x86_64.pydicom_1776_pydicom-1139:latest",
+        "base_image_id": "sha256:a2344b4b6db428913523e14f576fe358d6ae0c349cd77ac82e616188955ddb3b",
+        "constraints": [
+          "pytest<8"
+        ],
+        "installed_vtk": null,
+        "missing_libgl": false,
+        "original_numpy": "1.24.3",
+        "original_pytest": "8.3.5",
+        "policy": "agentlab-python-env-v2"
+      },
+      "resolved": false
+    },
+    {
+      "instance_id": "pydicom__pydicom-1256",
+      "raw_attempts": 1,
+      "selected_attempt": 1,
+      "session_ids": [
+        "4df2c177-bdbe-43d7-9819-ab7d210da803"
+      ],
+      "solver_target_image_id": "sha256:ad083ad5676e52e4ffae6ccb40814e096a81f4b7a97c9de70a9b158c3dd598d5",
+      "grader_target_image_id": "sha256:ad083ad5676e52e4ffae6ccb40814e096a81f4b7a97c9de70a9b158c3dd598d5",
+      "environment_repair": null,
+      "target_environment_comparison": "same",
+      "solver_environment_compatibility": {
+        "base_image": "swebench/sweb.eval.x86_64.pydicom_1776_pydicom-1256:latest",
+        "base_image_id": "sha256:6443432fb247833fa2a2158e751ef62817e36d0a0219aa89ada44bfe7129a3fd",
+        "constraints": [
+          "numpy<2",
+          "pytest<8"
+        ],
+        "installed_vtk": null,
+        "missing_libgl": false,
+        "original_numpy": "2.0.2",
+        "original_pytest": "8.3.5",
+        "policy": "agentlab-python-env-v2"
+      },
+      "grader_environment_compatibility": {
+        "base_image": "swebench/sweb.eval.x86_64.pydicom_1776_pydicom-1256:latest",
+        "base_image_id": "sha256:6443432fb247833fa2a2158e751ef62817e36d0a0219aa89ada44bfe7129a3fd",
+        "constraints": [
+          "numpy<2",
+          "pytest<8"
+        ],
+        "installed_vtk": null,
+        "missing_libgl": false,
+        "original_numpy": "2.0.2",
+        "original_pytest": "8.3.5",
+        "policy": "agentlab-python-env-v2"
+      },
+      "resolved": true
+    }
+  ],
+  "credentials_absent_from_export": true
+}

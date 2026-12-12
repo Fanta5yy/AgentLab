@@ -849,6 +849,15 @@ def _decide_tool_permission_outcome(
             risk=PermissionRisk.READ_ONLY,
             metadata={**metadata, "plan_artifact_write": True},
         )
+    if tool_name in {"Read", "read_file"} and is_active_plan_path(
+        arguments.get("file_path") or "", mode=mode, run_config=run_config
+    ):
+        return _outcome(
+            PermissionAction.ALLOW,
+            "Plan mode may read its exact active plan file",
+            risk=PermissionRisk.READ_ONLY,
+            metadata={**metadata, "plan_artifact_read": True},
+        )
 
     path_error = _workspace_path_error(
         descriptor,
@@ -1107,6 +1116,10 @@ def shell_policy_report(
     call_domains = getattr(run_config, "shell_call_allowed_domains", {})
     if tool_call_id and isinstance(call_domains, dict):
         allowed_domains.update(call_domains.get(tool_call_id, set()))
+    local_ports = set(getattr(run_config, "shell_session_allowed_local_ports", set()))
+    call_ports = getattr(run_config, "shell_call_allowed_local_ports", {})
+    if tool_call_id and isinstance(call_ports, dict):
+        local_ports.update(call_ports.get(tool_call_id, set()))
     return shell_policy_for_command(
         command,
         mode=context.mode,
@@ -1114,6 +1127,7 @@ def shell_policy_report(
         config=shell_config_from_run_config(run_config),
         effective_policy=effective_permission_policy(context),
         session_allowed_domains=allowed_domains,
+        approved_local_ports=local_ports,
         run_in_background=run_in_background,
         dangerously_disable_sandbox=dangerously_disable_sandbox,
         user_direct_shell=user_direct_shell,
@@ -1481,12 +1495,20 @@ def _is_plan_artifact_write(descriptor: ToolDescriptor, arguments: dict, *, run_
     path_value = arguments.get(descriptor.path_arg or "path")
     if not path_value:
         return False
+    return is_active_plan_path(path_value, mode=PermissionMode.PLAN, run_config=run_config)
+
+
+def is_active_plan_path(path_value: str | Path, *, mode: PermissionMode, run_config: object | None = None) -> bool:
+    """Allow file tools to access only the allocated plan while planning."""
+
+    if PermissionMode.normalize(mode) != PermissionMode.PLAN:
+        return False
     active = str(getattr(run_config, "plan_write_path", "") or "")
     if not active:
         return False
     try:
         return Path(path_value).expanduser().resolve(strict=False) == Path(active).expanduser().resolve(strict=False)
-    except (OSError, ValueError):
+    except (OSError, TypeError, ValueError):
         return False
 
 

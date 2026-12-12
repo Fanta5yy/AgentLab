@@ -888,6 +888,7 @@ class SubagentRunner:
         self.context = ContextManager(
             self.cwd,
             self.session,
+            agent_id=self.sub_run_id,
             run_config=self.run_config,
             permission_mode=effective_permission_mode.value,
             prompt_builder=PromptBuilder(

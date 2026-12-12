@@ -36,7 +36,7 @@ class DeepSeekProvider(LLMProvider):
 
     def model_context_profile(self, model: str, run_config: AgentRunConfig | None = None) -> ModelContextProfile:
         effective = int(getattr(run_config, "model_context_window_tokens", 200_000) or 200_000)
-        if model.startswith("deepseek-v4"):
+        if model.startswith("deepseek-v4") or model == "deepseek-flash":
             provider_max = 1_000_000
             max_output = 384_000
         else:
@@ -224,7 +224,7 @@ class DeepSeekProvider(LLMProvider):
                 native_assistant_fields=_native_reasoning_fields_from_text("".join(thinking_parts)),
             )
         except Exception:
-            if emitted:
+            if emitted or not getattr(run_config, "allow_stream_fallback", True):
                 raise
             response = await self.complete_with_config(messages=messages, tools=tools, model=model, run_config=run_config)
             if response.content:
@@ -243,16 +243,19 @@ class DeepSeekProvider(LLMProvider):
     def _model_request_options(model: str, run_config: AgentRunConfig | None) -> dict[str, Any]:
         """Encode catalog-selected reasoning controls for the Chat API."""
 
+        cap = getattr(run_config, "request_max_output_tokens", None)
+        limits = {"max_tokens": max(1, int(cap))} if cap is not None else {}
         selection = getattr(run_config, "model_selection", None)
         if selection is None:
-            return {}
+            return limits
         if getattr(selection, "provider_id", "") != DEEPSEEK_PROVIDER_ID or getattr(selection, "model_id", "") != model:
-            return {}
+            return limits
         spec = resolve_model(model, DEEPSEEK_PROVIDER_ID)
         option = spec.effort(getattr(selection, "effort", None))
         if not option.thinking_enabled:
-            return {"extra_body": {"thinking": {"type": "disabled"}}}
+            return {**limits, "extra_body": {"thinking": {"type": "disabled"}}}
         return {
+            **limits,
             "reasoning_effort": option.request_effort,
             "extra_body": {"thinking": {"type": "enabled"}},
         }

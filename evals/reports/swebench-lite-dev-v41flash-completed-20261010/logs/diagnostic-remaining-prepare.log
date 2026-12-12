@@ -1,0 +1,40 @@
+prepared pydicom__pydicom-1694 no model call
+prepared pydicom__pydicom-1413 no model call
+prepared pydicom__pydicom-901 no model call
+prepared pydicom__pydicom-1139 no model call
+prepare retry pydicom__pydicom-1256 1 构建镜像失败，详情：/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/campaigns/2026-10-10/diagnostic-prewarm/3d2a69ff3426023d14c6648e01ef5dc77c0353430bbf4de40c5c76a47182bc24/pydicom__pydicom-1256/overlay-build.log
+prepare retry pydicom__pydicom-1256 2 500 Server Error for http+docker://localhost/v1.52/images/agentlab-swe-runtime:x86_64-3d2a69ff3426023d14c6/json: Internal Server Error ("rpc error: code = Unknown desc = blob sha256:dc0bb2cc19d174c55b7260b9c9f1d8fa1f65dde2d36867eda516c4e6860ae725 expected at /var/lib/desktop-containerd/daemon/io.containerd.content.v1.content/blobs/sha256/dc0bb2cc19d174c55b7260b9c9f1d8fa1f65dde2d36867eda516c4e6860ae725: open /var/lib/desktop-containerd/daemon/io.containerd.content.v1.content/blobs/sha256/dc0bb2cc19d174c55b7260b9c9f1d8fa1f65dde2d36867eda516c4e6860ae725: input/output error")
+prepare retry pydicom__pydicom-1256 3 500 Server Error for http+docker://localhost/v1.52/images/agentlab-swe-runtime:x86_64-3d2a69ff3426023d14c6/json: Internal Server Error ("rpc error: code = Unknown desc = blob sha256:dc0bb2cc19d174c55b7260b9c9f1d8fa1f65dde2d36867eda516c4e6860ae725 expected at /var/lib/desktop-containerd/daemon/io.containerd.content.v1.content/blobs/sha256/dc0bb2cc19d174c55b7260b9c9f1d8fa1f65dde2d36867eda516c4e6860ae725: open /var/lib/desktop-containerd/daemon/io.containerd.content.v1.content/blobs/sha256/dc0bb2cc19d174c55b7260b9c9f1d8fa1f65dde2d36867eda516c4e6860ae725: input/output error")
+Traceback (most recent call last):
+  File "/Users/yangshijie/Projects/AgentLab/.venv/lib/python3.11/site-packages/docker/api/client.py", line 275, in _raise_for_status
+    response.raise_for_status()
+  File "/Users/yangshijie/Projects/AgentLab/.venv/lib/python3.11/site-packages/requests/models.py", line 1167, in raise_for_status
+    raise HTTPError(http_error_msg, response=self)
+requests.exceptions.HTTPError: 500 Server Error: Internal Server Error for url: http+docker://localhost/v1.52/images/agentlab-swe-runtime:x86_64-3d2a69ff3426023d14c6/json
+
+The above exception was the direct cause of the following exception:
+
+Traceback (most recent call last):
+  File "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/campaigns/2026-10-10/prepare_remaining_diagnostic.py", line 15, in <module>
+    image=b.prepare_task(row,m['config']['arch'],runtime,run/'dataset.json',artifact);break
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/yangshijie/Projects/AgentLab/agentlab/evals/swebench/docker.py", line 107, in prepare_task
+    if self.connect().images.get(runtime["image"]).id != runtime["image_id"]:
+       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/yangshijie/Projects/AgentLab/.venv/lib/python3.11/site-packages/docker/models/images.py", line 333, in get
+    return self.prepare_model(self.client.api.inspect_image(name))
+                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/yangshijie/Projects/AgentLab/.venv/lib/python3.11/site-packages/docker/utils/decorators.py", line 19, in wrapped
+    return f(self, resource_id, *args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/yangshijie/Projects/AgentLab/.venv/lib/python3.11/site-packages/docker/api/image.py", line 251, in inspect_image
+    return self._result(
+           ^^^^^^^^^^^^^
+  File "/Users/yangshijie/Projects/AgentLab/.venv/lib/python3.11/site-packages/docker/api/client.py", line 281, in _result
+    self._raise_for_status(response)
+  File "/Users/yangshijie/Projects/AgentLab/.venv/lib/python3.11/site-packages/docker/api/client.py", line 277, in _raise_for_status
+    raise create_api_error_from_http_exception(e) from e
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/yangshijie/Projects/AgentLab/.venv/lib/python3.11/site-packages/docker/errors.py", line 39, in create_api_error_from_http_exception
+    raise cls(e, response=response, explanation=explanation) from e
+docker.errors.APIError: 500 Server Error for http+docker://localhost/v1.52/images/agentlab-swe-runtime:x86_64-3d2a69ff3426023d14c6/json: Internal Server Error ("rpc error: code = Unknown desc = blob sha256:dc0bb2cc19d174c55b7260b9c9f1d8fa1f65dde2d36867eda516c4e6860ae725 expected at /var/lib/desktop-containerd/daemon/io.containerd.content.v1.content/blobs/sha256/dc0bb2cc19d174c55b7260b9c9f1d8fa1f65dde2d36867eda516c4e6860ae725: open /var/lib/desktop-containerd/daemon/io.containerd.content.v1.content/blobs/sha256/dc0bb2cc19d174c55b7260b9c9f1d8fa1f65dde2d36867eda516c4e6860ae725: input/output error")

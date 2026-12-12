@@ -413,6 +413,12 @@ class CodingAgent:
 
     def set_permission_mode(self, mode: PermissionMode) -> None:
         normalized = PermissionMode.normalize(mode)
+        if normalized == PermissionMode.PLAN:
+            plan = self.session.enter_plan_mode()
+            self.run_config.plan_write_path = str(self.session.plans.read(plan.slug).path)
+        else:
+            self.session.suspend_plan_mode()
+            self.run_config.plan_write_path = ""
         self.permission_mode = normalized
         self.executor.set_permission_mode(normalized)
         self.context.permission_mode = normalized.value
@@ -845,6 +851,25 @@ class CodingAgent:
                 planned_steps: list[tuple[ToolCall, dict, object, PermissionDecision]] = []
                 planned_calls: list[PlannedToolCall] = []
                 outcomes: list[tuple[ToolStepState, ToolResult]] = []
+                started_tool_calls: set[str] = set()
+
+                async def execute_segment(segment: list[PlannedToolCall]) -> None:
+                    for planned in segment:
+                        if planned.result is not None:
+                            continue
+                        started_tool_calls.add(planned.tool_call.id)
+                        await self._emit_event(
+                            "tool_step_started",
+                            run_state,
+                            {
+                                "tool_step_id": planned.step.tool_call_id,
+                                "tool_call_id": planned.tool_call.id,
+                                "name": planned.tool_call.name,
+                                "model_call": model_calls,
+                            },
+                        )
+                    outcomes.extend(await self.executor.execute_many(segment))
+
                 for tool_index, tool_call in enumerate(provider_event.tool_calls or []):
                     self._raise_if_cancelled()
                     if tool_call.name == "Bash":
@@ -859,7 +884,7 @@ class CodingAgent:
                     # Write tools are serial. Flush an earlier mutable segment
                     # before preparing the next mutation against the workspace.
                     if _contains_mutable_tool(self.registry, planned_calls):
-                        outcomes.extend(await self.executor.execute_many(planned_calls))
+                        await execute_segment(planned_calls)
                         planned_calls.clear()
                     step, decision, outcome = self.executor.plan(run_id, tool_call)
                     prepared_mutation, preparation_error = self.executor.prepare_file_mutation(tool_call, run_id=run_id)
@@ -1000,23 +1025,7 @@ class CodingAgent:
                     planned_steps.append((tool_call, payload, step, decision))
                     planned_calls.append(PlannedToolCall(step=step, tool_call=tool_call, decision=decision, outcome=outcome, prepared_mutation=prepared_mutation))
 
-                started_tool_calls = {
-                    planned.tool_call.id for planned in planned_calls if planned.result is None
-                }
-                for planned in planned_calls:
-                    if planned.tool_call.id not in started_tool_calls:
-                        continue
-                    await self._emit_event(
-                        "tool_step_started",
-                        run_state,
-                        {
-                            "tool_step_id": planned.step.tool_call_id,
-                            "tool_call_id": planned.tool_call.id,
-                            "name": planned.tool_call.name,
-                            "model_call": model_calls,
-                        },
-                    )
-                outcomes.extend(await self.executor.execute_many(planned_calls))
+                await execute_segment(planned_calls)
                 for tool_call, payload, _, _ in planned_steps:
                     matching = next((item for item in outcomes if item[0].tool_call_id == tool_call.id), None)
                     if matching is None:
@@ -1111,6 +1120,8 @@ class CodingAgent:
                             },
                         )
                     await self._emit_task_event_if_needed(run_state, result)
+                    if self._is_approved_plan_result(result):
+                        self.set_permission_mode(PermissionMode.normalize(result.metadata.get("next_permission_mode")))
                     await self._emit_plan_event_if_needed(run_state, result, visible_user_text)
                     if str(result.metadata.get("event") or "") == "plan_entered":
                         self.set_permission_mode(PermissionMode.PLAN)
@@ -2771,7 +2782,7 @@ class CodingAgent:
 
     async def _review_plan(self, payload: dict) -> dict:
         proposed = dict(payload)
-        proposed.setdefault("run_id", str(proposed.get("run_id") or ""))
+        proposed["run_id"] = str(proposed.get("run_id") or self._active_run_id)
         if not proposed.get("prompt"):
             proposed["prompt"] = self._active_user_text
         await self._emit_event("plan_proposed", None, proposed)
@@ -2800,9 +2811,7 @@ class CodingAgent:
         }
         await self._emit_event("plan_reviewed", None, {**reviewed, "next_permission_mode": result.next_permission_mode})
         if approved:
-            mode = self._mode_for_plan_decision(result.decision, result.next_permission_mode)
-            self.set_permission_mode(mode)
-            self.run_config.plan_write_path = ""
+            result = replace(result, next_permission_mode=self._mode_for_plan_decision(result.decision, result.next_permission_mode).value)
         return result.to_dict()
 
     def _approved_plan_execution_message(self, plan: dict) -> str:

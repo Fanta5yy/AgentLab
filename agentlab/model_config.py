@@ -128,6 +128,7 @@ _PRO_EFFORTS = (
     EffortOption("max", "Max", "Provider uses maximum reasoning", "max", True, "max"),
 )
 _MODELS: tuple[ModelSpec, ...] = (
+    ModelSpec(DEEPSEEK_PROVIDER_ID, "deepseek-flash", "DeepSeek V4.1 Flash", 1_000_000, 384_000, "high", _FLASH_EFFORTS),
     ModelSpec(DEEPSEEK_PROVIDER_ID, "deepseek-v4-flash", "DeepSeek V4 Flash", 1_000_000, 384_000, "high", _FLASH_EFFORTS),
     ModelSpec(DEEPSEEK_PROVIDER_ID, "deepseek-v4-pro", "DeepSeek V4 Pro", 1_000_000, 384_000, "high", _PRO_EFFORTS),
 )

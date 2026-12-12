@@ -1,0 +1,630 @@
++ source /opt/miniconda3/bin/activate
+++ _CONDA_ROOT=/opt/miniconda3
+++ . /opt/miniconda3/etc/profile.d/conda.sh
++++ export CONDA_EXE=/opt/miniconda3/bin/conda
++++ CONDA_EXE=/opt/miniconda3/bin/conda
++++ export _CE_M=
++++ _CE_M=
++++ export _CE_CONDA=
++++ _CE_CONDA=
++++ export CONDA_PYTHON_EXE=/opt/miniconda3/bin/python
++++ CONDA_PYTHON_EXE=/opt/miniconda3/bin/python
++++ '[' -z '' ']'
++++ export CONDA_SHLVL=0
++++ CONDA_SHLVL=0
++++ '[' -n '' ']'
++++++ dirname /opt/miniconda3/bin/conda
+++++ dirname /opt/miniconda3/bin
++++ PATH=/opt/miniconda3/condabin:/opt/miniconda3/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
++++ export PATH
++++ '[' -z '' ']'
++++ PS1=
+++ conda activate
+++ local cmd=activate
+++ case "$cmd" in
+++ __conda_activate activate
+++ '[' -n '' ']'
+++ local ask_conda
++++ PS1=
++++ __conda_exe shell.posix activate
++++ /opt/miniconda3/bin/conda shell.posix activate
+++ ask_conda='PS1='\''(base) '\''
+export PATH='\''/opt/miniconda3/bin:/opt/miniconda3/condabin:/opt/miniconda3/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'\''
+export CONDA_PREFIX='\''/opt/miniconda3'\''
+export CONDA_SHLVL='\''1'\''
+export CONDA_DEFAULT_ENV='\''base'\''
+export CONDA_PROMPT_MODIFIER='\''(base) '\''
+export CONDA_EXE='\''/opt/miniconda3/bin/conda'\''
+export _CE_M='\'''\''
+export _CE_CONDA='\'''\''
+export CONDA_PYTHON_EXE='\''/opt/miniconda3/bin/python'\'''
+++ eval 'PS1='\''(base) '\''
+export PATH='\''/opt/miniconda3/bin:/opt/miniconda3/condabin:/opt/miniconda3/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'\''
+export CONDA_PREFIX='\''/opt/miniconda3'\''
+export CONDA_SHLVL='\''1'\''
+export CONDA_DEFAULT_ENV='\''base'\''
+export CONDA_PROMPT_MODIFIER='\''(base) '\''
+export CONDA_EXE='\''/opt/miniconda3/bin/conda'\''
+export _CE_M='\'''\''
+export _CE_CONDA='\'''\''
+export CONDA_PYTHON_EXE='\''/opt/miniconda3/bin/python'\'''
++++ PS1='(base) '
++++ export PATH=/opt/miniconda3/bin:/opt/miniconda3/condabin:/opt/miniconda3/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
++++ PATH=/opt/miniconda3/bin:/opt/miniconda3/condabin:/opt/miniconda3/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
++++ export CONDA_PREFIX=/opt/miniconda3
++++ CONDA_PREFIX=/opt/miniconda3
++++ export CONDA_SHLVL=1
++++ CONDA_SHLVL=1
++++ export CONDA_DEFAULT_ENV=base
++++ CONDA_DEFAULT_ENV=base
++++ export 'CONDA_PROMPT_MODIFIER=(base) '
++++ CONDA_PROMPT_MODIFIER='(base) '
++++ export CONDA_EXE=/opt/miniconda3/bin/conda
++++ CONDA_EXE=/opt/miniconda3/bin/conda
++++ export _CE_M=
++++ _CE_M=
++++ export _CE_CONDA=
++++ _CE_CONDA=
++++ export CONDA_PYTHON_EXE=/opt/miniconda3/bin/python
++++ CONDA_PYTHON_EXE=/opt/miniconda3/bin/python
+++ __conda_hashr
+++ '[' -n '' ']'
+++ '[' -n '' ']'
+++ hash -r
++ conda activate testbed
++ local cmd=activate
++ case "$cmd" in
++ __conda_activate activate testbed
++ '[' -n '' ']'
++ local ask_conda
+++ PS1='(base) '
+++ __conda_exe shell.posix activate testbed
+++ /opt/miniconda3/bin/conda shell.posix activate testbed
++ ask_conda='PS1='\''(testbed) '\''
+export PATH='\''/opt/miniconda3/envs/testbed/bin:/opt/miniconda3/condabin:/opt/miniconda3/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'\''
+export CONDA_PREFIX='\''/opt/miniconda3/envs/testbed'\''
+export CONDA_SHLVL='\''2'\''
+export CONDA_DEFAULT_ENV='\''testbed'\''
+export CONDA_PROMPT_MODIFIER='\''(testbed) '\''
+export CONDA_PREFIX_1='\''/opt/miniconda3'\''
+export CONDA_EXE='\''/opt/miniconda3/bin/conda'\''
+export _CE_M='\'''\''
+export _CE_CONDA='\'''\''
+export CONDA_PYTHON_EXE='\''/opt/miniconda3/bin/python'\'''
++ eval 'PS1='\''(testbed) '\''
+export PATH='\''/opt/miniconda3/envs/testbed/bin:/opt/miniconda3/condabin:/opt/miniconda3/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'\''
+export CONDA_PREFIX='\''/opt/miniconda3/envs/testbed'\''
+export CONDA_SHLVL='\''2'\''
+export CONDA_DEFAULT_ENV='\''testbed'\''
+export CONDA_PROMPT_MODIFIER='\''(testbed) '\''
+export CONDA_PREFIX_1='\''/opt/miniconda3'\''
+export CONDA_EXE='\''/opt/miniconda3/bin/conda'\''
+export _CE_M='\'''\''
+export _CE_CONDA='\'''\''
+export CONDA_PYTHON_EXE='\''/opt/miniconda3/bin/python'\'''
+++ PS1='(testbed) '
+++ export PATH=/opt/miniconda3/envs/testbed/bin:/opt/miniconda3/condabin:/opt/miniconda3/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+++ PATH=/opt/miniconda3/envs/testbed/bin:/opt/miniconda3/condabin:/opt/miniconda3/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+++ export CONDA_PREFIX=/opt/miniconda3/envs/testbed
+++ CONDA_PREFIX=/opt/miniconda3/envs/testbed
+++ export CONDA_SHLVL=2
+++ CONDA_SHLVL=2
+++ export CONDA_DEFAULT_ENV=testbed
+++ CONDA_DEFAULT_ENV=testbed
+++ export 'CONDA_PROMPT_MODIFIER=(testbed) '
+++ CONDA_PROMPT_MODIFIER='(testbed) '
+++ export CONDA_PREFIX_1=/opt/miniconda3
+++ CONDA_PREFIX_1=/opt/miniconda3
+++ export CONDA_EXE=/opt/miniconda3/bin/conda
+++ CONDA_EXE=/opt/miniconda3/bin/conda
+++ export _CE_M=
+++ _CE_M=
+++ export _CE_CONDA=
+++ _CE_CONDA=
+++ export CONDA_PYTHON_EXE=/opt/miniconda3/bin/python
+++ CONDA_PYTHON_EXE=/opt/miniconda3/bin/python
++ __conda_hashr
++ '[' -n '' ']'
++ '[' -n '' ']'
++ hash -r
++ cd /testbed
++ git config --global --add safe.directory /testbed
++ cd /testbed
++ git status
+On branch main
+Changes not staged for commit:
+  (use "git add <file>..." to update what will be committed)
+  (use "git restore <file>..." to discard changes in working directory)
+	modified:   pyvista/core/grid.py
+
+no changes added to commit (use "git add" and/or "git commit -a")
++ git show
+commit db6ee8dd4a747b8864caae36c5d05883976a3ae5
+Author: dependabot[bot] <49699333+dependabot[bot]@users.noreply.github.com>
+Date:   Thu Apr 20 10:38:46 2023 +0000
+
+    Update hypothesis requirement from <6.72.1 to <6.72.2 (#4307)
+    
+    Updates the requirements on [hypothesis](https://github.com/HypothesisWorks/hypothesis) to permit the latest version.
+    - [Release notes](https://github.com/HypothesisWorks/hypothesis/releases)
+    - [Commits](https://github.com/HypothesisWorks/hypothesis/compare/hypothesis-ruby-0.0.1...hypothesis-python-6.72.1)
+    
+    ---
+    updated-dependencies:
+    - dependency-name: hypothesis
+      dependency-type: direct:production
+    ...
+    
+    Signed-off-by: dependabot[bot] <support@github.com>
+    Co-authored-by: dependabot[bot] <49699333+dependabot[bot]@users.noreply.github.com>
+
+diff --git a/requirements_test.txt b/requirements_test.txt
+index 4e81fb90..7808170d 100644
+--- a/requirements_test.txt
++++ b/requirements_test.txt
+@@ -3,7 +3,7 @@
+ -r requirements.txt
+ cmocean<3.1
+ colorcet<3.1.0
+-hypothesis<6.72.1
++hypothesis<6.72.2
+ imageio-ffmpeg<0.5.0
+ ipygany<0.6.0
+ ipython<9.0.0
++ git -c core.fileMode=false diff db6ee8dd4a747b8864caae36c5d05883976a3ae5
+diff --git a/pyvista/core/grid.py b/pyvista/core/grid.py
+index 6ce23688..500301a4 100644
+--- a/pyvista/core/grid.py
++++ b/pyvista/core/grid.py
+@@ -1,4 +1,5 @@
+ """Sub-classes for vtk.vtkRectilinearGrid and vtk.vtkImageData."""
++import collections.abc
+ from functools import wraps
+ import pathlib
+ from typing import Sequence, Tuple, Union
+@@ -72,20 +73,20 @@ class RectilinearGrid(_vtk.vtkRectilinearGrid, Grid, RectilinearGridFilters):
+ 
+     Parameters
+     ----------
+-    uinput : str, pathlib.Path, vtk.vtkRectilinearGrid, numpy.ndarray, optional
++    uinput : str, pathlib.Path, vtk.vtkRectilinearGrid, numpy.ndarray, sequence, optional
+         Filename, dataset, or array to initialize the rectilinear grid from. If a
+         filename is passed, pyvista will attempt to load it as a
+         :class:`RectilinearGrid`. If passed a ``vtk.vtkRectilinearGrid``, it
+-        will be wrapped. If a :class:`numpy.ndarray` is passed, this will be
+-        loaded as the x range.
++        will be wrapped. If a :class:`numpy.ndarray` or a sequence is passed,
++        this will be loaded as the x range.
+ 
+-    y : numpy.ndarray, optional
++    y : numpy.ndarray, sequence, optional
+         Coordinates of the points in y direction. If this is passed, ``uinput``
+-        must be a :class:`numpy.ndarray`.
++        must be a :class:`numpy.ndarray` or a sequence.
+ 
+-    z : numpy.ndarray, optional
++    z : numpy.ndarray, sequence, optional
+         Coordinates of the points in z direction. If this is passed, ``uinput``
+-        and ``y`` must be a :class:`numpy.ndarray`.
++        and ``y`` must be a :class:`numpy.ndarray` or a sequence.
+ 
+     check_duplicates : bool, optional
+         Check for duplications in any arrays that are passed. Defaults to
+@@ -135,16 +136,16 @@ class RectilinearGrid(_vtk.vtkRectilinearGrid, Grid, RectilinearGridFilters):
+                     self.shallow_copy(args[0])
+             elif isinstance(args[0], (str, pathlib.Path)):
+                 self._from_file(args[0], **kwargs)
+-            elif isinstance(args[0], np.ndarray):
++            elif isinstance(args[0], (np.ndarray, collections.abc.Sequence)):
+                 self._from_arrays(args[0], None, None, check_duplicates)
+             else:
+                 raise TypeError(f'Type ({type(args[0])}) not understood by `RectilinearGrid`')
+ 
+         elif len(args) == 3 or len(args) == 2:
+-            arg0_is_arr = isinstance(args[0], np.ndarray)
+-            arg1_is_arr = isinstance(args[1], np.ndarray)
++            arg0_is_arr = isinstance(args[0], (np.ndarray, collections.abc.Sequence))
++            arg1_is_arr = isinstance(args[1], (np.ndarray, collections.abc.Sequence))
+             if len(args) == 3:
+-                arg2_is_arr = isinstance(args[2], np.ndarray)
++                arg2_is_arr = isinstance(args[2], (np.ndarray, collections.abc.Sequence))
+             else:
+                 arg2_is_arr = False
+ 
+@@ -193,6 +194,9 @@ class RectilinearGrid(_vtk.vtkRectilinearGrid, Grid, RectilinearGridFilters):
+         """
+         # Set the coordinates along each axial direction
+         # Must at least be an x array
++        x = np.asarray(x)
++        y = None if y is None else np.asarray(y)
++        z = None if z is None else np.asarray(z)
+         if check_duplicates:
+             raise_has_duplicates(x)
+ 
++ source /opt/miniconda3/bin/activate
+++ _CONDA_ROOT=/opt/miniconda3
+++ . /opt/miniconda3/etc/profile.d/conda.sh
++++ export CONDA_EXE=/opt/miniconda3/bin/conda
++++ CONDA_EXE=/opt/miniconda3/bin/conda
++++ export _CE_M=
++++ _CE_M=
++++ export _CE_CONDA=
++++ _CE_CONDA=
++++ export CONDA_PYTHON_EXE=/opt/miniconda3/bin/python
++++ CONDA_PYTHON_EXE=/opt/miniconda3/bin/python
++++ '[' -z x ']'
+++ conda activate
+++ local cmd=activate
+++ case "$cmd" in
+++ __conda_activate activate
+++ '[' -n '' ']'
+++ local ask_conda
++++ PS1='(testbed) '
++++ __conda_exe shell.posix activate
++++ /opt/miniconda3/bin/conda shell.posix activate
+++ ask_conda='PS1='\''(base) '\''
+export PATH='\''/opt/miniconda3/bin:/opt/miniconda3/condabin:/opt/miniconda3/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'\''
+export CONDA_PREFIX='\''/opt/miniconda3'\''
+export CONDA_SHLVL='\''3'\''
+export CONDA_DEFAULT_ENV='\''base'\''
+export CONDA_PROMPT_MODIFIER='\''(base) '\''
+export CONDA_PREFIX_2='\''/opt/miniconda3/envs/testbed'\''
+export CONDA_EXE='\''/opt/miniconda3/bin/conda'\''
+export _CE_M='\'''\''
+export _CE_CONDA='\'''\''
+export CONDA_PYTHON_EXE='\''/opt/miniconda3/bin/python'\'''
+++ eval 'PS1='\''(base) '\''
+export PATH='\''/opt/miniconda3/bin:/opt/miniconda3/condabin:/opt/miniconda3/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'\''
+export CONDA_PREFIX='\''/opt/miniconda3'\''
+export CONDA_SHLVL='\''3'\''
+export CONDA_DEFAULT_ENV='\''base'\''
+export CONDA_PROMPT_MODIFIER='\''(base) '\''
+export CONDA_PREFIX_2='\''/opt/miniconda3/envs/testbed'\''
+export CONDA_EXE='\''/opt/miniconda3/bin/conda'\''
+export _CE_M='\'''\''
+export _CE_CONDA='\'''\''
+export CONDA_PYTHON_EXE='\''/opt/miniconda3/bin/python'\'''
++++ PS1='(base) '
++++ export PATH=/opt/miniconda3/bin:/opt/miniconda3/condabin:/opt/miniconda3/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
++++ PATH=/opt/miniconda3/bin:/opt/miniconda3/condabin:/opt/miniconda3/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
++++ export CONDA_PREFIX=/opt/miniconda3
++++ CONDA_PREFIX=/opt/miniconda3
++++ export CONDA_SHLVL=3
++++ CONDA_SHLVL=3
++++ export CONDA_DEFAULT_ENV=base
++++ CONDA_DEFAULT_ENV=base
++++ export 'CONDA_PROMPT_MODIFIER=(base) '
++++ CONDA_PROMPT_MODIFIER='(base) '
++++ export CONDA_PREFIX_2=/opt/miniconda3/envs/testbed
++++ CONDA_PREFIX_2=/opt/miniconda3/envs/testbed
++++ export CONDA_EXE=/opt/miniconda3/bin/conda
++++ CONDA_EXE=/opt/miniconda3/bin/conda
++++ export _CE_M=
++++ _CE_M=
++++ export _CE_CONDA=
++++ _CE_CONDA=
++++ export CONDA_PYTHON_EXE=/opt/miniconda3/bin/python
++++ CONDA_PYTHON_EXE=/opt/miniconda3/bin/python
+++ __conda_hashr
+++ '[' -n '' ']'
+++ '[' -n '' ']'
+++ hash -r
++ conda activate testbed
++ local cmd=activate
++ case "$cmd" in
++ __conda_activate activate testbed
++ '[' -n '' ']'
++ local ask_conda
+++ PS1='(base) '
+++ __conda_exe shell.posix activate testbed
+++ /opt/miniconda3/bin/conda shell.posix activate testbed
++ ask_conda='PS1='\''(testbed) '\''
+export PATH='\''/opt/miniconda3/envs/testbed/bin:/opt/miniconda3/condabin:/opt/miniconda3/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'\''
+export CONDA_PREFIX='\''/opt/miniconda3/envs/testbed'\''
+export CONDA_SHLVL='\''4'\''
+export CONDA_DEFAULT_ENV='\''testbed'\''
+export CONDA_PROMPT_MODIFIER='\''(testbed) '\''
+export CONDA_PREFIX_3='\''/opt/miniconda3'\''
+export CONDA_EXE='\''/opt/miniconda3/bin/conda'\''
+export _CE_M='\'''\''
+export _CE_CONDA='\'''\''
+export CONDA_PYTHON_EXE='\''/opt/miniconda3/bin/python'\'''
++ eval 'PS1='\''(testbed) '\''
+export PATH='\''/opt/miniconda3/envs/testbed/bin:/opt/miniconda3/condabin:/opt/miniconda3/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'\''
+export CONDA_PREFIX='\''/opt/miniconda3/envs/testbed'\''
+export CONDA_SHLVL='\''4'\''
+export CONDA_DEFAULT_ENV='\''testbed'\''
+export CONDA_PROMPT_MODIFIER='\''(testbed) '\''
+export CONDA_PREFIX_3='\''/opt/miniconda3'\''
+export CONDA_EXE='\''/opt/miniconda3/bin/conda'\''
+export _CE_M='\'''\''
+export _CE_CONDA='\'''\''
+export CONDA_PYTHON_EXE='\''/opt/miniconda3/bin/python'\'''
+++ PS1='(testbed) '
+++ export PATH=/opt/miniconda3/envs/testbed/bin:/opt/miniconda3/condabin:/opt/miniconda3/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+++ PATH=/opt/miniconda3/envs/testbed/bin:/opt/miniconda3/condabin:/opt/miniconda3/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+++ export CONDA_PREFIX=/opt/miniconda3/envs/testbed
+++ CONDA_PREFIX=/opt/miniconda3/envs/testbed
+++ export CONDA_SHLVL=4
+++ CONDA_SHLVL=4
+++ export CONDA_DEFAULT_ENV=testbed
+++ CONDA_DEFAULT_ENV=testbed
+++ export 'CONDA_PROMPT_MODIFIER=(testbed) '
+++ CONDA_PROMPT_MODIFIER='(testbed) '
+++ export CONDA_PREFIX_3=/opt/miniconda3
+++ CONDA_PREFIX_3=/opt/miniconda3
+++ export CONDA_EXE=/opt/miniconda3/bin/conda
+++ CONDA_EXE=/opt/miniconda3/bin/conda
+++ export _CE_M=
+++ _CE_M=
+++ export _CE_CONDA=
+++ _CE_CONDA=
+++ export CONDA_PYTHON_EXE=/opt/miniconda3/bin/python
+++ CONDA_PYTHON_EXE=/opt/miniconda3/bin/python
++ __conda_hashr
++ '[' -n '' ']'
++ '[' -n '' ']'
++ hash -r
++ python -m pip install -e .
+Obtaining file:///testbed
+  Installing build dependencies: started
+  Installing build dependencies: finished with status 'done'
+  Checking if build backend supports build_editable: started
+  Checking if build backend supports build_editable: finished with status 'done'
+  Getting requirements to build editable: started
+  Getting requirements to build editable: finished with status 'done'
+  Preparing editable metadata (pyproject.toml): started
+  Preparing editable metadata (pyproject.toml): finished with status 'done'
+Requirement already satisfied: imageio in /opt/miniconda3/envs/testbed/lib/python3.9/site-packages (from pyvista==0.39.dev0) (2.27.0)
+Requirement already satisfied: matplotlib>=3.0.1 in /opt/miniconda3/envs/testbed/lib/python3.9/site-packages (from pyvista==0.39.dev0) (3.7.1)
+Requirement already satisfied: numpy in /opt/miniconda3/envs/testbed/lib/python3.9/site-packages (from pyvista==0.39.dev0) (1.24.4)
+Requirement already satisfied: pillow in /opt/miniconda3/envs/testbed/lib/python3.9/site-packages (from pyvista==0.39.dev0) (9.5.0)
+Requirement already satisfied: pooch in /opt/miniconda3/envs/testbed/lib/python3.9/site-packages (from pyvista==0.39.dev0) (1.7.0)
+Requirement already satisfied: scooby>=0.5.1 in /opt/miniconda3/envs/testbed/lib/python3.9/site-packages (from pyvista==0.39.dev0) (0.7.4)
+Requirement already satisfied: vtk in /opt/miniconda3/envs/testbed/lib/python3.9/site-packages (from pyvista==0.39.dev0) (9.3.1)
+Requirement already satisfied: contourpy>=1.0.1 in /opt/miniconda3/envs/testbed/lib/python3.9/site-packages (from matplotlib>=3.0.1->pyvista==0.39.dev0) (1.3.0)
+Requirement already satisfied: cycler>=0.10 in /opt/miniconda3/envs/testbed/lib/python3.9/site-packages (from matplotlib>=3.0.1->pyvista==0.39.dev0) (0.12.1)
+Requirement already satisfied: fonttools>=4.22.0 in /opt/miniconda3/envs/testbed/lib/python3.9/site-packages (from matplotlib>=3.0.1->pyvista==0.39.dev0) (4.55.0)
+Requirement already satisfied: kiwisolver>=1.0.1 in /opt/miniconda3/envs/testbed/lib/python3.9/site-packages (from matplotlib>=3.0.1->pyvista==0.39.dev0) (1.4.7)
+Requirement already satisfied: packaging>=20.0 in /opt/miniconda3/envs/testbed/lib/python3.9/site-packages (from matplotlib>=3.0.1->pyvista==0.39.dev0) (24.2)
+Requirement already satisfied: pyparsing>=2.3.1 in /opt/miniconda3/envs/testbed/lib/python3.9/site-packages (from matplotlib>=3.0.1->pyvista==0.39.dev0) (3.2.0)
+Requirement already satisfied: python-dateutil>=2.7 in /opt/miniconda3/envs/testbed/lib/python3.9/site-packages (from matplotlib>=3.0.1->pyvista==0.39.dev0) (2.9.0.post0)
+Requirement already satisfied: importlib-resources>=3.2.0 in /opt/miniconda3/envs/testbed/lib/python3.9/site-packages (from matplotlib>=3.0.1->pyvista==0.39.dev0) (6.4.5)
+Requirement already satisfied: platformdirs>=2.5.0 in /opt/miniconda3/envs/testbed/lib/python3.9/site-packages (from pooch->pyvista==0.39.dev0) (4.3.6)
+Requirement already satisfied: requests>=2.19.0 in /opt/miniconda3/envs/testbed/lib/python3.9/site-packages (from pooch->pyvista==0.39.dev0) (2.32.3)
+Requirement already satisfied: zipp>=3.1.0 in /opt/miniconda3/envs/testbed/lib/python3.9/site-packages (from importlib-resources>=3.2.0->matplotlib>=3.0.1->pyvista==0.39.dev0) (3.21.0)
+Requirement already satisfied: six>=1.5 in /opt/miniconda3/envs/testbed/lib/python3.9/site-packages (from python-dateutil>=2.7->matplotlib>=3.0.1->pyvista==0.39.dev0) (1.16.0)
+Requirement already satisfied: charset-normalizer<4,>=2 in /opt/miniconda3/envs/testbed/lib/python3.9/site-packages (from requests>=2.19.0->pooch->pyvista==0.39.dev0) (3.4.0)
+Requirement already satisfied: idna<4,>=2.5 in /opt/miniconda3/envs/testbed/lib/python3.9/site-packages (from requests>=2.19.0->pooch->pyvista==0.39.dev0) (3.10)
+Requirement already satisfied: urllib3<3,>=1.21.1 in /opt/miniconda3/envs/testbed/lib/python3.9/site-packages (from requests>=2.19.0->pooch->pyvista==0.39.dev0) (2.2.3)
+Requirement already satisfied: certifi>=2017.4.17 in /opt/miniconda3/envs/testbed/lib/python3.9/site-packages (from requests>=2.19.0->pooch->pyvista==0.39.dev0) (2024.8.30)
+Building wheels for collected packages: pyvista
+  Building editable for pyvista (pyproject.toml): started
+  Building editable for pyvista (pyproject.toml): finished with status 'done'
+  Created wheel for pyvista: filename=pyvista-0.39.dev0-0.editable-py3-none-any.whl size=8653 sha256=4bdcd7c457118d23c670cf5a685c9ab25c5f221a0d9ad57eb57183d05737df80
+  Stored in directory: /tmp/pip-ephem-wheel-cache-b2mvt3v4/wheels/7d/66/67/70d1ee2124ccf21d601c352e25cdca10f611f7c8b3f9ffb9e4
+Successfully built pyvista
+Installing collected packages: pyvista
+  Attempting uninstall: pyvista
+    Found existing installation: pyvista 0.39.dev0
+    Uninstalling pyvista-0.39.dev0:
+      Successfully uninstalled pyvista-0.39.dev0
+Successfully installed pyvista-0.39.dev0
+WARNING: Running pip as the 'root' user can result in broken permissions and conflicting behaviour with the system package manager, possibly rendering your system unusable.It is recommended to use a virtual environment instead: https://pip.pypa.io/warnings/venv. Use the --root-user-action option if you know what you are doing and want to suppress this warning.
++ git checkout db6ee8dd4a747b8864caae36c5d05883976a3ae5 tests/test_grid.py
+Updated 0 paths from ce8d8a74
++ git apply -v -
+Checking patch tests/test_grid.py...
+Applied patch tests/test_grid.py cleanly.
++ : '>>>>> Start Test Output'
++ pytest -rA tests/test_grid.py
+============================= test session starts ==============================
+platform linux -- Python 3.9.20, pytest-7.3.2, pluggy-1.5.0
+rootdir: /testbed
+configfile: pyproject.toml
+plugins: cov-4.0.0, xdist-3.2.1, hypothesis-6.74.1, pytest_pyvista-0.1.8, anyio-4.6.2.post1, memprof-0.2.0
+collected 116 items
+
+tests/test_grid.py .s................................................... [ 45%]
+...............................................................          [100%]
+
+==================================== PASSES ====================================
+__________________________ test_extract_feature_edges __________________________
+----------------------------- Captured stderr call -----------------------------
+  0%|          [00:00<?]Extracting Feature Edges:   0%|          [00:00<?]Extracting Feature Edges: 100%|██████████[00:00<00:00]Extracting Feature Edges: 100%|██████████[00:00<00:00]
+  0%|          [00:00<?]Extracting Feature Edges:   0%|          [00:00<?]Extracting Feature Edges: 100%|██████████[00:00<00:00]Extracting Feature Edges: 100%|██████████[00:00<00:00]
+___________________________ test_remove_cells[ind2] ____________________________
+----------------------------- Captured stderr call -----------------------------
+2026-10-09 19:37:17.322 (   6.596s) [    7FFFFF49D200]vtkGenericDataArray.txx:629    ERR| vtkUnsignedCharArray (0x25fc7f0): Source array too small, requested tuple at index 39838601, but there are only 40 tuples in the array.
+2026-10-09 19:37:17.325 (   6.599s) [    7FFFFF49D200]vtkGenericDataArray.txx:629    ERR| vtkTypeFloat64Array (0x2464f20): Source array too small, requested tuple at index 140737478627520, but there are only 99 tuples in the array.
+------------------------------ Captured log call -------------------------------
+ERROR    root:errors.py:118 Source array too small, requested tuple at index 39838601, but there are only 40 tuples in the array.
+ERROR    root:errors.py:118 Source array too small, requested tuple at index 140737478627520, but there are only 99 tuples in the array.
+_____________________ test_remove_cells_not_inplace[ind2] ______________________
+----------------------------- Captured stderr call -----------------------------
+2026-10-09 19:37:17.345 (   6.620s) [    7FFFFF49D200]vtkGenericDataArray.txx:629    ERR| vtkUnsignedCharArray (0x2480aa0): Source array too small, requested tuple at index 38285155, but there are only 40 tuples in the array.
+2026-10-09 19:37:17.346 (   6.620s) [    7FFFFF49D200]vtkGenericDataArray.txx:629    ERR| vtkTypeFloat64Array (0x26096f0): Source array too small, requested tuple at index 140737478627392, but there are only 99 tuples in the array.
+------------------------------ Captured log call -------------------------------
+ERROR    root:errors.py:118 Source array too small, requested tuple at index 38285155, but there are only 40 tuples in the array.
+ERROR    root:errors.py:118 Source array too small, requested tuple at index 140737478627392, but there are only 99 tuples in the array.
+========================= memory consumption estimates =========================
+tests::test_grid.py::test_init_bad_filename                                  - 17.4 MB
+tests::test_grid.py::test_save_uniform[.vtk-True]                            - 9.2 MB
+tests::test_grid.py::test_save_uniform[.vtk-False]                           - 6.0 MB
+tests::test_grid.py::test_init_bad_input                                     - 4.7 MB
+tests::test_grid.py::test_save[.vtu-False]                                   - 4.5 MB
+tests::test_grid.py::test_triangulate_inplace                                - 4.2 MB
+tests::test_grid.py::test_surface_indices                                    - 3.1 MB
+tests::test_grid.py::test_UnstructuredGrid_cast_to_explicit_structured_grid  - 3.1 MB
+tests::test_grid.py::test_destructor                                         - 2.8 MB
+tests::test_grid.py::test_ExplicitStructuredGrid_neighbors                   - 2.2 MB
+tests::test_grid.py::test_save[.vtu-True]                                    - 2.1 MB
+tests::test_grid.py::test_cast_rectilinear_grid                              - 2.0 MB
+tests::test_grid.py::test_create_uniform_grid_from_file                      - 2.0 MB
+tests::test_grid.py::test_instantiate_by_filename                            - 1.8 MB
+tests::test_grid.py::test_save[.vtk-False]                                   - 1.4 MB
+tests::test_grid.py::test_ExplicitStructuredGrid_init                        - 1.4 MB
+tests::test_grid.py::test_save_rectilinear[.vtk-True]                        - 1.1 MB
+tests::test_grid.py::test_read_rectilinear_grid_from_file                    - 1.1 MB
+tests::test_grid.py::test_linear_copy_surf_elem                              - 980.0 KB
+tests::test_grid.py::test_init_from_dict[False-False]                        - 972.0 KB
+tests::test_grid.py::test_cells_dict_variable_length                         - 700.0 KB
+tests::test_grid.py::test_create_rectilinear_grid_from_file                  - 684.0 KB
+tests::test_grid.py::test_save_rectilinear[.vtk-False]                       - 672.0 KB
+tests::test_grid.py::test_save_rectilinear[.vtr-True]                        - 636.0 KB
+tests::test_grid.py::test_save_structured[.vts-True]                         - 616.0 KB
+tests::test_grid.py::test_save_rectilinear[.vtr-False]                       - 604.0 KB
+tests::test_grid.py::test_save_structured[.vts-False]                        - 548.0 KB
+tests::test_grid.py::test_cells_dict_alternating_cells                       - 528.0 KB
+tests::test_grid.py::test_init_from_dict[False-True]                         - 524.0 KB
+tests::test_grid.py::test_ExplicitStructuredGrid_show_cells                  - 524.0 KB
+tests::test_grid.py::test_cells_dict_empty_grid                              - 480.0 KB
+tests::test_grid.py::test_save_structured[.vtk-True]                         - 456.0 KB
+tests::test_grid.py::test_grid_extract_selection_points                      - 456.0 KB
+tests::test_grid.py::test_init_from_polydata                                 - 288.0 KB
+tests::test_grid.py::test_hide_cells[ind0]                                   - 276.0 KB
+tests::test_grid.py::test_init_from_structured                               - 252.0 KB
+tests::test_grid.py::test_slice_structured                                   - 252.0 KB
+tests::test_grid.py::test_save_structured[.vtk-False]                        - 252.0 KB
+tests::test_grid.py::test_cast_uniform_to_rectilinear                        - 252.0 KB
+tests::test_grid.py::test_remove_cells[ind2]                                 - 252.0 KB
+tests::test_grid.py::test_set_extent                                         - 252.0 KB
+tests::test_grid.py::test_ExplicitStructuredGrid_raise_init                  - 252.0 KB
+tests::test_grid.py::test_copy_no_copy_wrap_object                           - 252.0 KB
+tests::test_grid.py::test_init_from_unstructured                             - 240.0 KB
+tests::test_grid.py::test_read_uniform_grid_from_file                        - 240.0 KB
+tests::test_grid.py::test_ExplicitStructuredGrid_save                        - 240.0 KB
+tests::test_grid.py::test_no_copy_rectilinear_grid                           - 228.0 KB
+tests::test_grid.py::test_hide_cells[ind2]                                   - 228.0 KB
+tests::test_grid.py::test_ExplicitStructuredGrid_hide_cells                  - 228.0 KB
+tests::test_grid.py::test_create_uniform_grid_from_specs                     - 192.0 KB
+tests::test_grid.py::test_init_from_arrays[True]                             - 156.0 KB
+tests::test_grid.py::test_save[.vtk-True]                                    - 80.0 KB
+tests::test_grid.py::test_merge                                              - 72.0 KB
+tests::test_grid.py::test_ExplicitStructuredGrid_cast_to_unstructured_grid   - 72.0 KB
+tests::test_grid.py::test_volume                                             - 56.0 KB
+tests::test_grid.py::test_init_structured                                    - 24.0 KB
+tests::test_grid.py::test_grid_repr                                          - 24.0 KB
+tests::test_grid.py::test_remove_cells_not_inplace[ind1]                     - 24.0 KB
+tests::test_grid.py::test_hide_points[ind0]                                  - 12.0 KB
+=========================== short test summary info ============================
+PASSED tests/test_grid.py::test_volume
+PASSED tests/test_grid.py::test_init_from_polydata
+PASSED tests/test_grid.py::test_init_from_structured
+PASSED tests/test_grid.py::test_init_from_unstructured
+PASSED tests/test_grid.py::test_init_from_numpy_arrays
+PASSED tests/test_grid.py::test_init_bad_input
+PASSED tests/test_grid.py::test_init_from_arrays[False]
+PASSED tests/test_grid.py::test_init_from_arrays[True]
+PASSED tests/test_grid.py::test_init_from_dict[False-False]
+PASSED tests/test_grid.py::test_init_from_dict[False-True]
+PASSED tests/test_grid.py::test_init_from_dict[True-False]
+PASSED tests/test_grid.py::test_init_from_dict[True-True]
+PASSED tests/test_grid.py::test_init_polyhedron
+PASSED tests/test_grid.py::test_cells_dict_hexbeam_file
+PASSED tests/test_grid.py::test_cells_dict_variable_length
+PASSED tests/test_grid.py::test_cells_dict_empty_grid
+PASSED tests/test_grid.py::test_cells_dict_alternating_cells
+PASSED tests/test_grid.py::test_destructor
+PASSED tests/test_grid.py::test_surface_indices
+PASSED tests/test_grid.py::test_extract_feature_edges
+PASSED tests/test_grid.py::test_triangulate_inplace
+PASSED tests/test_grid.py::test_save[.vtu-True]
+PASSED tests/test_grid.py::test_save[.vtu-False]
+PASSED tests/test_grid.py::test_save[.vtk-True]
+PASSED tests/test_grid.py::test_save[.vtk-False]
+PASSED tests/test_grid.py::test_pathlib_read_write
+PASSED tests/test_grid.py::test_init_bad_filename
+PASSED tests/test_grid.py::test_save_bad_extension
+PASSED tests/test_grid.py::test_linear_copy
+PASSED tests/test_grid.py::test_linear_copy_surf_elem
+PASSED tests/test_grid.py::test_extract_cells[True]
+PASSED tests/test_grid.py::test_extract_cells[False]
+PASSED tests/test_grid.py::test_merge
+PASSED tests/test_grid.py::test_merge_not_main
+PASSED tests/test_grid.py::test_merge_list
+PASSED tests/test_grid.py::test_merge_invalid
+PASSED tests/test_grid.py::test_init_structured_raise
+PASSED tests/test_grid.py::test_init_structured
+PASSED tests/test_grid.py::test_no_copy_polydata_init
+PASSED tests/test_grid.py::test_no_copy_polydata_points_setter
+PASSED tests/test_grid.py::test_no_copy_structured_mesh_init
+PASSED tests/test_grid.py::test_no_copy_structured_mesh_points_setter
+PASSED tests/test_grid.py::test_no_copy_pointset_init
+PASSED tests/test_grid.py::test_no_copy_pointset_points_setter
+PASSED tests/test_grid.py::test_no_copy_unstructured_grid_points_setter
+PASSED tests/test_grid.py::test_no_copy_rectilinear_grid
+PASSED tests/test_grid.py::test_grid_repr
+PASSED tests/test_grid.py::test_slice_structured
+PASSED tests/test_grid.py::test_invalid_init_structured
+PASSED tests/test_grid.py::test_save_structured[.vtk-True]
+PASSED tests/test_grid.py::test_save_structured[.vtk-False]
+PASSED tests/test_grid.py::test_save_structured[.vts-True]
+PASSED tests/test_grid.py::test_save_structured[.vts-False]
+PASSED tests/test_grid.py::test_load_structured_bad_filename
+PASSED tests/test_grid.py::test_instantiate_by_filename
+PASSED tests/test_grid.py::test_create_rectilinear_grid_from_specs
+PASSED tests/test_grid.py::test_create_rectilinear_after_init
+PASSED tests/test_grid.py::test_create_rectilinear_grid_from_file
+PASSED tests/test_grid.py::test_read_rectilinear_grid_from_file
+PASSED tests/test_grid.py::test_read_rectilinear_grid_from_pathlib
+PASSED tests/test_grid.py::test_raise_rectilinear_grid_non_unique
+PASSED tests/test_grid.py::test_cast_rectilinear_grid
+PASSED tests/test_grid.py::test_create_uniform_grid_from_specs
+PASSED tests/test_grid.py::test_uniform_grid_invald_args
+PASSED tests/test_grid.py::test_uniform_setters
+PASSED tests/test_grid.py::test_create_uniform_grid_from_file
+PASSED tests/test_grid.py::test_read_uniform_grid_from_file
+PASSED tests/test_grid.py::test_read_uniform_grid_from_pathlib
+PASSED tests/test_grid.py::test_cast_uniform_to_structured
+PASSED tests/test_grid.py::test_cast_uniform_to_rectilinear
+PASSED tests/test_grid.py::test_uniform_grid_to_tetrahedra
+PASSED tests/test_grid.py::test_fft_and_rfft
+PASSED tests/test_grid.py::test_fft_low_pass
+PASSED tests/test_grid.py::test_fft_high_pass
+PASSED tests/test_grid.py::test_save_rectilinear[.vtk-True]
+PASSED tests/test_grid.py::test_save_rectilinear[.vtk-False]
+PASSED tests/test_grid.py::test_save_rectilinear[.vtr-True]
+PASSED tests/test_grid.py::test_save_rectilinear[.vtr-False]
+PASSED tests/test_grid.py::test_save_uniform[.vtk-True]
+PASSED tests/test_grid.py::test_save_uniform[.vtk-False]
+PASSED tests/test_grid.py::test_save_uniform[.vti-True]
+PASSED tests/test_grid.py::test_save_uniform[.vti-False]
+PASSED tests/test_grid.py::test_grid_points
+PASSED tests/test_grid.py::test_grid_extract_selection_points
+PASSED tests/test_grid.py::test_gaussian_smooth
+PASSED tests/test_grid.py::test_remove_cells[ind0]
+PASSED tests/test_grid.py::test_remove_cells[ind1]
+PASSED tests/test_grid.py::test_remove_cells[ind2]
+PASSED tests/test_grid.py::test_remove_cells_not_inplace[ind0]
+PASSED tests/test_grid.py::test_remove_cells_not_inplace[ind1]
+PASSED tests/test_grid.py::test_remove_cells_not_inplace[ind2]
+PASSED tests/test_grid.py::test_remove_cells_invalid
+PASSED tests/test_grid.py::test_hide_cells[ind0]
+PASSED tests/test_grid.py::test_hide_cells[ind1]
+PASSED tests/test_grid.py::test_hide_cells[ind2]
+PASSED tests/test_grid.py::test_hide_points[ind0]
+PASSED tests/test_grid.py::test_hide_points[ind1]
+PASSED tests/test_grid.py::test_hide_points[ind2]
+PASSED tests/test_grid.py::test_set_extent
+PASSED tests/test_grid.py::test_UnstructuredGrid_cast_to_explicit_structured_grid
+PASSED tests/test_grid.py::test_ExplicitStructuredGrid_init
+PASSED tests/test_grid.py::test_ExplicitStructuredGrid_cast_to_unstructured_grid
+PASSED tests/test_grid.py::test_ExplicitStructuredGrid_save
+PASSED tests/test_grid.py::test_ExplicitStructuredGrid_hide_cells
+PASSED tests/test_grid.py::test_ExplicitStructuredGrid_show_cells
+PASSED tests/test_grid.py::test_ExplicitStructuredGrid_dimensions
+PASSED tests/test_grid.py::test_ExplicitStructuredGrid_visible_bounds
+PASSED tests/test_grid.py::test_ExplicitStructuredGrid_cell_id
+PASSED tests/test_grid.py::test_ExplicitStructuredGrid_cell_coords
+PASSED tests/test_grid.py::test_ExplicitStructuredGrid_neighbors
+PASSED tests/test_grid.py::test_ExplicitStructuredGrid_compute_connectivity
+PASSED tests/test_grid.py::test_ExplicitStructuredGrid_compute_connections
+PASSED tests/test_grid.py::test_ExplicitStructuredGrid_raise_init
+PASSED tests/test_grid.py::test_copy_no_copy_wrap_object
+PASSED tests/test_grid.py::test_copy_no_copy_wrap_object_vtk9
+SKIPPED [1] tests/test_grid.py:31: Requires system to support plotting
+======================== 115 passed, 1 skipped in 3.12s ========================
++ : '>>>>> End Test Output'
++ git checkout db6ee8dd4a747b8864caae36c5d05883976a3ae5 tests/test_grid.py
+Updated 1 path from ce8d8a74

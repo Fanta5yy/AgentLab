@@ -1,0 +1,12 @@
+{
+  "tasks": 23,
+  "resolved": 16,
+  "unresolved": 7,
+  "infra_error": 0,
+  "patches": 23,
+  "official_reports": 23,
+  "raw_attempts": 25,
+  "new_final_run_started": false,
+  "current_source_sha256": "41eca0e9439f6e8f3c569688a1b9806dca959fbff9a7a6a6861803b795a35059",
+  "credentials_absent": true
+}

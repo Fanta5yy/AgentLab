@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Literal
 
 
-ShellSandboxBackend = Literal["seatbelt"]
+ShellSandboxBackend = Literal["seatbelt", "container"]
 ShellEnvironmentMode = Literal["safeSnapshot", "minimal"]
 
 
@@ -57,8 +57,8 @@ def validate_shell_config(config: ShellConfig, _mode=None) -> None:
         raise ValueError("shell.maxOutputChars must be between 1 and 150000")
     if config.interactive_stall_ms < 1_000 or config.interactive_stall_ms > config.max_timeout_ms:
         raise ValueError("shell.interactiveStallMs must be between 1000 and shell.maxTimeoutMs")
-    if config.sandbox_backend != "seatbelt":
-        raise ValueError("sandbox.backend must be seatbelt")
+    if config.sandbox_backend not in {"seatbelt", "container"}:
+        raise ValueError("sandbox.backend must be seatbelt or container")
     if config.environment not in {"safeSnapshot", "minimal"}:
         raise ValueError("shell.environment must be safeSnapshot or minimal")
     if not isinstance(config.trusted_bootstrap, bool):

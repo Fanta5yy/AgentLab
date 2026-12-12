@@ -1,0 +1,10 @@
+{
+  "image": {
+    "agent_image": "agentlab-swe-task:b8854c87c8d6be1e1c0cc198",
+    "agent_image_id": "sha256:4029fc0eceacc103dbac1b07a797bdfe0de429552bb85a17860e4addd1eeaed7",
+    "arch": "x86_64",
+    "image": "swebench/sweb.eval.x86_64.sqlfluff_1776_sqlfluff-2419:latest",
+    "image_id": "sha256:881e3b830d8a68b52041b8ec79af813d12adf75d0c1838b17950e5a5b6238353"
+  },
+  "started_at": "2026-10-09T17:30:35.156409+00:00"
+}

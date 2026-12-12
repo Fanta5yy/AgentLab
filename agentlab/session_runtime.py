@@ -1259,9 +1259,22 @@ class SessionRuntime:
         current = self.latest_plan()
         if current and current.status in {"entered", "rejected"}:
             return current
-        document = self.plans.create()
+        document = self.plans.read(current.slug) if current and current.status == "suspended" else self.plans.create()
         entry = self.writer.append("plan_state", {"state": "entered", "slug": document.slug, "sha256": document.sha256}, force_fsync=True)
         return PlanState(document.slug, "entered", document.markdown, document.sha256, updated_at=entry.timestamp)
+
+    def suspend_plan_mode(self) -> PlanState | None:
+        """Retain an unapproved draft without claiming plan mode is active."""
+
+        current = self.latest_plan()
+        if current is None or current.status not in {"entered", "rejected"}:
+            return current
+        entry = self.writer.append(
+            "plan_state",
+            {"state": "suspended", "slug": current.slug, "sha256": current.sha256},
+            force_fsync=True,
+        )
+        return PlanState(current.slug, "suspended", current.markdown, current.sha256, updated_at=entry.timestamp)
 
     def review_plan(self, *, approved: bool, feedback: str = "") -> PlanState:
         current = self.latest_plan()
@@ -1291,7 +1304,7 @@ class SessionRuntime:
         expected_digest = str(entry.payload.get("sha256") or "")
         durable_markdown = str(entry.payload.get("markdown") or "")
         warning = ""
-        if status in {"entered", "rejected"}:
+        if status in {"entered", "rejected", "suspended"}:
             try:
                 document = self.plans.read(slug)
             except FileNotFoundError as exc:

@@ -351,7 +351,7 @@ def test_disable_auto_mode_falls_back_and_skips_mode_cycle(tmp_path: Path) -> No
 
 
 def test_dangerous_session_keeps_bypass_out_of_the_shift_tab_cycle(tmp_path: Path) -> None:
-    runtime = AgentLabRuntime(cwd=tmp_path, dangerously_skip_permissions=True)
+    runtime = AgentLabRuntime(cwd=tmp_path, permission_mode=PermissionMode.DEFAULT, dangerously_skip_permissions=True)
 
     assert runtime.cycle_permission_mode() == PermissionMode.ACCEPT_EDITS
     assert runtime.cycle_permission_mode() == PermissionMode.PLAN

@@ -1,0 +1,27 @@
+diff --git a/astroid/nodes/node_classes.py b/astroid/nodes/node_classes.py
+index 11136f8..a954f1f 100644
+--- a/astroid/nodes/node_classes.py
++++ b/astroid/nodes/node_classes.py
+@@ -2360,10 +2360,19 @@ class Dict(NodeNG, Instance):
+         for key, value in self.items:
+             # TODO(cpopa): no support for overriding yet, {1:2, **{1: 3}}.
+             if isinstance(key, DictUnpack):
++                # The unpacked value can be a reference (e.g. a ``Name``)
++                # to a dict, in which case it needs to be inferred first.
+                 try:
+-                    return value.getitem(index, context)
+-                except (AstroidTypeError, AstroidIndexError):
+-                    continue
++                    for inferred_value in value.infer(context):
++                        if inferred_value is util.Uninferable:
++                            continue
++                        try:
++                            return inferred_value.getitem(index, context)
++                        except (AttributeError, AstroidTypeError, AstroidIndexError):
++                            continue
++                except InferenceError:
++                    pass
++                continue
+             for inferredkey in key.infer(context):
+                 if inferredkey is util.Uninferable:
+                     continue

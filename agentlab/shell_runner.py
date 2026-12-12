@@ -89,7 +89,7 @@ class ShellRunner:
         if not request.policy.sandboxed and not effective_permission.dangerous_bypass and not unsandboxed_retry:
             return ToolResult(
                 ToolStatus.ERROR,
-                "Bash execution was blocked because this AgentLab version requires an available macOS Seatbelt sandbox.",
+                "Bash execution was blocked because the configured sandbox is required.",
                 {
                     "error_type": "blocked_by_sandbox",
                     "sandboxed": False,
@@ -118,14 +118,20 @@ class ShellRunner:
             allowed_ports=tuple(getattr(request.config.network, "allowed_ports", (80, 443))),
         )
         interactive = (
-            not request.run_in_background
-            and request.origin in {ShellExecutionOrigin.AGENT, ShellExecutionOrigin.USER_DIRECT}
+            (effective_permission.auto_review_enabled or (
+                not request.run_in_background
+                and request.origin in {ShellExecutionOrigin.AGENT, ShellExecutionOrigin.USER_DIRECT}
+            ))
             and effective_permission.approval_policy == ApprovalPolicy.ON_REQUEST
             and request.policy.sandboxed
         )
+        job: ActiveShellJob | None = None
         proxy = DomainProxy(
             domain_policy,
-            request_approval=lambda host: _approve_dynamic_host(ctx, request.command, host),
+            request_approval=lambda host: _approve_dynamic_host(
+                ctx, request.command, host,
+                background=request.run_in_background or bool(job and job.record.backgrounded),
+            ),
             interactive=interactive,
             on_decision=lambda host, decision: _record_domain_decision(ctx, host, decision),
         )
@@ -143,7 +149,7 @@ class ShellRunner:
             shutil.rmtree(runtime_dir, ignore_errors=True)
             return ToolResult(
                 ToolStatus.ERROR,
-                "Bash execution was blocked because macOS Seatbelt is unavailable.",
+                f"Bash execution was blocked because the {status.backend} sandbox is unavailable: {status.reason}.",
                 {
                     "error_type": "blocked_by_sandbox",
                     "sandbox_backend": status.backend,
@@ -154,7 +160,7 @@ class ShellRunner:
             )
         if sandboxed:
             await proxy.start()
-            env = environment.runtime_env(runtime_dir, proxy_url=proxy.url)
+            env = environment.runtime_env(runtime_dir, proxy_url=proxy.url, local_network=bool(request.policy.approved_local_ports))
             sandbox_policy = EffectiveSandboxPolicy(
                 request.workspace.resolve(),
                 cwd,
@@ -307,7 +313,7 @@ def _validated_cwd(request: ShellRunRequest, ctx: ToolExecutionContext) -> tuple
     return workspace, True
 
 
-async def _approve_dynamic_host(ctx: ToolExecutionContext, command: str, host: str) -> bool:
+async def _approve_dynamic_host(ctx: ToolExecutionContext, command: str, host: str, *, background: bool = False) -> bool:
     if ctx.approve is None:
         return False
     from agentlab.core.models import ApprovalDecision
@@ -317,7 +323,7 @@ async def _approve_dynamic_host(ctx: ToolExecutionContext, command: str, host: s
     call = ToolCall(
         f"shell-domain-{uuid4().hex[:12]}",
         "Bash",
-        {"command": command, "description": f"Connect to dynamic hostname {host}", "host": host, "domain_approval": True},
+        {"command": command, "description": f"Connect to dynamic hostname {host}", "host": host, "domain_approval": True, "run_in_background": background},
     )
     decision = await ctx.approve(call, PermissionDecision.ASK)
     if isinstance(decision, bool):

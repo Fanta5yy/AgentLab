@@ -17,7 +17,7 @@ from agentlab.permissions import (
     PermissionRisk,
     effective_permission_policy,
 )
-from agentlab.shell_analysis import ShellCommandPlan, ShellRisk, analyze_shell_command, normalize_shell_command
+from agentlab.shell_analysis import ShellCommandPlan, ShellRisk, analyze_shell_command, loopback_ports_for_command, normalize_shell_command
 from agentlab.shell_config import ShellConfig, ShellSandboxBackend
 
 
@@ -51,6 +51,7 @@ class ShellPolicyReport:
     sandbox_available: bool
     sandboxed: bool
     authorization: ShellAuthorization = ShellAuthorization()
+    approved_local_ports: tuple[int, ...] = ()
 
     def metadata(self) -> dict[str, object]:
         return {
@@ -67,6 +68,7 @@ class ShellPolicyReport:
             "shell_sandboxed": self.sandboxed,
             "shell_execution_route": self.authorization.route.value,
             "shell_authorization_grant": self.authorization.grant_id,
+            "shell_approved_local_ports": list(self.approved_local_ports),
             **self.plan.metadata(),
             **self.outcome.metadata_dict(),
         }
@@ -89,6 +91,7 @@ def shell_policy_for_command(
     config: ShellConfig | None = None,
     effective_policy: EffectivePermissionPolicy | None = None,
     session_allowed_domains: set[str] | None = None,
+    approved_local_ports: set[int] | None = None,
     run_in_background: bool = False,
     dangerously_disable_sandbox: bool = False,
     user_direct_shell: bool = False,
@@ -96,7 +99,11 @@ def shell_policy_for_command(
     config = config or ShellConfig()
     mode = PermissionMode.normalize(mode)
     effective_policy = effective_policy or effective_permission_policy(PermissionContext(mode=mode))
-    plan = analyze_shell_command(command)
+    from agentlab.shell_analysis import strip_noop_cwd_prefix
+
+    # Preflight and execution must inspect the same command. A redundant
+    # absolute `cd <cwd> &&` is not an external write capability.
+    plan = analyze_shell_command(strip_noop_cwd_prefix(command, cwd))
     backend, available = resolve_shell_backend(config.sandbox_backend)
     # v1 has only the macOS Seatbelt backend.  A request must never fall back
     # to an ordinary shell when that backend is disabled or unavailable.
@@ -111,6 +118,7 @@ def shell_policy_for_command(
         dangerously_disable_sandbox=dangerously_disable_sandbox,
         run_in_background=run_in_background,
         session_allowed_domains=session_allowed_domains or set(),
+        approved_local_ports=approved_local_ports or set(),
         user_direct_shell=user_direct_shell,
     )
     outcome = replace(
@@ -132,13 +140,14 @@ def shell_policy_for_command(
             "shell_denied_domains": list(config.network.denied_domains),
             "shell_allowed_ports": list(getattr(config.network, "allowed_ports", (80, 443))),
             "shell_environment": config.environment,
+            "shell_checkpoint_scope": "ordinary_files_except_dependency_caches_and_known_build_outputs",
             "shell_trusted_bootstrap": bool(getattr(config, "trusted_bootstrap", False)),
             "shell_allow_unsandboxed_fallback": config.allow_unsandboxed_fallback,
             "shell_interactive_stall_ms": config.interactive_stall_ms,
             "rewindable": bool(plan.workspace_write and not plan.network and plan.risk not in {"dependency_install", "migration"} and sandboxed),
         },
     )
-    network_allowed = _network_preallowed(plan, config, session_allowed_domains or set())
+    network_allowed = _network_preallowed(plan, config, session_allowed_domains or set(), approved_local_ports or set())
     return ShellPolicyReport(
         plan=plan,
         risk=plan.risk,
@@ -153,17 +162,17 @@ def shell_policy_for_command(
         sandbox_available=available,
         sandboxed=sandboxed,
         authorization=ShellAuthorization(),
+        approved_local_ports=tuple(sorted(approved_local_ports or set())),
     )
 
 
 def resolve_shell_backend(configured: ShellSandboxBackend) -> tuple[ShellSandboxBackend, bool]:
     # Keep policy preflight, command execution, and /doctor on the same
     # backend status contract instead of maintaining a second probe here.
-    from agentlab.shell_sandbox import SeatbeltBackend
+    from agentlab.shell_sandbox import shell_sandbox_backend
 
-    del configured
-    status = SeatbeltBackend().status()
-    return "seatbelt", status.available
+    status = shell_sandbox_backend(ShellConfig(sandbox_backend=configured)).status()
+    return configured, status.available
 
 
 def _outcome_for(
@@ -177,6 +186,7 @@ def _outcome_for(
     dangerously_disable_sandbox: bool,
     run_in_background: bool,
     session_allowed_domains: set[str],
+    approved_local_ports: set[int],
     user_direct_shell: bool,
 ) -> PermissionOutcome:
     if not plan.normalized_command:
@@ -221,19 +231,19 @@ def _outcome_for(
             PermissionAction.BLOCKED_BY_SANDBOX,
             "AgentLab v1 does not execute Bash without a sandbox backend",
             plan,
-            instruction="Remove dangerouslyDisableSandbox and run on macOS with sandbox-exec available.",
+            instruction="Remove dangerouslyDisableSandbox and use an available sandbox backend.",
         )
     if not config.enabled:
         return _outcome(
             PermissionAction.BLOCKED_BY_SANDBOX,
-            "AgentLab v1 requires the macOS Seatbelt sandbox backend",
+            "AgentLab requires an enabled sandbox backend",
             plan,
-            instruction="Enable sandbox.enabled and run on macOS with sandbox-exec available.",
+            instruction="Enable sandbox.enabled and use an available sandbox backend.",
         )
     if not sandbox_available:
         return _outcome(
             PermissionAction.BLOCKED_BY_SANDBOX,
-            "macOS Seatbelt is unavailable; AgentLab v1 fails closed",
+            f"The {config.sandbox_backend} sandbox is unavailable; AgentLab fails closed",
             plan,
             instruction="Use dedicated tools or ask the user to run the command manually.",
         )
@@ -249,7 +259,7 @@ def _outcome_for(
             plan,
             instruction="Use a hostname allowed by sandbox.network policy.",
         )
-    if plan.network and not _network_preallowed(plan, config, session_allowed_domains):
+    if plan.network and not _network_preallowed(plan, config, session_allowed_domains, approved_local_ports):
         return _review_or_block(effective_policy, "Bash network access requires hostname approval", plan)
     if user_direct_shell and sandboxed and not run_in_background:
         return _outcome(
@@ -277,7 +287,7 @@ def _outcome_for(
     if (
         sandboxed
         and plan.network
-        and _network_preallowed(plan, config, session_allowed_domains)
+        and _network_preallowed(plan, config, session_allowed_domains, approved_local_ports)
         and not plan.workspace_write
         and not plan.external_path_write
         and not plan.unknown
@@ -300,15 +310,19 @@ def _review_or_block(policy: EffectivePermissionPolicy, reason: str, plan: Shell
     return _outcome(PermissionAction.REVIEW_REQUIRED, reason, plan)
 
 
-def _network_preallowed(plan: ShellCommandPlan, config: ShellConfig, session_allowed_domains: set[str]) -> bool:
+def _network_preallowed(plan: ShellCommandPlan, config: ShellConfig, session_allowed_domains: set[str], local_ports: set[int] | None = None) -> bool:
     if not plan.network:
         return False
     denied = config.network.denied_domains
     allowed = config.network.allowed_domains
     if any(_domain_matches(host, pattern) for host in plan.hosts for pattern in denied):
         return False
+    loopback_hosts = {"localhost", "127.0.0.1", "::1"}
+    requested_local = loopback_ports_for_command(plan.command)
+    if set(plan.hosts) & loopback_hosts and (not requested_local or not set(requested_local) <= (local_ports or set())):
+        return False
     return bool(plan.hosts) and all(
-        host in session_allowed_domains or any(_domain_matches(host, pattern) for pattern in allowed)
+        host in loopback_hosts or host in session_allowed_domains or any(_domain_matches(host, pattern) for pattern in allowed)
         for host in plan.hosts
     )
 

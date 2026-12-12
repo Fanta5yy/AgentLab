@@ -1,0 +1,3 @@
+pyvista__pyvista-4315 baseline_valid True p2p 114 p2p_failed 0 ftp_failed 1
+pydicom__pydicom-1139 baseline_valid True p2p 38 p2p_failed 0 ftp_failed 3
+pydicom__pydicom-1694 baseline_valid True p2p 26 p2p_failed 0 ftp_failed 1

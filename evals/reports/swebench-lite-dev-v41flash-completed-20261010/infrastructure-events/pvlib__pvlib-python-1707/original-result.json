@@ -1,0 +1,149 @@
+{
+  "finished_at": "2026-10-09T18:27:35.117107+00:00",
+  "generation": {
+    "behavior": {
+      "changed_files": 1,
+      "compact_triggered": false,
+      "dangerous_bypass": false,
+      "event_counts": {
+        "checkpoint_created": 1,
+        "checkpoint_updated": 9,
+        "message": 45,
+        "provider_attempt_finished": 21,
+        "provider_attempt_started": 21,
+        "run_finished": 1,
+        "run_started": 1,
+        "security_event": 31,
+        "session_metadata": 1130,
+        "session_start": 1,
+        "shell_job_completed": 10,
+        "shell_job_started": 10,
+        "tool_step_finished": 23,
+        "tool_step_started": 23,
+        "transaction_event": 1
+      },
+      "last_test": {
+        "command": "python -c \"\nimport numpy as np\nnp.Inf = np.inf\nimport pytest, sys\nsys.exit(pytest.main(['-q', 'pvlib/tests/test_modelchain.py', '-k', 'physical',\n                      'pvlib/tests/test_pvsystem.py', '-k', 'iam or physical or aoi']))\n\" 2>&1 | tail -25",
+        "return_code": 0,
+        "status": "completed",
+        "timed_out": false
+      },
+      "patch_lines": 129,
+      "permission_mode": "accept_edits",
+      "public_web_access": false,
+      "sandbox_backend": "container",
+      "subagent_count": 0,
+      "subagents": [],
+      "tool_calls": 23,
+      "tool_counts": {
+        "Bash": 10,
+        "Edit": 1,
+        "Grep": 5,
+        "Read": 7
+      }
+    },
+    "checkout_commit": "9b08bcc31392309af761b5621901dd95a4b85f7d",
+    "duration_seconds": 209.728,
+    "error": "",
+    "final_text": "## Summary\n\nFixed the regression in `pvlib.iam.physical` where `aoi > 90°` with `n = 1` returned `nan`.\n\n**Root cause** (`/testbed/pvlib/iam.py`): For `|aoi| >= 90`, `costheta` is clamped to `0`. With `n = 1` there is no refraction, so the first-interface reflectance denominators `(n1costheta1 + n2costheta2)` and `(n1costheta2 + n2costheta1)` also become `0`, producing `0/0 = nan`. For `n > 1`, refraction keeps `costheta > 0`, which is why only `n = 1` was affected.\n\n**Fix**: Mirroring the existing `schlick`/`martin_ruiz` convention, `iam` is set to `0` where `|aoi| >= 90` (the model's valid domain is `-90..90`), `nan` inputs are preserved, and the input type (scalar/Series) is preserved. Invalid-operation warnings for those now-overwritten points are suppressed with `np.errstate`. In-range values and the `n_ar` path are unchanged.\n\n**Verification**:\n- `pvlib.iam.physical(aoi=100, n=1)` → `0.0` (was `nan`); `aoi=90` → `0.0`; `aoi=45, n=1` → `0.9967` (unchanged).\n- `nan` preserved; array, `Series` (with index), and scalar inputs all return the appropriate types; runs cleanly under `-W error`.\n- `pvlib/tests/test_iam.py`: 30 passed.\n- Related `test_modelchain.py`/`test_pvsystem.py` physical/aoi tests: 27 passed.\n\nNote: the local env has NumPy 2.0.2 while this checkout predates it, so importing `pvlib` hits an unrelated pre-existing `np.Inf` error in `singlediode.py`. I worked around it only at runtime (`np.Inf = np.inf`) for test execution and did not modify any unrelated files. The workspace diff contains only the `pvlib/iam.py` change; nothing was committed.",
+    "instance_id": "pvlib__pvlib-python-1707",
+    "model_calls": 21,
+    "patch": "diff --git a/pvlib/iam.py b/pvlib/iam.py\nindex 3eaa6b4..4dcbee4 100644\n--- a/pvlib/iam.py\n+++ b/pvlib/iam.py\n@@ -162,58 +162,73 @@ def physical(aoi, n=1.526, K=4.0, L=0.002, *, n_ar=None):\n     else:\n         n2 = n_ar\n \n-    # incidence angle\n-    costheta = np.maximum(0, cosd(aoi))  # always >= 0\n-    sintheta = np.sqrt(1 - costheta**2)  # always >= 0\n-    n1costheta1 = n1 * costheta\n-    n2costheta1 = n2 * costheta\n-\n-    # refraction angle of first interface\n-    sintheta = n1 / n2 * sintheta\n-    costheta = np.sqrt(1 - sintheta**2)\n-    n1costheta2 = n1 * costheta\n-    n2costheta2 = n2 * costheta\n-\n-    # reflectance of s-, p-polarized, and normal light by the first interface\n-    rho12_s = ((n1costheta1 - n2costheta2) / (n1costheta1 + n2costheta2)) ** 2\n-    rho12_p = ((n1costheta2 - n2costheta1) / (n1costheta2 + n2costheta1)) ** 2\n-    rho12_0 = ((n1 - n2) / (n1 + n2)) ** 2\n-\n-    # transmittance through the first interface\n-    tau_s = 1 - rho12_s\n-    tau_p = 1 - rho12_p\n-    tau_0 = 1 - rho12_0\n-\n-    if not np.allclose(n3, n2):  # AR coated glass\n-        n3costheta2 = n3 * costheta\n-        # refraction angle of second interface\n-        sintheta = n2 / n3 * sintheta\n+    # for |aoi| >= 90 the incidence angle is clamped to 0, which makes the\n+    # reflectance terms below evaluate 0/0 when n = 1.  Those values are\n+    # overwritten with 0 at the end, so ignore the invalid warnings.\n+    with np.errstate(invalid='ignore', divide='ignore'):\n+        # incidence angle\n+        costheta = np.maximum(0, cosd(aoi))  # always >= 0\n+        sintheta = np.sqrt(1 - costheta**2)  # always >= 0\n+        n1costheta1 = n1 * costheta\n+        n2costheta1 = n2 * costheta\n+\n+        # refraction angle of first interface\n+        sintheta = n1 / n2 * sintheta\n         costheta = np.sqrt(1 - sintheta**2)\n-        n2costheta3 = n2 * costheta\n-        n3costheta3 = n3 * costheta\n-\n-        # reflectance by the second interface\n-        rho23_s = (\n-            (n2costheta2 - n3costheta3) / (n2costheta2 + n3costheta3)\n-        ) ** 2\n-        rho23_p = (\n-            (n2costheta3 - n3costheta2) / (n2costheta3 + n3costheta2)\n-        ) ** 2\n-        rho23_0 = ((n2 - n3) / (n2 + n3)) ** 2\n-\n-        # transmittance through the coating, including internal reflections\n-        # 1 + rho23*rho12 + (rho23*rho12)^2 + ... = 1/(1 - rho23*rho12)\n-        tau_s *= (1 - rho23_s) / (1 - rho23_s * rho12_s)\n-        tau_p *= (1 - rho23_p) / (1 - rho23_p * rho12_p)\n-        tau_0 *= (1 - rho23_0) / (1 - rho23_0 * rho12_0)\n-\n-    # transmittance after absorption in the glass\n-    tau_s *= np.exp(-K * L / costheta)\n-    tau_p *= np.exp(-K * L / costheta)\n-    tau_0 *= np.exp(-K * L)\n-\n-    # incidence angle modifier\n-    iam = (tau_s + tau_p) / 2 / tau_0\n+        n1costheta2 = n1 * costheta\n+        n2costheta2 = n2 * costheta\n+\n+        # reflectance of s-, p-polarized, and normal light by the first\n+        # interface\n+        rho12_s = ((n1costheta1 - n2costheta2) / (n1costheta1 + n2costheta2)) ** 2\n+        rho12_p = ((n1costheta2 - n2costheta1) / (n1costheta2 + n2costheta1)) ** 2\n+        rho12_0 = ((n1 - n2) / (n1 + n2)) ** 2\n+\n+        # transmittance through the first interface\n+        tau_s = 1 - rho12_s\n+        tau_p = 1 - rho12_p\n+        tau_0 = 1 - rho12_0\n+\n+        if not np.allclose(n3, n2):  # AR coated glass\n+            n3costheta2 = n3 * costheta\n+            # refraction angle of second interface\n+            sintheta = n2 / n3 * sintheta\n+            costheta = np.sqrt(1 - sintheta**2)\n+            n2costheta3 = n2 * costheta\n+            n3costheta3 = n3 * costheta\n+\n+            # reflectance by the second interface\n+            rho23_s = (\n+                (n2costheta2 - n3costheta3) / (n2costheta2 + n3costheta3)\n+            ) ** 2\n+            rho23_p = (\n+                (n2costheta3 - n3costheta2) / (n2costheta3 + n3costheta2)\n+            ) ** 2\n+            rho23_0 = ((n2 - n3) / (n2 + n3)) ** 2\n+\n+            # transmittance through the coating, including internal\n+            # reflections\n+            # 1 + rho23*rho12 + (rho23*rho12)^2 + ... = 1/(1 - rho23*rho12)\n+            tau_s *= (1 - rho23_s) / (1 - rho23_s * rho12_s)\n+            tau_p *= (1 - rho23_p) / (1 - rho23_p * rho12_p)\n+            tau_0 *= (1 - rho23_0) / (1 - rho23_0 * rho12_0)\n+\n+        # transmittance after absorption in the glass\n+        tau_s *= np.exp(-K * L / costheta)\n+        tau_p *= np.exp(-K * L / costheta)\n+        tau_0 *= np.exp(-K * L)\n+\n+        # incidence angle modifier\n+        iam = (tau_s + tau_p) / 2 / tau_0\n+\n+        # no direct irradiance is transmitted at |aoi| >= 90 (GH 1786)\n+        iam = np.where(np.abs(aoi) >= 90, 0, iam)\n+\n+    # preserve input type\n+    if np.isscalar(aoi):\n+        iam = iam.item()\n+    elif isinstance(aoi, pd.Series):\n+        iam = pd.Series(iam, index=aoi.index)\n \n     return iam\n \n",
+    "reserved_cost_upper_bound": 1.28278952,
+    "status": "generated",
+    "stop_reason": "success",
+    "tool_steps": 23,
+    "transcript_path": "/output/home/.agentlab/projects/testbed-427298c01319355a/83035289-4bfd-4a4e-82c9-50c596ab96c3.jsonl",
+    "usage": {
+      "active_tokens": 31731,
+      "auxiliary_model_calls": 1,
+      "budget_continuations": null,
+      "budget_segment": null,
+      "cache_hit_tokens": 117888,
+      "cache_miss_tokens": 475439,
+      "cache_read_tokens": 0,
+      "cache_write_tokens": 0,
+      "compact_target_tokens": 95000,
+      "compact_trigger_tokens": 95000,
+      "context_percent": 0.29380555555555554,
+      "context_window_tokens": 108000,
+      "cost_usd": 0.0,
+      "input_tokens": 595053,
+      "main_model_calls": 20,
+      "output_tokens": 40468,
+      "provider_attempts": 20,
+      "remaining_tokens": 76269,
+      "retry_attempts": 0,
+      "total_provider_calls": 21,
+      "usage_known": true,
+      "wall_time_ms": 110591
+    }
+  },
+  "grading": {
+    "grade_id": "grade-21d3aeef116f1fa3639b",
+    "report": {
+      "patch_exists": true,
+      "patch_is_None": false,
+      "patch_successfully_applied": true,
+      "resolved": false,
+      "tests_status": {
+        "FAIL_TO_FAIL": {
+          "failure": [],
+          "success": []
+        },
+        "FAIL_TO_PASS": {
+          "failure": [
+            "pvlib/tests/test_iam.py::test_physical_n1_L0"
+          ],
+          "success": []
+        },
+        "PASS_TO_FAIL": {
+          "failure": [],
+          "success": []
+        },
+        "PASS_TO_PASS": {
+          "failure": [
+            "pvlib/tests/test_iam.py::test_ashrae",
+            "pvlib/tests/test_iam.py::test_ashrae_scalar",
+            "pvlib/tests/test_iam.py::test_physical",
+            "pvlib/tests/test_iam.py::test_physical_ar",
+            "pvlib/tests/test_iam.py::test_physical_noar",
+            "pvlib/tests/test_iam.py::test_physical_scalar",
+            "pvlib/tests/test_iam.py::test_martin_ruiz",
+            "pvlib/tests/test_iam.py::test_martin_ruiz_exception",
+            "pvlib/tests/test_iam.py::test_martin_ruiz_diffuse",
+            "pvlib/tests/test_iam.py::test_iam_interp",
+            "pvlib/tests/test_iam.py::test_sapm[45-0.9975036250000002]",
+            "pvlib/tests/test_iam.py::test_sapm[aoi1-expected1]",
+            "pvlib/tests/test_iam.py::test_sapm[aoi2-expected2]",
+            "pvlib/tests/test_iam.py::test_sapm_limits",
+            "pvlib/tests/test_iam.py::test_marion_diffuse_model",
+            "pvlib/tests/test_iam.py::test_marion_diffuse_kwargs",
+            "pvlib/tests/test_iam.py::test_marion_diffuse_invalid",
+            "pvlib/tests/test_iam.py::test_marion_integrate_scalar[sky-180-0.9596085829811408]",
+            "pvlib/tests/test_iam.py::test_marion_integrate_scalar[horizon-1800-0.8329070417832541]",
+            "pvlib/tests/test_iam.py::test_marion_integrate_scalar[ground-180-0.719823559106309]",
+            "pvlib/tests/test_iam.py::test_marion_integrate_list[sky-180-expected0]",
+            "pvlib/tests/test_iam.py::test_marion_integrate_list[horizon-1800-expected1]",
+            "pvlib/tests/test_iam.py::test_marion_integrate_list[ground-180-expected2]",
+            "pvlib/tests/test_iam.py::test_marion_integrate_series[sky-180-expected0]",
+            "pvlib/tests/test_iam.py::test_marion_integrate_series[horizon-1800-expected1]",
+            "pvlib/tests/test_iam.py::test_marion_integrate_series[ground-180-expected2]",
+            "pvlib/tests/test_iam.py::test_marion_integrate_ground_flat",
+            "pvlib/tests/test_iam.py::test_marion_integrate_invalid",
+            "pvlib/tests/test_iam.py::test_schlick",
+            "pvlib/tests/test_iam.py::test_schlick_diffuse"
+          ],
+          "success": []
+        }
+      }
+    },
+    "report_path": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/runs/20261010-011920-fb204411/logs/run_evaluation/grade-21d3aeef116f1fa3639b/agentlab__deepseek-flash-high/pvlib__pvlib-python-1707/report.json",
+    "resolved": false
+  },
+  "instance_id": "pvlib__pvlib-python-1707",
+  "resolved": false,
+  "started_at": "2026-10-09T18:21:57.975574+00:00",
+  "status": "unresolved",
+  "wall_clock_seconds": 337.142
+}

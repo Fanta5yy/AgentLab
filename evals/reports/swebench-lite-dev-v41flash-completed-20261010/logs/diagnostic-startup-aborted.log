@@ -1,0 +1,8 @@
+运行编号：20261010-010923-6aae0b95；中断后用 swebench resume 20261010-010923-6aae0b95 继续。
+[1/23] sqlfluff__sqlfluff-1625
+  generation_error；Agent 停止原因：interrupted
+[2/23] sqlfluff__sqlfluff-2419
+存在用量未知的作答，停止后续付费调用；已有补丁仍可单独评分。
+Lite dev：0/23 resolved；错误 1；待运行 22。
+/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/runs/20261010-010923-6aae0b95/report.md
+2

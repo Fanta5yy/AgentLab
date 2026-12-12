@@ -7,6 +7,20 @@ from typer.testing import CliRunner
 from agentlab.cli import app
 from agentlab.session_runtime import SessionRuntime
 from agentlab.tui.app import AgentLabApp
+from agentlab.permissions import PermissionMode
+
+
+def test_cli_defaults_to_auto_and_preserves_explicit_default(tmp_path: Path, monkeypatch) -> None:
+    modes = []
+
+    def fake_run(self: AgentLabApp) -> None:
+        modes.append(self.runtime.permission_mode)
+        self.store.close()
+
+    monkeypatch.setattr(AgentLabApp, "run", fake_run)
+    assert CliRunner().invoke(app, ["--cwd", str(tmp_path)]).exit_code == 0
+    assert CliRunner().invoke(app, ["--cwd", str(tmp_path), "--permission-mode", "default"]).exit_code == 0
+    assert modes == [PermissionMode.AUTO, PermissionMode.DEFAULT]
 
 
 def test_cli_resume_does_not_discover_project_local_legacy_session(tmp_path: Path) -> None:

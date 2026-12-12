@@ -1,0 +1,30 @@
+{
+  "continuation_count": 0,
+  "goal": {},
+  "last_attempt": {
+    "component": "verification",
+    "error_type": "",
+    "run_id": "57f3c5764c7345fc80c0784e01bda537",
+    "status": "success"
+  },
+  "legacy": false,
+  "model_calls": 45,
+  "paused_reason": "",
+  "run_ids": [
+    "57f3c5764c7345fc80c0784e01bda537"
+  ],
+  "stop_reason": "success",
+  "tool_steps": 49,
+  "turn_id": "turn-43d98f34b73d",
+  "usage": {
+    "auxiliary_calls": 1,
+    "cost_usd": 0.0,
+    "input_tokens": 2567156,
+    "output_tokens": 19492,
+    "provider_attempts": 46,
+    "retry_attempts": 0,
+    "total_tokens": 2586648,
+    "usage_known": false,
+    "wall_time_ms": 201052
+  }
+}

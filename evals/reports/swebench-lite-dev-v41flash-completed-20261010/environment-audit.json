@@ -1,0 +1,246 @@
+[
+  {
+    "instance_id": "sqlfluff__sqlfluff-1625",
+    "checked": true,
+    "check_result": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/cache/images/x86_64/sqlfluff__sqlfluff-1625/check-58c56552/output/generation.json",
+    "python_check": "$ python -c 'import sys; print(sys.executable)'\nexit=0\n\nSTDOUT:\n/opt/miniconda3/envs/testbed/bin/python\n\nSTDERR:\n",
+    "model_calls": 0,
+    "arch": "x86_64",
+    "image": "swebench/sweb.eval.x86_64.sqlfluff_1776_sqlfluff-1625:latest",
+    "image_id": "sha256:b61e33ddbf217f64b2ce29abc39aa9e577e0eacdbcd1b885d78e4ecdfaff9069"
+  },
+  {
+    "instance_id": "sqlfluff__sqlfluff-2419",
+    "checked": true,
+    "check_result": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/cache/images/x86_64/sqlfluff__sqlfluff-2419/check-b578cbd6/output/generation.json",
+    "python_check": "$ python -c 'import sys; print(sys.executable)'\nexit=0\n\nSTDOUT:\n/opt/miniconda3/envs/testbed/bin/python\n\nSTDERR:\n",
+    "model_calls": 0,
+    "arch": "x86_64",
+    "image": "swebench/sweb.eval.x86_64.sqlfluff_1776_sqlfluff-2419:latest",
+    "image_id": "sha256:881e3b830d8a68b52041b8ec79af813d12adf75d0c1838b17950e5a5b6238353"
+  },
+  {
+    "instance_id": "sqlfluff__sqlfluff-1733",
+    "checked": true,
+    "check_result": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/cache/images/x86_64/sqlfluff__sqlfluff-1733/check-352612ec/output/generation.json",
+    "python_check": "$ python -c 'import sys; print(sys.executable)'\nexit=0\n\nSTDOUT:\n/opt/miniconda3/envs/testbed/bin/python\n\nSTDERR:\n",
+    "model_calls": 0,
+    "arch": "x86_64",
+    "image": "swebench/sweb.eval.x86_64.sqlfluff_1776_sqlfluff-1733:latest",
+    "image_id": "sha256:b440a9c4befe45341ce69f1d4166335b749a28ea8414fdd61dcf715b92d9375e"
+  },
+  {
+    "instance_id": "sqlfluff__sqlfluff-1517",
+    "checked": true,
+    "check_result": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/cache/images/x86_64/sqlfluff__sqlfluff-1517/check-485de116/output/generation.json",
+    "python_check": "$ python -c 'import sys; print(sys.executable)'\nexit=0\n\nSTDOUT:\n/opt/miniconda3/envs/testbed/bin/python\n\nSTDERR:\n",
+    "model_calls": 0,
+    "arch": "x86_64",
+    "image": "swebench/sweb.eval.x86_64.sqlfluff_1776_sqlfluff-1517:latest",
+    "image_id": "sha256:6e93dc479c481210c7a9b8ee6662288bd6b8220203a43074e46b0764729a653b"
+  },
+  {
+    "instance_id": "sqlfluff__sqlfluff-1763",
+    "checked": true,
+    "check_result": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/cache/images/x86_64/sqlfluff__sqlfluff-1763/check-21913c44/output/generation.json",
+    "python_check": "$ python -c 'import sys; print(sys.executable)'\nexit=0\n\nSTDOUT:\n/opt/miniconda3/envs/testbed/bin/python\n\nSTDERR:\n",
+    "model_calls": 0,
+    "arch": "x86_64",
+    "build_compatibility": null,
+    "image": "swebench/sweb.eval.x86_64.sqlfluff_1776_sqlfluff-1763:latest",
+    "image_id": "sha256:6fed0c9e91988d87b75b0f77fcc6fcdcb4a35ecfc5ba20c902b0656d5855570b"
+  },
+  {
+    "instance_id": "marshmallow-code__marshmallow-1359",
+    "checked": true,
+    "check_result": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/cache/images/x86_64/marshmallow-code__marshmallow-1359/check-b2e78484/output/generation.json",
+    "python_check": "$ python -c 'import sys; print(sys.executable)'\nexit=0\n\nSTDOUT:\n/opt/miniconda3/envs/testbed/bin/python\n\nSTDERR:\n",
+    "model_calls": 0,
+    "arch": "x86_64",
+    "build_compatibility": null,
+    "image": "swebench/sweb.eval.x86_64.marshmallow-code_1776_marshmallow-1359:latest",
+    "image_id": "sha256:440807ded8d239ea71daaf31d3158013e58b9cdfad8a56d4f82e646426d3f4e6"
+  },
+  {
+    "instance_id": "marshmallow-code__marshmallow-1343",
+    "checked": true,
+    "check_result": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/cache/images/x86_64/marshmallow-code__marshmallow-1343/check-7ee4e290/output/generation.json",
+    "python_check": "$ python -c 'import sys; print(sys.executable)'\nexit=0\n\nSTDOUT:\n/opt/miniconda3/envs/testbed/bin/python\n\nSTDERR:\n",
+    "model_calls": 0,
+    "arch": "x86_64",
+    "build_compatibility": null,
+    "image": "swebench/sweb.eval.x86_64.marshmallow-code_1776_marshmallow-1343:latest",
+    "image_id": "sha256:a61197e0b29461e34010cd83570424eb91a7f265574a81c82ff79e55c6c10f29"
+  },
+  {
+    "instance_id": "pvlib__pvlib-python-1707",
+    "checked": true,
+    "check_result": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/cache/images/x86_64/pvlib__pvlib-python-1707/check-66b6949d/output/generation.json",
+    "python_check": "$ python -c 'import sys; print(sys.executable)'\nexit=0\n\nSTDOUT:\n/opt/miniconda3/envs/testbed/bin/python\n\nSTDERR:\n",
+    "model_calls": 0,
+    "arch": "x86_64",
+    "image": "swebench/sweb.eval.x86_64.pvlib_1776_pvlib-python-1707:latest",
+    "image_id": "sha256:3c103594eb39c0564cfd71f12ecca0d75a9a4a821f33c6e43b036d2271e75de7"
+  },
+  {
+    "instance_id": "pvlib__pvlib-python-1072",
+    "checked": true,
+    "check_result": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/cache/images/x86_64/pvlib__pvlib-python-1072/check-c0516e7b/output/generation.json",
+    "python_check": "$ python -c 'import sys; print(sys.executable)'\nexit=0\n\nSTDOUT:\n/opt/miniconda3/envs/testbed/bin/python\n\nSTDERR:\n",
+    "model_calls": 0,
+    "arch": "x86_64",
+    "image": "swebench/sweb.eval.x86_64.pvlib_1776_pvlib-python-1072:latest",
+    "image_id": "sha256:c8e43bebd10d7d2330820af520361dc6adc9642f98c7b7b7c415cca39852ffdd"
+  },
+  {
+    "instance_id": "pvlib__pvlib-python-1606",
+    "checked": true,
+    "check_result": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/cache/images/x86_64/pvlib__pvlib-python-1606/check-c6fcdc63/output/generation.json",
+    "python_check": "$ python -c 'import sys; print(sys.executable)'\nexit=0\n\nSTDOUT:\n/opt/miniconda3/envs/testbed/bin/python\n\nSTDERR:\n",
+    "model_calls": 0,
+    "arch": "x86_64",
+    "image": "swebench/sweb.eval.x86_64.pvlib_1776_pvlib-python-1606:latest",
+    "image_id": "sha256:67af22e57989f01d55a8e783ce6afeacfecdf439bf3cba65f53eb5f0a311eb3e"
+  },
+  {
+    "instance_id": "pvlib__pvlib-python-1854",
+    "checked": true,
+    "check_result": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/cache/images/x86_64/pvlib__pvlib-python-1854/check-9de69292/output/generation.json",
+    "python_check": "$ python -c 'import sys; print(sys.executable)'\nexit=0\n\nSTDOUT:\n/opt/miniconda3/envs/testbed/bin/python\n\nSTDERR:\n",
+    "model_calls": 0,
+    "arch": "x86_64",
+    "image": "swebench/sweb.eval.x86_64.pvlib_1776_pvlib-python-1854:latest",
+    "image_id": "sha256:f62b71ab45fcb517347f95cac86241e5a8d342daeb93319dcc9ca368d93ab92e"
+  },
+  {
+    "instance_id": "pvlib__pvlib-python-1154",
+    "checked": true,
+    "check_result": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/cache/images/x86_64/pvlib__pvlib-python-1154/check-69f24d2a/output/generation.json",
+    "python_check": "$ python -c 'import sys; print(sys.executable)'\nexit=0\n\nSTDOUT:\n/opt/miniconda3/envs/testbed/bin/python\n\nSTDERR:\n",
+    "model_calls": 0,
+    "arch": "x86_64",
+    "image": "sweb.eval.x86_64.pvlib__pvlib-python-1154:latest",
+    "image_id": "sha256:d0be09da9b5e47c851f420a71705bab060af815e9a3caac6aad0c82e6a0e4f73"
+  },
+  {
+    "instance_id": "pylint-dev__astroid-1978",
+    "checked": true,
+    "check_result": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/cache/images/x86_64/pylint-dev__astroid-1978/check-342ccb2f/output/generation.json",
+    "python_check": "$ python -c 'import sys; print(sys.executable)'\nexit=0\n\nSTDOUT:\n/opt/miniconda3/envs/testbed/bin/python\n\nSTDERR:\n",
+    "model_calls": 0,
+    "arch": "x86_64",
+    "build_compatibility": null,
+    "image": "swebench/sweb.eval.x86_64.pylint-dev_1776_astroid-1978:latest",
+    "image_id": "sha256:c8c32dfa1bb2ac5bf5b52e2c96fbd18b0a3a8a864b30e757b03f5a79a6e6a685"
+  },
+  {
+    "instance_id": "pylint-dev__astroid-1333",
+    "checked": true,
+    "check_result": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/cache/images/x86_64/pylint-dev__astroid-1333/check-32bab805/output/generation.json",
+    "python_check": "$ python -c 'import sys; print(sys.executable)'\nexit=0\n\nSTDOUT:\n/opt/miniconda3/envs/testbed/bin/python\n\nSTDERR:\n",
+    "model_calls": 0,
+    "arch": "x86_64",
+    "build_compatibility": null,
+    "image": "swebench/sweb.eval.x86_64.pylint-dev_1776_astroid-1333:latest",
+    "image_id": "sha256:4014d41119b96aa182d1c2b1299c3ec32a6b36ea9ef03e8e90f053b4a535b2b4"
+  },
+  {
+    "instance_id": "pylint-dev__astroid-1196",
+    "checked": true,
+    "check_result": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/cache/images/x86_64/pylint-dev__astroid-1196/check-0a25747b/output/generation.json",
+    "python_check": "$ python -c 'import sys; print(sys.executable)'\nexit=0\n\nSTDOUT:\n/opt/miniconda3/envs/testbed/bin/python\n\nSTDERR:\n",
+    "model_calls": 0,
+    "arch": "x86_64",
+    "build_compatibility": null,
+    "image": "swebench/sweb.eval.x86_64.pylint-dev_1776_astroid-1196:latest",
+    "image_id": "sha256:ddf6350d124714cb8cc0f100e536479fa6376130ea4ec3afbd112debac4ac9b9"
+  },
+  {
+    "instance_id": "pylint-dev__astroid-1866",
+    "checked": true,
+    "check_result": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/cache/images/x86_64/pylint-dev__astroid-1866/check-4cb394ac/output/generation.json",
+    "python_check": "$ python -c 'import sys; print(sys.executable)'\nexit=0\n\nSTDOUT:\n/opt/miniconda3/envs/testbed/bin/python\n\nSTDERR:\n",
+    "model_calls": 0,
+    "arch": "x86_64",
+    "build_compatibility": null,
+    "image": "swebench/sweb.eval.x86_64.pylint-dev_1776_astroid-1866:latest",
+    "image_id": "sha256:f80f6f74c03a54262d6e7b368453ad2cdc35991b4b7b88f3882f1ed11e484269"
+  },
+  {
+    "instance_id": "pylint-dev__astroid-1268",
+    "checked": true,
+    "check_result": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/cache/images/x86_64/pylint-dev__astroid-1268/check-994c5375/output/generation.json",
+    "python_check": "$ python -c 'import sys; print(sys.executable)'\nexit=0\n\nSTDOUT:\n/opt/miniconda3/envs/testbed/bin/python\n\nSTDERR:\n",
+    "model_calls": 0,
+    "arch": "x86_64",
+    "build_compatibility": null,
+    "image": "swebench/sweb.eval.x86_64.pylint-dev_1776_astroid-1268:latest",
+    "image_id": "sha256:d74f2a1e66901d51d7f8d9809838ea6fceb330b2b90a6866ff3982b83bf72245"
+  },
+  {
+    "instance_id": "pyvista__pyvista-4315",
+    "checked": true,
+    "check_result": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/cache/images/x86_64/pyvista__pyvista-4315/check-5ba2ff1d/output/generation.json",
+    "python_check": "$ python -c 'import sys; print(sys.executable)'\nexit=0\n\nSTDOUT:\n/opt/miniconda3/envs/testbed/bin/python\n\nSTDERR:\n",
+    "model_calls": 0,
+    "arch": "x86_64",
+    "build_compatibility": null,
+    "image": "swebench/sweb.eval.x86_64.pyvista_1776_pyvista-4315:latest",
+    "image_id": "sha256:a4db159e27765081415adca36618f098657ed77ea3f8b5b384e0a5c17cccbabb"
+  },
+  {
+    "instance_id": "pydicom__pydicom-1694",
+    "checked": true,
+    "check_result": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/cache/images/x86_64/pydicom__pydicom-1694/check-1dd20823/output/generation.json",
+    "python_check": "$ python -c 'import sys; print(sys.executable)'\nexit=0\n\nSTDOUT:\n/opt/miniconda3/envs/testbed/bin/python\n\nSTDERR:\n",
+    "model_calls": 0,
+    "arch": "x86_64",
+    "build_compatibility": null,
+    "image": "swebench/sweb.eval.x86_64.pydicom_1776_pydicom-1694:latest",
+    "image_id": "sha256:80521627a8f3f69682f16743158b1bc8555c9253c42164a4b59050293d84ba12"
+  },
+  {
+    "instance_id": "pydicom__pydicom-1413",
+    "checked": true,
+    "check_result": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/cache/images/x86_64/pydicom__pydicom-1413/check-2118601f/output/generation.json",
+    "python_check": "$ python -c 'import sys; print(sys.executable)'\nexit=0\n\nSTDOUT:\n/opt/miniconda3/envs/testbed/bin/python\n\nSTDERR:\n",
+    "model_calls": 0,
+    "arch": "x86_64",
+    "build_compatibility": null,
+    "image": "swebench/sweb.eval.x86_64.pydicom_1776_pydicom-1413:latest",
+    "image_id": "sha256:1e091a2e42b92bec0be650972b22a320489225c4258e5211c07c9f592a9a2460"
+  },
+  {
+    "instance_id": "pydicom__pydicom-901",
+    "checked": true,
+    "check_result": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/cache/images/x86_64/pydicom__pydicom-901/check-139efd7a/output/generation.json",
+    "python_check": "$ python -c 'import sys; print(sys.executable)'\nexit=0\n\nSTDOUT:\n/opt/miniconda3/envs/testbed/bin/python\n\nSTDERR:\n",
+    "model_calls": 0,
+    "arch": "x86_64",
+    "build_compatibility": null,
+    "image": "swebench/sweb.eval.x86_64.pydicom_1776_pydicom-901:latest",
+    "image_id": "sha256:9eefbfc3074839815a9f3a319a78980aa2d568b828087457df54e11caf849865"
+  },
+  {
+    "instance_id": "pydicom__pydicom-1139",
+    "checked": true,
+    "check_result": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/cache/images/x86_64/pydicom__pydicom-1139/check-ea16266d/output/generation.json",
+    "python_check": "$ python -c 'import sys; print(sys.executable)'\nexit=0\n\nSTDOUT:\n/opt/miniconda3/envs/testbed/bin/python\n\nSTDERR:\n",
+    "model_calls": 0,
+    "arch": "x86_64",
+    "build_compatibility": null,
+    "image": "swebench/sweb.eval.x86_64.pydicom_1776_pydicom-1139:latest",
+    "image_id": "sha256:a2344b4b6db428913523e14f576fe358d6ae0c349cd77ac82e616188955ddb3b"
+  },
+  {
+    "instance_id": "pydicom__pydicom-1256",
+    "checked": true,
+    "check_result": "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/cache/images/x86_64/pydicom__pydicom-1256/check-b2bd1417/output/generation.json",
+    "python_check": "$ python -c 'import sys; print(sys.executable)'\nexit=0\n\nSTDOUT:\n/opt/miniconda3/envs/testbed/bin/python\n\nSTDERR:\n",
+    "model_calls": 0,
+    "arch": "x86_64",
+    "build_compatibility": null,
+    "image": "swebench/sweb.eval.x86_64.pydicom_1776_pydicom-1256:latest",
+    "image_id": "sha256:6443432fb247833fa2a2158e751ef62817e36d0a0219aa89ada44bfe7129a3fd"
+  }
+]

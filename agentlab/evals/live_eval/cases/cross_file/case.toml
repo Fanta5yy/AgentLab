@@ -1,0 +1,3 @@
+id = "cross_file"
+title = "跨文件实现库存汇总"
+allowed_paths = ["inventory/parser.py", "inventory/service.py"]

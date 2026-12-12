@@ -962,3 +962,35 @@ def test_shell_network_allow_once_is_scoped_to_one_tool_call(tmp_path: Path) -> 
 
     assert allowed.outcome.action == PermissionAction.ALLOW
     assert not_granted.outcome.action == PermissionAction.REVIEW_REQUIRED
+
+
+def test_redundant_absolute_cwd_does_not_block_local_tests(tmp_path, monkeypatch):
+    monkeypatch.setattr("agentlab.shell_policy.resolve_shell_backend", lambda _: ("seatbelt", True))
+    local = shell_policy_report(command=f"cd '{tmp_path}' && python -m pytest --version",
+                                mode=PermissionMode.DEFAULT, cwd=tmp_path)
+    assert local.outcome.action == PermissionAction.ALLOW
+    assert not local.plan.external_path_write
+    external = shell_policy_report(command="cd /tmp && python -m pytest --version",
+                                   mode=PermissionMode.DEFAULT, cwd=tmp_path)
+    assert external.plan.external_path_write
+    assert external.outcome.action != PermissionAction.ALLOW
+
+
+def test_local_http_port_grant_is_exact_and_call_scoped(tmp_path, monkeypatch):
+    from agentlab.core.models import AgentRunConfig
+
+    monkeypatch.setattr("agentlab.shell_policy.resolve_shell_backend", lambda _: ("seatbelt", True))
+    config = AgentRunConfig()
+    config.shell_call_allowed_local_ports["call"] = {18081}
+    allowed = shell_policy_report(command="curl http://127.0.0.1:18081/api/users", mode=PermissionMode.AUTO, cwd=tmp_path, run_config=config, tool_call_id="call")
+    other_port = shell_policy_report(command="curl http://127.0.0.1:18082/", mode=PermissionMode.AUTO, cwd=tmp_path, run_config=config, tool_call_id="call")
+    other_call = shell_policy_report(command="curl http://127.0.0.1:18081/", mode=PermissionMode.AUTO, cwd=tmp_path, run_config=config, tool_call_id="different")
+    assert allowed.outcome.action == PermissionAction.ALLOW
+    assert allowed.approved_local_ports == (18081,)
+    assert other_port.outcome.action == other_call.outcome.action == PermissionAction.REVIEW_REQUIRED
+
+
+@pytest.mark.parametrize("command", ["java -version 2>&1; mvn -version 2>&1 | head -5; gradle -version 2>&1 | head -5", "/usr/libexec/java_home -V 2>&1 | head -20"])
+def test_development_version_probes_are_read_only(tmp_path, command):
+    report = shell_policy_report(command=command, mode=PermissionMode.PLAN, cwd=tmp_path)
+    assert report.plan.read_only and report.outcome.action == PermissionAction.ALLOW

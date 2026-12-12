@@ -60,6 +60,25 @@ async def test_agent_foreground_returns_terminal_result(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_agent_prompt_identifies_current_worker_and_omits_own_transcript(tmp_path: Path) -> None:
+    session = SessionRuntime(tmp_path)
+    provider = FakeProvider([FakeTurn(content='{"status":"ok","headline":"done"}')])
+    result = await create_default_registry(tmp_path).run_validated(
+        "Agent",
+        {"task": "inspect workspace", "agent": "explore"},
+        ToolExecutionContext(session=session, provider=provider, model="fake-model"),
+    )
+    agent_id = result.metadata["agent_id"]
+    text = "\n".join(str(message.get("content", "")) for message in provider.requests[0]["messages"])
+
+    assert result.metadata["status"] == "ok"
+    assert f"Current subagent: {agent_id}" in text
+    assert f"subagents/{agent_id}.jsonl" not in text
+    assert f"[running] {agent_id}" not in text
+    session.close()
+
+
+@pytest.mark.asyncio
 async def test_agent_background_and_send_message_join(tmp_path: Path) -> None:
     registry = create_default_registry(tmp_path)
     session = SessionRuntime(tmp_path)
@@ -546,6 +565,41 @@ async def test_write_subagent_returns_worktree_candidate_without_applying_worksp
 
     assert applied.status == ToolStatus.OK
     assert (tmp_path / "child.py").read_text(encoding="utf-8") == "x = 1\n"
+
+
+@pytest.mark.asyncio
+async def test_canonical_absolute_paths_read_and_write_isolated_child_worktree(tmp_path: Path) -> None:
+    (tmp_path / "child.py").write_text("old\n")
+    init_git_repo(tmp_path)
+    registry = create_default_registry(tmp_path)
+    session = SessionRuntime(tmp_path)
+    provider = FakeProvider([
+        FakeTurn(tool_calls=[ToolCall("read", "Read", {"file_path": str(tmp_path / "child.py")})]),
+        FakeTurn(tool_calls=[ToolCall("write", "Write", {"file_path": str(tmp_path / "child.py"), "content": "new\n"})]),
+        FakeTurn(content='{"status":"ok","headline":"ready"}'),
+    ])
+    try:
+        result = await registry.run_validated(
+            "Agent", {"prompt": "update child.py", "subagent_type": "general-purpose"},
+            ToolExecutionContext(session=session, provider=provider, model="fake", run_config=AgentRunConfig(), permission_mode="default"),
+        )
+        assert result.status == ToolStatus.OK
+        record = session.get_agent(result.metadata["agent_id"])
+        assert record is not None and record.task_output_ref
+        assert (tmp_path / "child.py").read_text() == "old\n"
+        assert (Path(record.worktree_path) / "child.py").read_text() == "new\n"
+        async def approve_candidate(_: dict) -> SandboxReviewDecision:
+            return SandboxReviewDecision(approved=True)
+
+        applied = await registry.run_validated(
+            "apply_agent_candidate", {"agent_id": record.agent_id},
+            ToolExecutionContext(session=session, run_config=AgentRunConfig(), permission_mode="auto", review_sandbox=approve_candidate),
+        )
+        assert applied.status == ToolStatus.OK
+        assert (tmp_path / "child.py").read_text() == "new\n"
+        assert applied.metadata["transaction_id"]
+    finally:
+        session.close()
 
 
 @pytest.mark.asyncio

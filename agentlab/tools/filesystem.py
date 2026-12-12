@@ -33,6 +33,7 @@ from agentlab.core.file_mutations import (
     prepare_write,
     snapshot_file,
     snapshot_write_roots,
+    validate_prepared,
 )
 from agentlab.core.diff import build_diff_set, build_file_diff
 from agentlab.storage._atomic import atomic_write_bytes
@@ -93,6 +94,27 @@ class WorkspaceTool(Tool):
 
     def display_cwd(self, ctx: ToolExecutionContext | None = None) -> Path:
         return self.effective_cwd(ctx)
+
+    def map_model_path_for_context(self, value: str | Path, ctx: ToolExecutionContext | None = None) -> str:
+        """Map a main-workspace absolute path into an active child worktree.
+
+        The model sees the parent workspace path in context. File tools execute
+        against the isolated worktree, so an in-workspace absolute path must be
+        translated before the common path guard evaluates it as an external
+        write.
+        """
+
+        raw = Path(value).expanduser()
+        sandbox = getattr(ctx, "sandbox", None) if ctx is not None else None
+        sandbox_path = getattr(sandbox, "path", None) if sandbox is not None else None
+        sandbox_cwd = getattr(sandbox, "cwd", None) if sandbox is not None else None
+        if not raw.is_absolute() or not getattr(sandbox, "active", False) or sandbox_path is None or sandbox_cwd is None:
+            return str(value)
+        try:
+            relative = raw.resolve(strict=False).relative_to(Path(sandbox_cwd).resolve())
+        except ValueError:
+            return str(value)
+        return str((Path(sandbox_path).resolve() / relative).resolve(strict=False))
 
     def resolve(self, path: str | Path) -> Path:
         return resolve_workspace_path(self.cwd, path)
@@ -318,6 +340,7 @@ def _target_or_error(
     require_absolute: bool = True,
 ) -> tuple[FileTarget | None, ToolResult | None]:
     try:
+        value = tool.map_model_path_for_context(value, ctx)
         target = WorkspaceFileService(tool.effective_cwd(ctx)).resolve(
             value,
             ctx=ctx,
@@ -763,6 +786,7 @@ class ReadArtifactArgs(BaseModel):
 class ReadToolResultTool(WorkspaceTool):
     name = "read_tool_result"
     description = "Read a content-addressed tool-result artifact from the current AgentLab session."
+    prompt_guidance = "Use only an exact artifacts/<sha256> ref returned by a tool. For subagent transcripts (subagents/<agent-id>.jsonl), use read_artifact instead. Do not read or poll your own transcript."
     args_model = ReadToolResultArgs
     read_only = True
     annotations = ToolAnnotations(read_only=True, side_effects=False, capabilities=(ToolCapability.READ_WORKSPACE,), path_arg="path")
@@ -774,7 +798,12 @@ class ReadToolResultTool(WorkspaceTool):
         raw_path = args.path.strip()
         target = _resolve_session_artifact(session, raw_path, artifacts_only=True)
         if target is None:
-            return ToolResult(ToolStatus.ERROR, "Tool result ref must look like artifacts/<sha256>.", {"error_type": "artifact_path_invalid"})
+            message = "Tool result ref must look like artifacts/<sha256>. For subagent transcripts, use read_artifact with the exact subagents/<agent-id>.jsonl ref returned by a tool. Do not read or poll your own transcript."
+            return ToolResult(
+                ToolStatus.ERROR,
+                message,
+                {"error_type": "artifact_path_invalid", "model_content": message, "retryable": False},
+            )
         if not target.exists() or not target.is_file():
             return ToolResult(
                 ToolStatus.ERROR,
@@ -798,6 +827,7 @@ class ReadToolResultTool(WorkspaceTool):
 class ReadArtifactTool(WorkspaceTool):
     name = "read_artifact"
     description = "Read an exact artifacts/<sha256> or subagents/<agent-id>.jsonl ref returned by a tool."
+    prompt_guidance = "Read another agent's transcript only when its compact handoff is insufficient. Do not read or poll your own transcript; use SendMessage(wait=true) to join a specific running worker."
     args_model = ReadArtifactArgs
     read_only = True
     annotations = ToolAnnotations(read_only=True, side_effects=False, capabilities=(ToolCapability.READ_WORKSPACE,), permission_subject="read_artifact", plan_safe=True)
@@ -1017,12 +1047,12 @@ class WriteFileTool(WorkspaceTool):
     annotations = ToolAnnotations(read_only=False, side_effects=True, capabilities=(ToolCapability.WRITE_WORKSPACE,), path_arg="file_path")
 
     async def run(self, args: WriteFileArgs, ctx: ToolExecutionContext) -> ToolResult:
-        if PermissionMode.normalize(ctx.permission_mode) == PermissionMode.PLAN:
-            active = str(getattr(ctx.run_config, "plan_write_path", "") or "")
+        from agentlab.permissions import is_active_plan_path
+
+        if is_active_plan_path(args.file_path, mode=ctx.permission_mode, run_config=ctx.run_config):
             target = Path(args.file_path).expanduser().resolve(strict=False)
-            if active and target == Path(active).expanduser().resolve(strict=False):
-                atomic_write_bytes(target, args.content.encode("utf-8"), mode=0o600)
-                return ToolResult(ToolStatus.OK, f"Wrote plan file {target}", {"files_modified": [str(target)]})
+            atomic_write_bytes(target, args.content.encode("utf-8"), mode=0o600)
+            return ToolResult(ToolStatus.OK, f"Wrote plan file {target}", {"files_modified": [str(target)]})
         cache = ctx.read_state if isinstance(ctx.read_state, ReadStateCache) else ReadStateCache()
         ctx.read_state = cache
         try:
@@ -1097,6 +1127,8 @@ class WriteTool(WriteFileTool):
         if error is not None:
             return error
         assert target is not None and target.relative_path is not None
+        if target.resource_id.startswith("plan:"):
+            return await super().run(args, ctx)
         cache = ctx.read_state if isinstance(ctx.read_state, ReadStateCache) else ReadStateCache()
         ctx.read_state = cache
         try:
@@ -1140,6 +1172,13 @@ class EditTool(EditFileTool):
                 run_id=ctx.run_id,
                 tool_call_id=ctx.tool_call_id,
             )
+            if target.resource_id.startswith("plan:"):
+                # Plan drafts live outside the workspace and must not enter
+                # workspace rewind transactions. Keep the read/CAS contract.
+                validate_prepared(plan)
+                atomic_write_bytes(target.absolute_path, plan.files[0].after_bytes, mode=0o600)
+                cache.update_after_write(_snapshot_target(target), tool_call_id=ctx.tool_call_id)
+                return ToolResult(ToolStatus.OK, f"Edited plan file {target.absolute_path}", {"files_modified": [str(target.absolute_path)]})
             transaction_id = commit_prepared(plan, session=ctx.session, read_cache=cache)
         except FileMutationError as exc:
             return _mutation_error_result(exc)
@@ -1241,7 +1280,7 @@ def verification_cache_paths() -> list[str]:
 
 class BashTool(WorkspaceTool):
     name = "Bash"
-    description = "Execute a Bash-compatible command through AgentLab's macOS shell runtime."
+    description = "Execute a Bash-compatible command through AgentLab's isolated shell runtime."
     prompt_guidance = (
         "## Tool preference\n"
         "Use dedicated file tools instead of Bash: Read for file contents (NOT cat/head/tail), "
@@ -1263,6 +1302,12 @@ class BashTool(WorkspaceTool):
         "job instead of being killed; read its incremental output with ShellJobRead and stop it "
         "with ShellJobStop. Do not sleep between commands that can run immediately. If a command "
         "fails, diagnose the root cause instead of retrying it in a sleep loop.\n"
+        "Development servers must bind to 127.0.0.1 or ::1, never 0.0.0.0. Use run_in_background "
+        "for servers and retain the job id. Keep the server process in the command's foreground; "
+        "do not detach it with nohup or a trailing &, because the runtime home, temp directory "
+        "and proxy are cleaned up when the tracked job exits. Java/Maven automatically use the reviewed domain "
+        "proxy and an isolated runtime home; use a workspace-local Maven repository via "
+        "-Dmaven.repo.local=<workspace cache path> when later build commands need to reuse dependencies.\n"
         "## Git\n"
         "Before committing, run `git status`, `git diff`, and `git log` in parallel. Stage specific "
         "files by name; never `git add -A` or `git add .`. Never stage or commit real .env files or "
@@ -1272,7 +1317,7 @@ class BashTool(WorkspaceTool):
         "without an explicit user request. Only commit when the user asks. Write the commit message "
         "in the repo's language and follow AGENTS.md rules.\n"
         "## Sandbox and failures\n"
-        "Every Bash command runs inside the macOS Seatbelt sandbox; there is no model-visible "
+        "Every Bash command runs inside the configured sandbox; there is no model-visible "
         "sandbox bypass parameter. When a command fails, read the result metadata "
         "(sandbox_violations, shell_outcome, error_type) before retrying: a sandbox_blocked result "
         "with network evidence means the host requests the exact hostname capability; a one-shot "
@@ -1797,7 +1842,9 @@ class GrepTool(WorkspaceTool):
                 _missing_file_message(str(target.absolute_path), target.absolute_path, self.effective_cwd(ctx)),
                 {"error_type": "path_kind", "retryable": False},
             )
-        command = ["rg", "--color", "never", "--no-require-git", "--hidden", "--max-columns", "500"]
+        # Stable file order is required for offset paging across invocations;
+        # ripgrep's parallel traversal otherwise repeats/skips page entries.
+        command = ["rg", "--sort", "path", "--color", "never", "--no-require-git", "--hidden", "--max-columns", "500"]
         # --hidden would surface VCS metadata and the AgentLab control directory
         # as noise; exclude them explicitly (ripgrep's --glob ! negation).
         for ignored_dir in (".git", ".svn", ".hg", ".bzr", ".jj", ".sl", ".agentlab"):

@@ -1,0 +1,90 @@
+[
+  {
+    "name": "expertplatform-current-retrieval-regression-20261008-db",
+    "running": true,
+    "status": "running",
+    "exit_code": 0,
+    "error": "",
+    "oom": false
+  },
+  {
+    "name": "planning-e2e-backend-1",
+    "running": true,
+    "status": "running",
+    "exit_code": 0,
+    "error": "",
+    "oom": false
+  },
+  {
+    "name": "planning-e2e-frontend-1",
+    "running": true,
+    "status": "running",
+    "exit_code": 0,
+    "error": "",
+    "oom": false
+  },
+  {
+    "name": "planning-e2e-db-1",
+    "running": true,
+    "status": "running",
+    "exit_code": 0,
+    "error": "",
+    "oom": false
+  },
+  {
+    "name": "expertplatform-v2-smoke-frontend-1",
+    "running": true,
+    "status": "running",
+    "exit_code": 0,
+    "error": "",
+    "oom": false
+  },
+  {
+    "name": "expertplatform-v2-smoke-backend-1",
+    "running": true,
+    "status": "running",
+    "exit_code": 0,
+    "error": "",
+    "oom": false
+  },
+  {
+    "name": "expertplatform-v2-smoke-db-1",
+    "running": true,
+    "status": "running",
+    "exit_code": 0,
+    "error": "",
+    "oom": false
+  },
+  {
+    "name": "expert-platform-postgres-eval",
+    "running": true,
+    "status": "running",
+    "exit_code": 0,
+    "error": "",
+    "oom": false
+  },
+  {
+    "name": "wechatmonitor-postgres-1",
+    "running": false,
+    "status": "exited",
+    "exit_code": 0,
+    "error": "",
+    "oom": false
+  },
+  {
+    "name": "wechatmonitor-redis-1",
+    "running": false,
+    "status": "exited",
+    "exit_code": 0,
+    "error": "",
+    "oom": false
+  },
+  {
+    "name": "wechatmonitor-postgres-backup-1",
+    "running": false,
+    "status": "exited",
+    "exit_code": 137,
+    "error": "",
+    "oom": false
+  }
+]

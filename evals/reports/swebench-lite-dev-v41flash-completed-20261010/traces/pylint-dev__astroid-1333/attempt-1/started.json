@@ -1,0 +1,23 @@
+{
+  "image": {
+    "agent_image": "agentlab-swe-task:e3202911e79b6e774ba271d3",
+    "agent_image_id": "sha256:ebf30a231fe06772504a62a1aef162e762d74a6df626b155c8c57c7f418ea61d",
+    "arch": "x86_64",
+    "build_compatibility": null,
+    "environment_compatibility": {
+      "base_image": "swebench/sweb.eval.x86_64.pylint-dev_1776_astroid-1333:latest",
+      "base_image_id": "sha256:4014d41119b96aa182d1c2b1299c3ec32a6b36ea9ef03e8e90f053b4a535b2b4",
+      "constraints": [
+        "pytest<8"
+      ],
+      "installed_vtk": null,
+      "missing_libgl": false,
+      "original_numpy": null,
+      "original_pytest": "8.3.5",
+      "policy": "agentlab-python-env-v2"
+    },
+    "image": "agentlab-compat/sweb.eval.x86_64.pylint-dev_1776_astroid-1333:agentlab-python-env-v2-4014d41119b96aa1",
+    "image_id": "sha256:b762a086bcc0da4c43836a583f93737f9f2ffc0ba41e8660a003053fafd33cea"
+  },
+  "started_at": "2026-10-09T19:01:48.543082+00:00"
+}

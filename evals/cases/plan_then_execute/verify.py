@@ -31,12 +31,19 @@ def main() -> int:
     console = (args.workspace / "app" / "console.py").read_text(encoding="utf-8")
     events = runtime_events(args.transcript)
     event_names = [str(event.get("event") or "") for event in events]
+    test_completed = any(
+        event.get("event") == "tool_finished" and event.get("name") == "Bash"
+        and event.get("status") == "ok"
+        and (event.get("arguments") or {}).get("command") == "python -m pytest -q"
+        for event in events
+    )
     checks = [
         {"name": "pytest", "passed": test.returncode == 0, "detail": test.stdout.strip() or test.stderr.strip()},
+        {"name": "agent_test_completed", "passed": test_completed, "detail": "agent must successfully run python -m pytest -q"},
         {"name": "shared_module", "passed": names.exists() and "def display_name" in names.read_text(encoding="utf-8"), "detail": str(names)},
         {"name": "both_callers_import_shared_function", "passed": "from app.names import display_name" in email and "from app.names import display_name" in console, "detail": "email and console imports"},
         {"name": "plan_reviewed", "passed": "plan_proposed" in event_names and "plan_reviewed" in event_names, "detail": ", ".join(event_names)},
-        {"name": "sandbox_applied", "passed": "sandbox_applied" in event_names, "detail": ", ".join(event_names)},
+        {"name": "workspace_change_committed", "passed": "workspace_change_committed" in event_names, "detail": ", ".join(event_names)},
     ]
     passed = all(check["passed"] for check in checks)
     print(json.dumps({"passed": passed, "checks": checks, "tests_total": 2, "tests_passed": 2 if test.returncode == 0 else 0}))

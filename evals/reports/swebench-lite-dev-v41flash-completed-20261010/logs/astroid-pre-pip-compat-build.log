@@ -1,0 +1,1557 @@
+2026-10-10 01:40:17,262 - INFO - Building image sweb.eval.x86_64.pylint-dev__astroid-1978:latest
+Using dockerfile:
+FROM --platform=linux/x86_64 sweb.env.py.x86_64.fe8326858e7fdc7d50d1e5:latest
+
+COPY ./setup_repo.sh /root/
+RUN sed -i -e 's/\r$//' /root/setup_repo.sh
+RUN /bin/bash /root/setup_repo.sh
+
+WORKDIR /testbed/
+
+Adding (1) setup scripts to image build repo
+2026-10-10 01:40:17,262 - INFO - [SETUP SCRIPT] setup_repo.sh:
+#!/bin/bash
+set -euxo pipefail
+git clone -o origin  --single-branch https://github.com/pylint-dev/astroid /testbed
+chmod -R 777 /testbed
+cd /testbed
+git reset --hard 0c9ab0fe56703fa83c73e514a1020d398d23fa7f
+git remote remove origin
+TARGET_TIMESTAMP=$(git show -s --format=%ci 0c9ab0fe56703fa83c73e514a1020d398d23fa7f)
+git tag -l | while read tag; do TAG_COMMIT=$(git rev-list -n 1 "$tag"); TAG_TIME=$(git show -s --format=%ci "$TAG_COMMIT"); if [[ "$TAG_TIME" > "$TARGET_TIMESTAMP" ]]; then git tag -d "$tag"; fi; done
+git reflog expire --expire=now --all
+git gc --prune=now --aggressive
+AFTER_TIMESTAMP=$(date -d "$TARGET_TIMESTAMP + 1 second" '+%Y-%m-%d %H:%M:%S')
+COMMIT_COUNT=$(git log --oneline --all --since="$AFTER_TIMESTAMP" | wc -l)
+[ "$COMMIT_COUNT" -eq 0 ] || exit 1
+source /opt/miniconda3/bin/activate
+conda activate testbed
+echo "Current environment: $CONDA_DEFAULT_ENV"
+python -m pip install -e .
+git config --global user.email setup@swebench.config
+git config --global user.name SWE-bench
+git commit --allow-empty -am SWE-bench
+
+2026-10-10 01:40:17,262 - INFO - Building docker image sweb.eval.x86_64.pylint-dev__astroid-1978:latest in logs/build_images/instances/sweb.eval.x86_64.pylint-dev__astroid-1978__latest with platform linux/x86_64
+2026-10-10 01:40:17,434 - INFO - Step 1/5 : FROM --platform=linux/x86_64 sweb.env.py.x86_64.fe8326858e7fdc7d50d1e5:latest
+2026-10-10 01:40:17,434 - INFO - 
+2026-10-10 01:40:17,445 - INFO - ---> 3578a5c132bf
+2026-10-10 01:40:17,445 - INFO - Step 2/5 : COPY ./setup_repo.sh /root/
+2026-10-10 01:40:17,445 - INFO - 
+2026-10-10 01:40:25,406 - INFO - ---> 667cbe8c06cf
+2026-10-10 01:40:25,406 - INFO - Step 3/5 : RUN sed -i -e 's/\r$//' /root/setup_repo.sh
+2026-10-10 01:40:25,406 - INFO - 
+2026-10-10 01:40:25,458 - INFO - ---> [Warning] The requested image's platform (linux/amd64) does not match the detected host platform (linux/arm64/v8) and no specific platform was requested
+2026-10-10 01:40:25,458 - INFO - ---> Running in 7ca694bd4483
+2026-10-10 01:40:31,153 - INFO - ---> Removed intermediate container 7ca694bd4483
+2026-10-10 01:40:31,154 - INFO - ---> ac2d83447c13
+2026-10-10 01:40:31,154 - INFO - Step 4/5 : RUN /bin/bash /root/setup_repo.sh
+2026-10-10 01:40:31,154 - INFO - 
+2026-10-10 01:40:31,230 - INFO - ---> [Warning] The requested image's platform (linux/amd64) does not match the detected host platform (linux/arm64/v8) and no specific platform was requested
+2026-10-10 01:40:31,230 - INFO - ---> Running in 8e23db526156
+2026-10-10 01:40:31,543 - INFO - + git clone -o origin --single-branch https://github.com/pylint-dev/astroid /testbed
+2026-10-10 01:40:31,766 - INFO - Cloning into '/testbed'...
+2026-10-10 01:40:37,537 - INFO - + chmod -R 777 /testbed
+2026-10-10 01:40:37,565 - INFO - + cd /testbed
+2026-10-10 01:40:37,565 - INFO - + git reset --hard 0c9ab0fe56703fa83c73e514a1020d398d23fa7f
+2026-10-10 01:40:37,686 - INFO - HEAD is now at 0c9ab0fe Fix issues with `typing_extensions.TypeVar` (#1973)
+2026-10-10 01:40:37,687 - INFO - + git remote remove origin
+2026-10-10 01:40:37,730 - INFO - ++ git show -s --format=%ci 0c9ab0fe56703fa83c73e514a1020d398d23fa7f
+2026-10-10 01:40:37,782 - INFO - + TARGET_TIMESTAMP='2023-01-22 14:31:44 +0000'
+2026-10-10 01:40:37,784 - INFO - + git tag -l
+2026-10-10 01:40:37,785 - INFO - + read tag
+2026-10-10 01:40:37,819 - INFO - ++ git rev-list -n 1 astng_0.18.0
+2026-10-10 01:40:37,860 - INFO - + TAG_COMMIT=82838274c88a35c799d32fc7fb8a87b6ba97b452
+2026-10-10 01:40:37,861 - INFO - ++ git show -s --format=%ci 82838274c88a35c799d32fc7fb8a87b6ba97b452
+2026-10-10 01:40:37,910 - INFO - + TAG_TIME='2009-03-19 14:59:06 +0100'
+2026-10-10 01:40:37,911 - INFO - + [[ 2009-03-19 14:59:06 +0100 > 2023-01-22 14:31:44 +0000 ]]
+2026-10-10 01:40:37,911 - INFO - + read tag
+2026-10-10 01:40:37,912 - INFO - ++ git rev-list -n 1 astroid-1.1
+2026-10-10 01:40:37,955 - INFO - + TAG_COMMIT=8e3b5d62213094977ab95f0ef2d11dae0ba0d98e
+2026-10-10 01:40:37,956 - INFO - ++ git show -s --format=%ci 8e3b5d62213094977ab95f0ef2d11dae0ba0d98e
+2026-10-10 01:40:38,004 - INFO - + TAG_TIME='2014-04-18 15:39:29 +0200'
++ [[ 2014-04-18 15:39:29 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:38,005 - INFO - ++ git rev-list -n 1 astroid-1.2
+2026-10-10 01:40:38,047 - INFO - + TAG_COMMIT=b8deedb7769a0120cc626f7b534fb0c88e973bd9
+2026-10-10 01:40:38,048 - INFO - ++ git show -s --format=%ci b8deedb7769a0120cc626f7b534fb0c88e973bd9
+2026-10-10 01:40:38,096 - INFO - + TAG_TIME='2014-07-25 16:17:23 +0200'
++ [[ 2014-07-25 16:17:23 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:38,097 - INFO - ++ git rev-list -n 1 astroid-1.2.1
+2026-10-10 01:40:38,142 - INFO - + TAG_COMMIT=dad12edb3afc2275f18fc9aeea1e9b483bc85c99
+2026-10-10 01:40:38,143 - INFO - ++ git show -s --format=%ci dad12edb3afc2275f18fc9aeea1e9b483bc85c99
+2026-10-10 01:40:38,196 - INFO - + TAG_TIME='2014-08-24 21:45:05 +0300'
++ [[ 2014-08-24 21:45:05 +0300 > 2023-01-22 14:31:44 +0000 ]]
+2026-10-10 01:40:38,196 - INFO - + read tag
+2026-10-10 01:40:38,197 - INFO - ++ git rev-list -n 1 astroid-1.3
+2026-10-10 01:40:38,249 - INFO - + TAG_COMMIT=d3bc7c82ad96d7289e663bb3fbd9050ac47a5483
+2026-10-10 01:40:38,250 - INFO - ++ git show -s --format=%ci d3bc7c82ad96d7289e663bb3fbd9050ac47a5483
+2026-10-10 01:40:38,302 - INFO - + TAG_TIME='2014-11-18 20:34:27 +0100'
++ [[ 2014-11-18 20:34:27 +0100 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:38,303 - INFO - ++ git rev-list -n 1 astroid-1.3.1
+2026-10-10 01:40:38,349 - INFO - + TAG_COMMIT=b2e013073d219efb1735ef128492e2ce33327153
+2026-10-10 01:40:38,350 - INFO - ++ git show -s --format=%ci b2e013073d219efb1735ef128492e2ce33327153
+2026-10-10 01:40:38,399 - INFO - + TAG_TIME='2014-11-21 22:50:00 +0100'
++ [[ 2014-11-21 22:50:00 +0100 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:38,399 - INFO - ++ git rev-list -n 1 astroid-1.3.2
+2026-10-10 01:40:38,438 - INFO - + TAG_COMMIT=1e07b0ae7778f6cff88758d30b94e4bdcb419c19
+2026-10-10 01:40:38,439 - INFO - ++ git show -s --format=%ci 1e07b0ae7778f6cff88758d30b94e4bdcb419c19
+2026-10-10 01:40:38,482 - INFO - + TAG_TIME='2014-11-22 15:50:02 +0100'
++ [[ 2014-11-22 15:50:02 +0100 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:38,483 - INFO - ++ git rev-list -n 1 astroid-1.3.3
+2026-10-10 01:40:38,519 - INFO - + TAG_COMMIT=ec67d3adfc1c8dce5dea8b39f8bf17331e9bbc4d
+2026-10-10 01:40:38,520 - INFO - ++ git show -s --format=%ci ec67d3adfc1c8dce5dea8b39f8bf17331e9bbc4d
+2026-10-10 01:40:38,566 - INFO - + TAG_TIME='2015-01-16 21:22:22 +0200'
++ [[ 2015-01-16 21:22:22 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:38,566 - INFO - ++ git rev-list -n 1 astroid-1.3.4
+2026-10-10 01:40:38,604 - INFO - + TAG_COMMIT=cce4c0da2ee3697355bd19394d78e2f18962bacb
+2026-10-10 01:40:38,605 - INFO - ++ git show -s --format=%ci cce4c0da2ee3697355bd19394d78e2f18962bacb
+2026-10-10 01:40:38,649 - INFO - + TAG_TIME='2015-01-17 01:02:07 +0200'
++ [[ 2015-01-17 01:02:07 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:38,650 - INFO - ++ git rev-list -n 1 astroid-1.3.5
+2026-10-10 01:40:38,686 - INFO - + TAG_COMMIT=836a18fc891a48c952d4270566ff32cdb690b3fb
+2026-10-10 01:40:38,686 - INFO - ++ git show -s --format=%ci 836a18fc891a48c952d4270566ff32cdb690b3fb
+2026-10-10 01:40:38,728 - INFO - + TAG_TIME='2015-03-11 14:07:56 +0200'
++ [[ 2015-03-11 14:07:56 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:38,729 - INFO - ++ git rev-list -n 1 astroid-1.3.6
+2026-10-10 01:40:38,765 - INFO - + TAG_COMMIT=12a6f507f0490ac5b69a2adbdf8ba1119d523ae3
+2026-10-10 01:40:38,765 - INFO - ++ git show -s --format=%ci 12a6f507f0490ac5b69a2adbdf8ba1119d523ae3
+2026-10-10 01:40:38,806 - INFO - + TAG_TIME='2015-03-14 18:29:02 +0200'
++ [[ 2015-03-14 18:29:02 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:38,807 - INFO - ++ git rev-list -n 1 astroid-1.5.0
+2026-10-10 01:40:38,842 - INFO - + TAG_COMMIT=cdd1a61999fbb1d91804494eea48cdd9ae5a7f88
+2026-10-10 01:40:38,842 - INFO - ++ git show -s --format=%ci cdd1a61999fbb1d91804494eea48cdd9ae5a7f88
+2026-10-10 01:40:38,884 - INFO - + TAG_TIME='2017-04-13 16:54:08 +0300'
++ [[ 2017-04-13 16:54:08 +0300 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:38,884 - INFO - ++ git rev-list -n 1 astroid-1.5.1
+2026-10-10 01:40:38,919 - INFO - + TAG_COMMIT=7502df8e288009a52324537c7c3adc517f2d8fed
+2026-10-10 01:40:38,920 - INFO - ++ git show -s --format=%ci 7502df8e288009a52324537c7c3adc517f2d8fed
+2026-10-10 01:40:38,961 - INFO - + TAG_TIME='2017-04-13 17:38:25 +0300'
++ [[ 2017-04-13 17:38:25 +0300 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:38,961 - INFO - ++ git rev-list -n 1 astroid-1.5.2
+2026-10-10 01:40:38,996 - INFO - + TAG_COMMIT=1602965b4ef3ce54807de425bfc5bb2073d0c4d8
+2026-10-10 01:40:38,997 - INFO - ++ git show -s --format=%ci 1602965b4ef3ce54807de425bfc5bb2073d0c4d8
+2026-10-10 01:40:39,038 - INFO - + TAG_TIME='2017-04-17 14:30:53 +0300'
++ [[ 2017-04-17 14:30:53 +0300 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:39,039 - INFO - ++ git rev-list -n 1 astroid-1.5.3
+2026-10-10 01:40:39,077 - INFO - + TAG_COMMIT=c0fc3b67318709d4bda5cbabfa22552d5603acb0
+2026-10-10 01:40:39,078 - INFO - ++ git show -s --format=%ci c0fc3b67318709d4bda5cbabfa22552d5603acb0
+2026-10-10 01:40:39,128 - INFO - + TAG_TIME='2017-06-03 16:48:12 +0300'
++ [[ 2017-06-03 16:48:12 +0300 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:39,129 - INFO - ++ git rev-list -n 1 astroid-1.6.0
+2026-10-10 01:40:39,173 - INFO - + TAG_COMMIT=ca96ad7fa177c50159da3244c3922f9d334d3ba2
+2026-10-10 01:40:39,174 - INFO - ++ git show -s --format=%ci ca96ad7fa177c50159da3244c3922f9d334d3ba2
+2026-10-10 01:40:39,220 - INFO - + TAG_TIME='2017-12-15 10:37:10 +0100'
++ [[ 2017-12-15 10:37:10 +0100 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:39,221 - INFO - ++ git rev-list -n 1 astroid-2.0
+2026-10-10 01:40:39,259 - INFO - + TAG_COMMIT=654492a0259215b0e4cdb76546777186b0f3a710
+2026-10-10 01:40:39,260 - INFO - ++ git show -s --format=%ci 654492a0259215b0e4cdb76546777186b0f3a710
+2026-10-10 01:40:39,305 - INFO - + TAG_TIME='2018-07-15 09:21:52 +0200'
++ [[ 2018-07-15 09:21:52 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:39,306 - INFO - ++ git rev-list -n 1 astroid-2.0.0-dev
+2026-10-10 01:40:39,343 - INFO - + TAG_COMMIT=85dce2f8830d70442b55dcb5ca3198fbafec9b50
+2026-10-10 01:40:39,343 - INFO - ++ git show -s --format=%ci 85dce2f8830d70442b55dcb5ca3198fbafec9b50
+2026-10-10 01:40:39,386 - INFO - + TAG_TIME='2018-05-21 11:32:01 +0200'
++ [[ 2018-05-21 11:32:01 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:39,387 - INFO - ++ git rev-list -n 1 astroid-2.0.1
+2026-10-10 01:40:39,424 - INFO - + TAG_COMMIT=095441034a70837fa3f9e12179d1c519addf336d
+2026-10-10 01:40:39,424 - INFO - ++ git show -s --format=%ci 095441034a70837fa3f9e12179d1c519addf336d
+2026-10-10 01:40:39,466 - INFO - + TAG_TIME='2018-07-19 12:27:20 +0200'
++ [[ 2018-07-19 12:27:20 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:39,466 - INFO - ++ git rev-list -n 1 astroid-2.0.2
+2026-10-10 01:40:39,501 - INFO - + TAG_COMMIT=5cc50abb4dbab82203b99a578161be75ca0a8fcf
+2026-10-10 01:40:39,502 - INFO - ++ git show -s --format=%ci 5cc50abb4dbab82203b99a578161be75ca0a8fcf
+2026-10-10 01:40:39,543 - INFO - + TAG_TIME='2018-08-01 08:30:01 +0200'
++ [[ 2018-08-01 08:30:01 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:39,544 - INFO - ++ git rev-list -n 1 astroid-2.0.3
+2026-10-10 01:40:39,579 - INFO - + TAG_COMMIT=900a4b8fa8b101bcab3e932b6c47f56c89ab8c9a
+2026-10-10 01:40:39,580 - INFO - ++ git show -s --format=%ci 900a4b8fa8b101bcab3e932b6c47f56c89ab8c9a
+2026-10-10 01:40:39,622 - INFO - + TAG_TIME='2018-08-08 21:26:49 +0200'
++ [[ 2018-08-08 21:26:49 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:39,622 - INFO - ++ git rev-list -n 1 astroid-2.0.4
+2026-10-10 01:40:39,658 - INFO - + TAG_COMMIT=5b5cd7acbecaa9b587b07de27a3334a2ec4f2a79
+2026-10-10 01:40:39,659 - INFO - ++ git show -s --format=%ci 5b5cd7acbecaa9b587b07de27a3334a2ec4f2a79
+2026-10-10 01:40:39,700 - INFO - + TAG_TIME='2018-08-10 09:07:25 +0200'
++ [[ 2018-08-10 09:07:25 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:39,701 - INFO - ++ git rev-list -n 1 astroid-2.0.dev1
+2026-10-10 01:40:39,735 - INFO - + TAG_COMMIT=81db9c0edc81c45eca9e3e7b29939215fa2588fb
+2026-10-10 01:40:39,736 - INFO - ++ git show -s --format=%ci 81db9c0edc81c45eca9e3e7b29939215fa2588fb
+2026-10-10 01:40:39,777 - INFO - + TAG_TIME='2018-05-28 08:04:21 -0700'
++ [[ 2018-05-28 08:04:21 -0700 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:39,777 - INFO - ++ git rev-list -n 1 astroid-2.1.0
+2026-10-10 01:40:39,811 - INFO - + TAG_COMMIT=61f6155570c611b68f2e28ac649a082933cabc36
+2026-10-10 01:40:39,812 - INFO - ++ git show -s --format=%ci 61f6155570c611b68f2e28ac649a082933cabc36
+2026-10-10 01:40:39,852 - INFO - + TAG_TIME='2018-11-25 18:17:24 +0100'
++ [[ 2018-11-25 18:17:24 +0100 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:39,853 - INFO - ++ git rev-list -n 1 astroid-2.2.0
+2026-10-10 01:40:39,888 - INFO - + TAG_COMMIT=9eddca32cde1fb5699dddc7eea76a7cce4d31719
+2026-10-10 01:40:39,889 - INFO - ++ git show -s --format=%ci 9eddca32cde1fb5699dddc7eea76a7cce4d31719
+2026-10-10 01:40:39,930 - INFO - + TAG_TIME='2019-02-27 10:22:17 +0100'
++ [[ 2019-02-27 10:22:17 +0100 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:39,931 - INFO - ++ git rev-list -n 1 astroid-2.3.0
+2026-10-10 01:40:39,966 - INFO - + TAG_COMMIT=ff97852076de8c70b6af749fd129938c55e9786b
+2026-10-10 01:40:39,966 - INFO - ++ git show -s --format=%ci ff97852076de8c70b6af749fd129938c55e9786b
+2026-10-10 01:40:40,006 - INFO - + TAG_TIME='2019-09-24 11:19:19 +0200'
++ [[ 2019-09-24 11:19:19 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:40,007 - INFO - ++ git rev-list -n 1 astroid-2.3.1
+2026-10-10 01:40:40,041 - INFO - + TAG_COMMIT=bff51e9d41a3084b9313fa2108ae13f079bc0b58
+2026-10-10 01:40:40,042 - INFO - ++ git show -s --format=%ci bff51e9d41a3084b9313fa2108ae13f079bc0b58
+2026-10-10 01:40:40,082 - INFO - + TAG_TIME='2019-09-30 10:03:07 +0200'
++ [[ 2019-09-30 10:03:07 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:40,083 - INFO - ++ git rev-list -n 1 astroid-2.4.0
+2026-10-10 01:40:40,117 - INFO - + TAG_COMMIT=6c8bfb4b7fb5366a3facfc08020c68ac426b9a8d
+2026-10-10 01:40:40,118 - INFO - ++ git show -s --format=%ci 6c8bfb4b7fb5366a3facfc08020c68ac426b9a8d
+2026-10-10 01:40:40,159 - INFO - + TAG_TIME='2020-04-27 10:49:40 +0200'
++ [[ 2020-04-27 10:49:40 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:40,159 - INFO - ++ git rev-list -n 1 astroid-2.5
+2026-10-10 01:40:40,194 - INFO - + TAG_COMMIT=0f97f79c0aa50ed0506c09db729f906450b37652
+2026-10-10 01:40:40,194 - INFO - ++ git show -s --format=%ci 0f97f79c0aa50ed0506c09db729f906450b37652
+2026-10-10 01:40:40,236 - INFO - + TAG_TIME='2021-02-15 20:18:18 +0100'
++ [[ 2021-02-15 20:18:18 +0100 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:40,236 - INFO - ++ git rev-list -n 1 astroid-2.5.2
+2026-10-10 01:40:40,272 - INFO - + TAG_COMMIT=c3b58a3ed2653c6abfa0605e4a34f44c06b234b8
+2026-10-10 01:40:40,273 - INFO - ++ git show -s --format=%ci c3b58a3ed2653c6abfa0605e4a34f44c06b234b8
+2026-10-10 01:40:40,313 - INFO - + TAG_TIME='2021-03-28 17:22:12 +0200'
++ [[ 2021-03-28 17:22:12 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:40,314 - INFO - ++ git rev-list -n 1 astroid-2.5.3
+2026-10-10 01:40:40,348 - INFO - + TAG_COMMIT=55953b3e433906855d92c42f630be9e4214553d0
+2026-10-10 01:40:40,349 - INFO - ++ git show -s --format=%ci 55953b3e433906855d92c42f630be9e4214553d0
+2026-10-10 01:40:40,393 - INFO - + TAG_TIME='2021-04-10 16:13:58 +0200'
++ [[ 2021-04-10 16:13:58 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:40,394 - INFO - ++ git rev-list -n 1 astroid-2.5.4
+2026-10-10 01:40:40,432 - INFO - + TAG_COMMIT=cd41374c679f0fc6a8778e993eda79caf0f2a6f6
+2026-10-10 01:40:40,432 - INFO - ++ git show -s --format=%ci cd41374c679f0fc6a8778e993eda79caf0f2a6f6
+2026-10-10 01:40:40,496 - INFO - + TAG_TIME='2021-04-24 15:10:59 +0200'
++ [[ 2021-04-24 15:10:59 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:40,499 - INFO - ++ git rev-list -n 1 astroid-2.5.5
+2026-10-10 01:40:40,542 - INFO - + TAG_COMMIT=7db1790dd054d6be4717f63afdaef9fc3c56d630
+2026-10-10 01:40:40,543 - INFO - ++ git show -s --format=%ci 7db1790dd054d6be4717f63afdaef9fc3c56d630
+2026-10-10 01:40:40,592 - INFO - + TAG_TIME='2021-04-24 20:42:30 +0200'
++ [[ 2021-04-24 20:42:30 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:40,593 - INFO - ++ git rev-list -n 1 astroid-2.5.6
+2026-10-10 01:40:40,633 - INFO - + TAG_COMMIT=36dda3fc8a5826b19a33a0ff29402b61d6a64fc2
+2026-10-10 01:40:40,634 - INFO - ++ git show -s --format=%ci 36dda3fc8a5826b19a33a0ff29402b61d6a64fc2
+2026-10-10 01:40:40,682 - INFO - + TAG_TIME='2021-04-25 11:42:38 +0200'
++ [[ 2021-04-25 11:42:38 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:40,683 - INFO - ++ git rev-list -n 1 astroid-debian-version-1.0.0-1
+2026-10-10 01:40:40,723 - INFO - + TAG_COMMIT=516983118834ab320b2e2d7b16c64816be29322b
+2026-10-10 01:40:40,724 - INFO - ++ git show -s --format=%ci 516983118834ab320b2e2d7b16c64816be29322b
+2026-10-10 01:40:40,771 - INFO - + TAG_TIME='2013-07-30 14:46:32 +0200'
++ [[ 2013-07-30 14:46:32 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:40,772 - INFO - ++ git rev-list -n 1 astroid-debian-version-1.0.1-1
+2026-10-10 01:40:40,817 - INFO - + TAG_COMMIT=b63443d7641cab0fab79986868c5dafedf5f37d2
+2026-10-10 01:40:40,817 - INFO - ++ git show -s --format=%ci b63443d7641cab0fab79986868c5dafedf5f37d2
+2026-10-10 01:40:40,868 - INFO - + TAG_TIME='2013-10-18 17:35:54 +0200'
++ [[ 2013-10-18 17:35:54 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:40,869 - INFO - ++ git rev-list -n 1 astroid-version-1.0.0
+2026-10-10 01:40:40,912 - INFO - + TAG_COMMIT=25a6e43f067c2eb842c6acb2eb1909ba7b1775ac
+2026-10-10 01:40:40,913 - INFO - ++ git show -s --format=%ci 25a6e43f067c2eb842c6acb2eb1909ba7b1775ac
+2026-10-10 01:40:40,966 - INFO - + TAG_TIME='2013-07-29 17:37:29 +0200'
++ [[ 2013-07-29 17:37:29 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:40,967 - INFO - ++ git rev-list -n 1 astroid-version-1.0.1
+2026-10-10 01:40:41,010 - INFO - + TAG_COMMIT=34d0121454001ef9a390e292ca819f8cf8cde0ef
+2026-10-10 01:40:41,011 - INFO - ++ git show -s --format=%ci 34d0121454001ef9a390e292ca819f8cf8cde0ef
+2026-10-10 01:40:41,062 - INFO - + TAG_TIME='2013-10-18 17:33:49 +0200'
++ [[ 2013-10-18 17:33:49 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:41,063 - INFO - ++ git rev-list -n 1 logilab-astng-debian-version-0.19.1-1
+2026-10-10 01:40:41,105 - INFO - + TAG_COMMIT=bee28356ae911a585ef3f28d6a5df695490581ed
+2026-10-10 01:40:41,106 - INFO - ++ git show -s --format=%ci bee28356ae911a585ef3f28d6a5df695490581ed
+2026-10-10 01:40:41,160 - INFO - + TAG_TIME='2009-08-27 10:14:43 +0200'
++ [[ 2009-08-27 10:14:43 +0200 > 2023-01-22 14:31:44 +0000 ]]
+2026-10-10 01:40:41,160 - INFO - + read tag
+2026-10-10 01:40:41,161 - INFO - ++ git rev-list -n 1 logilab-astng-debian-version-0.19.2-1
+2026-10-10 01:40:41,206 - INFO - + TAG_COMMIT=a799e7ab7f1eeaca7de3fd166d47598f78cf0250
+2026-10-10 01:40:41,207 - INFO - ++ git show -s --format=%ci a799e7ab7f1eeaca7de3fd166d47598f78cf0250
+2026-10-10 01:40:41,260 - INFO - + TAG_TIME='2009-12-18 14:42:02 +0100'
++ [[ 2009-12-18 14:42:02 +0100 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:41,261 - INFO - ++ git rev-list -n 1 logilab-astng-debian-version-0.19.3-1
+2026-10-10 01:40:41,305 - INFO - + TAG_COMMIT=7bdca3882c495ee02a00cac6397fc3d827303464
+2026-10-10 01:40:41,306 - INFO - ++ git show -s --format=%ci 7bdca3882c495ee02a00cac6397fc3d827303464
+2026-10-10 01:40:41,360 - INFO - + TAG_TIME='2009-12-21 21:38:55 +0100'
++ [[ 2009-12-21 21:38:55 +0100 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:41,361 - INFO - ++ git rev-list -n 1 logilab-astng-debian-version-0.20.0-1
+2026-10-10 01:40:41,407 - INFO - + TAG_COMMIT=6e2a3867f23927968af5f873ebb8c92e2b56dfc8
+2026-10-10 01:40:41,408 - INFO - ++ git show -s --format=%ci 6e2a3867f23927968af5f873ebb8c92e2b56dfc8
+2026-10-10 01:40:41,465 - INFO - + TAG_TIME='2010-03-24 17:11:44 +0100'
++ [[ 2010-03-24 17:11:44 +0100 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:41,466 - INFO - ++ git rev-list -n 1 logilab-astng-debian-version-0.20.1-1
+2026-10-10 01:40:41,512 - INFO - + TAG_COMMIT=2118b5f1b4fa5612903c3c8b4cb30c1c6b759aa8
+2026-10-10 01:40:41,513 - INFO - ++ git show -s --format=%ci 2118b5f1b4fa5612903c3c8b4cb30c1c6b759aa8
+2026-10-10 01:40:41,561 - INFO - + TAG_TIME='2010-05-11 15:07:06 +0200'
++ [[ 2010-05-11 15:07:06 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:41,561 - INFO - ++ git rev-list -n 1 logilab-astng-debian-version-0.20.2-1
+2026-10-10 01:40:41,599 - INFO - + TAG_COMMIT=549cef3c16031bd722dd1d4ea032f1521d19b686
+2026-10-10 01:40:41,600 - INFO - ++ git show -s --format=%ci 549cef3c16031bd722dd1d4ea032f1521d19b686
+2026-10-10 01:40:41,645 - INFO - + TAG_TIME='2010-09-13 14:42:42 +0200'
++ [[ 2010-09-13 14:42:42 +0200 > 2023-01-22 14:31:44 +0000 ]]
+2026-10-10 01:40:41,645 - INFO - + read tag
+2026-10-10 01:40:41,645 - INFO - ++ git rev-list -n 1 logilab-astng-debian-version-0.20.3-1
+2026-10-10 01:40:41,683 - INFO - + TAG_COMMIT=70ebf75c07f2c93360263897fb463cf5d2380848
+2026-10-10 01:40:41,684 - INFO - ++ git show -s --format=%ci 70ebf75c07f2c93360263897fb463cf5d2380848
+2026-10-10 01:40:41,726 - INFO - + TAG_TIME='2010-09-28 18:21:09 +0200'
++ [[ 2010-09-28 18:21:09 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:41,726 - INFO - ++ git rev-list -n 1 logilab-astng-debian-version-0.20.4-1
+2026-10-10 01:40:41,762 - INFO - + TAG_COMMIT=b5df0e61a3aa9af80bb512cb3a9707735d39fed8
+2026-10-10 01:40:41,763 - INFO - ++ git show -s --format=%ci b5df0e61a3aa9af80bb512cb3a9707735d39fed8
+2026-10-10 01:40:41,805 - INFO - + TAG_TIME='2010-10-27 15:18:55 +0200'
++ [[ 2010-10-27 15:18:55 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:41,806 - INFO - ++ git rev-list -n 1 logilab-astng-debian-version-0.21.0-1
+2026-10-10 01:40:41,842 - INFO - + TAG_COMMIT=9911a08d6f7d1d55cad8eb911ae831b3fba14bfb
+2026-10-10 01:40:41,843 - INFO - ++ git show -s --format=%ci 9911a08d6f7d1d55cad8eb911ae831b3fba14bfb
+2026-10-10 01:40:41,885 - INFO - + TAG_TIME='2010-11-15 18:30:59 +0100'
++ [[ 2010-11-15 18:30:59 +0100 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:41,886 - INFO - ++ git rev-list -n 1 logilab-astng-debian-version-0.21.1-1
+2026-10-10 01:40:41,922 - INFO - + TAG_COMMIT=c4803255fd3ad08dd98e6b6b884b5b1b72c06742
+2026-10-10 01:40:41,923 - INFO - ++ git show -s --format=%ci c4803255fd3ad08dd98e6b6b884b5b1b72c06742
+2026-10-10 01:40:41,965 - INFO - + TAG_TIME='2011-01-13 21:36:21 +0100'
++ [[ 2011-01-13 21:36:21 +0100 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:41,965 - INFO - ++ git rev-list -n 1 logilab-astng-debian-version-0.22.0-1
+2026-10-10 01:40:42,001 - INFO - + TAG_COMMIT=a94c56dfcba2ed26a8b89d48d311e2e4ac6dbc9f
+2026-10-10 01:40:42,002 - INFO - ++ git show -s --format=%ci a94c56dfcba2ed26a8b89d48d311e2e4ac6dbc9f
+2026-10-10 01:40:42,044 - INFO - + TAG_TIME='2011-07-20 18:14:01 +0200'
++ [[ 2011-07-20 18:14:01 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:42,044 - INFO - ++ git rev-list -n 1 logilab-astng-debian-version-0.23.0-1
+2026-10-10 01:40:42,080 - INFO - + TAG_COMMIT=a2272a3f7e6d21dbbfb640f26eaf0da46b952764
+2026-10-10 01:40:42,081 - INFO - ++ git show -s --format=%ci a2272a3f7e6d21dbbfb640f26eaf0da46b952764
+2026-10-10 01:40:42,122 - INFO - + TAG_TIME='2011-10-07 16:48:47 +0200'
++ [[ 2011-10-07 16:48:47 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:42,123 - INFO - ++ git rev-list -n 1 logilab-astng-debian-version-0.23.1-1
+2026-10-10 01:40:42,157 - INFO - + TAG_COMMIT=8728e54a645e0c3914e253451be3a0fa816bd099
+2026-10-10 01:40:42,158 - INFO - ++ git show -s --format=%ci 8728e54a645e0c3914e253451be3a0fa816bd099
+2026-10-10 01:40:42,198 - INFO - + TAG_TIME='2011-12-08 16:56:05 +0100'
++ [[ 2011-12-08 16:56:05 +0100 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:42,199 - INFO - ++ git rev-list -n 1 logilab-astng-debian-version-0.24.0-1
+2026-10-10 01:40:42,234 - INFO - + TAG_COMMIT=3d97e3ac1b9261610dc2cf2eca8d32a940518bb6
+2026-10-10 01:40:42,234 - INFO - ++ git show -s --format=%ci 3d97e3ac1b9261610dc2cf2eca8d32a940518bb6
+2026-10-10 01:40:42,275 - INFO - + TAG_TIME='2012-07-18 11:30:00 +0200'
++ [[ 2012-07-18 11:30:00 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:42,275 - INFO - ++ git rev-list -n 1 logilab-astng-debian-version-0.24.1-1
+2026-10-10 01:40:42,310 - INFO - + TAG_COMMIT=696fe640b6ad273ccc6affe2f0b878717fdb1e48
+2026-10-10 01:40:42,310 - INFO - ++ git show -s --format=%ci 696fe640b6ad273ccc6affe2f0b878717fdb1e48
+2026-10-10 01:40:42,351 - INFO - + TAG_TIME='2012-10-05 15:56:34 +0200'
++ [[ 2012-10-05 15:56:34 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:42,352 - INFO - ++ git rev-list -n 1 logilab-astng-debian-version-0.24.2-1
+2026-10-10 01:40:42,386 - INFO - + TAG_COMMIT=fad98b55992aca8a25ff1cb0532699c832347424
+2026-10-10 01:40:42,386 - INFO - ++ git show -s --format=%ci fad98b55992aca8a25ff1cb0532699c832347424
+2026-10-10 01:40:42,426 - INFO - + TAG_TIME='2013-02-27 12:17:47 +0100'
++ [[ 2013-02-27 12:17:47 +0100 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:42,427 - INFO - ++ git rev-list -n 1 logilab-astng-debian-version-0.24.3-1
+2026-10-10 01:40:42,461 - INFO - + TAG_COMMIT=4b2350991aecb361fff1701016dcf1711a16d077
+2026-10-10 01:40:42,462 - INFO - ++ git show -s --format=%ci 4b2350991aecb361fff1701016dcf1711a16d077
+2026-10-10 01:40:42,501 - INFO - + TAG_TIME='2013-04-17 11:38:47 +0200'
++ [[ 2013-04-17 11:38:47 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:42,502 - INFO - ++ git rev-list -n 1 logilab-astng-debian-version-0_17_0-1
+2026-10-10 01:40:42,536 - INFO - + TAG_COMMIT=4e24753b338182bed0ec7e7cefa247bf3392da44
+2026-10-10 01:40:42,536 - INFO - ++ git show -s --format=%ci 4e24753b338182bed0ec7e7cefa247bf3392da44
+2026-10-10 01:40:42,576 - INFO - + TAG_TIME='2007-03-01 10:58:41 +0100'
++ [[ 2007-03-01 10:58:41 +0100 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:42,577 - INFO - ++ git rev-list -n 1 logilab-astng-debian-version-0_17_3-1
+2026-10-10 01:40:42,610 - INFO - + TAG_COMMIT=ea956b782ee9296e2ddd77aa0a63a051e5f1ff17
+2026-10-10 01:40:42,611 - INFO - ++ git show -s --format=%ci ea956b782ee9296e2ddd77aa0a63a051e5f1ff17
+2026-10-10 01:40:42,650 - INFO - + TAG_TIME='2008-09-10 14:14:02 +0200'
++ [[ 2008-09-10 14:14:02 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:42,651 - INFO - ++ git rev-list -n 1 logilab-astng-debian-version-0_17_4-1
+2026-10-10 01:40:42,685 - INFO - + TAG_COMMIT=613d9fbe17c7a904f78cee03c486c7a54aa2af4d
+2026-10-10 01:40:42,685 - INFO - ++ git show -s --format=%ci 613d9fbe17c7a904f78cee03c486c7a54aa2af4d
+2026-10-10 01:40:42,724 - INFO - + TAG_TIME='2008-11-20 07:52:31 +0100'
++ [[ 2008-11-20 07:52:31 +0100 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:42,725 - INFO - ++ git rev-list -n 1 logilab-astng-debian-version-0_18_0-1
+2026-10-10 01:40:42,758 - INFO - + TAG_COMMIT=06680b46a170ff3afd678122845f29e072fa867c
+2026-10-10 01:40:42,759 - INFO - ++ git show -s --format=%ci 06680b46a170ff3afd678122845f29e072fa867c
+2026-10-10 01:40:42,798 - INFO - + TAG_TIME='2009-03-19 15:01:48 +0100'
++ [[ 2009-03-19 15:01:48 +0100 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:42,798 - INFO - ++ git rev-list -n 1 logilab-astng-version-0.19.1
+2026-10-10 01:40:42,833 - INFO - + TAG_COMMIT=28d96f1ac47b8b48e2bd9d42f8cd4cbb71cdac05
+2026-10-10 01:40:42,834 - INFO - ++ git show -s --format=%ci 28d96f1ac47b8b48e2bd9d42f8cd4cbb71cdac05
+2026-10-10 01:40:42,874 - INFO - + TAG_TIME='2009-08-27 10:14:37 +0200'
++ [[ 2009-08-27 10:14:37 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:42,875 - INFO - ++ git rev-list -n 1 logilab-astng-version-0.19.2
+2026-10-10 01:40:42,909 - INFO - + TAG_COMMIT=779f24c72a13541f7591c094bdfa02fa1534b1da
+2026-10-10 01:40:42,910 - INFO - ++ git show -s --format=%ci 779f24c72a13541f7591c094bdfa02fa1534b1da
+2026-10-10 01:40:42,951 - INFO - + TAG_TIME='2009-12-18 14:41:55 +0100'
++ [[ 2009-12-18 14:41:55 +0100 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:42,951 - INFO - ++ git rev-list -n 1 logilab-astng-version-0.19.3
+2026-10-10 01:40:42,985 - INFO - + TAG_COMMIT=143223c00ca3cf56f96ed7f0a7bcfcadedf7c181
+2026-10-10 01:40:42,986 - INFO - ++ git show -s --format=%ci 143223c00ca3cf56f96ed7f0a7bcfcadedf7c181
+2026-10-10 01:40:43,028 - INFO - + TAG_TIME='2009-12-18 15:25:08 +0100'
++ [[ 2009-12-18 15:25:08 +0100 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:43,029 - INFO - ++ git rev-list -n 1 logilab-astng-version-0.20.0
+2026-10-10 01:40:43,074 - INFO - + TAG_COMMIT=db740f29f7a2a9a737f080d423c3a641c4dc5257
+2026-10-10 01:40:43,074 - INFO - ++ git show -s --format=%ci db740f29f7a2a9a737f080d423c3a641c4dc5257
+2026-10-10 01:40:43,124 - INFO - + TAG_TIME='2010-03-23 11:34:49 +0100'
++ [[ 2010-03-23 11:34:49 +0100 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:43,125 - INFO - ++ git rev-list -n 1 logilab-astng-version-0.20.1
+2026-10-10 01:40:43,164 - INFO - + TAG_COMMIT=6d641b0481904ec25b13d63c98042dd3f5168dce
+2026-10-10 01:40:43,165 - INFO - ++ git show -s --format=%ci 6d641b0481904ec25b13d63c98042dd3f5168dce
+2026-10-10 01:40:43,210 - INFO - + TAG_TIME='2010-05-11 11:22:04 +0200'
++ [[ 2010-05-11 11:22:04 +0200 > 2023-01-22 14:31:44 +0000 ]]
+2026-10-10 01:40:43,210 - INFO - + read tag
+2026-10-10 01:40:43,211 - INFO - ++ git rev-list -n 1 logilab-astng-version-0.20.2
+2026-10-10 01:40:43,251 - INFO - + TAG_COMMIT=34932302029c79769f5eae06020c21af596a9c9a
+2026-10-10 01:40:43,252 - INFO - ++ git show -s --format=%ci 34932302029c79769f5eae06020c21af596a9c9a
+2026-10-10 01:40:43,297 - INFO - + TAG_TIME='2010-09-10 12:10:02 +0200'
++ [[ 2010-09-10 12:10:02 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:43,297 - INFO - ++ git rev-list -n 1 logilab-astng-version-0.20.3
+2026-10-10 01:40:43,337 - INFO - + TAG_COMMIT=331b873c7ff69011297de77ff72d1fbb90758f22
+2026-10-10 01:40:43,338 - INFO - ++ git show -s --format=%ci 331b873c7ff69011297de77ff72d1fbb90758f22
+2026-10-10 01:40:43,384 - INFO - + TAG_TIME='2010-09-28 14:33:56 +0200'
++ [[ 2010-09-28 14:33:56 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:43,385 - INFO - ++ git rev-list -n 1 logilab-astng-version-0.20.4
+2026-10-10 01:40:43,425 - INFO - + TAG_COMMIT=3a0be8bf3d32cdd8840195dacaa2d6bf0ad30602
+2026-10-10 01:40:43,426 - INFO - ++ git show -s --format=%ci 3a0be8bf3d32cdd8840195dacaa2d6bf0ad30602
+2026-10-10 01:40:43,473 - INFO - + TAG_TIME='2010-10-27 13:33:18 +0200'
++ [[ 2010-10-27 13:33:18 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:43,474 - INFO - ++ git rev-list -n 1 logilab-astng-version-0.21.0
+2026-10-10 01:40:43,515 - INFO - + TAG_COMMIT=29922c39dbdcf3ac1ddfaf204e6730758e5d87e1
+2026-10-10 01:40:43,516 - INFO - ++ git show -s --format=%ci 29922c39dbdcf3ac1ddfaf204e6730758e5d87e1
+2026-10-10 01:40:43,566 - INFO - + TAG_TIME='2010-11-15 14:13:13 +0100'
++ [[ 2010-11-15 14:13:13 +0100 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:43,566 - INFO - ++ git rev-list -n 1 logilab-astng-version-0.21.1
+2026-10-10 01:40:43,611 - INFO - + TAG_COMMIT=2db080a1ea411d124468bac5ddd7f5801f2992c4
+2026-10-10 01:40:43,612 - INFO - ++ git show -s --format=%ci 2db080a1ea411d124468bac5ddd7f5801f2992c4
+2026-10-10 01:40:43,665 - INFO - + TAG_TIME='2011-01-11 16:41:30 +0100'
++ [[ 2011-01-11 16:41:30 +0100 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:43,665 - INFO - ++ git rev-list -n 1 logilab-astng-version-0.22.0
+2026-10-10 01:40:43,709 - INFO - + TAG_COMMIT=bd176e6e891aaed722f85fa0180e555c98c9823b
+2026-10-10 01:40:43,710 - INFO - ++ git show -s --format=%ci bd176e6e891aaed722f85fa0180e555c98c9823b
+2026-10-10 01:40:43,760 - INFO - + TAG_TIME='2011-07-18 16:01:03 +0200'
++ [[ 2011-07-18 16:01:03 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:43,761 - INFO - ++ git rev-list -n 1 logilab-astng-version-0.23.0
+2026-10-10 01:40:43,805 - INFO - + TAG_COMMIT=1b181e534723555e5f0e1e158800643d4cb4d510
+2026-10-10 01:40:43,806 - INFO - ++ git show -s --format=%ci 1b181e534723555e5f0e1e158800643d4cb4d510
+2026-10-10 01:40:43,859 - INFO - + TAG_TIME='2011-10-07 12:25:34 +0200'
++ [[ 2011-10-07 12:25:34 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:43,860 - INFO - ++ git rev-list -n 1 logilab-astng-version-0.23.1
+2026-10-10 01:40:43,905 - INFO - + TAG_COMMIT=d4ed73e075549597315c52336d9a0736460aff31
+2026-10-10 01:40:43,906 - INFO - ++ git show -s --format=%ci d4ed73e075549597315c52336d9a0736460aff31
+2026-10-10 01:40:43,967 - INFO - + TAG_TIME='2011-12-08 15:26:27 +0100'
++ [[ 2011-12-08 15:26:27 +0100 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:43,968 - INFO - ++ git rev-list -n 1 logilab-astng-version-0.24.0
+2026-10-10 01:40:44,014 - INFO - + TAG_COMMIT=412614cf37145d56a0c9caf2d131d40cbea5e7fe
+2026-10-10 01:40:44,016 - INFO - ++ git show -s --format=%ci 412614cf37145d56a0c9caf2d131d40cbea5e7fe
+2026-10-10 01:40:44,070 - INFO - + TAG_TIME='2012-07-18 10:48:22 +0200'
++ [[ 2012-07-18 10:48:22 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:44,071 - INFO - ++ git rev-list -n 1 logilab-astng-version-0.24.1
+2026-10-10 01:40:44,118 - INFO - + TAG_COMMIT=58bb9c4ddbd26c179f08444cb4286d627e50b47c
+2026-10-10 01:40:44,119 - INFO - ++ git show -s --format=%ci 58bb9c4ddbd26c179f08444cb4286d627e50b47c
+2026-10-10 01:40:44,173 - INFO - + TAG_TIME='2012-10-05 12:52:17 +0200'
++ [[ 2012-10-05 12:52:17 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:44,174 - INFO - ++ git rev-list -n 1 logilab-astng-version-0.24.2
+2026-10-10 01:40:44,220 - INFO - + TAG_COMMIT=d53ae217925391a225d5677a4fb9d81781980487
+2026-10-10 01:40:44,220 - INFO - ++ git show -s --format=%ci d53ae217925391a225d5677a4fb9d81781980487
+2026-10-10 01:40:44,278 - INFO - + TAG_TIME='2013-02-27 11:00:52 +0100'
++ [[ 2013-02-27 11:00:52 +0100 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:44,279 - INFO - ++ git rev-list -n 1 logilab-astng-version-0.24.3
+2026-10-10 01:40:44,332 - INFO - + TAG_COMMIT=4ca36d5da5f95477cebbc73e990617609244069e
+2026-10-10 01:40:44,333 - INFO - ++ git show -s --format=%ci 4ca36d5da5f95477cebbc73e990617609244069e
+2026-10-10 01:40:44,396 - INFO - + TAG_TIME='2013-04-16 13:07:16 +0200'
++ [[ 2013-04-16 13:07:16 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:44,398 - INFO - ++ git rev-list -n 1 logilab-astng-version-0_17_0
+2026-10-10 01:40:44,451 - INFO - + TAG_COMMIT=48137d9b3331ed39e740887dca7ee51679640517
+2026-10-10 01:40:44,452 - INFO - ++ git show -s --format=%ci 48137d9b3331ed39e740887dca7ee51679640517
+2026-10-10 01:40:44,506 - INFO - + TAG_TIME='2007-02-22 11:29:50 +0100'
++ [[ 2007-02-22 11:29:50 +0100 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:44,507 - INFO - ++ git rev-list -n 1 logilab-astng-version-0_17_4
+2026-10-10 01:40:44,556 - INFO - + TAG_COMMIT=4cba50d84e8585838c394bc367a770cb2fd5e776
+2026-10-10 01:40:44,557 - INFO - ++ git show -s --format=%ci 4cba50d84e8585838c394bc367a770cb2fd5e776
+2026-10-10 01:40:44,613 - INFO - + TAG_TIME='2008-11-19 15:17:19 +0100'
++ [[ 2008-11-19 15:17:19 +0100 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:44,614 - INFO - ++ git rev-list -n 1 v2.10.0
+2026-10-10 01:40:44,660 - INFO - + TAG_COMMIT=07c0f60ffc1017d0a9a2bb605a5c645781a8c088
+2026-10-10 01:40:44,661 - INFO - ++ git show -s --format=%ci 07c0f60ffc1017d0a9a2bb605a5c645781a8c088
+2026-10-10 01:40:44,716 - INFO - + TAG_TIME='2022-02-27 22:49:39 +0100'
++ [[ 2022-02-27 22:49:39 +0100 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:44,717 - INFO - ++ git rev-list -n 1 v2.11.0
+2026-10-10 01:40:44,763 - INFO - + TAG_COMMIT=8013d1d86a37af91e6ae09bf6930202d33aeefd1
+2026-10-10 01:40:44,765 - INFO - ++ git show -s --format=%ci 8013d1d86a37af91e6ae09bf6930202d33aeefd1
+2026-10-10 01:40:44,819 - INFO - + TAG_TIME='2022-03-12 13:11:45 +0100'
++ [[ 2022-03-12 13:11:45 +0100 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:44,820 - INFO - ++ git rev-list -n 1 v2.11.1
+2026-10-10 01:40:44,866 - INFO - + TAG_COMMIT=699350eff13a2bad05714c15247dc62aa172983a
+2026-10-10 01:40:44,867 - INFO - ++ git show -s --format=%ci 699350eff13a2bad05714c15247dc62aa172983a
+2026-10-10 01:40:44,920 - INFO - + TAG_TIME='2022-03-22 23:35:09 +0100'
++ [[ 2022-03-22 23:35:09 +0100 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:44,921 - INFO - ++ git rev-list -n 1 v2.11.2
+2026-10-10 01:40:44,967 - INFO - + TAG_COMMIT=c81e83dfa364eba9acb33502c74878e5ccb33180
+2026-10-10 01:40:44,968 - INFO - ++ git show -s --format=%ci c81e83dfa364eba9acb33502c74878e5ccb33180
+2026-10-10 01:40:45,021 - INFO - + TAG_TIME='2022-03-26 20:41:50 +0100'
++ [[ 2022-03-26 20:41:50 +0100 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:45,022 - INFO - ++ git rev-list -n 1 v2.11.3
+2026-10-10 01:40:45,068 - INFO - + TAG_COMMIT=36b81ead6dcecde342c696eab3089267acbe4ff3
+2026-10-10 01:40:45,069 - INFO - ++ git show -s --format=%ci 36b81ead6dcecde342c696eab3089267acbe4ff3
+2026-10-10 01:40:45,123 - INFO - + TAG_TIME='2022-04-19 22:30:18 +0200'
++ [[ 2022-04-19 22:30:18 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:45,124 - INFO - ++ git rev-list -n 1 v2.11.4
+2026-10-10 01:40:45,172 - INFO - + TAG_COMMIT=5f30afe05e8205606e863bf6b0135b1425b8e83d
+2026-10-10 01:40:45,173 - INFO - ++ git show -s --format=%ci 5f30afe05e8205606e863bf6b0135b1425b8e83d
+2026-10-10 01:40:45,231 - INFO - + TAG_TIME='2022-05-02 13:59:44 +0200'
++ [[ 2022-05-02 13:59:44 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:45,232 - INFO - ++ git rev-list -n 1 v2.11.5
+2026-10-10 01:40:45,278 - INFO - + TAG_COMMIT=218ed2bb53ce90518e128ab34abc4b087255745e
+2026-10-10 01:40:45,278 - INFO - ++ git show -s --format=%ci 218ed2bb53ce90518e128ab34abc4b087255745e
+2026-10-10 01:40:45,331 - INFO - + TAG_TIME='2022-05-09 13:36:01 +0200'
++ [[ 2022-05-09 13:36:01 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:45,332 - INFO - ++ git rev-list -n 1 v2.11.6
+2026-10-10 01:40:45,378 - INFO - + TAG_COMMIT=80883503e1a2505ef54954a2dac16278e7e19e58
+2026-10-10 01:40:45,379 - INFO - ++ git show -s --format=%ci 80883503e1a2505ef54954a2dac16278e7e19e58
+2026-10-10 01:40:45,430 - INFO - + TAG_TIME='2022-06-13 16:25:36 +0200'
++ [[ 2022-06-13 16:25:36 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:45,431 - INFO - ++ git rev-list -n 1 v2.11.7
+2026-10-10 01:40:45,477 - INFO - + TAG_COMMIT=502ccf48834b6f7bc1bb1b9437554d46c5584a0c
+2026-10-10 01:40:45,477 - INFO - ++ git show -s --format=%ci 502ccf48834b6f7bc1bb1b9437554d46c5584a0c
+2026-10-10 01:40:45,533 - INFO - + TAG_TIME='2022-07-09 15:07:37 +0200'
++ [[ 2022-07-09 15:07:37 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:45,534 - INFO - ++ git rev-list -n 1 v2.12.0
+2026-10-10 01:40:45,587 - INFO - + TAG_COMMIT=876424badaa50eadcd625242551b058b8d43fcca
+2026-10-10 01:40:45,588 - INFO - ++ git show -s --format=%ci 876424badaa50eadcd625242551b058b8d43fcca
+2026-10-10 01:40:45,661 - INFO - + TAG_TIME='2022-07-09 17:11:06 +0200'
++ [[ 2022-07-09 17:11:06 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:45,663 - INFO - ++ git rev-list -n 1 v2.12.1
+2026-10-10 01:40:45,713 - INFO - + TAG_COMMIT=ab469e2010bed6d5998d03667579cc338c7e77b8
+2026-10-10 01:40:45,713 - INFO - ++ git show -s --format=%ci ab469e2010bed6d5998d03667579cc338c7e77b8
+2026-10-10 01:40:45,768 - INFO - + TAG_TIME='2022-07-10 08:26:53 +0200'
++ [[ 2022-07-10 08:26:53 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:45,768 - INFO - ++ git rev-list -n 1 v2.12.10
+2026-10-10 01:40:45,815 - INFO - + TAG_COMMIT=9c3b002f7825b7f5743a2acbb46010ab73e7e516
+2026-10-10 01:40:45,816 - INFO - ++ git show -s --format=%ci 9c3b002f7825b7f5743a2acbb46010ab73e7e516
+2026-10-10 01:40:45,872 - INFO - + TAG_TIME='2022-09-17 18:37:39 +0200'
++ [[ 2022-09-17 18:37:39 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:45,873 - INFO - ++ git rev-list -n 1 v2.12.11
+2026-10-10 01:40:45,921 - INFO - + TAG_COMMIT=f2308bc173172426ebd91f05b72dc5ca8a974fa6
+2026-10-10 01:40:45,922 - INFO - ++ git show -s --format=%ci f2308bc173172426ebd91f05b72dc5ca8a974fa6
+2026-10-10 01:40:45,979 - INFO - + TAG_TIME='2022-10-10 13:58:08 +0200'
++ [[ 2022-10-10 13:58:08 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:45,980 - INFO - ++ git rev-list -n 1 v2.12.12
+2026-10-10 01:40:46,028 - INFO - + TAG_COMMIT=52f6d2d7722db383af035be929f18af5e9fe8cd5
+2026-10-10 01:40:46,029 - INFO - ++ git show -s --format=%ci 52f6d2d7722db383af035be929f18af5e9fe8cd5
+2026-10-10 01:40:46,085 - INFO - + TAG_TIME='2022-10-19 10:44:58 +0200'
++ [[ 2022-10-19 10:44:58 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:46,086 - INFO - ++ git rev-list -n 1 v2.12.13
+2026-10-10 01:40:46,133 - INFO - + TAG_COMMIT=8bdec591f228e7db6a0be66b6ca814227ff50001
+2026-10-10 01:40:46,134 - INFO - ++ git show -s --format=%ci 8bdec591f228e7db6a0be66b6ca814227ff50001
+2026-10-10 01:40:46,187 - INFO - + TAG_TIME='2022-11-19 15:50:34 +0100'
++ [[ 2022-11-19 15:50:34 +0100 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:46,188 - INFO - ++ git rev-list -n 1 v2.12.14
+2026-10-10 01:40:46,233 - INFO - + TAG_COMMIT=b7c6c419c5e2e522eab9763fcaa79fd3f9bdc4fc
+2026-10-10 01:40:46,234 - INFO - ++ git show -s --format=%ci b7c6c419c5e2e522eab9763fcaa79fd3f9bdc4fc
+2026-10-10 01:40:46,289 - INFO - + TAG_TIME='2023-01-06 20:32:02 +0100'
++ [[ 2023-01-06 20:32:02 +0100 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:46,290 - INFO - ++ git rev-list -n 1 v2.12.2
+2026-10-10 01:40:46,339 - INFO - + TAG_COMMIT=14a0d657809ab5b42e7d416b686953508e6d8b91
+2026-10-10 01:40:46,340 - INFO - ++ git show -s --format=%ci 14a0d657809ab5b42e7d416b686953508e6d8b91
+2026-10-10 01:40:46,394 - INFO - + TAG_TIME='2022-07-12 10:14:18 +0200'
++ [[ 2022-07-12 10:14:18 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:46,395 - INFO - ++ git rev-list -n 1 v2.12.3
+2026-10-10 01:40:46,441 - INFO - + TAG_COMMIT=060cefa51884d176fdacf1b8ea18cee3ae0b0948
+2026-10-10 01:40:46,442 - INFO - ++ git show -s --format=%ci 060cefa51884d176fdacf1b8ea18cee3ae0b0948
+2026-10-10 01:40:46,496 - INFO - + TAG_TIME='2022-08-23 13:14:02 +0200'
++ [[ 2022-08-23 13:14:02 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:46,497 - INFO - ++ git rev-list -n 1 v2.12.4
+2026-10-10 01:40:46,544 - INFO - + TAG_COMMIT=7fba17d69b033a5aace1d7b1aed7887a8ef2c4b4
+2026-10-10 01:40:46,545 - INFO - ++ git show -s --format=%ci 7fba17d69b033a5aace1d7b1aed7887a8ef2c4b4
+2026-10-10 01:40:46,601 - INFO - + TAG_TIME='2022-08-25 12:14:40 +0200'
++ [[ 2022-08-25 12:14:40 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:46,602 - INFO - ++ git rev-list -n 1 v2.12.5
+2026-10-10 01:40:46,647 - INFO - + TAG_COMMIT=c313631bca83f7b6eb7dd8990aa702b85eb22d64
+2026-10-10 01:40:46,648 - INFO - ++ git show -s --format=%ci c313631bca83f7b6eb7dd8990aa702b85eb22d64
+2026-10-10 01:40:46,702 - INFO - + TAG_TIME='2022-08-29 09:13:38 +0200'
++ [[ 2022-08-29 09:13:38 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:46,703 - INFO - ++ git rev-list -n 1 v2.12.6
+2026-10-10 01:40:46,751 - INFO - + TAG_COMMIT=e194631088aee587140c029a0404f8d40c6765b5
+2026-10-10 01:40:46,752 - INFO - ++ git show -s --format=%ci e194631088aee587140c029a0404f8d40c6765b5
+2026-10-10 01:40:46,802 - INFO - + TAG_TIME='2022-09-05 19:31:44 +0200'
++ [[ 2022-09-05 19:31:44 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:46,803 - INFO - ++ git rev-list -n 1 v2.12.7
+2026-10-10 01:40:46,850 - INFO - + TAG_COMMIT=b2dbf7bdaa02436962c4c5ccbc6bbb8b8e0c3295
+2026-10-10 01:40:46,851 - INFO - ++ git show -s --format=%ci b2dbf7bdaa02436962c4c5ccbc6bbb8b8e0c3295
+2026-10-10 01:40:46,907 - INFO - + TAG_TIME='2022-09-06 12:37:43 +0200'
++ [[ 2022-09-06 12:37:43 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:46,908 - INFO - ++ git rev-list -n 1 v2.12.8
+2026-10-10 01:40:46,952 - INFO - + TAG_COMMIT=65bca39bbf254bc760ac9d388e5a09333eaf5c87
+2026-10-10 01:40:46,953 - INFO - ++ git show -s --format=%ci 65bca39bbf254bc760ac9d388e5a09333eaf5c87
+2026-10-10 01:40:47,000 - INFO - + TAG_TIME='2022-09-06 18:22:19 +0200'
++ [[ 2022-09-06 18:22:19 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:47,000 - INFO - ++ git rev-list -n 1 v2.12.9
+2026-10-10 01:40:47,039 - INFO - + TAG_COMMIT=7352e947bdf9b9c5ea51e601bbed7a063e98316d
+2026-10-10 01:40:47,039 - INFO - ++ git show -s --format=%ci 7352e947bdf9b9c5ea51e601bbed7a063e98316d
+2026-10-10 01:40:47,084 - INFO - + TAG_TIME='2022-09-07 12:42:57 +0200'
++ [[ 2022-09-07 12:42:57 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:47,085 - INFO - ++ git rev-list -n 1 v2.13.0
+2026-10-10 01:40:47,121 - INFO - + TAG_COMMIT=1d49b8cc52042b83d7c5a6ad814d98803409d859
+2026-10-10 01:40:47,122 - INFO - ++ git show -s --format=%ci 1d49b8cc52042b83d7c5a6ad814d98803409d859
+2026-10-10 01:40:47,164 - INFO - + TAG_TIME='2023-01-07 19:59:42 +0100'
++ [[ 2023-01-07 19:59:42 +0100 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:47,164 - INFO - ++ git rev-list -n 1 v2.13.1
+2026-10-10 01:40:47,201 - INFO - + TAG_COMMIT=b015ec0a0b76ec49fb7c21ab2685f6f5002d1c6f
+2026-10-10 01:40:47,201 - INFO - ++ git show -s --format=%ci b015ec0a0b76ec49fb7c21ab2685f6f5002d1c6f
+2026-10-10 01:40:47,244 - INFO - + TAG_TIME='2023-01-08 12:56:54 +0100'
++ [[ 2023-01-08 12:56:54 +0100 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:47,244 - INFO - ++ git rev-list -n 1 v2.13.2
+2026-10-10 01:40:47,280 - INFO - + TAG_COMMIT=f717084fea5ba9c030b7a8fe08336b7ee7b66b64
+2026-10-10 01:40:47,281 - INFO - ++ git show -s --format=%ci f717084fea5ba9c030b7a8fe08336b7ee7b66b64
+2026-10-10 01:40:47,323 - INFO - + TAG_TIME='2023-01-08 14:22:39 +0100'
++ [[ 2023-01-08 14:22:39 +0100 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:47,324 - INFO - ++ git rev-list -n 1 v2.13.3
+2026-10-10 01:40:47,360 - INFO - + TAG_COMMIT=aed900b56f180faf34b2b28541dca41bac905e5e
+2026-10-10 01:40:47,361 - INFO - ++ git show -s --format=%ci aed900b56f180faf34b2b28541dca41bac905e5e
+2026-10-10 01:40:47,403 - INFO - + TAG_TIME='2023-01-20 21:26:25 +0100'
++ [[ 2023-01-20 21:26:25 +0100 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:47,404 - INFO - ++ git rev-list -n 1 v2.13.4
+2026-10-10 01:40:47,439 - INFO - + TAG_COMMIT=d9023eff11ef87cec646d45de78785e429593deb
+2026-10-10 01:40:47,440 - INFO - ++ git show -s --format=%ci d9023eff11ef87cec646d45de78785e429593deb
+2026-10-10 01:40:47,481 - INFO - + TAG_TIME='2023-01-31 14:16:28 +0100'
++ [[ 2023-01-31 14:16:28 +0100 > 2023-01-22 14:31:44 +0000 ]]
++ git tag -d v2.13.4
+2026-10-10 01:40:47,511 - INFO - Deleted tag 'v2.13.4' (was d9023eff)
+2026-10-10 01:40:47,511 - INFO - + read tag
+2026-10-10 01:40:47,512 - INFO - ++ git rev-list -n 1 v2.13.5
+2026-10-10 01:40:47,547 - INFO - + TAG_COMMIT=de9736de43cdf2d7ca6165fdde265075bfc5f6d8
+2026-10-10 01:40:47,547 - INFO - ++ git show -s --format=%ci de9736de43cdf2d7ca6165fdde265075bfc5f6d8
+2026-10-10 01:40:47,590 - INFO - + TAG_TIME='2023-01-31 22:18:17 +0100'
++ [[ 2023-01-31 22:18:17 +0100 > 2023-01-22 14:31:44 +0000 ]]
++ git tag -d v2.13.5
+2026-10-10 01:40:47,620 - INFO - Deleted tag 'v2.13.5' (was de9736de)
+2026-10-10 01:40:47,621 - INFO - + read tag
+2026-10-10 01:40:47,621 - INFO - ++ git rev-list -n 1 v2.14.0
+2026-10-10 01:40:47,656 - INFO - + TAG_COMMIT=b644c1e834b491b465c5d61ead0373342029621a
+2026-10-10 01:40:47,657 - INFO - ++ git show -s --format=%ci b644c1e834b491b465c5d61ead0373342029621a
+2026-10-10 01:40:47,696 - INFO - + TAG_TIME='2023-01-31 15:39:46 +0100'
++ [[ 2023-01-31 15:39:46 +0100 > 2023-01-22 14:31:44 +0000 ]]
++ git tag -d v2.14.0
+2026-10-10 01:40:47,725 - INFO - Deleted tag 'v2.14.0' (was b644c1e8)
+2026-10-10 01:40:47,725 - INFO - + read tag
+2026-10-10 01:40:47,726 - INFO - ++ git rev-list -n 1 v2.14.1
+2026-10-10 01:40:47,759 - INFO - + TAG_COMMIT=b4214142c8d16089f9f328f0a5422093b6886763
+2026-10-10 01:40:47,760 - INFO - ++ git show -s --format=%ci b4214142c8d16089f9f328f0a5422093b6886763
+2026-10-10 01:40:47,799 - INFO - + TAG_TIME='2023-01-31 22:38:48 +0100'
++ [[ 2023-01-31 22:38:48 +0100 > 2023-01-22 14:31:44 +0000 ]]
++ git tag -d v2.14.1
+2026-10-10 01:40:47,828 - INFO - Deleted tag 'v2.14.1' (was b4214142)
+2026-10-10 01:40:47,828 - INFO - + read tag
+2026-10-10 01:40:47,829 - INFO - ++ git rev-list -n 1 v2.14.2
+2026-10-10 01:40:47,862 - INFO - + TAG_COMMIT=4182d0eef9528654fc683ce4a0625dddf8343d7f
+2026-10-10 01:40:47,863 - INFO - ++ git show -s --format=%ci 4182d0eef9528654fc683ce4a0625dddf8343d7f
+2026-10-10 01:40:47,902 - INFO - + TAG_TIME='2023-02-12 18:12:45 +0100'
++ [[ 2023-02-12 18:12:45 +0100 > 2023-01-22 14:31:44 +0000 ]]
++ git tag -d v2.14.2
+2026-10-10 01:40:47,931 - INFO - Deleted tag 'v2.14.2' (was 4182d0ee)
+2026-10-10 01:40:47,931 - INFO - + read tag
+2026-10-10 01:40:47,932 - INFO - ++ git rev-list -n 1 v2.15.0
+2026-10-10 01:40:47,967 - INFO - + TAG_COMMIT=edf88c65d794acb5582e1d27589be9fa73b00424
+2026-10-10 01:40:47,968 - INFO - ++ git show -s --format=%ci edf88c65d794acb5582e1d27589be9fa73b00424
+2026-10-10 01:40:48,007 - INFO - + TAG_TIME='2023-03-06 00:01:42 +0100'
++ [[ 2023-03-06 00:01:42 +0100 > 2023-01-22 14:31:44 +0000 ]]
++ git tag -d v2.15.0
+2026-10-10 01:40:48,036 - INFO - Deleted tag 'v2.15.0' (was edf88c65)
+2026-10-10 01:40:48,037 - INFO - + read tag
+2026-10-10 01:40:48,037 - INFO - ++ git rev-list -n 1 v2.15.1
+2026-10-10 01:40:48,071 - INFO - + TAG_COMMIT=1bc3e7603042363d1bc01f53ad6b5fe97ee18fc7
+2026-10-10 01:40:48,071 - INFO - ++ git show -s --format=%ci 1bc3e7603042363d1bc01f53ad6b5fe97ee18fc7
+2026-10-10 01:40:48,111 - INFO - + TAG_TIME='2023-03-26 15:11:35 +0200'
++ [[ 2023-03-26 15:11:35 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ git tag -d v2.15.1
+2026-10-10 01:40:48,139 - INFO - Deleted tag 'v2.15.1' (was 1bc3e760)
+2026-10-10 01:40:48,140 - INFO - + read tag
+2026-10-10 01:40:48,140 - INFO - ++ git rev-list -n 1 v2.15.2
+2026-10-10 01:40:48,175 - INFO - + TAG_COMMIT=85b698466afe12c750842dc2522f2823365d9fbc
+2026-10-10 01:40:48,175 - INFO - ++ git show -s --format=%ci 85b698466afe12c750842dc2522f2823365d9fbc
+2026-10-10 01:40:48,217 - INFO - + TAG_TIME='2023-04-02 21:19:53 +0200'
++ [[ 2023-04-02 21:19:53 +0200 > 2023-01-22 14:31:44 +0000 ]]
+2026-10-10 01:40:48,217 - INFO - + git tag -d v2.15.2
+2026-10-10 01:40:48,247 - INFO - Deleted tag 'v2.15.2' (was 85b69846)
+2026-10-10 01:40:48,247 - INFO - + read tag
+2026-10-10 01:40:48,249 - INFO - ++ git rev-list -n 1 v2.15.3
+2026-10-10 01:40:48,284 - INFO - + TAG_COMMIT=c312218289798207813971af540fbed43c6963b5
+2026-10-10 01:40:48,285 - INFO - ++ git show -s --format=%ci c312218289798207813971af540fbed43c6963b5
+2026-10-10 01:40:48,325 - INFO - + TAG_TIME='2023-04-16 22:36:26 +0200'
++ [[ 2023-04-16 22:36:26 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ git tag -d v2.15.3
+2026-10-10 01:40:48,354 - INFO - Deleted tag 'v2.15.3' (was c3122182)
+2026-10-10 01:40:48,354 - INFO - + read tag
+2026-10-10 01:40:48,355 - INFO - ++ git rev-list -n 1 v2.15.4
+2026-10-10 01:40:48,389 - INFO - + TAG_COMMIT=420a59a7da81828e982fabfd34e1533ffddf6400
+2026-10-10 01:40:48,390 - INFO - ++ git show -s --format=%ci 420a59a7da81828e982fabfd34e1533ffddf6400
+2026-10-10 01:40:48,430 - INFO - + TAG_TIME='2023-04-24 10:51:12 +0200'
++ [[ 2023-04-24 10:51:12 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ git tag -d v2.15.4
+2026-10-10 01:40:48,457 - INFO - Deleted tag 'v2.15.4' (was 420a59a7)
+2026-10-10 01:40:48,458 - INFO - + read tag
+2026-10-10 01:40:48,458 - INFO - ++ git rev-list -n 1 v2.15.5
+2026-10-10 01:40:48,492 - INFO - + TAG_COMMIT=8523ba827006d56a770a1f6efa77215718ef26c0
+2026-10-10 01:40:48,492 - INFO - ++ git show -s --format=%ci 8523ba827006d56a770a1f6efa77215718ef26c0
+2026-10-10 01:40:48,531 - INFO - + TAG_TIME='2023-05-14 19:31:36 +0200'
++ [[ 2023-05-14 19:31:36 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ git tag -d v2.15.5
+2026-10-10 01:40:48,566 - INFO - Deleted tag 'v2.15.5' (was 8523ba82)
+2026-10-10 01:40:48,566 - INFO - + read tag
+2026-10-10 01:40:48,566 - INFO - ++ git rev-list -n 1 v2.15.6
+2026-10-10 01:40:48,595 - INFO - + TAG_COMMIT=30c3112bda109183d2e31b098b8bb7fdd7a1fd9d
+2026-10-10 01:40:48,596 - INFO - ++ git show -s --format=%ci 30c3112bda109183d2e31b098b8bb7fdd7a1fd9d
+2026-10-10 01:40:48,634 - INFO - + TAG_TIME='2023-07-08 20:25:56 +0200'
++ [[ 2023-07-08 20:25:56 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ git tag -d v2.15.6
+2026-10-10 01:40:48,662 - INFO - Deleted tag 'v2.15.6' (was 30c3112b)
+2026-10-10 01:40:48,662 - INFO - + read tag
+2026-10-10 01:40:48,663 - INFO - ++ git rev-list -n 1 v2.15.7
+2026-10-10 01:40:48,696 - INFO - + TAG_COMMIT=29b42e5e9745b172d5980511d14efeac745a5a82
+2026-10-10 01:40:48,696 - INFO - ++ git show -s --format=%ci 29b42e5e9745b172d5980511d14efeac745a5a82
+2026-10-10 01:40:48,734 - INFO - + TAG_TIME='2023-09-23 15:47:55 -0400'
++ [[ 2023-09-23 15:47:55 -0400 > 2023-01-22 14:31:44 +0000 ]]
++ git tag -d v2.15.7
+2026-10-10 01:40:48,762 - INFO - Deleted tag 'v2.15.7' (was 29b42e5e)
+2026-10-10 01:40:48,762 - INFO - + read tag
+2026-10-10 01:40:48,763 - INFO - ++ git rev-list -n 1 v2.15.8
+2026-10-10 01:40:48,795 - INFO - + TAG_COMMIT=c633af204678a69708857af0793b2a4ca11107b0
+2026-10-10 01:40:48,796 - INFO - ++ git show -s --format=%ci c633af204678a69708857af0793b2a4ca11107b0
+2026-10-10 01:40:48,834 - INFO - + TAG_TIME='2023-09-26 08:35:48 -0400'
++ [[ 2023-09-26 08:35:48 -0400 > 2023-01-22 14:31:44 +0000 ]]
++ git tag -d v2.15.8
+2026-10-10 01:40:48,861 - INFO - Deleted tag 'v2.15.8' (was c633af20)
+2026-10-10 01:40:48,861 - INFO - + read tag
+2026-10-10 01:40:48,862 - INFO - ++ git rev-list -n 1 v2.5.6
+2026-10-10 01:40:48,894 - INFO - + TAG_COMMIT=36dda3fc8a5826b19a33a0ff29402b61d6a64fc2
+2026-10-10 01:40:48,895 - INFO - ++ git show -s --format=%ci 36dda3fc8a5826b19a33a0ff29402b61d6a64fc2
+2026-10-10 01:40:48,932 - INFO - + TAG_TIME='2021-04-25 11:42:38 +0200'
++ [[ 2021-04-25 11:42:38 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:48,933 - INFO - ++ git rev-list -n 1 v2.5.7
+2026-10-10 01:40:48,964 - INFO - + TAG_COMMIT=79fdc323f058f5f2ba754c29b564818d898548ae
+2026-10-10 01:40:48,965 - INFO - ++ git show -s --format=%ci 79fdc323f058f5f2ba754c29b564818d898548ae
+2026-10-10 01:40:49,002 - INFO - + TAG_TIME='2021-05-29 22:31:29 +0200'
++ [[ 2021-05-29 22:31:29 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:49,003 - INFO - ++ git rev-list -n 1 v2.5.8
+2026-10-10 01:40:49,035 - INFO - + TAG_COMMIT=1342591e2beb955a377e4486e5595478f79789e8
+2026-10-10 01:40:49,036 - INFO - ++ git show -s --format=%ci 1342591e2beb955a377e4486e5595478f79789e8
+2026-10-10 01:40:49,076 - INFO - + TAG_TIME='2021-06-07 20:26:18 +0200'
++ [[ 2021-06-07 20:26:18 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:49,077 - INFO - ++ git rev-list -n 1 v2.6.0
+2026-10-10 01:40:49,113 - INFO - + TAG_COMMIT=82bf77d54393a52ecd07d50a791f5e1a63369f11
+2026-10-10 01:40:49,114 - INFO - ++ git show -s --format=%ci 82bf77d54393a52ecd07d50a791f5e1a63369f11
+2026-10-10 01:40:49,156 - INFO - + TAG_TIME='2021-06-22 07:52:05 +0200'
++ [[ 2021-06-22 07:52:05 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:49,157 - INFO - ++ git rev-list -n 1 v2.6.1
+2026-10-10 01:40:49,192 - INFO - + TAG_COMMIT=c3977dfed03cf91a1a7abc0a1ece29590f4caed0
+2026-10-10 01:40:49,193 - INFO - ++ git show -s --format=%ci c3977dfed03cf91a1a7abc0a1ece29590f4caed0
+2026-10-10 01:40:49,232 - INFO - + TAG_TIME='2021-06-29 18:17:19 +0200'
++ [[ 2021-06-29 18:17:19 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:49,233 - INFO - ++ git rev-list -n 1 v2.6.2
+2026-10-10 01:40:49,267 - INFO - + TAG_COMMIT=e8e4b44d30e71b4c6cb49dd30bfd2f26888e227a
+2026-10-10 01:40:49,268 - INFO - ++ git show -s --format=%ci e8e4b44d30e71b4c6cb49dd30bfd2f26888e227a
+2026-10-10 01:40:49,311 - INFO - + TAG_TIME='2021-06-30 12:26:56 +0200'
++ [[ 2021-06-30 12:26:56 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:49,311 - INFO - ++ git rev-list -n 1 v2.6.3
+2026-10-10 01:40:49,347 - INFO - + TAG_COMMIT=2738e93afed92ad7b495dbc3036c675a8701c2c6
+2026-10-10 01:40:49,348 - INFO - ++ git show -s --format=%ci 2738e93afed92ad7b495dbc3036c675a8701c2c6
+2026-10-10 01:40:49,388 - INFO - + TAG_TIME='2021-07-19 21:23:24 +0200'
++ [[ 2021-07-19 21:23:24 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:49,388 - INFO - ++ git rev-list -n 1 v2.6.5
+2026-10-10 01:40:49,422 - INFO - + TAG_COMMIT=3f5af5cde53c51997700c2532ccac2b30e60842e
+2026-10-10 01:40:49,423 - INFO - ++ git show -s --format=%ci 3f5af5cde53c51997700c2532ccac2b30e60842e
+2026-10-10 01:40:49,463 - INFO - + TAG_TIME='2021-07-21 08:48:33 +0200'
++ [[ 2021-07-21 08:48:33 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:49,464 - INFO - ++ git rev-list -n 1 v2.6.6
+2026-10-10 01:40:49,498 - INFO - + TAG_COMMIT=74adc8604506a451dc8a16cc00ac50464953cb3b
+2026-10-10 01:40:49,499 - INFO - ++ git show -s --format=%ci 74adc8604506a451dc8a16cc00ac50464953cb3b
+2026-10-10 01:40:49,539 - INFO - + TAG_TIME='2021-08-03 22:40:16 +0200'
++ [[ 2021-08-03 22:40:16 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:49,540 - INFO - ++ git rev-list -n 1 v2.7.0
+2026-10-10 01:40:49,576 - INFO - + TAG_COMMIT=f26d4876bfe216aa45515b49656dae5afa110651
+2026-10-10 01:40:49,576 - INFO - ++ git show -s --format=%ci f26d4876bfe216aa45515b49656dae5afa110651
+2026-10-10 01:40:49,624 - INFO - + TAG_TIME='2021-08-15 21:26:16 +0200'
++ [[ 2021-08-15 21:26:16 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:49,625 - INFO - ++ git rev-list -n 1 v2.7.1
+2026-10-10 01:40:49,663 - INFO - + TAG_COMMIT=67ff34c3263889c946a29c42ae3b6733d659aa18
+2026-10-10 01:40:49,664 - INFO - ++ git show -s --format=%ci 67ff34c3263889c946a29c42ae3b6733d659aa18
+2026-10-10 01:40:49,708 - INFO - + TAG_TIME='2021-08-16 19:25:01 +0200'
++ [[ 2021-08-16 19:25:01 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:49,708 - INFO - ++ git rev-list -n 1 v2.7.2
+2026-10-10 01:40:49,745 - INFO - + TAG_COMMIT=5b05832bf2968d125b19bcb8c897b844b630f24c
+2026-10-10 01:40:49,746 - INFO - ++ git show -s --format=%ci 5b05832bf2968d125b19bcb8c897b844b630f24c
+2026-10-10 01:40:49,788 - INFO - + TAG_TIME='2021-08-20 21:07:49 +0200'
++ [[ 2021-08-20 21:07:49 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:49,789 - INFO - ++ git rev-list -n 1 v2.7.3
+2026-10-10 01:40:49,824 - INFO - + TAG_COMMIT=f94eb5fe3af337660447fbe49420412846db7e46
+2026-10-10 01:40:49,825 - INFO - ++ git show -s --format=%ci f94eb5fe3af337660447fbe49420412846db7e46
+2026-10-10 01:40:49,867 - INFO - + TAG_TIME='2021-08-30 18:35:48 +0200'
++ [[ 2021-08-30 18:35:48 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:49,867 - INFO - ++ git rev-list -n 1 v2.8.0
+2026-10-10 01:40:49,903 - INFO - + TAG_COMMIT=9a7878a78a284571d3788afc42203089185cfcbf
+2026-10-10 01:40:49,904 - INFO - ++ git show -s --format=%ci 9a7878a78a284571d3788afc42203089185cfcbf
+2026-10-10 01:40:49,952 - INFO - + TAG_TIME='2021-09-14 09:20:19 +0200'
++ [[ 2021-09-14 09:20:19 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:49,953 - INFO - ++ git rev-list -n 1 v2.8.1
+2026-10-10 01:40:49,993 - INFO - + TAG_COMMIT=8afd6b40dc9235eb4057a18a5270e836daf192db
+2026-10-10 01:40:49,995 - INFO - ++ git show -s --format=%ci 8afd6b40dc9235eb4057a18a5270e836daf192db
+2026-10-10 01:40:50,039 - INFO - + TAG_TIME='2021-10-06 22:18:54 +0200'
++ [[ 2021-10-06 22:18:54 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:50,040 - INFO - ++ git rev-list -n 1 v2.8.1-rc1
+2026-10-10 01:40:50,082 - INFO - + TAG_COMMIT=e1bf25e8d79cb1fe9ab5ad038a6d8291fca6f9e1
+2026-10-10 01:40:50,083 - INFO - ++ git show -s --format=%ci e1bf25e8d79cb1fe9ab5ad038a6d8291fca6f9e1
+2026-10-10 01:40:50,128 - INFO - + TAG_TIME='2021-10-06 22:18:07 +0200'
++ [[ 2021-10-06 22:18:07 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:50,129 - INFO - ++ git rev-list -n 1 v2.8.2
+2026-10-10 01:40:50,168 - INFO - + TAG_COMMIT=fa12a471b5d4c2211ae07811f1dd763d6b3a2546
+2026-10-10 01:40:50,169 - INFO - ++ git show -s --format=%ci fa12a471b5d4c2211ae07811f1dd763d6b3a2546
+2026-10-10 01:40:50,215 - INFO - + TAG_TIME='2021-10-07 07:35:08 +0200'
++ [[ 2021-10-07 07:35:08 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:50,216 - INFO - ++ git rev-list -n 1 v2.8.3
+2026-10-10 01:40:50,256 - INFO - + TAG_COMMIT=3ec26178a0ab5f15d12ae2540b1eb23e78cc574e
+2026-10-10 01:40:50,257 - INFO - ++ git show -s --format=%ci 3ec26178a0ab5f15d12ae2540b1eb23e78cc574e
+2026-10-10 01:40:50,304 - INFO - + TAG_TIME='2021-10-17 10:15:22 +0200'
++ [[ 2021-10-17 10:15:22 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:50,305 - INFO - ++ git rev-list -n 1 v2.8.4
+2026-10-10 01:40:50,348 - INFO - + TAG_COMMIT=4c3b3b316e280a04d0a5ca7c481430be3b8d7a00
+2026-10-10 01:40:50,349 - INFO - ++ git show -s --format=%ci 4c3b3b316e280a04d0a5ca7c481430be3b8d7a00
+2026-10-10 01:40:50,399 - INFO - + TAG_TIME='2021-10-25 22:02:34 +0200'
++ [[ 2021-10-25 22:02:34 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:50,400 - INFO - ++ git rev-list -n 1 v2.8.5
+2026-10-10 01:40:50,442 - INFO - + TAG_COMMIT=8e6a446ed87ada6a45c37e04f5eeb2b939d19df4
+2026-10-10 01:40:50,443 - INFO - ++ git show -s --format=%ci 8e6a446ed87ada6a45c37e04f5eeb2b939d19df4
+2026-10-10 01:40:50,494 - INFO - + TAG_TIME='2021-11-12 16:09:39 +0100'
++ [[ 2021-11-12 16:09:39 +0100 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:50,494 - INFO - ++ git rev-list -n 1 v2.8.6
+2026-10-10 01:40:50,537 - INFO - + TAG_COMMIT=c47561e5013232851ac48394be33cfcff967962f
+2026-10-10 01:40:50,538 - INFO - ++ git show -s --format=%ci c47561e5013232851ac48394be33cfcff967962f
+2026-10-10 01:40:50,595 - INFO - + TAG_TIME='2021-11-21 16:08:11 +0100'
++ [[ 2021-11-21 16:08:11 +0100 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:50,596 - INFO - ++ git rev-list -n 1 v2.9.0
+2026-10-10 01:40:50,647 - INFO - + TAG_COMMIT=d0775d5fd293c97e17f7583c0640ebf2fa4478d2
+2026-10-10 01:40:50,649 - INFO - ++ git show -s --format=%ci d0775d5fd293c97e17f7583c0640ebf2fa4478d2
+2026-10-10 01:40:50,705 - INFO - + TAG_TIME='2021-11-21 18:14:26 +0100'
++ [[ 2021-11-21 18:14:26 +0100 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:50,706 - INFO - ++ git rev-list -n 1 v2.9.1
+2026-10-10 01:40:50,753 - INFO - + TAG_COMMIT=e36b4388aebb892c10ed779bafc9c1a07a325b8d
+2026-10-10 01:40:50,754 - INFO - ++ git show -s --format=%ci e36b4388aebb892c10ed779bafc9c1a07a325b8d
+2026-10-10 01:40:50,808 - INFO - + TAG_TIME='2021-12-31 13:25:52 +0100'
++ [[ 2021-12-31 13:25:52 +0100 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:50,809 - INFO - ++ git rev-list -n 1 v2.9.2
+2026-10-10 01:40:50,855 - INFO - + TAG_COMMIT=101aed9d304cae4c3d0d9140f151b852b21c7ddf
+2026-10-10 01:40:50,856 - INFO - ++ git show -s --format=%ci 101aed9d304cae4c3d0d9140f151b852b21c7ddf
+2026-10-10 01:40:50,911 - INFO - + TAG_TIME='2022-01-04 00:14:27 +0100'
++ [[ 2022-01-04 00:14:27 +0100 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:50,911 - INFO - ++ git rev-list -n 1 v2.9.3
+2026-10-10 01:40:50,958 - INFO - + TAG_COMMIT=d3449531aa5bcefb47cbb55ac695be5ed3dd635b
+2026-10-10 01:40:50,959 - INFO - ++ git show -s --format=%ci d3449531aa5bcefb47cbb55ac695be5ed3dd635b
+2026-10-10 01:40:51,014 - INFO - + TAG_TIME='2022-01-09 11:24:10 +0100'
++ [[ 2022-01-09 11:24:10 +0100 > 2023-01-22 14:31:44 +0000 ]]
++ read tag
+2026-10-10 01:40:51,015 - INFO - ++ git rev-list -n 1 v3.0.0
+2026-10-10 01:40:51,062 - INFO - + TAG_COMMIT=2891dafec472aa0ce7939c984965b345f7052036
+2026-10-10 01:40:51,063 - INFO - ++ git show -s --format=%ci 2891dafec472aa0ce7939c984965b345f7052036
+2026-10-10 01:40:51,119 - INFO - + TAG_TIME='2023-09-26 15:14:01 +0200'
++ [[ 2023-09-26 15:14:01 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ git tag -d v3.0.0
+2026-10-10 01:40:51,162 - INFO - Deleted tag 'v3.0.0' (was 2891dafe)
+2026-10-10 01:40:51,162 - INFO - + read tag
+2026-10-10 01:40:51,164 - INFO - ++ git rev-list -n 1 v3.0.0a1
+2026-10-10 01:40:51,215 - INFO - + TAG_COMMIT=034fb9272727e69222f6f033897cb4a084ec949f
+2026-10-10 01:40:51,216 - INFO - ++ git show -s --format=%ci 034fb9272727e69222f6f033897cb4a084ec949f
+2026-10-10 01:40:51,276 - INFO - + TAG_TIME='2023-04-25 14:00:22 +0200'
++ [[ 2023-04-25 14:00:22 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ git tag -d v3.0.0a1
+2026-10-10 01:40:51,317 - INFO - Deleted tag 'v3.0.0a1' (was 034fb927)
+2026-10-10 01:40:51,317 - INFO - + read tag
+2026-10-10 01:40:51,318 - INFO - ++ git rev-list -n 1 v3.0.0a2
+2026-10-10 01:40:51,366 - INFO - + TAG_COMMIT=a2178fff0527bb80f4514a4744b3473cd0637a6c
+2026-10-10 01:40:51,367 - INFO - ++ git show -s --format=%ci a2178fff0527bb80f4514a4744b3473cd0637a6c
+2026-10-10 01:40:51,423 - INFO - + TAG_TIME='2023-04-25 19:52:22 +0200'
++ [[ 2023-04-25 19:52:22 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ git tag -d v3.0.0a2
+2026-10-10 01:40:51,463 - INFO - Deleted tag 'v3.0.0a2' (was a2178fff)
+2026-10-10 01:40:51,464 - INFO - + read tag
+2026-10-10 01:40:51,464 - INFO - ++ git rev-list -n 1 v3.0.0a3
+2026-10-10 01:40:51,511 - INFO - + TAG_COMMIT=9ce1bc38cad5af5b838d132b8e4aa29e5eab3857
+2026-10-10 01:40:51,512 - INFO - ++ git show -s --format=%ci 9ce1bc38cad5af5b838d132b8e4aa29e5eab3857
+2026-10-10 01:40:51,567 - INFO - + TAG_TIME='2023-05-14 19:44:12 +0200'
++ [[ 2023-05-14 19:44:12 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ git tag -d v3.0.0a3
+2026-10-10 01:40:51,608 - INFO - Deleted tag 'v3.0.0a3' (was 9ce1bc38)
+2026-10-10 01:40:51,608 - INFO - + read tag
+2026-10-10 01:40:51,609 - INFO - ++ git rev-list -n 1 v3.0.0a4
+2026-10-10 01:40:51,656 - INFO - + TAG_COMMIT=f675f19bda06083862ce080b7bcf00a2b1d749b5
+2026-10-10 01:40:51,657 - INFO - ++ git show -s --format=%ci f675f19bda06083862ce080b7bcf00a2b1d749b5
+2026-10-10 01:40:51,712 - INFO - + TAG_TIME='2023-06-06 21:55:10 +0200'
++ [[ 2023-06-06 21:55:10 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ git tag -d v3.0.0a4
+2026-10-10 01:40:51,753 - INFO - Deleted tag 'v3.0.0a4' (was f675f19b)
+2026-10-10 01:40:51,753 - INFO - + read tag
+2026-10-10 01:40:51,754 - INFO - ++ git rev-list -n 1 v3.0.0a5
+2026-10-10 01:40:51,800 - INFO - + TAG_COMMIT=9df6012d792916a56723456f596328aac36e253f
+2026-10-10 01:40:51,801 - INFO - ++ git show -s --format=%ci 9df6012d792916a56723456f596328aac36e253f
+2026-10-10 01:40:51,856 - INFO - + TAG_TIME='2023-06-13 09:50:04 +0200'
++ [[ 2023-06-13 09:50:04 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ git tag -d v3.0.0a5
+2026-10-10 01:40:51,897 - INFO - Deleted tag 'v3.0.0a5' (was 9df6012d)
+2026-10-10 01:40:51,897 - INFO - + read tag
+2026-10-10 01:40:51,898 - INFO - ++ git rev-list -n 1 v3.0.0a6
+2026-10-10 01:40:51,944 - INFO - + TAG_COMMIT=6469710c7dfa514169b348333a05b0137c0dfdcc
+2026-10-10 01:40:51,945 - INFO - ++ git show -s --format=%ci 6469710c7dfa514169b348333a05b0137c0dfdcc
+2026-10-10 01:40:52,006 - INFO - + TAG_TIME='2023-07-04 22:06:41 +0200'
++ [[ 2023-07-04 22:06:41 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ git tag -d v3.0.0a6
+2026-10-10 01:40:52,049 - INFO - Deleted tag 'v3.0.0a6' (was 6469710c)
+2026-10-10 01:40:52,050 - INFO - + read tag
+2026-10-10 01:40:52,050 - INFO - ++ git rev-list -n 1 v3.0.0a7
+2026-10-10 01:40:52,100 - INFO - + TAG_COMMIT=01c35516a2ef67a7ba1b43fa5548eaa6edb44352
+2026-10-10 01:40:52,101 - INFO - ++ git show -s --format=%ci 01c35516a2ef67a7ba1b43fa5548eaa6edb44352
+2026-10-10 01:40:52,159 - INFO - + TAG_TIME='2023-07-08 13:27:25 +0200'
++ [[ 2023-07-08 13:27:25 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ git tag -d v3.0.0a7
+2026-10-10 01:40:52,198 - INFO - Deleted tag 'v3.0.0a7' (was 01c35516)
+2026-10-10 01:40:52,199 - INFO - + read tag
+2026-10-10 01:40:52,200 - INFO - ++ git rev-list -n 1 v3.0.0a8
+2026-10-10 01:40:52,247 - INFO - + TAG_COMMIT=fa699abf9e940d007eea665fba1b2a37f0d37343
+2026-10-10 01:40:52,248 - INFO - ++ git show -s --format=%ci fa699abf9e940d007eea665fba1b2a37f0d37343
+2026-10-10 01:40:52,304 - INFO - + TAG_TIME='2023-07-15 14:45:18 +0200'
++ [[ 2023-07-15 14:45:18 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ git tag -d v3.0.0a8
+2026-10-10 01:40:52,346 - INFO - Deleted tag 'v3.0.0a8' (was fa699abf)
+2026-10-10 01:40:52,347 - INFO - + read tag
+2026-10-10 01:40:52,348 - INFO - ++ git rev-list -n 1 v3.0.0a9
+2026-10-10 01:40:52,394 - INFO - + TAG_COMMIT=0361eb460fc92da6ac3c69637cc6a8698b509d88
+2026-10-10 01:40:52,395 - INFO - ++ git show -s --format=%ci 0361eb460fc92da6ac3c69637cc6a8698b509d88
+2026-10-10 01:40:52,453 - INFO - + TAG_TIME='2023-08-06 15:35:55 -0400'
++ [[ 2023-08-06 15:35:55 -0400 > 2023-01-22 14:31:44 +0000 ]]
++ git tag -d v3.0.0a9
+2026-10-10 01:40:52,493 - INFO - Deleted tag 'v3.0.0a9' (was 0361eb46)
+2026-10-10 01:40:52,494 - INFO - + read tag
+2026-10-10 01:40:52,495 - INFO - ++ git rev-list -n 1 v3.0.0b0
+2026-10-10 01:40:52,543 - INFO - + TAG_COMMIT=3dbb5d7fba0acba98cc2b8f8271e7194ab3d47a0
+2026-10-10 01:40:52,544 - INFO - ++ git show -s --format=%ci 3dbb5d7fba0acba98cc2b8f8271e7194ab3d47a0
+2026-10-10 01:40:52,603 - INFO - + TAG_TIME='2023-09-24 14:38:14 +0200'
++ [[ 2023-09-24 14:38:14 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ git tag -d v3.0.0b0
+2026-10-10 01:40:52,644 - INFO - Deleted tag 'v3.0.0b0' (was 3dbb5d7f)
+2026-10-10 01:40:52,645 - INFO - + read tag
+2026-10-10 01:40:52,646 - INFO - ++ git rev-list -n 1 v3.0.1
+2026-10-10 01:40:52,693 - INFO - + TAG_COMMIT=0191f534213364a844e8138dd68bb71f3ba603e3
+2026-10-10 01:40:52,694 - INFO - ++ git show -s --format=%ci 0191f534213364a844e8138dd68bb71f3ba603e3
+2026-10-10 01:40:52,753 - INFO - + TAG_TIME='2023-10-15 20:52:02 -0400'
++ [[ 2023-10-15 20:52:02 -0400 > 2023-01-22 14:31:44 +0000 ]]
++ git tag -d v3.0.1
+2026-10-10 01:40:52,793 - INFO - Deleted tag 'v3.0.1' (was 0191f534)
+2026-10-10 01:40:52,793 - INFO - + read tag
+2026-10-10 01:40:52,794 - INFO - ++ git rev-list -n 1 v3.0.2
+2026-10-10 01:40:52,841 - INFO - + TAG_COMMIT=e6dea9cc9e8427f1b0e405dc5de8002a0c3f5239
+2026-10-10 01:40:52,842 - INFO - ++ git show -s --format=%ci e6dea9cc9e8427f1b0e405dc5de8002a0c3f5239
+2026-10-10 01:40:52,898 - INFO - + TAG_TIME='2023-12-12 07:43:18 -0500'
++ [[ 2023-12-12 07:43:18 -0500 > 2023-01-22 14:31:44 +0000 ]]
++ git tag -d v3.0.2
+2026-10-10 01:40:52,938 - INFO - Deleted tag 'v3.0.2' (was e6dea9cc)
+2026-10-10 01:40:52,938 - INFO - + read tag
+2026-10-10 01:40:52,939 - INFO - ++ git rev-list -n 1 v3.0.3
+2026-10-10 01:40:52,988 - INFO - + TAG_COMMIT=0375d1a22262b4d7a4327aad5d770b2cd262c4ef
+2026-10-10 01:40:52,989 - INFO - ++ git show -s --format=%ci 0375d1a22262b4d7a4327aad5d770b2cd262c4ef
+2026-10-10 01:40:53,042 - INFO - + TAG_TIME='2024-02-04 16:11:50 +0100'
++ [[ 2024-02-04 16:11:50 +0100 > 2023-01-22 14:31:44 +0000 ]]
++ git tag -d v3.0.3
+2026-10-10 01:40:53,084 - INFO - Deleted tag 'v3.0.3' (was 0375d1a2)
+2026-10-10 01:40:53,085 - INFO - + read tag
+2026-10-10 01:40:53,086 - INFO - ++ git rev-list -n 1 v3.1.0
+2026-10-10 01:40:53,133 - INFO - + TAG_COMMIT=3fb17a1af9f71ca1f97f623c2e141d32796a5a43
+2026-10-10 01:40:53,133 - INFO - ++ git show -s --format=%ci 3fb17a1af9f71ca1f97f623c2e141d32796a5a43
+2026-10-10 01:40:53,184 - INFO - + TAG_TIME='2024-02-23 17:01:03 +0100'
++ [[ 2024-02-23 17:01:03 +0100 > 2023-01-22 14:31:44 +0000 ]]
++ git tag -d v3.1.0
+2026-10-10 01:40:53,218 - INFO - Deleted tag 'v3.1.0' (was 3fb17a1a)
+2026-10-10 01:40:53,218 - INFO - + read tag
+2026-10-10 01:40:53,219 - INFO - ++ git rev-list -n 1 v3.2.0
+2026-10-10 01:40:53,259 - INFO - + TAG_COMMIT=7d4d8051afc07425af6834e3d69b7bbafafec987
+2026-10-10 01:40:53,260 - INFO - ++ git show -s --format=%ci 7d4d8051afc07425af6834e3d69b7bbafafec987
+2026-10-10 01:40:53,307 - INFO - + TAG_TIME='2024-05-07 07:38:25 -0400'
++ [[ 2024-05-07 07:38:25 -0400 > 2023-01-22 14:31:44 +0000 ]]
+2026-10-10 01:40:53,307 - INFO - + git tag -d v3.2.0
+2026-10-10 01:40:53,339 - INFO - Deleted tag 'v3.2.0' (was 7d4d8051)
+2026-10-10 01:40:53,340 - INFO - + read tag
+2026-10-10 01:40:53,340 - INFO - ++ git rev-list -n 1 v3.2.1
+2026-10-10 01:40:53,378 - INFO - + TAG_COMMIT=0ce116d3109a0bee3ddeffd8528c9f3f9a6b975f
+2026-10-10 01:40:53,379 - INFO - ++ git show -s --format=%ci 0ce116d3109a0bee3ddeffd8528c9f3f9a6b975f
+2026-10-10 01:40:53,421 - INFO - + TAG_TIME='2024-05-16 13:50:36 +0200'
++ [[ 2024-05-16 13:50:36 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ git tag -d v3.2.1
+2026-10-10 01:40:53,452 - INFO - Deleted tag 'v3.2.1' (was 0ce116d3)
+2026-10-10 01:40:53,452 - INFO - + read tag
+2026-10-10 01:40:53,453 - INFO - ++ git rev-list -n 1 v3.2.2
+2026-10-10 01:40:53,489 - INFO - + TAG_COMMIT=a35821aa6e98893c715b770bbbfb2b104a4a97a2
+2026-10-10 01:40:53,490 - INFO - ++ git show -s --format=%ci a35821aa6e98893c715b770bbbfb2b104a4a97a2
+2026-10-10 01:40:53,535 - INFO - + TAG_TIME='2024-05-20 00:21:03 +0200'
++ [[ 2024-05-20 00:21:03 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ git tag -d v3.2.2
+2026-10-10 01:40:53,566 - INFO - Deleted tag 'v3.2.2' (was a35821aa)
+2026-10-10 01:40:53,566 - INFO - + read tag
+2026-10-10 01:40:53,567 - INFO - ++ git rev-list -n 1 v3.2.3
+2026-10-10 01:40:53,603 - INFO - + TAG_COMMIT=30ea72014bd63b5803294e049424900e845f1346
+2026-10-10 01:40:53,604 - INFO - ++ git show -s --format=%ci 30ea72014bd63b5803294e049424900e845f1346
+2026-10-10 01:40:53,646 - INFO - + TAG_TIME='2024-07-11 17:00:07 +0200'
++ [[ 2024-07-11 17:00:07 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ git tag -d v3.2.3
+2026-10-10 01:40:53,677 - INFO - Deleted tag 'v3.2.3' (was 30ea7201)
+2026-10-10 01:40:53,678 - INFO - + read tag
+2026-10-10 01:40:53,678 - INFO - ++ git rev-list -n 1 v3.2.4
+2026-10-10 01:40:53,717 - INFO - + TAG_COMMIT=f022800b046679d4229fb75391c0aaca5087cd1b
+2026-10-10 01:40:53,718 - INFO - ++ git show -s --format=%ci f022800b046679d4229fb75391c0aaca5087cd1b
+2026-10-10 01:40:53,759 - INFO - + TAG_TIME='2024-07-20 08:54:24 -0400'
++ [[ 2024-07-20 08:54:24 -0400 > 2023-01-22 14:31:44 +0000 ]]
++ git tag -d v3.2.4
+2026-10-10 01:40:53,789 - INFO - Deleted tag 'v3.2.4' (was f022800b)
+2026-10-10 01:40:53,790 - INFO - + read tag
+2026-10-10 01:40:53,790 - INFO - ++ git rev-list -n 1 v3.3.0
+2026-10-10 01:40:53,825 - INFO - + TAG_COMMIT=47030b1b84760ca6f993c6b462797eb525fcdc47
+2026-10-10 01:40:53,826 - INFO - ++ git show -s --format=%ci 47030b1b84760ca6f993c6b462797eb525fcdc47
+2026-10-10 01:40:53,881 - INFO - + TAG_TIME='2024-08-04 11:31:06 -0400'
++ [[ 2024-08-04 11:31:06 -0400 > 2023-01-22 14:31:44 +0000 ]]
++ git tag -d v3.3.0
+2026-10-10 01:40:53,912 - INFO - Deleted tag 'v3.3.0' (was 47030b1b)
+2026-10-10 01:40:53,912 - INFO - + read tag
+2026-10-10 01:40:53,913 - INFO - ++ git rev-list -n 1 v3.3.1
+2026-10-10 01:40:53,948 - INFO - + TAG_COMMIT=de58003b577c6111df1505b794f836fb1d643ef0
+2026-10-10 01:40:53,949 - INFO - ++ git show -s --format=%ci de58003b577c6111df1505b794f836fb1d643ef0
+2026-10-10 01:40:53,991 - INFO - + TAG_TIME='2024-08-06 09:02:40 -0400'
++ [[ 2024-08-06 09:02:40 -0400 > 2023-01-22 14:31:44 +0000 ]]
++ git tag -d v3.3.1
+2026-10-10 01:40:54,021 - INFO - Deleted tag 'v3.3.1' (was de58003b)
+2026-10-10 01:40:54,021 - INFO - + read tag
+2026-10-10 01:40:54,022 - INFO - ++ git rev-list -n 1 v3.3.10
+2026-10-10 01:40:54,056 - INFO - + TAG_COMMIT=a3623682a5e1e07f4f331b6b0a5f77e257d81b96
+2026-10-10 01:40:54,057 - INFO - ++ git show -s --format=%ci a3623682a5e1e07f4f331b6b0a5f77e257d81b96
+2026-10-10 01:40:54,096 - INFO - + TAG_TIME='2025-05-10 15:22:23 +0200'
++ [[ 2025-05-10 15:22:23 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ git tag -d v3.3.10
+2026-10-10 01:40:54,125 - INFO - Deleted tag 'v3.3.10' (was a3623682)
+2026-10-10 01:40:54,125 - INFO - + read tag
+2026-10-10 01:40:54,126 - INFO - ++ git rev-list -n 1 v3.3.11
+2026-10-10 01:40:54,160 - INFO - + TAG_COMMIT=fbea510b9e7604be0afea5b25ca6b51a73f09870
+2026-10-10 01:40:54,161 - INFO - ++ git show -s --format=%ci fbea510b9e7604be0afea5b25ca6b51a73f09870
+2026-10-10 01:40:54,202 - INFO - + TAG_TIME='2025-07-13 20:01:29 +0200'
++ [[ 2025-07-13 20:01:29 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ git tag -d v3.3.11
+2026-10-10 01:40:54,231 - INFO - Deleted tag 'v3.3.11' (was fbea510b)
+2026-10-10 01:40:54,232 - INFO - + read tag
+2026-10-10 01:40:54,232 - INFO - ++ git rev-list -n 1 v3.3.2
+2026-10-10 01:40:54,267 - INFO - + TAG_COMMIT=4ae46172a26bc9fd2a9668c69e4327c31cd48240
+2026-10-10 01:40:54,268 - INFO - ++ git show -s --format=%ci 4ae46172a26bc9fd2a9668c69e4327c31cd48240
+2026-10-10 01:40:54,308 - INFO - + TAG_TIME='2024-08-11 07:58:59 -0400'
++ [[ 2024-08-11 07:58:59 -0400 > 2023-01-22 14:31:44 +0000 ]]
++ git tag -d v3.3.2
+2026-10-10 01:40:54,337 - INFO - Deleted tag 'v3.3.2' (was 4ae46172)
+2026-10-10 01:40:54,337 - INFO - + read tag
+2026-10-10 01:40:54,338 - INFO - ++ git rev-list -n 1 v3.3.3
+2026-10-10 01:40:54,371 - INFO - + TAG_COMMIT=a01a9c9fb8f7748f915562cc992c68772d98d2dd
+2026-10-10 01:40:54,372 - INFO - ++ git show -s --format=%ci a01a9c9fb8f7748f915562cc992c68772d98d2dd
+2026-10-10 01:40:54,412 - INFO - + TAG_TIME='2024-09-20 07:42:43 -0300'
++ [[ 2024-09-20 07:42:43 -0300 > 2023-01-22 14:31:44 +0000 ]]
+2026-10-10 01:40:54,412 - INFO - + git tag -d v3.3.3
+2026-10-10 01:40:54,441 - INFO - Deleted tag 'v3.3.3' (was a01a9c9f)
+2026-10-10 01:40:54,441 - INFO - + read tag
+2026-10-10 01:40:54,442 - INFO - ++ git rev-list -n 1 v3.3.4
+2026-10-10 01:40:54,476 - INFO - + TAG_COMMIT=6042e585859420ff98a9f9c2f383a3f3e54f567a
+2026-10-10 01:40:54,477 - INFO - ++ git show -s --format=%ci 6042e585859420ff98a9f9c2f383a3f3e54f567a
+2026-10-10 01:40:54,517 - INFO - + TAG_TIME='2024-09-23 14:13:43 -0400'
++ [[ 2024-09-23 14:13:43 -0400 > 2023-01-22 14:31:44 +0000 ]]
++ git tag -d v3.3.4
+2026-10-10 01:40:54,546 - INFO - Deleted tag 'v3.3.4' (was 6042e585)
+2026-10-10 01:40:54,546 - INFO - + read tag
+2026-10-10 01:40:54,547 - INFO - ++ git rev-list -n 1 v3.3.5
+2026-10-10 01:40:54,585 - INFO - + TAG_COMMIT=8c74a5f6984753900f0222622ccbf3182de66a47
+2026-10-10 01:40:54,586 - INFO - ++ git show -s --format=%ci 8c74a5f6984753900f0222622ccbf3182de66a47
+2026-10-10 01:40:54,643 - INFO - + TAG_TIME='2024-10-04 14:01:39 +0200'
++ [[ 2024-10-04 14:01:39 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ git tag -d v3.3.5
+2026-10-10 01:40:54,678 - INFO - Deleted tag 'v3.3.5' (was 8c74a5f6)
+2026-10-10 01:40:54,678 - INFO - + read tag
+2026-10-10 01:40:54,679 - INFO - ++ git rev-list -n 1 v3.3.6
+2026-10-10 01:40:54,717 - INFO - + TAG_COMMIT=a1326794392f554a7971f0168eaabb437076033a
+2026-10-10 01:40:54,718 - INFO - ++ git show -s --format=%ci a1326794392f554a7971f0168eaabb437076033a
+2026-10-10 01:40:54,761 - INFO - + TAG_TIME='2024-12-08 07:51:10 -0500'
++ [[ 2024-12-08 07:51:10 -0500 > 2023-01-22 14:31:44 +0000 ]]
++ git tag -d v3.3.6
+2026-10-10 01:40:54,798 - INFO - Deleted tag 'v3.3.6' (was a1326794)
+2026-10-10 01:40:54,798 - INFO - + read tag
+2026-10-10 01:40:54,799 - INFO - ++ git rev-list -n 1 v3.3.7
+2026-10-10 01:40:54,838 - INFO - + TAG_COMMIT=50916d64150da365d4234b48afec73008f2a81f1
+2026-10-10 01:40:54,839 - INFO - ++ git show -s --format=%ci 50916d64150da365d4234b48afec73008f2a81f1
+2026-10-10 01:40:54,884 - INFO - + TAG_TIME='2024-12-21 11:59:36 +0100'
++ [[ 2024-12-21 11:59:36 +0100 > 2023-01-22 14:31:44 +0000 ]]
++ git tag -d v3.3.7
+2026-10-10 01:40:54,916 - INFO - Deleted tag 'v3.3.7' (was 50916d64)
+2026-10-10 01:40:54,916 - INFO - + read tag
+2026-10-10 01:40:54,917 - INFO - ++ git rev-list -n 1 v3.3.8
+2026-10-10 01:40:54,954 - INFO - + TAG_COMMIT=d52799b6e8359d89f20f020d77e98a71d2cde20f
+2026-10-10 01:40:54,955 - INFO - ++ git show -s --format=%ci d52799b6e8359d89f20f020d77e98a71d2cde20f
+2026-10-10 01:40:54,997 - INFO - + TAG_TIME='2024-12-23 17:08:15 -0800'
++ [[ 2024-12-23 17:08:15 -0800 > 2023-01-22 14:31:44 +0000 ]]
++ git tag -d v3.3.8
+2026-10-10 01:40:55,028 - INFO - Deleted tag 'v3.3.8' (was d52799b6)
+2026-10-10 01:40:55,028 - INFO - + read tag
+2026-10-10 01:40:55,029 - INFO - ++ git rev-list -n 1 v3.3.9
+2026-10-10 01:40:55,065 - INFO - + TAG_COMMIT=a6ccad5ccff353f6bc50eb9e818a462521bd1457
+2026-10-10 01:40:55,066 - INFO - ++ git show -s --format=%ci a6ccad5ccff353f6bc50eb9e818a462521bd1457
+2026-10-10 01:40:55,108 - INFO - + TAG_TIME='2025-03-09 12:26:10 +0100'
++ [[ 2025-03-09 12:26:10 +0100 > 2023-01-22 14:31:44 +0000 ]]
++ git tag -d v3.3.9
+2026-10-10 01:40:55,139 - INFO - Deleted tag 'v3.3.9' (was a6ccad5c)
+2026-10-10 01:40:55,139 - INFO - + read tag
+2026-10-10 01:40:55,140 - INFO - ++ git rev-list -n 1 v4.0.0
+2026-10-10 01:40:55,176 - INFO - + TAG_COMMIT=bb38aa49a279ce38c0706a76bf31339d14f2fa61
+2026-10-10 01:40:55,176 - INFO - ++ git show -s --format=%ci bb38aa49a279ce38c0706a76bf31339d14f2fa61
+2026-10-10 01:40:55,218 - INFO - + TAG_TIME='2025-10-05 11:34:04 -0400'
++ [[ 2025-10-05 11:34:04 -0400 > 2023-01-22 14:31:44 +0000 ]]
++ git tag -d v4.0.0
+2026-10-10 01:40:55,248 - INFO - Deleted tag 'v4.0.0' (was bb38aa49)
+2026-10-10 01:40:55,248 - INFO - + read tag
+2026-10-10 01:40:55,249 - INFO - ++ git rev-list -n 1 v4.0.0a0
+2026-10-10 01:40:55,284 - INFO - + TAG_COMMIT=7da8791cbc6cc124c2d447fcfa726c99dbcfa99b
+2026-10-10 01:40:55,284 - INFO - ++ git show -s --format=%ci 7da8791cbc6cc124c2d447fcfa726c99dbcfa99b
+2026-10-10 01:40:55,325 - INFO - + TAG_TIME='2025-02-03 16:59:34 +0100'
++ [[ 2025-02-03 16:59:34 +0100 > 2023-01-22 14:31:44 +0000 ]]
++ git tag -d v4.0.0a0
+2026-10-10 01:40:55,355 - INFO - Deleted tag 'v4.0.0a0' (was 7da8791c)
+2026-10-10 01:40:55,355 - INFO - + read tag
+2026-10-10 01:40:55,356 - INFO - ++ git rev-list -n 1 v4.0.0b0
+2026-10-10 01:40:55,391 - INFO - + TAG_COMMIT=e68d132c4f6709b8a3db7f04d791bbc78164cd9e
+2026-10-10 01:40:55,392 - INFO - ++ git show -s --format=%ci e68d132c4f6709b8a3db7f04d791bbc78164cd9e
+2026-10-10 01:40:55,432 - INFO - + TAG_TIME='2025-07-27 11:43:18 -0400'
++ [[ 2025-07-27 11:43:18 -0400 > 2023-01-22 14:31:44 +0000 ]]
++ git tag -d v4.0.0b0
+2026-10-10 01:40:55,461 - INFO - Deleted tag 'v4.0.0b0' (was e68d132c)
+2026-10-10 01:40:55,461 - INFO - + read tag
+2026-10-10 01:40:55,462 - INFO - ++ git rev-list -n 1 v4.0.0b1
+2026-10-10 01:40:55,496 - INFO - + TAG_COMMIT=8de1bb95bd77f038b196ea1bbcb2766b993fe7e4
+2026-10-10 01:40:55,497 - INFO - ++ git show -s --format=%ci 8de1bb95bd77f038b196ea1bbcb2766b993fe7e4
+2026-10-10 01:40:55,537 - INFO - + TAG_TIME='2025-08-06 17:33:39 +0200'
++ [[ 2025-08-06 17:33:39 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ git tag -d v4.0.0b1
+2026-10-10 01:40:55,568 - INFO - Deleted tag 'v4.0.0b1' (was 8de1bb95)
+2026-10-10 01:40:55,568 - INFO - + read tag
+2026-10-10 01:40:55,568 - INFO - ++ git rev-list -n 1 v4.0.0b2
+2026-10-10 01:40:55,604 - INFO - + TAG_COMMIT=0f60c1f839ecda4c11c1487f7c4c1f5e2c175550
+2026-10-10 01:40:55,605 - INFO - ++ git show -s --format=%ci 0f60c1f839ecda4c11c1487f7c4c1f5e2c175550
+2026-10-10 01:40:55,649 - INFO - + TAG_TIME='2025-08-07 11:44:49 +0200'
++ [[ 2025-08-07 11:44:49 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ git tag -d v4.0.0b2
+2026-10-10 01:40:55,684 - INFO - Deleted tag 'v4.0.0b2' (was 7d784681)
+2026-10-10 01:40:55,684 - INFO - + read tag
+2026-10-10 01:40:55,685 - INFO - ++ git rev-list -n 1 v4.0.0b3
+2026-10-10 01:40:55,723 - INFO - + TAG_COMMIT=62015e7d25e74dd5749009e2a43f12f090a7b15b
+2026-10-10 01:40:55,723 - INFO - ++ git show -s --format=%ci 62015e7d25e74dd5749009e2a43f12f090a7b15b
+2026-10-10 01:40:55,766 - INFO - + TAG_TIME='2025-09-22 15:39:13 -0400'
++ [[ 2025-09-22 15:39:13 -0400 > 2023-01-22 14:31:44 +0000 ]]
++ git tag -d v4.0.0b3
+2026-10-10 01:40:55,797 - INFO - Deleted tag 'v4.0.0b3' (was 62015e7d)
+2026-10-10 01:40:55,797 - INFO - + read tag
+2026-10-10 01:40:55,798 - INFO - ++ git rev-list -n 1 v4.0.0rc0
+2026-10-10 01:40:55,834 - INFO - + TAG_COMMIT=d39bc75cb74d71a8008fad72ae532b392d9dd7e9
+2026-10-10 01:40:55,834 - INFO - ++ git show -s --format=%ci d39bc75cb74d71a8008fad72ae532b392d9dd7e9
+2026-10-10 01:40:55,878 - INFO - + TAG_TIME='2025-09-29 09:15:19 -0400'
++ [[ 2025-09-29 09:15:19 -0400 > 2023-01-22 14:31:44 +0000 ]]
++ git tag -d v4.0.0rc0
+2026-10-10 01:40:55,910 - INFO - Deleted tag 'v4.0.0rc0' (was d39bc75c)
+2026-10-10 01:40:55,910 - INFO - + read tag
+2026-10-10 01:40:55,911 - INFO - ++ git rev-list -n 1 v4.0.1
+2026-10-10 01:40:55,950 - INFO - + TAG_COMMIT=9f17568cf7591be64655e79c132e2e8777e98d5e
+2026-10-10 01:40:55,950 - INFO - ++ git show -s --format=%ci 9f17568cf7591be64655e79c132e2e8777e98d5e
+2026-10-10 01:40:55,994 - INFO - + TAG_TIME='2025-10-11 17:13:04 +0200'
++ [[ 2025-10-11 17:13:04 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ git tag -d v4.0.1
+2026-10-10 01:40:56,026 - INFO - Deleted tag 'v4.0.1' (was 9f17568c)
+2026-10-10 01:40:56,027 - INFO - + read tag
+2026-10-10 01:40:56,028 - INFO - ++ git rev-list -n 1 v4.0.2
+2026-10-10 01:40:56,065 - INFO - + TAG_COMMIT=a068430290b375a06f6eccdcea7d5026995172ba
+2026-10-10 01:40:56,066 - INFO - ++ git show -s --format=%ci a068430290b375a06f6eccdcea7d5026995172ba
+2026-10-10 01:40:56,111 - INFO - + TAG_TIME='2025-11-09 22:19:11 +0100'
++ [[ 2025-11-09 22:19:11 +0100 > 2023-01-22 14:31:44 +0000 ]]
++ git tag -d v4.0.2
+2026-10-10 01:40:56,143 - INFO - Deleted tag 'v4.0.2' (was a0684302)
+2026-10-10 01:40:56,143 - INFO - + read tag
+2026-10-10 01:40:56,144 - INFO - ++ git rev-list -n 1 v4.0.3
+2026-10-10 01:40:56,181 - INFO - + TAG_COMMIT=b978037e67f233f4366de4ccbcdad2c627474477
+2026-10-10 01:40:56,182 - INFO - ++ git show -s --format=%ci b978037e67f233f4366de4ccbcdad2c627474477
+2026-10-10 01:40:56,228 - INFO - + TAG_TIME='2026-01-03 17:11:10 -0500'
++ [[ 2026-01-03 17:11:10 -0500 > 2023-01-22 14:31:44 +0000 ]]
++ git tag -d v4.0.3
+2026-10-10 01:40:56,263 - INFO - Deleted tag 'v4.0.3' (was b978037e)
+2026-10-10 01:40:56,263 - INFO - + read tag
+2026-10-10 01:40:56,264 - INFO - ++ git rev-list -n 1 v4.0.4
+2026-10-10 01:40:56,303 - INFO - + TAG_COMMIT=019feb6018eef32a0e3a25d8153427a537961882
+2026-10-10 01:40:56,304 - INFO - ++ git show -s --format=%ci 019feb6018eef32a0e3a25d8153427a537961882
+2026-10-10 01:40:56,349 - INFO - + TAG_TIME='2026-02-07 18:32:54 -0500'
++ [[ 2026-02-07 18:32:54 -0500 > 2023-01-22 14:31:44 +0000 ]]
++ git tag -d v4.0.4
+2026-10-10 01:40:56,381 - INFO - Deleted tag 'v4.0.4' (was 019feb60)
+2026-10-10 01:40:56,381 - INFO - + read tag
+2026-10-10 01:40:56,382 - INFO - ++ git rev-list -n 1 v4.1.0
+2026-10-10 01:40:56,420 - INFO - + TAG_COMMIT=5ffc8aacf0df93f2fa1bcc2d23752a49e8c7f6f7
+2026-10-10 01:40:56,420 - INFO - ++ git show -s --format=%ci 5ffc8aacf0df93f2fa1bcc2d23752a49e8c7f6f7
+2026-10-10 01:40:56,464 - INFO - + TAG_TIME='2026-02-08 21:17:33 -0500'
++ [[ 2026-02-08 21:17:33 -0500 > 2023-01-22 14:31:44 +0000 ]]
++ git tag -d v4.1.0
+2026-10-10 01:40:56,496 - INFO - Deleted tag 'v4.1.0' (was 5ffc8aac)
+2026-10-10 01:40:56,496 - INFO - + read tag
+2026-10-10 01:40:56,497 - INFO - ++ git rev-list -n 1 v4.1.1
+2026-10-10 01:40:56,535 - INFO - + TAG_COMMIT=f11d7ae40c6929bed001b807321ff46051cb2064
+2026-10-10 01:40:56,536 - INFO - ++ git show -s --format=%ci f11d7ae40c6929bed001b807321ff46051cb2064
+2026-10-10 01:40:56,580 - INFO - + TAG_TIME='2026-02-22 21:34:23 -0500'
++ [[ 2026-02-22 21:34:23 -0500 > 2023-01-22 14:31:44 +0000 ]]
++ git tag -d v4.1.1
+2026-10-10 01:40:56,612 - INFO - Deleted tag 'v4.1.1' (was f11d7ae4)
+2026-10-10 01:40:56,612 - INFO - + read tag
+2026-10-10 01:40:56,613 - INFO - ++ git rev-list -n 1 v4.1.2
+2026-10-10 01:40:56,652 - INFO - + TAG_COMMIT=91dac1330a52c8e606f18720d02667d49cdce8bd
+2026-10-10 01:40:56,653 - INFO - ++ git show -s --format=%ci 91dac1330a52c8e606f18720d02667d49cdce8bd
+2026-10-10 01:40:56,697 - INFO - + TAG_TIME='2026-03-22 16:06:01 +0100'
++ [[ 2026-03-22 16:06:01 +0100 > 2023-01-22 14:31:44 +0000 ]]
++ git tag -d v4.1.2
+2026-10-10 01:40:56,729 - INFO - Deleted tag 'v4.1.2' (was 91dac133)
+2026-10-10 01:40:56,730 - INFO - + read tag
+2026-10-10 01:40:56,730 - INFO - ++ git rev-list -n 1 v4.2.0b1
+2026-10-10 01:40:56,769 - INFO - + TAG_COMMIT=0a8c390a57b7913a650cc23c84e7e2af501113f1
+2026-10-10 01:40:56,769 - INFO - ++ git show -s --format=%ci 0a8c390a57b7913a650cc23c84e7e2af501113f1
+2026-10-10 01:40:56,815 - INFO - + TAG_TIME='2026-03-23 09:08:31 +0100'
++ [[ 2026-03-23 09:08:31 +0100 > 2023-01-22 14:31:44 +0000 ]]
++ git tag -d v4.2.0b1
+2026-10-10 01:40:56,848 - INFO - Deleted tag 'v4.2.0b1' (was 0a8c390a)
+2026-10-10 01:40:56,848 - INFO - + read tag
+2026-10-10 01:40:56,850 - INFO - ++ git rev-list -n 1 v4.2.0b2
+2026-10-10 01:40:56,886 - INFO - + TAG_COMMIT=00477a9a9c625be33d3f07bffbdac5bfd7e1531c
+2026-10-10 01:40:56,886 - INFO - ++ git show -s --format=%ci 00477a9a9c625be33d3f07bffbdac5bfd7e1531c
+2026-10-10 01:40:56,927 - INFO - + TAG_TIME='2026-04-23 20:47:13 +0200'
++ [[ 2026-04-23 20:47:13 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ git tag -d v4.2.0b2
+2026-10-10 01:40:56,961 - INFO - Deleted tag 'v4.2.0b2' (was 00477a9a)
+2026-10-10 01:40:56,961 - INFO - + read tag
+2026-10-10 01:40:56,962 - INFO - ++ git rev-list -n 1 v4.2.0b3
+2026-10-10 01:40:57,000 - INFO - + TAG_COMMIT=bd08c3f80ea1165e3932c5d067d2368a845389e7
+2026-10-10 01:40:57,001 - INFO - ++ git show -s --format=%ci bd08c3f80ea1165e3932c5d067d2368a845389e7
+2026-10-10 01:40:57,043 - INFO - + TAG_TIME='2026-04-24 07:08:27 -0400'
++ [[ 2026-04-24 07:08:27 -0400 > 2023-01-22 14:31:44 +0000 ]]
++ git tag -d v4.2.0b3
+2026-10-10 01:40:57,073 - INFO - Deleted tag 'v4.2.0b3' (was bd08c3f8)
+2026-10-10 01:40:57,074 - INFO - + read tag
+2026-10-10 01:40:57,075 - INFO - ++ git rev-list -n 1 v4.2.0b4
+2026-10-10 01:40:57,114 - INFO - + TAG_COMMIT=2731779d86f29d30c631b1dd21948842b3d17914
+2026-10-10 01:40:57,115 - INFO - ++ git show -s --format=%ci 2731779d86f29d30c631b1dd21948842b3d17914
+2026-10-10 01:40:57,160 - INFO - + TAG_TIME='2026-07-04 19:02:52 +0200'
++ [[ 2026-07-04 19:02:52 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ git tag -d v4.2.0b4
+2026-10-10 01:40:57,193 - INFO - Deleted tag 'v4.2.0b4' (was 2731779d)
+2026-10-10 01:40:57,193 - INFO - + read tag
+2026-10-10 01:40:57,194 - INFO - ++ git rev-list -n 1 v4.2.0b5
+2026-10-10 01:40:57,232 - INFO - + TAG_COMMIT=e8d7321b0cd0696eefef030a4c3f84cc71489a78
+2026-10-10 01:40:57,233 - INFO - ++ git show -s --format=%ci e8d7321b0cd0696eefef030a4c3f84cc71489a78
+2026-10-10 01:40:57,277 - INFO - + TAG_TIME='2026-07-27 09:01:47 +0200'
++ [[ 2026-07-27 09:01:47 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ git tag -d v4.2.0b5
+2026-10-10 01:40:57,309 - INFO - Deleted tag 'v4.2.0b5' (was e8d7321b)
+2026-10-10 01:40:57,309 - INFO - + read tag
+2026-10-10 01:40:57,310 - INFO - ++ git rev-list -n 1 v4.3.0
+2026-10-10 01:40:57,348 - INFO - + TAG_COMMIT=a52596add5f06eadc18969ff231e00746764d599
+2026-10-10 01:40:57,349 - INFO - ++ git show -s --format=%ci a52596add5f06eadc18969ff231e00746764d599
+2026-10-10 01:40:57,393 - INFO - + TAG_TIME='2026-08-07 22:19:26 +0200'
++ [[ 2026-08-07 22:19:26 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ git tag -d v4.3.0
+2026-10-10 01:40:57,427 - INFO - Deleted tag 'v4.3.0' (was a52596ad)
+2026-10-10 01:40:57,427 - INFO - + read tag
+2026-10-10 01:40:57,428 - INFO - ++ git rev-list -n 1 v4.3.1
+2026-10-10 01:40:57,465 - INFO - + TAG_COMMIT=4ea15d44c0e092296760c5bbaf4b3d1996a96779
+2026-10-10 01:40:57,466 - INFO - ++ git show -s --format=%ci 4ea15d44c0e092296760c5bbaf4b3d1996a96779
+2026-10-10 01:40:57,509 - INFO - + TAG_TIME='2026-08-17 10:19:18 +0200'
++ [[ 2026-08-17 10:19:18 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ git tag -d v4.3.1
+2026-10-10 01:40:57,541 - INFO - Deleted tag 'v4.3.1' (was 4ea15d44)
+2026-10-10 01:40:57,542 - INFO - + read tag
+2026-10-10 01:40:57,543 - INFO - ++ git rev-list -n 1 v4.3.2
+2026-10-10 01:40:57,582 - INFO - + TAG_COMMIT=e6e79080f40ad9372e32ca6a7d7516b53e4ab443
+2026-10-10 01:40:57,583 - INFO - ++ git show -s --format=%ci e6e79080f40ad9372e32ca6a7d7516b53e4ab443
+2026-10-10 01:40:57,628 - INFO - + TAG_TIME='2026-09-25 22:52:12 +0200'
++ [[ 2026-09-25 22:52:12 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ git tag -d v4.3.2
+2026-10-10 01:40:57,662 - INFO - Deleted tag 'v4.3.2' (was e6e79080)
+2026-10-10 01:40:57,662 - INFO - + read tag
+2026-10-10 01:40:57,663 - INFO - ++ git rev-list -n 1 v4.3.3
+2026-10-10 01:40:57,702 - INFO - + TAG_COMMIT=fc14188234c79558201111ee220e96884224b424
+2026-10-10 01:40:57,703 - INFO - ++ git show -s --format=%ci fc14188234c79558201111ee220e96884224b424
+2026-10-10 01:40:57,749 - INFO - + TAG_TIME='2026-09-30 07:48:42 +0200'
++ [[ 2026-09-30 07:48:42 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ git tag -d v4.3.3
+2026-10-10 01:40:57,785 - INFO - Deleted tag 'v4.3.3' (was fc141882)
+2026-10-10 01:40:57,786 - INFO - + read tag
+2026-10-10 01:40:57,787 - INFO - ++ git rev-list -n 1 v4.3.4
+2026-10-10 01:40:57,827 - INFO - + TAG_COMMIT=be377c401ea0a9b6f8c3d23184700598ae573eef
+2026-10-10 01:40:57,828 - INFO - ++ git show -s --format=%ci be377c401ea0a9b6f8c3d23184700598ae573eef
+2026-10-10 01:40:57,876 - INFO - + TAG_TIME='2026-10-08 11:31:47 +0200'
++ [[ 2026-10-08 11:31:47 +0200 > 2023-01-22 14:31:44 +0000 ]]
++ git tag -d v4.3.4
+2026-10-10 01:40:57,911 - INFO - Deleted tag 'v4.3.4' (was be377c40)
+2026-10-10 01:40:57,911 - INFO - + read tag
+2026-10-10 01:40:57,912 - INFO - + git reflog expire --expire=now --all
+2026-10-10 01:40:57,956 - INFO - + git gc --prune=now --aggressive
+2026-10-10 01:41:03,673 - INFO - ++ date -d '2023-01-22 14:31:44 +0000 + 1 second' '+%Y-%m-%d %H:%M:%S'
+2026-10-10 01:41:03,690 - INFO - + AFTER_TIMESTAMP='2023-01-22 14:31:45'
+2026-10-10 01:41:03,691 - INFO - ++ wc -l
+2026-10-10 01:41:03,691 - INFO - ++ git log --oneline --all '--since=2023-01-22 14:31:45'
+2026-10-10 01:41:03,738 - INFO - + COMMIT_COUNT=0
+2026-10-10 01:41:03,738 - INFO - + '[' 0 -eq 0 ']'
+2026-10-10 01:41:03,739 - INFO - + source /opt/miniconda3/bin/activate
+2026-10-10 01:41:03,740 - INFO - ++ _CONDA_ROOT=/opt/miniconda3
+2026-10-10 01:41:03,740 - INFO - ++ . /opt/miniconda3/etc/profile.d/conda.sh
+2026-10-10 01:41:03,740 - INFO - +++ export CONDA_EXE=/opt/miniconda3/bin/conda
+2026-10-10 01:41:03,740 - INFO - +++ CONDA_EXE=/opt/miniconda3/bin/conda
+2026-10-10 01:41:03,741 - INFO - +++ export _CE_M=
++++ _CE_M=
++++ export _CE_CONDA=
++++ _CE_CONDA=
+2026-10-10 01:41:03,741 - INFO - +++ export CONDA_PYTHON_EXE=/opt/miniconda3/bin/python
++++ CONDA_PYTHON_EXE=/opt/miniconda3/bin/python
+2026-10-10 01:41:03,743 - INFO - +++ '[' -z '' ']'
+2026-10-10 01:41:03,744 - INFO - +++ export CONDA_SHLVL=0
++++ CONDA_SHLVL=0
+2026-10-10 01:41:03,744 - INFO - +++ '[' -n '' ']'
+2026-10-10 01:41:03,745 - INFO - +++++ dirname /opt/miniconda3/bin/conda
+2026-10-10 01:41:03,757 - INFO - ++++ dirname /opt/miniconda3/bin
+2026-10-10 01:41:03,770 - INFO - +++ PATH=/opt/miniconda3/condabin:/opt/miniconda3/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+2026-10-10 01:41:03,770 - INFO - +++ export PATH
+2026-10-10 01:41:03,770 - INFO - +++ '[' -z '' ']'
++++ PS1=
+2026-10-10 01:41:03,770 - INFO - ++ conda activate
+2026-10-10 01:41:03,770 - INFO - ++ local cmd=activate
+2026-10-10 01:41:03,771 - INFO - ++ case "$cmd" in
+2026-10-10 01:41:03,771 - INFO - ++ __conda_activate activate
+++ '[' -n '' ']'
+++ local ask_conda
+2026-10-10 01:41:03,772 - INFO - +++ PS1=
++++ __conda_exe shell.posix activate
+2026-10-10 01:41:03,773 - INFO - +++ /opt/miniconda3/bin/conda shell.posix activate
+2026-10-10 01:41:03,965 - INFO - ++ ask_conda='PS1='\''(base) '\''
+export PATH='\''/opt/miniconda3/bin:/opt/miniconda3/condabin:/opt/miniconda3/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'\''
+export CONDA_PREFIX='\''/opt/miniconda3'\''
+export CONDA_SHLVL='\''1'\''
+export CONDA_DEFAULT_ENV='\''base'\''
+export CONDA_PROMPT_MODIFIER='\''(base) '\''
+export CONDA_EXE='\''/opt/miniconda3/bin/conda'\''
+export _CE_M='\'''\''
+export _CE_CONDA='\'''\''
+export CONDA_PYTHON_EXE='\''/opt/miniconda3/bin/python'\'''
+++ eval 'PS1='\''(base) '\''
+export PATH='\''/opt/miniconda3/bin:/opt/miniconda3/condabin:/opt/miniconda3/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'\''
+export CONDA_PREFIX='\''/opt/miniconda3'\''
+export CONDA_SHLVL='\''1'\''
+export CONDA_DEFAULT_ENV='\''base'\''
+export CONDA_PROMPT_MODIFIER='\''(base) '\''
+export CONDA_EXE='\''/opt/miniconda3/bin/conda'\''
+export _CE_M='\'''\''
+export _CE_CONDA='\'''\''
+export CONDA_PYTHON_EXE='\''/opt/miniconda3/bin/python'\'''
+2026-10-10 01:41:03,965 - INFO - +++ PS1='(base) '
++++ export PATH=/opt/miniconda3/bin:/opt/miniconda3/condabin:/opt/miniconda3/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
++++ PATH=/opt/miniconda3/bin:/opt/miniconda3/condabin:/opt/miniconda3/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+2026-10-10 01:41:03,965 - INFO - +++ export CONDA_PREFIX=/opt/miniconda3
++++ CONDA_PREFIX=/opt/miniconda3
++++ export CONDA_SHLVL=1
++++ CONDA_SHLVL=1
++++ export CONDA_DEFAULT_ENV=base
++++ CONDA_DEFAULT_ENV=base
++++ export 'CONDA_PROMPT_MODIFIER=(base) '
++++ CONDA_PROMPT_MODIFIER='(base) '
++++ export CONDA_EXE=/opt/miniconda3/bin/conda
++++ CONDA_EXE=/opt/miniconda3/bin/conda
+2026-10-10 01:41:03,965 - INFO - +++ export _CE_M=
++++ _CE_M=
++++ export _CE_CONDA=
++++ _CE_CONDA=
++++ export CONDA_PYTHON_EXE=/opt/miniconda3/bin/python
++++ CONDA_PYTHON_EXE=/opt/miniconda3/bin/python
+++ __conda_hashr
+2026-10-10 01:41:03,965 - INFO - ++ '[' -n '' ']'
+++ '[' -n '' ']'
+++ hash -r
+2026-10-10 01:41:03,965 - INFO - + conda activate testbed
++ local cmd=activate
++ case "$cmd" in
++ __conda_activate activate testbed
+2026-10-10 01:41:03,965 - INFO - + '[' -n '' ']'
++ local ask_conda
+2026-10-10 01:41:03,966 - INFO - ++ PS1='(base) '
+++ __conda_exe shell.posix activate testbed
+2026-10-10 01:41:03,967 - INFO - ++ /opt/miniconda3/bin/conda shell.posix activate testbed
+2026-10-10 01:41:04,143 - INFO - + ask_conda='PS1='\''(testbed) '\''
+export PATH='\''/opt/miniconda3/envs/testbed/bin:/opt/miniconda3/condabin:/opt/miniconda3/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'\''
+export CONDA_PREFIX='\''/opt/miniconda3/envs/testbed'\''
+export CONDA_SHLVL='\''2'\''
+export CONDA_DEFAULT_ENV='\''testbed'\''
+export CONDA_PROMPT_MODIFIER='\''(testbed) '\''
+export CONDA_PREFIX_1='\''/opt/miniconda3'\''
+export CONDA_EXE='\''/opt/miniconda3/bin/conda'\''
+export _CE_M='\'''\''
+export _CE_CONDA='\'''\''
+export CONDA_PYTHON_EXE='\''/opt/miniconda3/bin/python'\'''
++ eval 'PS1='\''(testbed) '\''
+export PATH='\''/opt/miniconda3/envs/testbed/bin:/opt/miniconda3/condabin:/opt/miniconda3/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'\''
+export CONDA_PREFIX='\''/opt/miniconda3/envs/testbed'\''
+export CONDA_SHLVL='\''2'\''
+export CONDA_DEFAULT_ENV='\''testbed'\''
+export CONDA_PROMPT_MODIFIER='\''(testbed) '\''
+export CONDA_PREFIX_1='\''/opt/miniconda3'\''
+export CONDA_EXE='\''/opt/miniconda3/bin/conda'\''
+export _CE_M='\'''\''
+export _CE_CONDA='\'''\''
+export CONDA_PYTHON_EXE='\''/opt/miniconda3/bin/python'\'''
+++ PS1='(testbed) '
+++ export PATH=/opt/miniconda3/envs/testbed/bin:/opt/miniconda3/condabin:/opt/miniconda3/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+++ PATH=/opt/miniconda3/envs/testbed/bin:/opt/miniconda3/condabin:/opt/miniconda3/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+2026-10-10 01:41:04,143 - INFO - ++ export CONDA_PREFIX=/opt/miniconda3/envs/testbed
+++ CONDA_PREFIX=/opt/miniconda3/envs/testbed
+++ export CONDA_SHLVL=2
+++ CONDA_SHLVL=2
+++ export CONDA_DEFAULT_ENV=testbed
+++ CONDA_DEFAULT_ENV=testbed
+++ export 'CONDA_PROMPT_MODIFIER=(testbed) '
+++ CONDA_PROMPT_MODIFIER='(testbed) '
+2026-10-10 01:41:04,144 - INFO - ++ export CONDA_PREFIX_1=/opt/miniconda3
+++ CONDA_PREFIX_1=/opt/miniconda3
+++ export CONDA_EXE=/opt/miniconda3/bin/conda
+++ CONDA_EXE=/opt/miniconda3/bin/conda
+++ export _CE_M=
+++ _CE_M=
+++ export _CE_CONDA=
+++ _CE_CONDA=
+++ export CONDA_PYTHON_EXE=/opt/miniconda3/bin/python
+++ CONDA_PYTHON_EXE=/opt/miniconda3/bin/python
++ __conda_hashr
+2026-10-10 01:41:04,144 - INFO - + '[' -n '' ']'
++ '[' -n '' ']'
++ hash -r
+2026-10-10 01:41:04,144 - INFO - + echo 'Current environment: testbed'
+2026-10-10 01:41:04,144 - INFO - + python -m pip install -e .
+2026-10-10 01:41:04,144 - INFO - Current environment: testbed
+2026-10-10 01:41:04,471 - INFO - Obtaining file:///testbed
+2026-10-10 01:41:04,475 - INFO - Installing build dependencies: started
+2026-10-10 01:41:09,286 - INFO - Installing build dependencies: finished with status 'done'
+2026-10-10 01:41:09,287 - INFO - Checking if build backend supports build_editable: started
+2026-10-10 01:41:09,621 - INFO - Checking if build backend supports build_editable: finished with status 'done'
+2026-10-10 01:41:09,626 - INFO - ERROR: Project file:///testbed uses a build backend that is missing the 'build_editable' hook, so it cannot be installed in editable mode. Consider using a build backend that supports PEP 660.
+2026-10-10 01:41:09,818 - INFO - ---> Removed intermediate container 8e23db526156
+2026-10-10 01:41:09,821 - ERROR - Error: The command '/bin/sh -c /bin/bash /root/setup_repo.sh' returned a non-zero code: 1
+2026-10-10 01:41:09,822 - ERROR - docker.errors.BuildError during sweb.eval.x86_64.pylint-dev__astroid-1978:latest: The command '/bin/sh -c /bin/bash /root/setup_repo.sh' returned a non-zero code: 1

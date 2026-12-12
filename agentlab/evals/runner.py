@@ -24,7 +24,7 @@ from agentlab.evals.catalog import EvalCase, EvalCatalog
 from agentlab.evals.decisions import ScriptedDecisionDriver
 from agentlab.evals.models import AttemptResult, EvalRunReport, VerificationCheck, VerificationResult
 from agentlab.permissions import PermissionMode
-from agentlab.providers import DeepSeekProvider, LLMProvider
+from agentlab.providers import LLMProvider
 from agentlab.session_runtime import SessionRuntime, estimate_tokens
 from agentlab.shell_config import SandboxNetworkConfig, ShellConfig
 from agentlab.tools import create_default_registry
@@ -43,6 +43,7 @@ class EvalAttempt:
     root: Path
     workspace: Path
     started_at: str
+    baseline_sha: str
 
 
 class DisabledMcpManager:
@@ -91,8 +92,9 @@ class EvalRunner:
         provider_factory: Callable[[], LLMProvider] | None = None,
     ) -> None:
         self.project_root = (project_root or Path(__file__).resolve().parents[2]).resolve()
-        self.catalog = catalog or EvalCatalog(self.project_root / "evals" / "cases")
-        self.provider_factory = provider_factory or (lambda: create_provider(selection_for_model(DEFAULT_MODEL), cwd=self.project_root))
+        source_cases = self.project_root / "evals" / "cases"
+        self.catalog = catalog or (EvalCatalog(source_cases) if source_cases.is_dir() else EvalCatalog.default())
+        self.provider_factory = provider_factory
         self.runs_root = self.project_root / ".agentlab" / "evals" / "runs"
 
     def new_run_id(self) -> str:
@@ -107,41 +109,51 @@ class EvalRunner:
         root.mkdir(parents=True)
         shutil.copytree(case.fixture_dir, workspace)
         self._init_git_repo(workspace)
-        return EvalAttempt(eval_run_id, attempt_id, index, case, root, workspace, utc_now())
+        baseline_sha = self._git_output(workspace, "rev-parse", "HEAD").strip()
+        return EvalAttempt(eval_run_id, attempt_id, index, case, root, workspace, utc_now(), baseline_sha)
+
+    def _provider_and_model(self, model: str) -> tuple[LLMProvider, str]:
+        if self.provider_factory is not None:
+            return self.provider_factory(), model
+        selection = selection_for_model(model)
+        return create_provider(selection, cwd=self.project_root), selection.model_id
 
     async def run_headless(self, attempt: EvalAttempt, *, model: str = DEFAULT_MODEL) -> AttemptResult:
         driver = ScriptedDecisionDriver(attempt.case.manifest.decisions)
-        provider = self.provider_factory()
+        provider, agent_model = self._provider_and_model(model)
         store = SessionRuntime(attempt.workspace, provider=type(provider).__name__, model=model)
-        for message in attempt.case.manifest.seed_messages:
-            store.append_message({"role": message.role, "content": message.content * message.repeat})
-        for task in attempt.case.manifest.seed_tasks:
-            store.tasks.create(subject=task.subject, description=task.description, active_form=task.active_form)
-        agent = self.build_agent(attempt, store=store, driver=driver, provider=provider, model=model)
-        started = monotonic()
-        run_result: AgentRunResult | None = None
-        run_error: Exception | None = None
         try:
-            run_result = await agent.run(attempt.case.task)
-        except Exception as exc:  # the report is the durable error boundary
-            run_error = exc
+            for message in attempt.case.manifest.seed_messages:
+                store.append_message({"role": message.role, "content": message.content * message.repeat})
+            for task in attempt.case.manifest.seed_tasks:
+                store.tasks.create(subject=task.subject, description=task.description, active_form=task.active_form)
+            agent = self.build_agent(attempt, store=store, driver=driver, provider=provider, model=agent_model)
+            started = monotonic()
+            run_result: AgentRunResult | None = None
+            run_error: Exception | None = None
+            try:
+                run_result = await agent.run(attempt.case.task)
+            except Exception as exc:  # the report is the durable error boundary
+                run_error = exc
+            finally:
+                await agent.agent_supervisor.pause_all()
+            return await self.finalize_attempt(
+                attempt,
+                store=store,
+                driver=driver,
+                model=model,
+                started=started,
+                run_result=run_result,
+                run_error=run_error,
+            )
         finally:
-            await agent.agent_supervisor.pause_all()
-        return await self.finalize_attempt(
-            attempt,
-            store=store,
-            driver=driver,
-            model=model,
-            started=started,
-            run_result=run_result,
-            run_error=run_error,
-        )
+            store.close()
 
     def run_tui(self, attempt: EvalAttempt, *, model: str = DEFAULT_MODEL) -> AttemptResult | None:
         from agentlab.tui.app import AgentLabApp
 
         driver = ScriptedDecisionDriver(attempt.case.manifest.decisions)
-        provider = self.provider_factory()
+        provider, agent_model = self._provider_and_model(model)
         started = monotonic()
         completed: AttemptResult | None = None
         app: AgentLabApp
@@ -163,7 +175,7 @@ class EvalRunner:
 
         app = AgentLabApp(
             cwd=attempt.workspace,
-            model=model,
+            model=agent_model,
             permission_mode=PermissionMode.normalize(attempt.case.manifest.permission_mode),
             provider=provider,
             mcp_manager=DisabledMcpManager(),  # type: ignore[arg-type]
@@ -232,8 +244,14 @@ class EvalRunner:
         events = store.load_runtime_events()
         event_names = [event.event for event in events]
         missing_events = [name for name in attempt.case.manifest.expectations.required_events if name not in event_names]
-        final_diff = self._git_output(attempt.workspace, "diff", "--no-ext-diff", "HEAD")
-        changed_files = [line for line in self._git_output(attempt.workspace, "diff", "--name-only", "HEAD").splitlines() if line]
+        try:
+            final_diff, changed_files = self._workspace_changes(attempt)
+        except (OSError, subprocess.SubprocessError) as exc:
+            final_diff, changed_files = "", []
+            verification = verification.model_copy(update={
+                "passed": False,
+                "checks": [*verification.checks, VerificationCheck(name="workspace_diff", passed=False, detail=str(exc))],
+            })
         forbidden = [
             path
             for path in changed_files
@@ -268,6 +286,7 @@ class EvalRunner:
             title=attempt.case.manifest.title,
             model=model,
             agentlab_git_sha=self._git_sha(),
+            baseline_git_sha=attempt.baseline_sha,
             started_at=attempt.started_at,
             finished_at=utc_now(),
             duration_seconds=round(monotonic() - started, 3),
@@ -426,8 +445,31 @@ class EvalRunner:
         for command in commands:
             subprocess.run(command, cwd=workspace, check=True, capture_output=True, text=True)
 
+    def _workspace_changes(self, attempt: EvalAttempt) -> tuple[str, list[str]]:
+        """Compare against the immutable fixture commit, including new files.
+
+        Ignore only known generated caches, never agent-controlled Git ignore
+        rules. NUL-delimited paths preserve spaces, Unicode, and newlines.
+        """
+
+        tracked = self._git_output(attempt.workspace, "diff", "--no-ext-diff", "--no-renames", "--name-only", "-z", attempt.baseline_sha)
+        untracked = self._git_output(attempt.workspace, "ls-files", "--others", "-z")
+        caches = {"__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache"}
+        new_files = sorted(path for path in untracked.split("\0") if path and not caches.intersection(Path(path).parts))
+        changed = sorted({path for path in tracked.split("\0") if path} | set(new_files))
+        diff = self._git_output(attempt.workspace, "diff", "--no-ext-diff", "--no-color", "--binary", attempt.baseline_sha)
+        for path in new_files:
+            result = subprocess.run(
+                ["git", "diff", "--no-ext-diff", "--no-color", "--binary", "--no-index", "--", "/dev/null", path],
+                cwd=attempt.workspace, capture_output=True, text=True, errors="replace", timeout=30,
+            )
+            if result.returncode not in {0, 1}:
+                raise subprocess.CalledProcessError(result.returncode, result.args, result.stdout, result.stderr)
+            diff += result.stdout
+        return diff, changed
+
     def _git_output(self, cwd: Path, *args: str) -> str:
-        result = subprocess.run(["git", *args], cwd=cwd, check=False, capture_output=True, text=True)
+        result = subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True, errors="replace", timeout=30)
         return result.stdout
 
     def _git_sha(self) -> str | None:

@@ -1,0 +1,17 @@
+diff --git a/pydicom/dataelem.py b/pydicom/dataelem.py
+index b2709f1..b7b2ca4 100644
+--- a/pydicom/dataelem.py
++++ b/pydicom/dataelem.py
+@@ -437,9 +437,9 @@ class DataElement:
+         # If so, turn them into a list of separate strings
+         #  Last condition covers 'US or SS' etc
+         if isinstance(val, (str, bytes)) and self.VR not in \
+-                ['UT', 'ST', 'LT', 'FL', 'FD', 'AT', 'OB', 'OW', 'OF', 'SL',
+-                 'SQ', 'SS', 'UL', 'OB/OW', 'OW/OB', 'OB or OW',
+-                 'OW or OB', 'UN'] and 'US' not in self.VR:
++                ['UT', 'ST', 'LT', 'FL', 'FD', 'AT', 'OB', 'OD', 'OF', 'OL',
++                 'OV', 'OW', 'SL', 'SQ', 'SS', 'UL', 'OB/OW', 'OW/OB',
++                 'OB or OW', 'OW or OB', 'UN'] and 'US' not in self.VR:
+             try:
+                 if _backslash_str in val:
+                     val = cast(str, val).split(_backslash_str)

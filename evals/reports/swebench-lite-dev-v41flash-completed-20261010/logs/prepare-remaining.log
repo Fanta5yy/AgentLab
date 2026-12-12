@@ -1,0 +1,3 @@
+已固定 Lite dev 数据：11/23 题，revision 6ec7bb89b934。
+准备 Docker 环境：pylint-dev__astroid-1978
+官方框架 image 失败，详情：/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/cache/images/x86_64/pylint-dev__astroid-1978/image.log

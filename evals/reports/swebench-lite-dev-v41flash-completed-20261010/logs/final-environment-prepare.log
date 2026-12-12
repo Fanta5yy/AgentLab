@@ -1,0 +1,103 @@
+checked sqlfluff__sqlfluff-1625 None
+Traceback (most recent call last):
+  File "/Users/yangshijie/Projects/AgentLab/.venv/lib/python3.11/site-packages/docker/api/client.py", line 275, in _raise_for_status
+    response.raise_for_status()
+  File "/Users/yangshijie/Projects/AgentLab/.venv/lib/python3.11/site-packages/requests/models.py", line 1167, in raise_for_status
+    raise HTTPError(http_error_msg, response=self)
+requests.exceptions.HTTPError: 404 Client Error: Not Found for url: http+docker://localhost/v1.52/images/agentlab-swe-task:0ebb9dee475050cbeb5d6a9e/json
+
+The above exception was the direct cause of the following exception:
+
+Traceback (most recent call last):
+  File "/Users/yangshijie/Projects/AgentLab/agentlab/evals/swebench/docker.py", line 113, in prepare_task
+    built = self.connect().images.get(image)
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/yangshijie/Projects/AgentLab/.venv/lib/python3.11/site-packages/docker/models/images.py", line 333, in get
+    return self.prepare_model(self.client.api.inspect_image(name))
+                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/yangshijie/Projects/AgentLab/.venv/lib/python3.11/site-packages/docker/utils/decorators.py", line 19, in wrapped
+    return f(self, resource_id, *args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/yangshijie/Projects/AgentLab/.venv/lib/python3.11/site-packages/docker/api/image.py", line 251, in inspect_image
+    return self._result(
+           ^^^^^^^^^^^^^
+  File "/Users/yangshijie/Projects/AgentLab/.venv/lib/python3.11/site-packages/docker/api/client.py", line 281, in _result
+    self._raise_for_status(response)
+  File "/Users/yangshijie/Projects/AgentLab/.venv/lib/python3.11/site-packages/docker/api/client.py", line 277, in _raise_for_status
+    raise create_api_error_from_http_exception(e) from e
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/yangshijie/Projects/AgentLab/.venv/lib/python3.11/site-packages/docker/errors.py", line 39, in create_api_error_from_http_exception
+    raise cls(e, response=response, explanation=explanation) from e
+docker.errors.ImageNotFound: 404 Client Error for http+docker://localhost/v1.52/images/agentlab-swe-task:0ebb9dee475050cbeb5d6a9e/json: Not Found ("No such image: agentlab-swe-task:0ebb9dee475050cbeb5d6a9e")
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/campaigns/2026-10-10/prepare_final_environments.py", line 18, in <module>
+    image=b.prepare_task(row,config.arch,runtime,run/'dataset.json',artifact)
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/yangshijie/Projects/AgentLab/agentlab/evals/swebench/docker.py", line 128, in prepare_task
+    self._build(context, image, arch, artifact / "overlay-build.log")
+  File "/Users/yangshijie/Projects/AgentLab/agentlab/evals/swebench/docker.py", line 66, in _build
+    raise RuntimeError(f"构建镜像失败，详情：{log_path}")
+RuntimeError: 构建镜像失败，详情：/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/campaigns/2026-10-10/final-environments/a876fd280b28d5ea1bde9314416b219bce803a57726c1a1f2d67e2491bd573db/sqlfluff__sqlfluff-2419/overlay-build.log
+cached check sqlfluff__sqlfluff-1625
+prepare retry sqlfluff__sqlfluff-2419 1 构建镜像失败，详情：/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/campaigns/2026-10-10/final-environments/a876fd280b28d5ea1bde9314416b219bce803a57726c1a1f2d67e2491bd573db/sqlfluff__sqlfluff-2419/overlay-build.log
+checked sqlfluff__sqlfluff-2419 None
+Traceback (most recent call last):
+  File "/Users/yangshijie/Projects/AgentLab/.venv/lib/python3.11/site-packages/docker/api/client.py", line 275, in _raise_for_status
+    response.raise_for_status()
+  File "/Users/yangshijie/Projects/AgentLab/.venv/lib/python3.11/site-packages/requests/models.py", line 1167, in raise_for_status
+    raise HTTPError(http_error_msg, response=self)
+requests.exceptions.HTTPError: 404 Client Error: Not Found for url: http+docker://localhost/v1.52/images/agentlab-swe-task:2a519a608be9107c2de73e8c/json
+
+The above exception was the direct cause of the following exception:
+
+Traceback (most recent call last):
+  File "/Users/yangshijie/Projects/AgentLab/agentlab/evals/swebench/docker.py", line 113, in prepare_task
+    built = self.connect().images.get(image)
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/yangshijie/Projects/AgentLab/.venv/lib/python3.11/site-packages/docker/models/images.py", line 333, in get
+    return self.prepare_model(self.client.api.inspect_image(name))
+                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/yangshijie/Projects/AgentLab/.venv/lib/python3.11/site-packages/docker/utils/decorators.py", line 19, in wrapped
+    return f(self, resource_id, *args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/yangshijie/Projects/AgentLab/.venv/lib/python3.11/site-packages/docker/api/image.py", line 251, in inspect_image
+    return self._result(
+           ^^^^^^^^^^^^^
+  File "/Users/yangshijie/Projects/AgentLab/.venv/lib/python3.11/site-packages/docker/api/client.py", line 281, in _result
+    self._raise_for_status(response)
+  File "/Users/yangshijie/Projects/AgentLab/.venv/lib/python3.11/site-packages/docker/api/client.py", line 277, in _raise_for_status
+    raise create_api_error_from_http_exception(e) from e
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/yangshijie/Projects/AgentLab/.venv/lib/python3.11/site-packages/docker/errors.py", line 39, in create_api_error_from_http_exception
+    raise cls(e, response=response, explanation=explanation) from e
+docker.errors.ImageNotFound: 404 Client Error for http+docker://localhost/v1.52/images/agentlab-swe-task:2a519a608be9107c2de73e8c/json: Not Found ("No such image: agentlab-swe-task:2a519a608be9107c2de73e8c")
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "/Users/yangshijie/Projects/AgentLab/.agentlab/evals/swebench/campaigns/2026-10-10/prepare_final_environments.py", line 24, in <module>
+    image=b.prepare_task(row,config.arch,runtime,run/'dataset.json',artifact);break
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/yangshijie/Projects/AgentLab/agentlab/evals/swebench/docker.py", line 128, in prepare_task
+    self._build(context, image, arch, artifact / "overlay-build.log")
+  File "/Users/yangshijie/Projects/AgentLab/agentlab/evals/swebench/docker.py", line 63, in _build
+    proc = subprocess.run(["docker", "buildx", "build", "--load", "--progress", "plain", "--platform", platform,
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Library/Frameworks/Python.framework/Versions/3.11/lib/python3.11/subprocess.py", line 550, in run
+    stdout, stderr = process.communicate(input, timeout=timeout)
+                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Library/Frameworks/Python.framework/Versions/3.11/lib/python3.11/subprocess.py", line 1201, in communicate
+    self.wait()
+  File "/Library/Frameworks/Python.framework/Versions/3.11/lib/python3.11/subprocess.py", line 1264, in wait
+    return self._wait(timeout=timeout)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Library/Frameworks/Python.framework/Versions/3.11/lib/python3.11/subprocess.py", line 2053, in _wait
+    (pid, sts) = self._try_wait(0)
+                 ^^^^^^^^^^^^^^^^^
+  File "/Library/Frameworks/Python.framework/Versions/3.11/lib/python3.11/subprocess.py", line 2011, in _try_wait
+    (pid, sts) = os.waitpid(self.pid, wait_flags)
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+KeyboardInterrupt

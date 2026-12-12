@@ -471,7 +471,7 @@ class AgentLabApp(App[None]):
         *,
         cwd: Path,
         model: str | None = None,
-        permission_mode: PermissionMode = PermissionMode.DEFAULT,
+        permission_mode: PermissionMode | None = None,
         resume_session: str | None = None,
         debug: bool = False,
         provider: LLMProvider | None = None,
@@ -817,6 +817,7 @@ class AgentLabApp(App[None]):
         self.theme = _theme_id(self.state.theme.name, self.state.theme.resolved)
         try:
             self.runtime.ensure_agent()
+            self.state.footer.mode = self.runtime.permission_mode.value
         except RuntimeError as exc:
             self._provider_startup_error = _safe_error(exc)
         self._reload_skills()
@@ -880,6 +881,15 @@ class AgentLabApp(App[None]):
         self._completion_flush_task = None
 
     async def _on_runtime_event(self, event_type: str, payload: dict[str, Any]) -> None:
+        if self.runtime._closed:
+            return
+        if event_type == "tool_finished" and payload.get("status") == "ok" and payload.get("metadata", {}).get("event") == "plan_entered":
+            self.runtime.set_permission_mode(PermissionMode.PLAN)
+            self.state.footer.mode = PermissionMode.PLAN.value
+        if event_type == "plan_tool_result" and payload.get("plan_exit"):
+            mode = PermissionMode.normalize(payload.get("next_permission_mode"))
+            self.runtime.set_permission_mode(mode)
+            self.state.footer.mode = mode.value
         if event_type in {"run_started", "run_finished", "run_failed", "run_cancelled", "run_paused"}:
             self._reset_escape_gesture()
         if event_type == "model_context_prepared":
@@ -1092,6 +1102,8 @@ class AgentLabApp(App[None]):
             return
         if regions & Region.TRANSCRIPT:
             await self.query_one(TranscriptView).sync()
+        if self.runtime._closed:
+            return
         if regions & (Region.LIVE | Region.COMPOSER):
             self.query_one(ActivityPane).sync()
         if regions & Region.WORKSPACE:
@@ -1627,8 +1639,6 @@ class AgentLabApp(App[None]):
                     PlanDecision.APPROVE_DEFAULT: PermissionMode.DEFAULT.value,
                     PlanDecision.APPROVE_ASK: PermissionMode.DEFAULT.value,
                 }[decision]
-                self.runtime.set_permission_mode(next_mode)
-                self.state.footer.mode = next_mode
             result = PlanReviewResult(decision, feedback=message.text, next_permission_mode=next_mode)
         elif request.kind == DecisionKind.PROJECT_TRUST:
             result = message.action == "trust"

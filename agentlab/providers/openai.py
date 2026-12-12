@@ -163,7 +163,7 @@ class ResponsesProvider(LLMProvider):
                 native_assistant_fields=normalized.native_assistant_fields,
             )
         except Exception:
-            if emitted:
+            if emitted or not getattr(run_config, "allow_stream_fallback", True):
                 raise
             response = await self.complete_with_config(messages, tools, model, run_config)
             if response.content:
@@ -176,6 +176,9 @@ class ResponsesProvider(LLMProvider):
             "input": _responses_input(messages, model, self.provider_id, self.connection_id),
             "store": False,
         }
+        cap = getattr(run_config, "request_max_output_tokens", None)
+        if cap is not None:
+            request["max_output_tokens"] = max(1, int(cap))
         response_tools = _responses_tools(tools)
         if response_tools:
             request["tools"] = response_tools

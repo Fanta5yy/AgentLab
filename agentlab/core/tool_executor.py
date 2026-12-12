@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from dataclasses import dataclass, replace
 from pathlib import Path
 from time import monotonic
@@ -20,6 +21,15 @@ from agentlab.shell_errors import is_shell_unavailable_error, is_worktree_head_m
 from agentlab.session_runtime import SessionRuntime
 from agentlab.tools import ToolRegistry, ToolResult, ToolStatus
 from agentlab.tools.base import ToolExecutionContext
+
+
+def _review_context_message(message: dict[str, Any], *, limit: int) -> dict[str, Any]:
+    row = {"role": str(message.get("role") or ""), "content": str(message.get("content") or "")[:limit]}
+    if message.get("tool_calls"):
+        row["tool_calls"] = json.dumps(message["tool_calls"], ensure_ascii=False, default=str)[:limit]
+    if message.get("tool_call_id"):
+        row["tool_call_id"] = str(message["tool_call_id"])
+    return row
 
 
 @dataclass(slots=True)
@@ -326,6 +336,26 @@ class ToolExecutor:
         except Exception as exc:
             return None, ToolResult(ToolStatus.ERROR, f"Invalid arguments for {tool_call.name}: {exc}", {"error_type": "validation_error"})
         workspace = self.sandbox.tool_cwd(self.cwd) if self.sandbox is not None else self.cwd
+        if self.sandbox is not None and hasattr(tool, "map_model_path_for_context"):
+            raw_path = getattr(args, "file_path", None) or getattr(args, "notebook_path", None)
+            if raw_path:
+                mapped = tool.map_model_path_for_context(
+                    str(raw_path),
+                    ToolExecutionContext(cwd=self.cwd, sandbox=self.sandbox, run_config=self.run_config, permission_mode=self.permission_mode),
+                )
+                if mapped != str(raw_path):
+                    tool_call.arguments = {**tool_call.arguments}
+                    field = "file_path" if getattr(args, "file_path", None) else "notebook_path"
+                    tool_call.arguments[field] = mapped
+                    args = tool.args_model.model_validate(tool_call.arguments)
+        from agentlab.permissions import is_active_plan_path
+
+        if is_active_plan_path(
+            getattr(args, "file_path", ""), mode=self.permission_mode, run_config=self.run_config
+        ):
+            # Plan artifacts have their own exact-path authorization and are
+            # outside workspace transactions; the tool handles their write.
+            return None, None
         try:
             if tool_call.name in {"Write", "Edit", "NotebookEdit"}:
                 from agentlab.tools.workspace_files import WorkspaceFileService
@@ -468,13 +498,13 @@ class ToolExecutor:
 
     async def auto_review(self, tool_call, outcome: PermissionOutcome) -> tuple[AutoReviewResult, AutoClassifierAudit | None]:
         if tool_call.name == "Bash" and (
-            outcome.risk == PermissionRisk.UNKNOWN
-            or str(outcome.metadata.get("shell_parse_status") or "ok") in {"too_complex", "invalid_syntax"}
-            or bool(outcome.metadata.get("shell_unknown"))
+            len(str(tool_call.arguments.get("command") or "")) > 4_000
+            or str(outcome.metadata.get("shell_parse_status") or "ok") != "ok"
+            or outcome.metadata.get("shell_analysis_confident") is False
         ):
             return AutoReviewResult(
                 AutoReviewAction.ESCALATE_TO_USER,
-                "Bash AST parsing or semantic classification is unknown; provider auto-review cannot approve it",
+                "Bash syntax or dynamic execution cannot be reliably inspected by auto-review",
                 "Simplify the command into inspectable subcommands or ask the user for approval.",
                 AutoReviewRisk.HIGH,
             ), None
@@ -498,6 +528,7 @@ class ToolExecutor:
             model=context.auto_review_model or getattr(self.run_config, "auto_review_model", "") or self.model,
             timeout_seconds=getattr(self.run_config, "auto_review_timeout_seconds", 20),
             max_context_chars=getattr(self.run_config, "auto_review_max_context_chars", 12_000),
+            run_config=self.run_config,
         )
         recent = self._recent_permission_context()
         result, audit = await reviewer.review(
@@ -517,7 +548,9 @@ class ToolExecutor:
         return result, audit
 
     def _auto_review_requires_human(self, tool_call, outcome: PermissionOutcome) -> bool:
-        if outcome.risk in {PermissionRisk.DANGEROUS, PermissionRisk.MIGRATION, PermissionRisk.UNKNOWN}:
+        if outcome.risk in {PermissionRisk.DANGEROUS, PermissionRisk.MIGRATION}:
+            return True
+        if outcome.risk == PermissionRisk.UNKNOWN and tool_call.name != "Bash":
             return True
         if any(
             outcome.metadata.get(key)
@@ -538,16 +571,75 @@ class ToolExecutor:
 
     def _recent_permission_context(self) -> str:
         try:
-            events = self.session.load()[-12:]
+            messages = self.session.messages()
         except Exception:
             return ""
-        rows: list[str] = []
-        for event in events:
-            payload = getattr(event, "payload", {})
-            content = payload.get("content") if isinstance(payload, dict) else ""
-            if content:
-                rows.append(str(content)[:1_000])
-        return "\n".join(rows)
+        # Runtime/streaming events and hidden reasoning are not authorization.
+        # Reserve separate budgets so tool output cannot crowd out user intent.
+        users = [item for item in messages if item.get("role") == "user"]
+        anchors = ([users[0]] if len(users) > 6 else []) + users[-6:]
+        evidence = [item for item in messages if item.get("role") in {"assistant", "tool"}][-8:]
+        payload = {
+            "workspace": str(self.cwd),
+            "user_requests": [_review_context_message(item, limit=1_000) for item in anchors],
+            "recent_evidence": [_review_context_message(item, limit=600) for item in evidence],
+        }
+        budget = max(1_000, self.run_config.auto_review_max_context_chars)
+        rendered = json.dumps(payload, ensure_ascii=False)
+        while len(rendered) > budget and payload["recent_evidence"]:
+            payload["recent_evidence"].pop(0)
+            rendered = json.dumps(payload, ensure_ascii=False)
+        while len(rendered) > budget and len(payload["user_requests"]) > 2:
+            payload["user_requests"].pop(1)
+            rendered = json.dumps(payload, ensure_ascii=False)
+        if len(rendered) > budget:
+            for item in payload["user_requests"]:
+                item["content"] = item["content"][:budget // 4] + " <truncated>"
+            rendered = json.dumps(payload, ensure_ascii=False)
+        return rendered
+
+    async def approve_execution_request(self, tool_call, decision):
+        """Route runtime-discovered network requests through the same reviewer."""
+
+        context = permission_context_from_run_config(self.run_config, mode=self.permission_mode)
+        policy = effective_permission_policy(context)
+        if not policy.approvals_allowed:
+            return ApprovalDecision.deny()
+        descriptor = describe_tool(tool_name=tool_call.name, arguments=tool_call.arguments)
+        rule = context.rules.match(descriptor=descriptor, arguments=tool_call.arguments, cwd=self.cwd)
+        if rule is not None and rule.action.value == "deny":
+            return ApprovalDecision.deny()
+        explicit_ask = rule is not None and rule.action.value == "ask"
+        if tool_call.arguments.get("domain_approval") and policy.auto_review_enabled and not explicit_ask:
+            report = shell_policy_report(
+                command=str(tool_call.arguments.get("command") or ""),
+                mode=self.permission_mode,
+                cwd=self.cwd,
+                run_config=self.run_config,
+            )
+            if report.outcome.action in {PermissionAction.HARD_DENY, PermissionAction.BLOCKED_BY_MODE, PermissionAction.BLOCKED_BY_SANDBOX}:
+                return ApprovalDecision.deny()
+            outcome = PermissionOutcome(
+                PermissionAction.REVIEW_REQUIRED,
+                f"running command requests network access to {tool_call.arguments.get('host')}",
+                risk=PermissionRisk.NETWORK,
+                metadata={
+                    **report.metadata(),
+                    "shell_domain_approval": True,
+                    "shell_hosts": [str(tool_call.arguments.get("host") or "")],
+                    "shell_observed_host": str(tool_call.arguments.get("host") or ""),
+                },
+            )
+            review, audit = await self.auto_review(tool_call, outcome)
+            self.record_auto_review(tool_call, review, audit)
+            if review.action != AutoReviewAction.ESCALATE_TO_USER:
+                approved = review.action == AutoReviewAction.APPROVE
+                result = ApprovalDecision.approve() if approved else ApprovalDecision.deny()
+                self.remember_approval(tool_call, result, source="auto_reviewer")
+                return result
+        if context.should_avoid_permission_prompts or tool_call.arguments.get("run_in_background") or self.approve is None:
+            return ApprovalDecision.deny()
+        return await self.approve(tool_call, decision)
 
     def _mcp_permission_metadata(self, tool_name: str, arguments: dict) -> dict[str, object]:
         manager = getattr(self.registry, "mcp_manager", None)
@@ -596,6 +688,8 @@ class ToolExecutor:
         if decision.approved:
             self._grant_external_write(tool_call, scope="session" if decision.remember == "session" else "once")
         if tool_call.name == "Bash" and decision.approved:
+            from agentlab.shell_analysis import loopback_ports_for_command
+
             report = shell_policy_report(
                 command=str(tool_call.arguments.get("command") or ""),
                 mode=self.permission_mode,
@@ -606,6 +700,11 @@ class ToolExecutor:
             )
             if not report.sandboxed:
                 return
+            local_ports = loopback_ports_for_command(str(tool_call.arguments.get("command") or ""))
+            if decision.remember == "session":
+                self.run_config.shell_session_allowed_local_ports.update(local_ports)
+            else:
+                self.run_config.shell_call_allowed_local_ports.setdefault(tool_call.id, set()).update(local_ports)
             if decision.remember == "session":
                 self.run_config.shell_session_allowed_domains.update(report.plan.hosts)
             else:
@@ -744,6 +843,7 @@ class ToolExecutor:
 
     def _clear_call_scoped_grants(self, tool_call_id: str) -> None:
         self.run_config.shell_call_allowed_domains.pop(tool_call_id, None)
+        self.run_config.shell_call_allowed_local_ports.pop(tool_call_id, None)
         self.run_config.web_fetch_call_allowed_domains.pop(tool_call_id, None)
         context = permission_context_from_run_config(self.run_config, mode=self.permission_mode)
         retained = tuple(grant for grant in context.external_write_grants if grant.tool_call_id != tool_call_id)
@@ -773,7 +873,7 @@ class ToolExecutor:
             model=self.model,
             run_config=self.run_config,
             permission_mode=self.permission_mode,
-            approve=self.approve,
+            approve=self.approve_execution_request,
             output_limit=self.run_config.tool_output_limit,
             emit_progress=lambda payload: self.emit_progress(step, payload),
             is_cancelled=self.is_cancelled,

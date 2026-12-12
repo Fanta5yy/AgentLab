@@ -8,6 +8,8 @@ import re
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import urlsplit
+from xml.sax.saxutils import escape
 
 from agentlab.storage._atomic import atomic_write_bytes, atomic_write_json
 
@@ -42,9 +44,22 @@ class ShellEnvironmentSnapshot:
         if cache_key in _SNAPSHOT_CACHE:
             return _SNAPSHOT_CACHE[cache_key]
         captured = _capture_login_environment(shell)
+        environment = {**os.environ, **captured}
+        # A fresh login shell does not inherit uv/venv/conda activation. Keep
+        # an explicitly activated interpreter ahead of its discovered PATH.
+        parent_paths = os.environ.get("PATH", "").split(os.pathsep)
+        active_bins: list[str] = []
+        for name in ("VIRTUAL_ENV", "CONDA_PREFIX"):
+            prefix = os.environ.get(name)
+            if prefix and str(Path(prefix) / "bin") in parent_paths:
+                active_bins.append(str(Path(prefix) / "bin"))
+                environment[name] = prefix
+        if active_bins:
+            paths = [*active_bins, *environment.get("PATH", "").split(os.pathsep)]
+            environment["PATH"] = os.pathsep.join(dict.fromkeys(paths))
         snapshot = cls(
             shell=shell if Path(shell).exists() else "/bin/zsh",
-            environment=_scrub_environment({**os.environ, **captured}),
+            environment=_scrub_environment(environment),
             bootstrap=_capture_bootstrap(shell) if trusted_bootstrap else "",
         )
         _SNAPSHOT_CACHE[cache_key] = snapshot
@@ -89,7 +104,7 @@ class ShellEnvironmentSnapshot:
         _persist_snapshot(session, root, snapshot, trusted_bootstrap=trusted_bootstrap)
         return snapshot
 
-    def runtime_env(self, runtime_dir: Path, *, proxy_url: str = "") -> dict[str, str]:
+    def runtime_env(self, runtime_dir: Path, *, proxy_url: str = "", local_network: bool = False) -> dict[str, str]:
         home = runtime_dir / "home"
         temp = runtime_dir / "tmp"
         home.mkdir(parents=True, exist_ok=True)
@@ -117,10 +132,32 @@ class ShellEnvironmentSnapshot:
                     "HTTPS_PROXY": proxy_url,
                     "http_proxy": proxy_url,
                     "https_proxy": proxy_url,
-                    "NO_PROXY": "",
-                    "no_proxy": "",
+                    "NO_PROXY": "localhost,127.0.0.1,::1" if local_network else "",
+                    "no_proxy": "localhost,127.0.0.1,::1" if local_network else "",
                 }
             )
+            # JVM and Maven do not inherit HTTP_PROXY the way curl does.
+            # Keep their home/cache/temp inside the runtime and route public
+            # downloads through the same reviewed domain proxy.
+            proxy = urlsplit(proxy_url)
+            if proxy.hostname and proxy.port:
+                env["JAVA_TOOL_OPTIONS"] = (
+                    f'-Duser.home="{home}" -Djava.io.tmpdir="{temp}" '
+                    "-Djava.net.preferIPv4Stack=true "
+                    f"-Dhttp.proxyHost={proxy.hostname} -Dhttp.proxyPort={proxy.port} "
+                    f"-Dhttps.proxyHost={proxy.hostname} -Dhttps.proxyPort={proxy.port}"
+                )
+                if local_network:
+                    env["JAVA_TOOL_OPTIONS"] += " -Dhttp.nonProxyHosts=localhost|127.0.0.1|[::1]"
+                maven_home = home / ".m2"
+                maven_home.mkdir(exist_ok=True)
+                (maven_home / "settings.xml").write_text(
+                    "<settings><proxies><proxy><id>agentlab-domain-proxy</id>"
+                    "<active>true</active><protocol>http</protocol>"
+                    f"<host>{escape(proxy.hostname)}</host><port>{proxy.port}</port>"
+                    "</proxy></proxies></settings>\n",
+                    encoding="utf-8",
+                )
         return env
 
 

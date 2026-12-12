@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import os
 import shutil
 import subprocess
 import sys
@@ -214,10 +215,32 @@ class SeatbeltBackend:
         )
 
 
-def shell_sandbox_backend(_config: ShellConfig) -> ShellSandboxBackend:
-    """Return the current v1 backend without exposing a permissive fallback."""
+class ContainerBackend:
+    """Use an isolation boundary provisioned by the trusted container launcher.
 
-    return SeatbeltBackend()
+    This is an explicit host contract, not a container detector or fallback.
+    The launcher must use an unprivileged user, drop capabilities, isolate
+    networking and expose only the workspace and session output.
+    """
+
+    def status(self) -> SandboxStatus:
+        available = (sys.platform == "linux" and Path("/.dockerenv").exists()
+                     and os.getenv("AGENTLAB_CONTAINER_SANDBOX") == "1" and os.getuid() != 0)
+        return SandboxStatus("container", available,
+                             "host-provisioned unprivileged container" if available else "no trusted unprivileged container contract",
+                             ("container_filesystem", "isolated_network", "process_groups") if available else (),
+                             "host_provisioned" if available else "not_checked")
+
+    def prepare(self, policy: EffectiveSandboxPolicy, wrapper_path: Path) -> SandboxExecution:
+        if not self.status().available:
+            raise RuntimeError("Container sandbox contract is unavailable")
+        return SandboxExecution(("/bin/zsh", "-df", str(wrapper_path)), True, "container")
+
+
+def shell_sandbox_backend(config: ShellConfig) -> ShellSandboxBackend:
+    """Select an explicit backend; never fall back to an ordinary shell."""
+
+    return ContainerBackend() if config.sandbox_backend == "container" else SeatbeltBackend()
 
 
 def compile_seatbelt_profile(policy: EffectiveSandboxPolicy) -> str:
@@ -252,8 +275,15 @@ def compile_seatbelt_profile(policy: EffectiveSandboxPolicy) -> str:
     for value in policy.config.filesystem.deny_write:
         lines.append(_deny_path("file-write*", _resolve_setting_path(workspace, value)))
     lines.append("(deny network*)")
+    # JVM client sockets bind an ephemeral wildcard address before connecting.
+    # Binding alone grants no communication: inbound remains loopback-only
+    # and outbound remains restricted to the reviewed proxy.
+    lines.append('(allow network-bind)')
+    lines.append('(allow network-inbound (local ip "localhost:*"))')
     if policy.proxy_port:
         lines.append(f'(allow network-outbound (remote ip "localhost:{policy.proxy_port}"))')
+    for port in policy.report.approved_local_ports:
+        lines.append(f'(allow network-outbound (remote ip "localhost:{port}"))')
     return "\n".join(lines) + "\n"
 
 

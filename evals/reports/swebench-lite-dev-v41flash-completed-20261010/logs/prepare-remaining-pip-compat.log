@@ -1,0 +1,100 @@
+已固定 Lite dev 数据：11/23 题，revision 6ec7bb89b934。
+准备 Docker 环境：pylint-dev__astroid-1978
+$ python -c 'import sys; print(sys.executable)'
+exit=0
+
+STDOUT:
+/opt/miniconda3/envs/testbed/bin/python
+
+STDERR:
+
+准备 Docker 环境：pylint-dev__astroid-1333
+$ python -c 'import sys; print(sys.executable)'
+exit=0
+
+STDOUT:
+/opt/miniconda3/envs/testbed/bin/python
+
+STDERR:
+
+准备 Docker 环境：pylint-dev__astroid-1196
+$ python -c 'import sys; print(sys.executable)'
+exit=0
+
+STDOUT:
+/opt/miniconda3/envs/testbed/bin/python
+
+STDERR:
+
+准备 Docker 环境：pylint-dev__astroid-1866
+$ python -c 'import sys; print(sys.executable)'
+exit=0
+
+STDOUT:
+/opt/miniconda3/envs/testbed/bin/python
+
+STDERR:
+
+准备 Docker 环境：pylint-dev__astroid-1268
+$ python -c 'import sys; print(sys.executable)'
+exit=0
+
+STDOUT:
+/opt/miniconda3/envs/testbed/bin/python
+
+STDERR:
+
+准备 Docker 环境：pyvista__pyvista-4315
+$ python -c 'import sys; print(sys.executable)'
+exit=0
+
+STDOUT:
+/opt/miniconda3/envs/testbed/bin/python
+
+STDERR:
+
+准备 Docker 环境：pydicom__pydicom-1694
+$ python -c 'import sys; print(sys.executable)'
+exit=0
+
+STDOUT:
+/opt/miniconda3/envs/testbed/bin/python
+
+STDERR:
+
+准备 Docker 环境：pydicom__pydicom-1413
+$ python -c 'import sys; print(sys.executable)'
+exit=0
+
+STDOUT:
+/opt/miniconda3/envs/testbed/bin/python
+
+STDERR:
+
+准备 Docker 环境：pydicom__pydicom-901
+$ python -c 'import sys; print(sys.executable)'
+exit=0
+
+STDOUT:
+/opt/miniconda3/envs/testbed/bin/python
+
+STDERR:
+
+准备 Docker 环境：pydicom__pydicom-1139
+$ python -c 'import sys; print(sys.executable)'
+exit=0
+
+STDOUT:
+/opt/miniconda3/envs/testbed/bin/python
+
+STDERR:
+
+准备 Docker 环境：pydicom__pydicom-1256
+$ python -c 'import sys; print(sys.executable)'
+exit=0
+
+STDOUT:
+/opt/miniconda3/envs/testbed/bin/python
+
+STDERR:
+

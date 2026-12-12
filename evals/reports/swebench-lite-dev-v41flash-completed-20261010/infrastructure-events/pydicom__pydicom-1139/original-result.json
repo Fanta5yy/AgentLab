@@ -1,0 +1,6 @@
+{
+  "error": "500 Server Error for http+docker://localhost/v1.52/images/agentlab-swe-runtime:x86_64-3d2a69ff3426023d14c6/json: Internal Server Error (\"rpc error: code = Unknown desc = blob sha256:dc0bb2cc19d174c55b7260b9c9f1d8fa1f65dde2d36867eda516c4e6860ae725 expected at /var/lib/desktop-containerd/daemon/io.containerd.content.v1.content/blobs/sha256/dc0bb2cc19d174c55b7260b9c9f1d8fa1f65dde2d36867eda516c4e6860ae725: open /var/lib/desktop-containerd/daemon/io.containerd.content.v1.content/blobs/sha256/dc0bb2cc19d174c55b7260b9c9f1d8fa1f65dde2d36867eda516c4e6860ae725: input/output error\")",
+  "instance_id": "pydicom__pydicom-1139",
+  "resolved": null,
+  "status": "environment_error"
+}

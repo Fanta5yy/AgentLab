@@ -1,0 +1,80 @@
+[
+  {
+    "name": "agentlab-swe-c031585166543dfae338",
+    "ours": true,
+    "returncode": 0,
+    "output": "f23c16dba1c59031fc7c2f109685a0241cffb2bbe50fce7c89649b6c69b6b714\n"
+  },
+  {
+    "name": "agentlab-swe-c031585166543dfae338-relay",
+    "ours": true,
+    "returncode": 0,
+    "output": "e122732840b26c77aa1e5e9577307363f2c1632c045c9359584b999535d7bedb\n"
+  },
+  {
+    "name": "expertplatform-current-retrieval-regression-20261008-db",
+    "ours": false,
+    "returncode": 0,
+    "output": "d497ce5a7b3376b7a46dcc40fdd380c734fd573b77adbb83f98964b7192cbef8\n"
+  },
+  {
+    "name": "planning-e2e-backend-1",
+    "ours": false,
+    "returncode": 0,
+    "output": "aede98ff1512a9639c5138cb2a1882392fcf59a48513dbb9beea703b20bd5963\n"
+  },
+  {
+    "name": "planning-e2e-frontend-1",
+    "ours": false,
+    "returncode": 0,
+    "output": "c6f7d1ac4c7c83f35eb33c5fbb299a6b2378e8a16dea82108c04e97e9f94e089\n"
+  },
+  {
+    "name": "planning-e2e-db-1",
+    "ours": false,
+    "returncode": 0,
+    "output": "6d5f347916c0f9e6afcae6596ecaf391c5c8547e3693526cee29e7dadbfd48d5\n"
+  },
+  {
+    "name": "expertplatform-v2-smoke-frontend-1",
+    "ours": false,
+    "returncode": 0,
+    "output": "true\n"
+  },
+  {
+    "name": "expertplatform-v2-smoke-backend-1",
+    "ours": false,
+    "returncode": 0,
+    "output": "true\n"
+  },
+  {
+    "name": "expertplatform-v2-smoke-db-1",
+    "ours": false,
+    "returncode": 0,
+    "output": "true\n"
+  },
+  {
+    "name": "expert-platform-postgres-eval",
+    "ours": false,
+    "returncode": 0,
+    "output": "06652a405081a903dd4ffc08baafae2a47ac119579730cc13e38a11e5b126f52\n"
+  },
+  {
+    "name": "wechatmonitor-postgres-1",
+    "ours": false,
+    "returncode": 0,
+    "output": "true\n"
+  },
+  {
+    "name": "wechatmonitor-redis-1",
+    "ours": false,
+    "returncode": 0,
+    "output": "true\n"
+  },
+  {
+    "name": "wechatmonitor-postgres-backup-1",
+    "ours": false,
+    "returncode": 0,
+    "output": "true\n"
+  }
+]

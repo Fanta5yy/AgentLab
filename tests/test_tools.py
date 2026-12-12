@@ -110,6 +110,62 @@ async def test_read_and_write_file_tools(tmp_path: Path, workspace_tool_context:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("target_kind", ["external", "parent_symlink", "child_symlink", "control_path"])
+async def test_worktree_path_mapping_does_not_bypass_guard(tmp_path: Path, target_kind: str) -> None:
+    from agentlab.core.sandbox import GitWorktreeSandbox
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    outside = tmp_path / "sentinel.txt"
+    outside.write_text("dummy\n")
+    session = SessionRuntime(workspace)
+    sandbox = GitWorktreeSandbox(cwd=workspace, session=session, run_id="guard")
+    sandbox.path.mkdir(parents=True)
+    sandbox.active = True
+    registry = create_default_registry(workspace)
+    ctx = ToolExecutionContext(cwd=workspace, session=session, sandbox=sandbox, permission_mode="default", run_config=AgentRunConfig())
+    if target_kind == "external":
+        path = outside
+    elif target_kind == "parent_symlink":
+        path = workspace / "link.txt"
+        path.symlink_to(outside)
+    elif target_kind == "child_symlink":
+        path = workspace / "link.txt"
+        (sandbox.path / "link.txt").symlink_to(outside)
+    else:
+        path = workspace / ".git/config"
+        (sandbox.path / ".git").mkdir()
+        (sandbox.path / ".git/config").write_text("dummy config\n")
+    try:
+        if target_kind == "control_path":
+            result = await registry.run_validated("Read", {"file_path": str(path)}, ctx)
+            assert result.status == ToolStatus.DENIED
+        else:
+            result = await registry.run_validated("Write", {"file_path": str(path), "content": "escape"}, ctx)
+            assert result.status in {ToolStatus.DENIED, ToolStatus.ERROR}
+        assert outside.read_text() == "dummy\n"
+    finally:
+        session.close()
+
+
+def test_worktree_path_mapping_only_applies_after_activation(tmp_path: Path) -> None:
+    from agentlab.core.sandbox import GitWorktreeSandbox
+
+    session = SessionRuntime(tmp_path)
+    sandbox = GitWorktreeSandbox(cwd=tmp_path, session=session, run_id="inactive")
+    ctx = ToolExecutionContext(sandbox=sandbox)
+    read = create_default_registry(tmp_path).get("Read")
+    assert read is not None
+    try:
+        path = str(tmp_path / "source.txt")
+        assert read.map_model_path_for_context(path, ctx) == path
+        sandbox.active = True
+        assert read.map_model_path_for_context(path, ctx) == str(sandbox.path / "source.txt")
+    finally:
+        session.close()
+
+
+@pytest.mark.asyncio
 async def test_apply_patch_supports_multi_file_add_update_delete_and_move(tmp_path: Path, workspace_tool_context: ToolExecutionContext) -> None:
     registry = create_default_registry(tmp_path)
     (tmp_path / "old.txt").write_text("before\n", encoding="utf-8")
@@ -379,6 +435,31 @@ async def test_read_tool_result_requires_exact_content_addressed_ref(tmp_path: P
     assert result.content.startswith("status=ok")
     assert short.status == ToolStatus.ERROR
     assert short.metadata["error_type"] == "artifact_path_invalid"
+
+
+@pytest.mark.asyncio
+async def test_read_tool_result_routes_transcript_misuse_to_read_artifact(tmp_path: Path) -> None:
+    from agentlab.session_runtime import SessionRuntime
+
+    registry = create_default_registry(tmp_path)
+    session = SessionRuntime(tmp_path)
+    child = session.agent_store("agent-1")
+    child.append_message({"role": "assistant", "content": "inspected workspace"})
+    child.close()
+    ctx = ToolExecutionContext(session=session)
+
+    wrong = await registry.run_validated("read_tool_result", {"path": "subagents/agent-1.jsonl"}, ctx)
+    assert wrong.status == ToolStatus.ERROR
+    assert wrong.metadata["error_type"] == "artifact_path_invalid"
+    assert "read_artifact" in wrong.metadata["model_content"]
+    assert "subagents/<agent-id>.jsonl" in wrong.metadata["model_content"]
+    assert wrong.metadata["retryable"] is False
+    assert "read_artifact" in registry.get("read_tool_result").schema()["function"]["description"]
+
+    recovered = await registry.run_validated("read_artifact", {"ref": "subagents/agent-1.jsonl"}, ctx)
+    assert recovered.status == ToolStatus.OK
+    assert "inspected workspace" in recovered.content
+    session.close()
 
 
 @pytest.mark.asyncio
@@ -1272,6 +1353,8 @@ async def test_grep_head_limit_and_offset_page_results(tmp_path: Path, workspace
     assert second.metadata["match_count"] == 10
     assert second.metadata["applied_offset"] == 10
     assert set(second.metadata["matches"]).isdisjoint(set(first.metadata["matches"]))
+    assert [Path(item).name for item in first.metadata["matches"]] == [f"f{i:03d}.py" for i in range(10)]
+    assert [Path(item).name for item in second.metadata["matches"]] == [f"f{i:03d}.py" for i in range(10, 20)]
 
 
 @pytest.mark.asyncio

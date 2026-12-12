@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from math import exp
 from dataclasses import replace
@@ -464,8 +465,21 @@ class TranscriptView(VerticalScroll):
         self.widgets: dict[str, TranscriptEntryWidget] = {}
         self._visible_order: list[str] = []
         self._transcript: TranscriptState | None = None
+        self._sync_lock = asyncio.Lock()
 
     async def sync(self, *, follow: bool | None = None) -> None:
+        async with self._sync_lock:
+            update = asyncio.create_task(self._sync(follow=follow))
+            try:
+                await asyncio.shield(update)
+            except asyncio.CancelledError:
+                # A run interruption must finish pending DOM mutations before
+                # releasing the lock, otherwise the cache retains unmounted
+                # widgets and the next refresh cannot reorder them.
+                await update
+                raise
+
+    async def _sync(self, *, follow: bool | None = None) -> None:
         transcript = self.state.displayed_transcript()
         if transcript is not self._transcript:
             for widget in self.widgets.values():
@@ -1163,6 +1177,17 @@ class PromptFrame(Horizontal):
         editor.set_class(state.composer.vim_mode == VimMode.NORMAL, "vim-normal")
 
 
+class DecisionEditor(TextArea):
+    class Submitted(Message):
+        pass
+
+    async def on_key(self, event: events.Key) -> None:
+        if event.key == "enter":
+            event.stop()
+            event.prevent_default()
+            self.post_message(self.Submitted())
+
+
 class DecisionPanel(Vertical):
     can_focus = True
 
@@ -1183,12 +1208,13 @@ class DecisionPanel(Vertical):
         self._questions: list[dict[str, Any]] = []
         self._q_index: int = 0
         self._selections: dict[int, list[str]] = {}
+        self._custom_answers: dict[int, str] = {}
 
     def compose(self) -> ComposeResult:
         yield Static("", id="decision-title")
         yield Static("", id="decision-body")
         yield Static("", id="decision-options")
-        yield TextArea("", id="decision-editor", compact=True, soft_wrap=True, show_line_numbers=False)
+        yield DecisionEditor("", id="decision-editor", compact=True, soft_wrap=True, show_line_numbers=False)
         yield Static("", id="decision-hint")
 
     def sync(self, request: DecisionRequest | None) -> None:
@@ -1204,6 +1230,7 @@ class DecisionPanel(Vertical):
             self._questions = _question_payloads(request.payload) if request.kind == DecisionKind.QUESTION else []
             self._q_index = 0
             self._selections = {}
+            self._custom_answers = {}
         if request.kind == DecisionKind.QUESTION:
             title, body, self._actions = self._question_view(request)
         else:
@@ -1249,6 +1276,8 @@ class DecisionPanel(Vertical):
     async def on_key(self, event: events.Key) -> None:
         if self.request is None or not self._actions:
             return
+        if self.query_one("#decision-editor", TextArea).has_focus:
+            return
         if event.key in {"up", "down"}:
             event.stop()
             delta = -1 if event.key == "up" else 1
@@ -1260,6 +1289,7 @@ class DecisionPanel(Vertical):
             index = int(event.character or "0") - 1
             if 0 <= index < len(self._actions):
                 event.stop()
+                event.prevent_default()
                 self.state.composer.decision_index = index
                 await self._choose()
             return
@@ -1267,6 +1297,10 @@ class DecisionPanel(Vertical):
             event.stop()
             event.prevent_default()
             await self._choose()
+
+    async def on_decision_editor_submitted(self, message: DecisionEditor.Submitted) -> None:
+        message.stop()
+        await self._choose()
 
     async def on_click(self, event: events.Click) -> None:
         if self.request is None or not self._actions:
@@ -1282,7 +1316,7 @@ class DecisionPanel(Vertical):
             return
         label, action = self._actions[self.state.composer.decision_index]
         editor = self.query_one("#decision-editor", TextArea)
-        if self._needs_feedback(action) and not self.state.composer.decision_feedback and not self._always_needs_text(action):
+        if self._needs_feedback(action) and not editor.has_focus:
             self.state.composer.decision_feedback = True
             self._sync_options()
             self.call_after_refresh(editor.focus)
@@ -1310,6 +1344,7 @@ class DecisionPanel(Vertical):
             self._reload_question()
             return
         if action in {"pick", "toggle"}:
+            self._custom_answers.pop(self._q_index, None)
             clean = label[2:] if label.startswith("✓ ") else label
             question = self._questions[self._q_index] if self._questions else {}
             if question.get("multiSelect"):
@@ -1331,7 +1366,10 @@ class DecisionPanel(Vertical):
             self._finish_question()
             return
         if action == "submit_custom":
-            self._finish_question(custom=value or "")
+            if value:
+                self._custom_answers[self._q_index] = value
+                self._selections.pop(self._q_index, None)
+                self._advance_question()
             return
 
     def _question_view(self, request: DecisionRequest) -> tuple[str, str, list[tuple[str, str]]]:
@@ -1344,8 +1382,6 @@ class DecisionPanel(Vertical):
         multi = bool(question.get("multiSelect"))
         selected = set(self._selections.get(index, []))
         actions: list[tuple[str, str]] = []
-        if index > 0:
-            actions.append(("← Previous question", "back"))
         for option in options:
             if multi:
                 actions.append((("✓ " if option in selected else "") + option, "toggle"))
@@ -1354,6 +1390,8 @@ class DecisionPanel(Vertical):
         if multi:
             actions.append(("Confirm selection", "confirm"))
         actions.append(("Type another answer", "submit_custom"))
+        if index > 0:
+            actions.append(("← Previous question", "back"))
         actions.append(("Cancel", "cancel"))
         header = str(question.get("header") or "")
         body = f"[{header}] {question.get('question', '')}" if header else str(question.get("question", ""))
@@ -1368,7 +1406,9 @@ class DecisionPanel(Vertical):
         self.query_one("#decision-body", Static).update(Text(body, style=colors.text))
         self.state.composer.decision_index = 0
         self.state.composer.decision_feedback = False
+        self.query_one("#decision-editor", TextArea).load_text(self._custom_answers.get(self._q_index, ""))
         self._sync_options()
+        self.call_after_refresh(self.focus)
 
     def _advance_question(self) -> None:
         if self._q_index + 1 >= len(self._questions):
@@ -1377,14 +1417,14 @@ class DecisionPanel(Vertical):
         self._q_index += 1
         self._reload_question()
 
-    def _finish_question(self, custom: str = "") -> None:
+    def _finish_question(self) -> None:
         if self.request is None:
             return
         answers: list[dict[str, Any]] = []
         for index, question in enumerate(self._questions):
-            if custom and index == self._q_index:
+            if index in self._custom_answers:
                 selected: list[str] = []
-                answer = custom
+                answer = self._custom_answers[index]
             else:
                 selected = self._selections.get(index, [])
                 answer = ", ".join(selected)

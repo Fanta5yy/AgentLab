@@ -1,0 +1,65 @@
+{
+  "sqlfluff__sqlfluff-1625": {
+    "phase": "diagnostic",
+    "category": "修改不完整 / 测试未通过",
+    "observation": "候选修改经过多次本地测试，但官方 FAIL_TO_PASS 中 CLI 用例仍失败。正式 Verification 也看到了该失败，却将既有测试期望视为应被新行为废弃并允许完成；候选没有同步修复或更新该测试。",
+    "source": "仅使用 Agent 生成的补丁、其 transcript/Verification 决策和官方测试结果；未读取参考修复。",
+    "runtime_conclusion": "未发现文件编辑、补丁导出或测试执行丢失；是否存在可推广的验收判断问题，要结合全部失败样本再决定。"
+  },
+  "sqlfluff__sqlfluff-1517": {
+    "phase": "diagnostic",
+    "category": "修改不完整 / 测试未通过",
+    "observation": "候选将多分号引发的 RuntimeError 修为正常解析错误，本地多个测试集通过；官方新增多分号用例仍失败。Issue 正文对忽略多余分号还是触发规则没有明确选择，不能把模型的自述等同于官方验收通过。",
+    "source": "仅使用公开 issue、Agent 生成补丁/最终文本和官方测试状态；未读取参考修复。",
+    "runtime_conclusion": "未发现搜索、编辑、测试或导出链路失效；这属于候选修改未满足官方测试。"
+  },
+  "marshmallow-code__marshmallow-1359": {
+    "phase": "diagnostic",
+    "category": "Infrastructure Error",
+    "observation": "relay 在第11次客户端请求时 DNS gaierror；前10次成功，用量未知。用户随后要求全部23题取得二元判定，因此修复后从新环境补跑，原始attempt与费用上界保留。",
+    "runtime_conclusion": "传输层修复仅重试发送 HTTP 前的 DNS 连接，不补调已发出模型请求。"
+  },
+  "pvlib__pvlib-python-1707": {
+    "phase": "diagnostic",
+    "category": "已修复的 Infrastructure Error",
+    "observation": "原官方镜像装入 NumPy 2，pytest 在导入阶段退出。统一 numpy<2 环境修复后，同一模型补丁原样重评 resolved，无额外模型请求。",
+    "runtime_conclusion": "依赖兼容问题；已做原始基线校准。旧判定与新判定独立留档。"
+  },
+  "pvlib__pvlib-python-1072": {
+    "phase": "diagnostic",
+    "category": "已修复的 Infrastructure Error",
+    "observation": "原官方镜像装入 NumPy 2，pytest 在导入阶段退出。统一 numpy<2 环境修复后，同一模型补丁原样重评 resolved，无额外模型请求。",
+    "runtime_conclusion": "依赖兼容问题；已做原始基线校准。旧判定与新判定独立留档。"
+  },
+  "pylint-dev__astroid-1978": {
+    "phase": "diagnostic",
+    "category": "测试未通过",
+    "observation": "模型修改raw_building一处成员查询的warning抑制。本地相关套件279passed、21skipped、1xfailed，Verification据此允许finish；官方原有12项回归通过，新增捕获输出用例失败。",
+    "runtime_conclusion": "未发现补丁丢失、工具执行丢失或预算提前终止；修改未满足官方新增测试。没有读取参考修复，不能确定更具体根因。"
+  },
+  "pylint-dev__astroid-1333": {
+    "phase": "diagnostic",
+    "category": "超预算 / timeout",
+    "observation": "57次真实模型请求，累计输入3758543、输出70008token；已知估算7.4193CNY，下一请求的保守预留超过统一token/费用预算，因此停止。最后一次本地相关测试75passed，官方补丁未解决新增用例。",
+    "runtime_conclusion": "统一预算正常生效；不是基础设施故障，不提高该题预算、不补跑。该停止码可能表示保守费用预留，而非已经实际花完10CNY。"
+  },
+  "pylint-dev__astroid-1268": {
+    "phase": "diagnostic",
+    "category": "测试未通过",
+    "observation": "模型新增Unknown节点的字符串输出分支，选择返回Unknown文本。相关本地测试137passed/5skipped；官方原有91项回归通过，但新增as_string_unknown用例失败。",
+    "runtime_conclusion": "20次请求正常finish，无权限拒绝/补丁丢失/预算中断。官方新增行为没有满足；未读参考修复，不推断具体期望输出。"
+  },
+  "pydicom__pydicom-901": {
+    "phase": "diagnostic",
+    "category": "测试未通过",
+    "observation": "存储恢复后的首次有效作答完成36次模型请求，正常success结束；官方FAIL_TO_PASS 1项通过、4项失败，无环境异常。现有证据只能确认候选未满足验收，不能猜测更细根因。",
+    "source": "仅使用生成记录和官方测试状态；未读取参考修复。",
+    "runtime_conclusion": "有效模型失败；不重跑，不提高预算。"
+  },
+  "pydicom__pydicom-1139": {
+    "phase": "diagnostic",
+    "category": "测试未通过",
+    "observation": "存储恢复后的首次有效作答正常结束，14次模型请求；官方测试统计：{'FAIL_TO_FAIL': {'failure': 0, 'success': 0}, 'FAIL_TO_PASS': {'failure': 1, 'success': 2}, 'PASS_TO_FAIL': {'failure': 0, 'success': 0}, 'PASS_TO_PASS': {'failure': 0, 'success': 38}}。未出现环境异常，保留候选未满足验收的失败判定，不根据有限状态猜测根因。",
+    "runtime_conclusion": "有效模型失败；不重跑，不提高预算。"
+  }
+}

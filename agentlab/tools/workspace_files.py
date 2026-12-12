@@ -13,6 +13,7 @@ from pathlib import Path
 from agentlab.permissions import (
     PermissionMode,
     effective_permission_policy,
+    is_active_plan_path,
     is_sensitive_path,
     permission_context_from_run_config,
     sensitive_path_reason,
@@ -51,6 +52,12 @@ class WorkspaceFileService:
             raise ValueError(f"file_path must be an absolute path: {value}")
         candidate = raw if raw.is_absolute() else self.workspace / raw
         resolved = candidate.resolve(strict=False)
+        if is_active_plan_path(
+            resolved,
+            mode=getattr(ctx, "permission_mode", PermissionMode.DEFAULT),
+            run_config=getattr(ctx, "run_config", None),
+        ):
+            return FileTarget(resolved, resolved.parent, resolved.name, f"plan:{resolved}", additional_directory=True)
         try:
             relative = resolved.relative_to(self.workspace)
         except ValueError:

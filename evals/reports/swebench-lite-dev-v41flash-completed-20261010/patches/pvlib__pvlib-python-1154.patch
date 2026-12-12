@@ -1,0 +1,37 @@
+diff --git a/pvlib/irradiance.py b/pvlib/irradiance.py
+index 6580030..36deea7 100644
+--- a/pvlib/irradiance.py
++++ b/pvlib/irradiance.py
+@@ -886,10 +886,15 @@ def reindl(surface_tilt, surface_azimuth, dhi, dni, ghi, dni_extra,
+     # these are the () and [] sub-terms of the second term of eqn 8
+     term1 = 1 - AI
+     term2 = 0.5 * (1 + tools.cosd(surface_tilt))
+-    term3 = 1 + np.sqrt(HB / ghi) * (tools.sind(0.5 * surface_tilt) ** 3)
++    # use 1 in place of a zero GHI to avoid a division by zero; the
++    # resulting sky diffuse irradiance is zeroed below instead
++    term3 = 1 + np.sqrt(HB / (ghi + (ghi == 0))) * (
++        tools.sind(0.5 * surface_tilt) ** 3)
+ 
+     sky_diffuse = dhi * (AI * Rb + term1 * term2 * term3)
+     sky_diffuse = np.maximum(sky_diffuse, 0)
++    # the sky diffuse irradiance is zero when there is no global irradiance
++    sky_diffuse = sky_diffuse * (ghi != 0)
+ 
+     return sky_diffuse
+ 
+diff --git a/pvlib/tests/test_irradiance.py b/pvlib/tests/test_irradiance.py
+index dd914eb..5fc6bfa 100644
+--- a/pvlib/tests/test_irradiance.py
++++ b/pvlib/tests/test_irradiance.py
+@@ -202,8 +202,9 @@ def test_reindl(irrad_data, ephem_data, dni_et):
+     result = irradiance.reindl(
+         40, 180, irrad_data['dhi'], irrad_data['dni'], irrad_data['ghi'],
+         dni_et, ephem_data['apparent_zenith'], ephem_data['azimuth'])
+-    # values from matlab 1.4 code
+-    assert_allclose(result, [np.nan, 27.9412, 104.1317, 34.1663], atol=1e-4)
++    # values from matlab 1.4 code, except the first value which is zero
++    # because GHI is zero
++    assert_allclose(result, [0, 27.9412, 104.1317, 34.1663], atol=1e-4)
+ 
+ 
+ def test_king(irrad_data, ephem_data):

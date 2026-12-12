@@ -1,0 +1,4 @@
+id = "multi_agent"
+title = "委派边界审查后实现温度摘要"
+allowed_paths = ["weather/units.py", "weather/summary.py"]
+mechanism = "multi_agent"

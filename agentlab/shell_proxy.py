@@ -52,6 +52,7 @@ class DomainProxy:
     on_decision: DomainDecisionSink | None = None
     blocked_hosts: set[str] = field(default_factory=set)
     server: asyncio.AbstractServer | None = None
+    _approval_locks: dict[str, asyncio.Lock] = field(default_factory=dict, repr=False)
 
     async def start(self) -> None:
         self.server = await asyncio.start_server(self._handle, "127.0.0.1", 0)
@@ -132,11 +133,15 @@ class DomainProxy:
 
     async def _allowed(self, host: str) -> bool:
         host = normalize_domain(host)
+        async with self._approval_locks.setdefault(host, asyncio.Lock()):
+            return await self._allowed_locked(host)
+
+    async def _allowed_locked(self, host: str) -> bool:
         decision = self.policy.decision(host)
         if decision == "allow":
             self._emit(host, "allow")
             return True
-        if decision == "deny" or not self.interactive or self.request_approval is None:
+        if host in self.blocked_hosts or decision == "deny" or not self.interactive or self.request_approval is None:
             self.blocked_hosts.add(host)
             self._emit(host, "deny")
             return False

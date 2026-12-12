@@ -333,6 +333,9 @@ class AgentRunConfig:
     single_item_token_limit: int = SINGLE_ITEM_TOKEN_LIMIT
     tool_result_token_limit: int = TOOL_RESULT_TOKEN_LIMIT
     reserved_output_tokens: int = RESERVED_OUTPUT_TOKENS
+    # Optional transport cap, separate from the cumulative run budget.
+    request_max_output_tokens: int | None = None
+    allow_stream_fallback: bool = True
     compact_summary_reserved_tokens: int = 20_000
     auto_compact_buffer_tokens: int = 13_000
     warning_buffer_tokens: int = 20_000
@@ -361,6 +364,8 @@ class AgentRunConfig:
     shell_config: Any | None = None
     shell_session_allowed_domains: set[str] = field(default_factory=set)
     shell_call_allowed_domains: dict[str, set[str]] = field(default_factory=dict)
+    shell_session_allowed_local_ports: set[int] = field(default_factory=set)
+    shell_call_allowed_local_ports: dict[str, set[int]] = field(default_factory=dict)
     # Web Fetch grants are deliberately separate from Shell egress grants.
     # They authorize only an unauthenticated public GET handled by web_fetch.
     web_fetch_session_allowed_domains: set[str] = field(default_factory=set)

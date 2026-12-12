@@ -70,16 +70,16 @@ def main(
     model: str | None = typer.Option(None, "--model", "-m", help="Provider-qualified or unique catalog model override for this launch."),
     agent: str | None = typer.Option(None, "--agent", help="Use a named subagent profile for the whole session."),
     agents: list[Path] | None = typer.Option(None, "--agents", help="Session-only agent profile Markdown file or directory; repeatable."),
-    permission_mode: PermissionMode = typer.Option(
-        PermissionMode.DEFAULT,
+    permission_mode: PermissionMode | None = typer.Option(
+        None,
         "--permission-mode",
-        help="Initial permission mode.",
+        help="Initial permission mode (defaults to auto unless settings override it).",
         case_sensitive=False,
     ),
     resume: Optional[str] = typer.Option(None, "--resume", help="Resume a session id."),
     continue_session: bool = typer.Option(False, "--continue", help="Continue the most recently updated v10 session for this workspace."),
     debug: bool = typer.Option(False, "--debug", help="Show provider/tool debug details in the transcript."),
-    shell_sandbox_backend: ShellSandboxBackend | None = typer.Option(None, "--shell-sandbox-backend", help="Shell sandbox backend override: seatbelt."),
+    shell_sandbox_backend: ShellSandboxBackend | None = typer.Option(None, "--shell-sandbox-backend", help="Shell sandbox backend override: seatbelt or trusted container."),
     dangerously_skip_permissions: bool = typer.Option(False, "--dangerously-skip-permissions", help="Disable approvals and the Shell sandbox for this session."),
 ) -> None:
     """Launch the terminal UI."""

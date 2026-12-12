@@ -1,0 +1,33 @@
+diff --git a/src/sqlfluff/rules/L031.py b/src/sqlfluff/rules/L031.py
+index 838c6ce..b64699c 100644
+--- a/src/sqlfluff/rules/L031.py
++++ b/src/sqlfluff/rules/L031.py
+@@ -157,6 +157,16 @@ class Rule_L031(BaseRule):
+             self._filter_table_expressions(base_table, from_expression_elements)
+         )
+ 
++        # Does this select statement contain a join? If not, an alias which is
++        # actually referenced is not part of a join condition and should not
++        # be flagged (there is nothing to disambiguate).
++        from_clause = segment.get_child("from_clause")
++        from_expressions = from_clause.get_children("from_expression")
++        has_join = len(from_expressions) > 1 or any(
++            from_expression.get_child("join_clause")
++            for from_expression in from_expressions
++        )
++
+         # How many times does each table appear in the FROM clause?
+         table_counts = Counter(ai.table_ref.raw for ai in to_check)
+ 
+@@ -196,6 +206,11 @@ class Rule_L031(BaseRule):
+                 if used_alias_ref.raw == alias_name and exp_ref.get_child("dot"):
+                     ids_refs.append(used_alias_ref)
+ 
++            # If there is no join, a referenced alias is not part of a join
++            # condition, so there is nothing to avoid. Leave it alone.
++            if ids_refs and not has_join:
++                continue
++
+             # Fixes for deleting ` as sth` and for editing references to aliased tables
+             fixes = [
+                 *[

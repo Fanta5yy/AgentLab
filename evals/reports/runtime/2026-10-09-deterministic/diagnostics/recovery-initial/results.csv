@@ -1,0 +1,2 @@
+category,case,trial,status,failure,details
+recovery,after_side_effect,1,fail,"AssertionError: 最终 Outcome 与 baseline 不一致：{'tree_hash': True, 'git_diff': True, 'tasks': True, 'plan': True, 'finish': True, 'final_text': True, 'effect_count': True, 'successful_tool_names': False, 'agents': True}",{}

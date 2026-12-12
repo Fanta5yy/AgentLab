@@ -1,0 +1,54 @@
+                                                                                
+ Usage: agentlab [OPTIONS] COMMAND [ARGS]...                                    
+                                                                                
+ AgentLab: a Claude Code-inspired terminal coding agent.                        
+                                                                                
+╭─ Options ────────────────────────────────────────────────────────────────────╮
+│ --cwd                           DIRECTORY              Workspace directory   │
+│                                                        AgentLab can operate  │
+│                                                        in.                   │
+│                                                        [default:             │
+│                                                        /Users/yangshijie/Pr… │
+│ --model                 -m      TEXT                   Provider-qualified or │
+│                                                        unique catalog model  │
+│                                                        override for this     │
+│                                                        launch.               │
+│ --agent                         TEXT                   Use a named subagent  │
+│                                                        profile for the whole │
+│                                                        session.              │
+│ --agents                        PATH                   Session-only agent    │
+│                                                        profile Markdown file │
+│                                                        or directory;         │
+│                                                        repeatable.           │
+│ --permission-mode               [default|acceptedits|  Initial permission    │
+│                                 plan|auto]             mode.                 │
+│                                                        [default: default]    │
+│ --resume                        TEXT                   Resume a session id.  │
+│ --continue                                             Continue the most     │
+│                                                        recently updated v10  │
+│                                                        session for this      │
+│                                                        workspace.            │
+│ --debug                                                Show provider/tool    │
+│                                                        debug details in the  │
+│                                                        transcript.           │
+│ --shell-sandbox-backe…          [seatbelt|container]   Shell sandbox backend │
+│                                                        override: seatbelt or │
+│                                                        trusted container.    │
+│ --dangerously-skip-pe…                                 Disable approvals and │
+│                                                        the Shell sandbox for │
+│                                                        this session.         │
+│ --install-completion                                   Install completion    │
+│                                                        for the current       │
+│                                                        shell.                │
+│ --show-completion                                      Show completion for   │
+│                                                        the current shell, to │
+│                                                        copy it or customize  │
+│                                                        the installation.     │
+│ --help                                                 Show this message and │
+│                                                        exit.                 │
+╰──────────────────────────────────────────────────────────────────────────────╯
+╭─ Commands ───────────────────────────────────────────────────────────────────╮
+│ cleanup-legacy  Dry-run or remove workspace-local state that current         │
+│                 sessions no longer use.                                      │
+╰──────────────────────────────────────────────────────────────────────────────╯
+

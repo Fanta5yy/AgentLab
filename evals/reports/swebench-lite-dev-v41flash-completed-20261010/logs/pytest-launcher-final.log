@@ -1,0 +1,114 @@
+........................................................................ [  8%]
+........................................................................ [ 16%]
+........................................................................ [ 24%]
+........................................................................ [ 33%]
+........................................................................ [ 41%]
+........................................................................ [ 49%]
+........................................................................ [ 57%]
+........................................................................ [ 66%]
+........................................................................ [ 74%]
+........................................................................ [ 82%]
+........................................................................ [ 90%]
+.......................F................................................ [ 99%]
+.......                                                                  [100%]
+=================================== FAILURES ===================================
+_ test_tui_svg_snapshot[agent-group-light-120x40-size13-agentlab-absolutely-light-agent_group] _
+
+tmp_path = Path('/private/var/folders/94/l9k3scxn1q19drc4b7qt76d40000gn/T/pytest-of-yangshijie/pytest-75/test_tui_svg_snapshot_agent_gr0')
+name = 'agent-group-light-120x40', size = (120, 40)
+theme = 'agentlab-absolutely-light', scenario = 'agent_group'
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x137823c10>
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("name", "size", "theme", "scenario"), SNAPSHOT_CASES)
+    async def test_tui_svg_snapshot(
+        tmp_path: Path,
+        name: str,
+        size: tuple[int, int],
+        theme: str,
+        scenario: str,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setattr("agentlab.tui.components.monotonic", lambda: 10.0)
+        monkeypatch.setattr("agentlab.tui.events.monotonic", lambda: 10.0)
+        app = AgentLabApp(cwd=tmp_path, provider=FakeProvider([]))
+        monkeypatch.setattr(
+            app.runtime,
+            "context_details",
+            lambda: {
+                "active_tokens": 24_000,
+                "effective_window": 200_000,
+                "remaining_tokens": 176_000,
+                "auto_compact_threshold": 180_000,
+                "last_compact_type": "none",
+            },
+        )
+        # Slash completion normally incorporates user-local recency. Snapshots
+        # must describe a stable base command catalog; ordering itself is
+        # covered by command-registry tests.
+        app.tui_config.recent_commands = []
+        # Rewind relative timestamps depend on wall-clock time; pin them so the
+        # confirm-page snapshot is deterministic.
+        monkeypatch.setattr("agentlab.tui.overlays._relative_time", lambda iso: "(2 minutes ago)")
+        async with app.run_test(size=size) as pilot:
+            app.theme = theme
+            app.state.theme.name = ThemeName.CLAUDE
+            app.state.theme.resolved = ThemeMode.LIGHT if theme == "agentlab-absolutely-light" else ThemeMode.DARK
+            app.state.footer.cwd = "/workspace/AgentLab"
+            app.state.footer.git_branch = "main"
+            app.state.footer.model = "deepseek-v4"
+            app.state.footer.context_tokens = 24_000
+            app.state.footer.context_window = 200_000
+            welcome = app.state.transcript.entries.get("welcome")
+            if welcome is not None:
+                welcome.metadata.update(
+                    cwd="/workspace/AgentLab",
+                    session_id="session-fixed",
+                    model="deepseek-v4",
+                    version="0.1.0",
+                    mcp_summary="filesystem, docs",
+                )
+                welcome.touch()
+            await app._refresh_regions(Region.TRANSCRIPT | Region.LIVE | Region.WORKSPACE | Region.QUEUE | Region.COMPOSER | Region.FOOTER)
+            await _populate(app, scenario)
+            # 活动行的 token 追帧值依赖 sync 被调用的次数（有状态），而快照只把
+            # monotonic patch 成常量。强制多跑几次让 _displayed_tokens 收敛到 target，
+            # 使快照结果与 sync 次数解耦（gap<=0 后恒等）。
+            pane = app.query_one(ActivityPane)
+            for _ in range(50):
+                pane.sync()
+            await pilot.pause()
+            # Snapshot the product's normal follow mode, rather than whichever
+            # position Textual's deferred scroll callback happened to reach.
+            app.query_one(TranscriptView).scroll_end(animate=False)
+            await pilot.pause()
+    
+            for widget in app.screen.walk_children():
+                if widget.region.width == 0 or widget.region.height == 0:
+                    continue
+                if any(isinstance(parent, VerticalScroll) for parent in widget.ancestors):
+                    continue
+                assert widget.region.x >= 0
+                assert widget.region.y >= 0
+                assert widget.region.right <= size[0]
+                assert widget.region.bottom <= size[1]
+    
+            svg = _normalize_svg(app.export_screenshot(title=f"AgentLab {scenario}", simplify=True))
+    
+        snapshot = Path(__file__).parents[1] / "snapshots" / "tui_v2" / f"{name}.svg"
+        if os.getenv("UPDATE_TUI_SNAPSHOTS") == "1":
+            snapshot.parent.mkdir(parents=True, exist_ok=True)
+            snapshot.write_text(svg, encoding="utf-8")
+        assert snapshot.exists(), f"Missing snapshot: {snapshot}"
+>       assert svg == _normalize_svg(snapshot.read_text(encoding="utf-8"))
+E       assert '<svg class=".../g>\n</svg>\n' == '<svg class=".../g>\n</svg>\n'
+E         
+E         Skipping 12919 identical leading characters in diff, use -v to show
+E         - tLength="988.2" clip-path="url(#terminal-stable-line-3)">&#160;(agent:&#160;explore&#160;·&#160;task:&#160;Inspect&#160;module&#160;1)&#160;·&#160;Completed&#160;·&#160;1&#160;tool&#160;·&#160;3s&#160;·&#160;440&#160;tokens</text><text class="terminal-empty" x="1464" y="93.2" textLength="12.2" clip-path="url(#terminal-stable-line-3)"></text><text class="terminal-stable-style-9" x="12.2" y="117.6" textLength="48.8" clip-path="url(#terminal-stable-line-4)">&#160;&#160;⎿&#160;</text><text class="terminal-...
+E         
+E         ...Full output truncated (7 lines hidden), use '-vv' to show
+
+tests/tui/test_snapshots.py:142: AssertionError
+=========================== short test summary info ============================
+FAILED tests/tui/test_snapshots.py::test_tui_svg_snapshot[agent-group-light-120x40-size13-agentlab-absolutely-light-agent_group]
+1 failed, 870 passed in 133.22s (0:02:13)
