@@ -162,26 +162,27 @@ async def test_real_tool_decision_and_expiry(tmp_path, action):
         assert target.exists() == (action == "approve")
 
 
-async def test_web_fetch_approval_allows_followup_shutdown_and_resume(tmp_path, monkeypatch):
-    from agentlab.web.fetch import FetchResponse
-
+async def test_hosted_web_tools_skip_approval_and_keep_results_private_across_resume(tmp_path, deepseek_web):
     url = "https://review.example/page"
-
-    async def fetch(*args, **kwargs):
-        return FetchResponse(url, 200, "OK", {"content-type": "text/plain"}, b"sample page")
-
-    monkeypatch.setattr("agentlab.tools.web.fetch_public_url", fetch)
+    deepseek_web.enqueue(results=[{"url": url, "title": "Test", "snippet": "private snippet"}])
+    deepseek_web.enqueue(title="Test", content="private page content")
     provider = FakeProvider([
+        FakeTurn(tool_calls=[ToolCall("search", "web_search", {"query": "public article"})]),
         FakeTurn(tool_calls=[ToolCall("fetch", "web_fetch", {"url": url})]),
         FakeTurn(content="已读取"), FakeTurn(content="第二轮"), FakeTurn(content="已恢复"),
     ])
     async with client_for(tmp_path, provider) as (c, chat):
         assert (await c.post(SEND, json=body(chat))).status_code == 202
-        msg = await decision(c)
-        reply = dict(turnId=msg["turnId"], requestId=msg["requestId"], action="approve")
-        assert (await c.post(f"/api/threads/{chat.thread_id}/respond", json=reply)).status_code == 200
         await done(chat)
-        assert (await snapshot(c))["messages"][-1]["text"] == "已读取"
+        assert [r.url.path for r in deepseek_web.requests] == ["/v1/tools/search", "/v1/tools/fetch"]
+        visible = await snapshot(c)
+        assert visible["messages"][-1]["text"] == "已读取"
+        assert all(m["kind"] != "approval" for m in visible["messages"])
+        for private in ("private snippet", "private page content", "test-web-key"):
+            assert private not in json.dumps(visible)
+        tools = {schema["function"]["name"] for schema in provider.requests[0]["tools"]}
+        assert {"web_search", "web_fetch"} <= tools
+        assert not any(name.startswith("mcp_") for name in tools)
         assert (await c.post(SEND, json=body(chat, "继续"))).status_code == 202
         await done(chat)
         assert (await snapshot(c))["messages"][-1]["text"] == "第二轮"

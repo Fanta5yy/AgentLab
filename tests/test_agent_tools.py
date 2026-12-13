@@ -8,13 +8,12 @@ from typing import Any
 import pytest
 
 from agentlab.core.models import AgentRunConfig, ApprovalDecision, SandboxReviewDecision
-from agentlab.mcp import McpToolInfo
 from agentlab.providers.base import ProviderResponse, ToolCall
 from agentlab.session.session import SessionRuntime
 from agentlab.subagents.supervisor import AgentWorkerSupervisor
 from agentlab.tools import ToolStatus, create_default_registry
 from agentlab.tools.base import ToolExecutionContext
-from tests.conftest import FakeMcpManager, FakeProvider, FakeTurn, init_git_repo
+from tests.conftest import FakeProvider, FakeTurn, init_git_repo
 
 
 class HangingProvider(FakeProvider):
@@ -22,22 +21,6 @@ class HangingProvider(FakeProvider):
         self.requests.append({"messages": messages, "tools": tools, "model": model})
         await asyncio.sleep(60)
         return ProviderResponse("late", [])
-
-
-def research_manager() -> FakeMcpManager:
-    return FakeMcpManager(
-        [
-            McpToolInfo(
-                server="tavily",
-                name="tavily_search",
-                direct_name="mcp__tavily__tavily_search",
-                description="search",
-                input_schema={"type": "object", "properties": {"query": {}}},
-                read_only=True,
-                plan_safe=True,
-            )
-        ]
-    )
 
 
 @pytest.mark.asyncio
@@ -95,7 +78,6 @@ async def test_agent_background_and_send_message_join(tmp_path: Path) -> None:
             model="fake-model",
             emit_progress=capture,
             agent_supervisor=supervisor,
-            mcp_manager=research_manager(),
         ),
     )
 
@@ -346,9 +328,8 @@ async def test_paused_background_worker_resumes_from_the_retained_transcript(tmp
 
 
 @pytest.mark.asyncio
-async def test_research_returns_partial_handoff_when_all_available_search_providers_fail(tmp_path: Path) -> None:
-    manager = research_manager()
-    manager.call_result = {"structuredContent": {"error": "usage limit", "status": 429}, "isError": False}
+async def test_research_returns_partial_handoff_on_deepseek_quota_error(tmp_path: Path, deepseek_web) -> None:
+    deepseek_web.enqueue(402)
     provider = FakeProvider(
         [
             FakeTurn(tool_calls=[ToolCall("search", "web_search", {"query": "current behavior"})]),
@@ -356,24 +337,24 @@ async def test_research_returns_partial_handoff_when_all_available_search_provid
             FakeTurn(content='{"status":"partial","headline":"No source could be verified; configure or retry search."}'),
         ]
     )
-    registry = create_default_registry(tmp_path, mcp_manager=manager)
+    registry = create_default_registry(tmp_path)
 
     result = await registry.run_validated(
         "Agent",
         {"task": "research current behavior", "agent": "research", "background": False},
-        ToolExecutionContext(provider=provider, model="fake-model", mcp_manager=manager),
+        ToolExecutionContext(provider=provider, model="fake-model"),
     )
 
     handoff = result.metadata["result"]
     assert result.status == ToolStatus.OK
     assert result.metadata["status"] == "partial"
-    assert handoff["failed_sources"] == ["tavily"]
+    assert handoff["failed_sources"] == ["deepseek"]
     assert handoff["provider_attempts"][0]["error_type"] == "web_provider_quota"
-    assert any("source=tavily; category=web_provider_quota" in risk for risk in handoff["risks"])
+    assert any("source=deepseek; category=web_provider_quota" in risk for risk in handoff["risks"])
 
 
 @pytest.mark.asyncio
-async def test_background_permission_waits_and_denial_returns_to_child_model(tmp_path: Path) -> None:
+async def test_background_permission_waits_and_denial_returns_to_child_model(tmp_path: Path, deepseek_web) -> None:
     registry = create_default_registry(tmp_path)
     session = SessionRuntime(tmp_path)
     supervisor = AgentWorkerSupervisor(session)
@@ -398,9 +379,9 @@ async def test_background_permission_waits_and_denial_returns_to_child_model(tmp
             ),
             model="fake-model",
             approve=deny,
+            run_config=AgentRunConfig(permission_rules={"ask": ["web_fetch"]}),
             emit_progress=capture,
             agent_supervisor=supervisor,
-            mcp_manager=research_manager(),
         ),
     )
     await supervisor.join(started.metadata["agent_id"])
@@ -504,10 +485,9 @@ async def test_agent_blocks_disallowed_write_tool_without_parent_approval(tmp_pa
 
 
 @pytest.mark.asyncio
-async def test_general_purpose_inherits_parent_visible_tool_pool(tmp_path: Path) -> None:
-    manager = research_manager()
+async def test_general_purpose_inherits_parent_visible_tool_pool(tmp_path: Path, deepseek_web) -> None:
     provider = FakeProvider([FakeTurn(content='{"status":"ok","headline":"Tool pool inspected"}')])
-    registry = create_default_registry(tmp_path, mcp_manager=manager)
+    registry = create_default_registry(tmp_path)
 
     result = await registry.run_validated(
         "Agent",
@@ -515,7 +495,6 @@ async def test_general_purpose_inherits_parent_visible_tool_pool(tmp_path: Path)
         ToolExecutionContext(
             provider=provider,
             model="fake-model",
-            mcp_manager=manager,
             permission_mode="auto",
         ),
     )

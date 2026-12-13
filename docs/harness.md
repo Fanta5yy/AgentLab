@@ -37,7 +37,7 @@ agentlab/
   storage/                # JSONL、任务、计划、产物、事务和检查点的读写
   providers/              # 连接与凭据、模型目录、选择、工厂和协议实现
   config/  extensions/    # 默认值与环境变量、Skills 与 Hooks
-  mcp/  web/              # MCP 客户端和网络检索
+  mcp/  web/              # 通用 MCP 客户端、DeepSeek 网页检索
   evals/                  # 确定性评测、SWE-bench 和历史评测
 tests/                    # 含独立的 runtime/、tui/ 和架构约束测试
 ```
@@ -103,7 +103,7 @@ asyncio.run(main())
 | `apply_patch` | 原子化的多文件 patch（模型可见） |
 | `Bash(command, timeout?, description?, run_in_background?)` | 在 macOS Seatbelt 中执行 Bash 兼容命令；默认 timeout 为 120000 ms，前台超时后转后台，workspace 变化生成 transaction |
 | `ShellJobRead(job_id, offset?, limit?)` / `ShellJobStop(job_id)` | 增量读取后台命令状态与完整输出，或终止整个进程组 |
-| `web_search` / `web_fetch` | 公网搜索与只读抓取；当前资料、官方文档和竞品调研优先走这条通道 |
+| `web_search` / `web_fetch` | 使用 [DeepSeek 官方接口](configuration.md#网页搜索与抓取)查找来源、获取 Markdown 正文。与对话模型独立，默认免审批 |
 | `Agent` / `SendMessage` / `TaskStop` / `TeamMessage` | 派发子代理、与后台子代理通信、按 id 终止后台子代理、向启用的 Team teammate 发严格校验 mailbox 消息；`apply_agent_candidate` 是 sandbox 审阅流程内部调用的工具，不会出现在模型可见的工具列表里 |
 | `mcp_list_servers` / `mcp_list_tools` / `mcp_call_tool` | 发现与调用 MCP 工具；仅在至少配置了一个 MCP server 时对模型可见 |
 | `AskUserQuestion(questions)` | 向用户提 1-4 个多选问题（每问 2-4 个选项，支持 multiSelect 与 label/description/preview），参数使用 `questions` 数组 |

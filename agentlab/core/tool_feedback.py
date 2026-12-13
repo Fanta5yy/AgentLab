@@ -151,7 +151,7 @@ def research_loop_breaker_result(tool_call: ToolCall, *, research_error_counts: 
     name = tool_call.name
     if name in {"web_search", "web_fetch"} and research_error_counts.get("web_terminal", 0) >= 1:
         return research_loop_breaker_tool_result(
-            "web research is already blocked by quota or backend availability in this run",
+            "web research is blocked by credentials or balance in this run",
             blocked_tool=name,
         )
     if name in {
@@ -192,15 +192,12 @@ def repeated_failure_loop_breaker_result(tool_call: ToolCall) -> ToolResult:
 def record_research_tool_error(tool_call: ToolCall, result: ToolResult, research_error_counts: dict[str, int]) -> None:
     tool_name = tool_call.name
     error_type = str(result.metadata.get("error_type") or "")
-    if error_type in {
-        "web_quota_exceeded",
-        "web_backend_unavailable",
-        "mcp_quota_exceeded",
+    # 只有共享凭据不可用时才停掉整轮 Web 请求。单页超时、限流和 MCP 错误不影响其他来源。
+    if tool_name in {"web_search", "web_fetch"} and not result.metadata.get("retryable") and error_type in {
+        "web_provider_auth",
         "web_provider_quota",
         "web_provider_unavailable",
-        "web_provider_timeout",
-        "web_provider_error",
-    } or bool(result.metadata.get("quota_error")):
+    }:
         research_error_counts["web_terminal"] = research_error_counts.get("web_terminal", 0) + 1
     # Path corrections and invalid arguments are recoverable; count only
     # repeated failures for one normalized resource and operation.
@@ -241,16 +238,16 @@ def record_web_evidence_result(agent: CodingAgent, tool_call: ToolCall, result: 
     metadata = result.metadata
     if tool_call.name == "web_fetch":
         target = str(metadata.get("url") or tool_call.arguments.get("url") or "")
-        host = str(metadata.get("host") or urlsplit(target).hostname or "")
-        source = host or target or "unknown host"
+        try:
+            host = str(metadata.get("host") or urlsplit(target).hostname or "")
+        except ValueError:
+            host = "invalid URL"
+        source = host or "unknown host"
     else:
         target = str(metadata.get("query") or tool_call.arguments.get("query") or "")
         source = str(metadata.get("provider") or metadata.get("backend") or "search provider")
     category = str(metadata.get("error_type") or result.status.value or "web_request_failed")
-    # A cross-host redirect is recovered by a later successful fetch of the
-    # structured redirect target, not by repeating the original request.
-    recovery_target = str(metadata.get("redirect_url") or "") if category == "redirect_requires_approval" else ""
-    key = (tool_call.name, recovery_target or target)
+    key = (tool_call.name, target)
     if result.status == ToolStatus.OK:
         agent._active_web_failures.pop(key, None)
         return

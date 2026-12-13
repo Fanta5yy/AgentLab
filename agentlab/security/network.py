@@ -1,9 +1,7 @@
 """Shared validation for public network targets.
 
-Both direct web fetches and the shell HTTP proxy resolve a hostname once,
-validate every returned address, then connect to that concrete address.  That
-keeps the hostname policy separate from DNS/SSRF protection and prevents a
-second resolver lookup from changing the destination after approval.
+The Shell proxy pins connections to validated DNS answers. Remote web tools
+only validate the supplied URL locally and never connect to its destination.
 """
 
 from __future__ import annotations

@@ -13,8 +13,6 @@ from agentlab.security.settings import load_permission_settings
 from agentlab.session.models import SessionEvent, restored_shell_domains
 from agentlab.shell.config import ShellSandboxBackend, apply_shell_config_overrides, validate_shell_config
 from agentlab.shell.sandbox import SeatbeltBackend
-from agentlab.web.config import load_web_config
-from agentlab.web.trust import WebReadGrantStore
 
 
 def load_run_config(
@@ -49,9 +47,7 @@ def load_run_config(
             sandbox_backend_status=("available" if SeatbeltBackend().status().available else "unavailable"),
         ),
         auto_review_model=loaded.auto_review_model,
-        web_config=load_web_config(cwd),
         teams_enabled=teams_enabled,
-        web_fetch_allowed_domains=loaded.web_fetch_allowed_domains,
         web_fetch_denied_domains=loaded.web_fetch_denied_domains,
     )
 
@@ -88,7 +84,4 @@ def config_for_session(config: AgentRunConfig, events: list[SessionEvent]) -> Ag
         shell_call_allowed_domains={},
         shell_session_allowed_local_ports=set(),
         shell_call_allowed_local_ports={},
-        web_fetch_session_allowed_domains=set(),
-        web_fetch_call_allowed_domains={},
-        web_read_grants=WebReadGrantStore(),
     )

@@ -206,8 +206,8 @@ def test_subagent_detail_includes_provider_attempts() -> None:
         result={
             "headline": "Only partial evidence is available.",
             "provider_attempts": [
-                {"provider": "tavily", "ok": False, "error_type": "web_provider_quota"},
-                {"provider": "exa", "ok": True},
+                {"provider": "deepseek", "ok": False, "error_type": "web_provider_quota"},
+                {"provider": "deepseek", "ok": True},
             ],
         },
     )
@@ -215,8 +215,8 @@ def test_subagent_detail_includes_provider_attempts() -> None:
     rendered = SubagentScreen(detail)._result_body().plain
 
     assert "Provider attempts" in rendered
-    assert "tavily: web_provider_quota" in rendered
-    assert "exa: succeeded" in rendered
+    assert "deepseek: web_provider_quota" in rendered
+    assert "deepseek: succeeded" in rendered
 
 
 def test_relative_time_formats_iso_stamps() -> None:

@@ -334,7 +334,7 @@ class AgentLabRuntime:
         self.store.shell_jobs.notify = self.emit
         self.dispatch = TurnDispatcher(self)
         self.registry = create_default_registry(
-            self.cwd, mcp_manager=self.mcp_manager, web_config=self.run_config.web_config
+            self.cwd, mcp_manager=self.mcp_manager, env=self._env
         )
         self.agent: CodingAgent | None = None
         self._run_lock = asyncio.Lock()
@@ -944,7 +944,7 @@ class AgentLabRuntime:
                 dangerous_bypass=self.dangerously_skip_permissions,
             )
         self.registry = create_default_registry(
-            self.cwd, mcp_manager=self.mcp_manager, web_config=self.run_config.web_config
+            self.cwd, mcp_manager=self.mcp_manager, env=self._env
         )
         if self.agent is not None:
             self.agent.registry = self.registry

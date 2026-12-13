@@ -563,7 +563,6 @@ class AgentTool(WorkspaceTool):
 def _is_read_only_research_task(task: str, focus: str = "") -> bool:
     text = f"{task} {focus}".lower()
     research_markers = (
-        "tavily",
         "latest",
         "news",
         "research",
@@ -600,7 +599,6 @@ def _is_read_only_research_task(task: str, focus: str = "") -> bool:
 def _is_external_research_task(task: str, focus: str = "") -> bool:
     text = f"{task} {focus}".lower()
     external_markers = (
-        "tavily",
         "latest",
         "news",
         "web",

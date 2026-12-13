@@ -3,8 +3,10 @@ from __future__ import annotations
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
+import httpx
 import pytest
 
 from agentlab.core.models import UsageInfo
@@ -17,6 +19,31 @@ def isolate_agentlab_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> No
     """Keep every test session out of the developer's real ~/.agentlab."""
 
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
+
+
+@pytest.fixture
+def deepseek_web(monkeypatch):
+    """测试只截获 HTTP 传输，保留实际的凭据解析、请求构造与响应处理。"""
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "test-web-key")
+    requests = []
+    responses = []
+
+    async def send(_transport, request):
+        assert request.url.host == "api.deepseek.com"
+        requests.append(request)
+        response = responses.pop(0)
+        if isinstance(response, Exception):
+            raise response
+        if callable(response):
+            return await response(request)
+        return response
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send)
+
+    def enqueue(status=200, **payload):
+        responses.append(httpx.Response(status, json=payload))
+
+    return SimpleNamespace(requests=requests, responses=responses, enqueue=enqueue)
 
 
 @dataclass

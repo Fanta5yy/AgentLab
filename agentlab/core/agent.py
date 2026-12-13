@@ -249,18 +249,7 @@ class CodingAgent:
 
     def _mcp_snapshot_text(self) -> str:
         manager = getattr(self.registry, "mcp_manager", None)
-        snapshot = str(manager.snapshot_text()) if manager is not None and hasattr(manager, "snapshot_text") else ""
-        search = self.registry.get("web_search")
-        if search is not None and hasattr(search, "available") and not search.available():
-            return "\n".join(
-                part
-                for part in (
-                    snapshot,
-                    "Web search is unavailable because no configured search provider is healthy. web_fetch remains available for approved known URLs.",
-                )
-                if part
-            )
-        return snapshot
+        return str(manager.snapshot_text()) if manager is not None and hasattr(manager, "snapshot_text") else ""
 
     async def _preload_mcp_always_load(self) -> None:
         manager = getattr(self.registry, "mcp_manager", None)
@@ -283,7 +272,6 @@ class CodingAgent:
         previous_allowlist = self.run_config.tool_allowlist
         self.run_config.tool_allowlist = tuple(tool_allowlist)
         try:
-            self.run_config.web_read_grants.clear()
             return await loop.run(
                 self,
                 user_text,

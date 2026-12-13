@@ -64,7 +64,9 @@ uv run --extra server --extra dev pytest -q
 uv run agentlab --help
 ```
 
-使用 `server` 和 `dev` 两个 extra 运行完整回归。单独运行 Harness 测试时，缺少 Web 依赖会跳过服务接口测试。测试使用临时用户目录与模拟模型，不要求提供真实 API key。按改动选择 `tests/test_agent.py`、`tests/test_tools.py`、`tests/test_permissions.py`、`tests/test_env.py` 或 `tests/tui/` 缩短反馈周期。
+使用 `server` 和 `dev` 两个 extra 运行完整回归。单独运行 Harness 测试时，缺少 Web 依赖会跳过服务接口测试。测试使用临时用户目录与模拟模型，不要求提供真实 API key。按改动选择 `tests/test_agent.py`、`tests/test_tools.py`、`tests/test_permissions.py`、`tests/test_web_tools.py`、`tests/test_env.py` 或 `tests/tui/` 缩短反馈周期。
+
+网页工具测试使用临时凭据和模拟的 HTTP 传输，验证接口参数、来源、缓存、正文存档和取消。托管聊天测试检查免审批、多轮复用、重启恢复，以及公共消息是否隔离网页原文。常规回归无需连接 DeepSeek。
 
 修改[托管执行](execution.md)时，先运行下列测试，再做全量回归。重点检查独立模式继续调度、托管模式不自行启动下一轮、审批与取消不会影响后续输入，以及关闭后能重新取得写锁。
 

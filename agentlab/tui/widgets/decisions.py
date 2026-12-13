@@ -319,18 +319,6 @@ def _decision_content(request: DecisionRequest) -> tuple[str, str, list[tuple[st
                 "The foreground command is paused at the local domain proxy. Approval lasts for this session.",
                 [("Allow for session", "approve_session"), ("Deny", "deny")],
             )
-        if payload.get("web_domain_approval"):
-            host = str(payload.get("web_host") or "this hostname")
-            return (
-                f"Allow {host}?",
-                f"AgentLab will fetch this public hostname. Permanent approval stores exactly {host} in your user configuration.",
-                [
-                    ("Always allow this host", "approve_user_web_host"),
-                    ("Allow for session", "approve_session"),
-                    ("Deny", "deny"),
-                    ("Give guidance", "guidance"),
-                ],
-            )
         return (
             f"Approve {tool}?",
             _approval_body(payload),

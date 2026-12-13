@@ -89,6 +89,17 @@ async def test_prompt_contract_eval_cases_run_headless(tmp_path: Path, case_id: 
     assert result.passed, result.failure_reason
 
 
+def test_offline_cases_disallow_built_in_web_even_with_configured_key(tmp_path, deepseek_web):
+    from agentlab.tools import create_default_registry
+
+    catalog = EvalCatalog(cases_root())
+    runner = EvalRunner(project_root=tmp_path, catalog=catalog)
+    config = runner.run_config(catalog.load("bugfix_verify"))
+    registry = create_default_registry(tmp_path)
+    assert not registry.agent_tool_allowed("web_search", config)
+    assert not registry.agent_tool_allowed("web_fetch", config)
+
+
 def test_catalog_rejects_unknown_case(tmp_path: Path) -> None:
     catalog = EvalCatalog(tmp_path)
 

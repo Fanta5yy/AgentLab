@@ -7,7 +7,6 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
-from agentlab.mcp.config import is_internal_mcp_server
 from agentlab.security.models import PermissionMode, ToolCapability
 from agentlab.security.permissions import describe_tool, tool_allowlist_allows, tool_allowlist_may_expose
 from agentlab.security.rules import PermissionRuleAction
@@ -93,7 +92,7 @@ class ToolRegistry:
             if not (tool.name in generic_mcp and not mcp_configured)
             if not _schema_denied(tool.name, run_config)
             and _schema_allowed_by_workflow(tool.name, tool.tool_annotations, run_config)
-            and not (tool.name == "web_search" and hasattr(tool, "available") and not tool.available())
+            and tool.available()
         ]
         shell = getattr(run_config, "shell_config", None)
         if shell is not None and not getattr(shell, "allow_background", True):
@@ -108,8 +107,6 @@ class ToolRegistry:
                 allowed_mcp_servers = run_config.get("agent_mcp_servers")
             allowed_mcp_servers = {str(item) for item in allowed_mcp_servers} if allowed_mcp_servers is not None else None
             for tool in self.mcp_manager.cached_tools():
-                if is_internal_mcp_server(tool.server):
-                    continue
                 if allowed_mcp_servers is not None and str(tool.server) not in allowed_mcp_servers:
                     continue
                 if not self.agent_tool_allowed(tool.direct_name, run_config):
@@ -159,9 +156,6 @@ class ToolRegistry:
             direct = self.get(name)
             if direct is not None and not _workflow_allows(name, direct.tool_annotations, arguments, context):
                 return ToolResult(ToolStatus.DENIED, f"Tool {name} is outside this workflow's allowed-tools policy.", {"error_type": "workflow_tool_denied"})
-            server = _direct_mcp_server(name)
-            if is_internal_mcp_server(server):
-                return _internal_mcp_provider_result(server)
             return await call_mcp_direct_tool(self.mcp_manager, name, arguments, context)
         tool = self.get(name)
         if tool is None:
@@ -239,8 +233,6 @@ def _schema_visible_in_read_path(tool: Tool, *, mode: PermissionMode) -> bool:
         return True
     if ToolCapability.RUN_SHELL in descriptor.capabilities:
         return True
-    if tool.name == "web_fetch":
-        return True
     if getattr(annotations, "plan_only", False) or getattr(tool, "plan_only", False):
         return mode == PermissionMode.PLAN
     return descriptor.is_read_only
@@ -302,19 +294,3 @@ def _bare_rule_hides_name(tool: str, name: str) -> bool:
 def _direct_mcp_server(name: str) -> str:
     parts = str(name).split("__", 2)
     return parts[1] if len(parts) >= 3 else ""
-
-
-def _internal_mcp_provider_result(server: str) -> ToolResult:
-    content = f"MCP server '{server}' is an internal web provider. Use web_search for search and web_fetch for URLs."
-    return ToolResult(
-        ToolStatus.ERROR,
-        content,
-        {
-            "error_type": "internal_mcp_provider",
-            "mcp": True,
-            "mcp_server": server,
-            "retryable": False,
-            "recommended_next_action": "Use web_search or web_fetch instead of raw provider MCP tools.",
-            "model_content": content,
-        },
-    )

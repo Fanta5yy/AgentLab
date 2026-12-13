@@ -227,6 +227,7 @@ class EvalRunner:
             max_tool_steps=manifest.max_tool_steps,
             verification_mode=manifest.verification_mode,
             shell_config=ShellConfig(network=SandboxNetworkConfig(denied_domains=("*",))),
+            agent_tool_disallowlist=("web_search", "web_fetch"),
             context_window_chars=manifest.context_window_chars,
             compact_trigger_ratio=manifest.compact_trigger_ratio,
         )

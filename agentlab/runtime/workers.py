@@ -255,9 +255,7 @@ async def start_fork_subtask(
 
 
 async def merge_subagent(runtime: AgentLabRuntime, agent_id: str):
-    registry = create_default_registry(
-        runtime.cwd, mcp_manager=runtime.mcp_manager, web_config=runtime.run_config.web_config
-    )
+    registry = create_default_registry(runtime.cwd, mcp_manager=runtime.mcp_manager)
     result = await registry.run_validated(
         "apply_agent_candidate",
         {"agent_id": agent_id},

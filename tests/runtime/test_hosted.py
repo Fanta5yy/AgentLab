@@ -90,7 +90,7 @@ async def test_hosted_plan_is_still_restricted_after_reopen(tmp_path):
         await resumed.close()
 
 
-async def test_hosted_credentials_are_snapshotted_without_process_writes(tmp_path, monkeypatch):
+async def test_hosted_credentials_are_snapshotted_without_process_writes(tmp_path, monkeypatch, deepseek_web):
     monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
     seen = []
 
@@ -112,6 +112,12 @@ async def test_hosted_credentials_are_snapshotted_without_process_writes(tmp_pat
         for runtime in runtimes:
             assert runtime.credential_source == "environment"
             runtime.ensure_agent()
+            deepseek_web.enqueue(results=[])
+            result = await runtime.registry.run_validated("web_search", {"query": "public docs"})
+            assert result.status == ToolStatus.OK
+        assert [request.headers["Authorization"] for request in deepseek_web.requests] == [
+            "Bearer one-fake", "Bearer two-fake"
+        ]
         assert seen == ["one-fake", "two-fake"]
         assert "DEEPSEEK_API_KEY" not in os.environ
     finally:

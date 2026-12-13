@@ -14,13 +14,6 @@ ENV_VAR_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
 PROJECT_MCP_CONFIG_PATH = ".mcp.json"
 GLOBAL_MCP_CONFIG_PATH = "~/.agentlab/mcp.json"
 MCP_CONFIG_PATH = PROJECT_MCP_CONFIG_PATH
-INTERNAL_PROVIDER_MCP_SERVERS = {"tavily", "firecrawl", "exa", "brave", "serpapi"}
-
-
-def is_internal_mcp_server(name: str) -> bool:
-    """Return whether an MCP server backs an AgentLab product tool."""
-
-    return str(name).strip().lower() in INTERNAL_PROVIDER_MCP_SERVERS
 
 
 class McpServerConfig(BaseModel):

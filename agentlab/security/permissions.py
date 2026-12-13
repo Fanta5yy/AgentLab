@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-import ipaddress
 from fnmatch import fnmatch
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
+
+from pydantic import AnyHttpUrl
 
 from agentlab.security.models import (
     PermissionAction,
@@ -20,6 +20,7 @@ from agentlab.security.models import (
     _permission_context_from_run_config,
     effective_permission_policy,
 )
+from agentlab.security.network import domain_matches, validate_public_network_target_input
 from agentlab.security.paths import is_protected_write_path, is_sensitive_path, resolve_workspace_path
 from agentlab.security.rules import (
     PermissionRule,
@@ -28,7 +29,6 @@ from agentlab.security.rules import (
     PermissionRules,
     _split_subject,
 )
-from agentlab.web.config import normalize_host
 
 
 def tool_allowlist_allows(
@@ -295,17 +295,18 @@ def _decide_tool_permission_outcome(
     if tool_name == "EnterPlanMode" and mode != PermissionMode.PLAN:
         return _outcome(PermissionAction.ALLOW, "EnterPlanMode creates only session-scoped plan state", risk=PermissionRisk.READ_ONLY, metadata=metadata)
 
-    # Fetching a page is an external network operation even though it does not
-    # mutate the workspace. Keep its public-read policy ahead of generic rules
-    # so neither a broad allow rule nor AUTO can bypass URL/SSRF protections.
+    # Web 工具遵循普通读权限。无论是否有 allow 规则，都不能提交被禁止的网址。
     if tool_name == "web_fetch":
-        return _web_fetch_permission_outcome(
-            mode=mode,
-            arguments=arguments,
-            run_config=run_config,
-            tool_call_id=tool_call_id,
-            metadata=metadata,
-        )
+        try:
+            validate_web_fetch_url(str(arguments.get("url") or ""), run_config)
+        except ValueError:
+            return _outcome(
+                PermissionAction.HARD_DENY,
+                "web_fetch requires a permitted public HTTP(S) URL without credentials",
+                risk=PermissionRisk.NETWORK,
+                agent_instruction="Use a permitted public hostname without credentials.",
+                metadata={**metadata, "web_permanent_deny": True},
+            )
 
     # The shell report is a mandatory OS-boundary precondition.  A Bash allow
     # rule can remove a prompt only after Seatbelt is available; it cannot
@@ -521,126 +522,24 @@ def _decide_tool_permission_outcome(
     )
 
 
-def _web_fetch_permission_outcome(
-    *,
-    mode: PermissionMode,
-    arguments: dict,
-    run_config: object | None,
-    tool_call_id: str,
-    metadata: dict[str, Any],
-) -> PermissionOutcome:
-    del mode
-    raw_url = str(arguments.get("url") or "")
-    try:
-        parsed = urlsplit(raw_url)
-        host = normalize_host(parsed.hostname or "")
-    except (ValueError, TypeError):
-        parsed = None
-        host = ""
-    try:
-        literal = ipaddress.ip_address(host) if host else None
-    except ValueError:
-        literal = None
-    if (
-        parsed is None
-        or parsed.scheme.lower() not in {"http", "https"}
-        or not host
-        or parsed.username is not None
-        or parsed.password is not None
-        or host == "localhost"
-        or host.endswith(".localhost")
-        or literal is not None
-    ):
-        return _outcome(
-            PermissionAction.HARD_DENY,
-            "web_fetch only permits public HTTP(S) hostnames; localhost, IP literals, and URL credentials are forbidden",
-            risk=PermissionRisk.NETWORK,
-            agent_instruction="Do not retry this URL. Use a public hostname without credentials.",
-            metadata={**metadata, "web_domain_approval": True, "web_host": host, "web_permanent_deny": True},
-        )
+def validate_web_fetch_url(value: str, run_config: object | None) -> str:
+    """对提交给 DeepSeek 的 URL 做静态校验，不在本机解析或访问网页。"""
     from agentlab.shell.config import shell_config_from_run_config
-    from agentlab.shell.proxy import DomainPolicy
-    from agentlab.web.trust import is_preapproved_web_fetch_url
 
-    shell = shell_config_from_run_config(run_config)
-    web_allowed = tuple(getattr(run_config, "web_fetch_allowed_domains", ()) or ())
-    web_denied = tuple(getattr(run_config, "web_fetch_denied_domains", ()) or ())
-    # A denial from either surface always wins. sandbox.network remains a
-    # backward-compatible Fetch control, while web.fetch only scopes to Fetch.
-    denied_policy = DomainPolicy(
-        denied_patterns=(*shell.network.denied_domains, *web_denied),
-    ).decision(host)
-    shell_policy = DomainPolicy(
-        allowed_patterns=shell.network.allowed_domains,
-        denied_patterns=shell.network.denied_domains,
-    ).decision(host)
-    web_policy = DomainPolicy(
-        allowed_patterns=web_allowed,
-        denied_patterns=web_denied,
-    ).decision(host)
-    web_metadata = {
-        **metadata,
-        "web_domain_approval": True,
-        "web_host": host,
-        "web_fetch_policy": web_policy,
-        "shell_host_policy": shell_policy,
-    }
-    if denied_policy == "deny":
-        return _outcome(
-            PermissionAction.HARD_DENY,
-            f"web_fetch is denied for hostname {host}",
-            risk=PermissionRisk.NETWORK,
-            agent_instruction="Do not retry this hostname. Choose another public source.",
-            metadata=web_metadata,
-        )
-    if web_policy == "allow":
-        return _outcome(
-            PermissionAction.ALLOW,
-            f"web_fetch hostname {host} is approved by web.fetch settings",
-            risk=PermissionRisk.NETWORK,
-            metadata={**web_metadata, "web_trust_source": "web_settings"},
-        )
-    if shell_policy == "allow":
-        return _outcome(
-            PermissionAction.ALLOW,
-            f"web_fetch hostname {host} is approved by sandbox.network",
-            risk=PermissionRisk.NETWORK,
-            metadata={**web_metadata, "web_trust_source": "sandbox_network"},
-        )
-    session_allowed = set(getattr(run_config, "web_fetch_session_allowed_domains", set()) or ())
-    call_allowed = getattr(run_config, "web_fetch_call_allowed_domains", {})
-    if tool_call_id and isinstance(call_allowed, dict):
-        session_allowed.update(call_allowed.get(tool_call_id, set()))
-    if host in session_allowed:
-        return _outcome(
-            PermissionAction.ALLOW,
-            f"web_fetch hostname {host} is approved for this Web session",
-            risk=PermissionRisk.NETWORK,
-            metadata={**web_metadata, "web_trust_source": "session_grant"},
-        )
-    if is_preapproved_web_fetch_url(raw_url):
-        return _outcome(
-            PermissionAction.ALLOW,
-            f"web_fetch URL is an approved public documentation target",
-            risk=PermissionRisk.NETWORK,
-            metadata={**web_metadata, "web_trust_source": "builtin_preapproved"},
-        )
-    grants = getattr(run_config, "web_read_grants", None)
-    if grants is not None and grants.permits(raw_url):
-        return _outcome(
-            PermissionAction.ALLOW,
-            "web_fetch URL was returned by this run's web_search",
-            risk=PermissionRisk.NETWORK,
-            metadata={**web_metadata, "web_trust_source": "search_source"},
-        )
-    return _outcome(
-        PermissionAction.REVIEW_REQUIRED,
-        f"web_fetch needs approval for public hostname {host}",
-        risk=PermissionRisk.NETWORK,
-        user_explanation=f"AgentLab will fetch public hostname {host}.",
-        agent_instruction="Wait for hostname approval before fetching this page.",
-        metadata=web_metadata,
-    )
+    if len(value) > 8192 or not value.lower().startswith(("http://", "https://")):
+        raise ValueError("Invalid public URL")
+    url = AnyHttpUrl(value)
+    if url.username is not None or url.password is not None or not url.host:
+        raise ValueError("URL credentials are forbidden")
+    network = shell_config_from_run_config(run_config).network
+    host = validate_public_network_target_input(url.host, url.port, allowed_ports=network.allowed_ports)
+    denied = (*network.denied_domains, *getattr(run_config, "web_fetch_denied_domains", ()))
+    if "." not in host or host.endswith((".local", ".internal")) or any(domain_matches(host, rule) for rule in denied):
+        raise ValueError("Disallowed hostname")
+    target = str(url)
+    if len(target) > 8192:
+        raise ValueError("URL too long")
+    return target
 
 
 def shell_policy_report(
@@ -710,6 +609,8 @@ def _default_capabilities(tool_name: str, *, read_only: bool, side_effects: bool
         if read_only or plan_safe:
             return {ToolCapability.READ_WORKSPACE}
         return {ToolCapability.EXTERNAL_SIDE_EFFECT}
+    if tool_name in {"web_search", "web_fetch"}:
+        return {ToolCapability.READ_WEB}
     if read_only and not side_effects:
         return {ToolCapability.READ_WORKSPACE}
     if side_effects:
@@ -747,7 +648,7 @@ def _is_builtin_readonly_agent(arguments: dict) -> bool:
     ).strip()
     if not agent:
         task = f"{arguments.get('task') or ''} {arguments.get('focus') or ''}".lower()
-        external_markers = ("tavily", "latest", "news", "web", "docs", "competitor", "research", "最新", "动向", "新闻", "竞品", "资料", "文档", "调研")
+        external_markers = ("latest", "news", "web", "docs", "competitor", "research", "最新", "动向", "新闻", "竞品", "资料", "文档", "调研")
         local_markers = ("codebase", "workspace", "repo", "file", "readme", "本地", "代码", "文件", "仓库")
         agent = "research" if any(marker in task for marker in external_markers) and not any(marker in task for marker in local_markers) else "explore"
     if agent not in {"explore", "research", "plan"}:

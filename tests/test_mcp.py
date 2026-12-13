@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from agentlab.mcp import McpManager, McpToolInfo
-from agentlab.mcp.config import expand_env_mapping, expand_env_value, is_internal_mcp_server, load_mcp_config
+from agentlab.mcp.config import expand_env_mapping, expand_env_value, load_mcp_config
 from agentlab.providers.base import ToolCall
 from agentlab.security.models import PermissionMode
 from agentlab.tools import create_default_registry
@@ -74,10 +74,10 @@ def test_mcp_config_merges_global_defaults_and_workspace_overrides(tmp_path: Pat
       "args": ["@playwright/mcp@latest"],
       "toolAllowlist": ["browser_snapshot"]
     },
-    "tavily": {
+    "catalog": {
       "transport": "stdio",
       "command": "uvx",
-      "args": ["tavily-mcp"]
+      "args": ["catalog-mcp"]
     }
   }
 }
@@ -107,12 +107,12 @@ def test_mcp_config_merges_global_defaults_and_workspace_overrides(tmp_path: Pat
 
     config = load_mcp_config(workspace)
 
-    assert set(config.servers) == {"playwright", "tavily", "github"}
+    assert set(config.servers) == {"playwright", "catalog", "github"}
     assert config.servers["playwright"].allow_tool("browser_navigate")
     assert config.servers["playwright"].is_plan_safe("browser_navigate")
     assert config.servers["playwright"].scope == "project"
-    assert config.servers["tavily"].command == "uvx"
-    assert config.servers["tavily"].scope == "user"
+    assert config.servers["catalog"].command == "uvx"
+    assert config.servers["catalog"].scope == "user"
     assert config.servers["github"].transport == "streamable_http"
 
 
@@ -192,9 +192,9 @@ async def test_mcp_direct_schema_exposes_unsafe_tools_outside_plan(tmp_path: Pat
                 plan_safe=False,
             ),
             McpToolInfo(
-                server="tavily",
-                name="tavily_search",
-                direct_name="mcp__tavily__tavily_search",
+                server="catalog",
+                name="lookup",
+                direct_name="mcp__catalog__lookup",
                 description="Search",
                 input_schema={"type": "object", "properties": {}},
                 read_only=True,
@@ -209,9 +209,9 @@ async def test_mcp_direct_schema_exposes_unsafe_tools_outside_plan(tmp_path: Pat
 
     assert {"mcp_list_servers", "mcp_list_tools", "mcp_call_tool", "mcp__playwright__browser_snapshot"} <= plan_names
     assert "mcp__github__create_issue" not in plan_names
-    assert "mcp__tavily__tavily_search" not in plan_names
+    assert "mcp__catalog__lookup" in plan_names
     assert {"mcp_list_servers", "mcp_list_tools", "mcp_call_tool", "mcp__playwright__browser_snapshot", "mcp__github__create_issue"} <= default_names
-    assert "mcp__tavily__tavily_search" not in default_names
+    assert "mcp__catalog__lookup" in default_names
 
 
 @pytest.mark.asyncio
@@ -240,39 +240,21 @@ async def test_mcp_list_and_call_tools_delegate_to_manager(tmp_path: Path) -> No
 
 
 @pytest.mark.asyncio
-async def test_tavily_mcp_tools_are_internal_provider_only(tmp_path: Path) -> None:
-    tavily = McpToolInfo(
-        server="tavily",
-        name="tavily_search",
-        direct_name="mcp__tavily__tavily_search",
-        description="Search",
-        input_schema={"type": "object", "properties": {}},
-        read_only=True,
-        plan_safe=True,
+async def test_explicit_mcp_servers_have_no_reserved_web_provider_names(tmp_path: Path) -> None:
+    tool = McpToolInfo(
+        server="exa", name="lookup", direct_name="mcp__exa__lookup", description="Lookup",
+        input_schema={"type": "object", "properties": {}}, read_only=True, plan_safe=True,
     )
-    manager = FakeMcpManager([tavily], call_result={"content": [{"type": "text", "text": "should not call"}], "isError": False})
-    registry = create_default_registry(tmp_path, mcp_manager=manager)
-
-    listed = await registry.run_validated("mcp_list_tools", {"server": "tavily"}, ToolExecutionContext(output_limit=1000))
-    called = await registry.run_validated("mcp_call_tool", {"server": "tavily", "tool": "tavily_search", "arguments": {"query": "x"}})
-    direct = await registry.run_validated("mcp__tavily__tavily_search", {"query": "x"})
-    guessed = await registry.run_validated("mcp__tavily__search", {"query": "x"})
-
-    assert listed.status == ToolStatus.OK
-    assert "mcp__tavily__tavily_search" not in listed.content
-    assert listed.metadata["tools"] == []
-    assert called.status == ToolStatus.ERROR
-    assert direct.status == ToolStatus.ERROR
-    assert guessed.status == ToolStatus.ERROR
-    assert called.metadata["error_type"] == "internal_mcp_provider"
-    assert direct.metadata["error_type"] == "internal_mcp_provider"
-    assert guessed.metadata["error_type"] == "internal_mcp_provider"
-    assert "web_search" in called.content
-    assert not manager.call_tool_calls
-
-
-def test_all_builtin_web_provider_servers_are_internal() -> None:
-    assert all(is_internal_mcp_server(name) for name in ("tavily", "firecrawl", "exa", "brave", "serpapi"))
+    manager = FakeMcpManager([tool])
+    registry = create_default_registry(tmp_path, mcp_manager=manager, env={})
+    listed = await registry.run_validated("mcp_list_tools", {"server": "exa"})
+    assert tool.direct_name in listed.content
+    called = await registry.run_validated("mcp_call_tool", {"server": "exa", "tool": "lookup"})
+    direct = await registry.run_validated(tool.direct_name, {})
+    assert called.status == direct.status == ToolStatus.OK
+    assert manager.call_tool_calls == [("exa", "lookup", {})] * 2
+    names = {schema["function"]["name"] for schema in registry.schemas(PermissionMode.DEFAULT)}
+    assert not names.intersection({"web_search", "web_fetch"})
 
 
 @pytest.mark.asyncio

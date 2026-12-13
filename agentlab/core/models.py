@@ -29,9 +29,6 @@ from agentlab.config.defaults import (
     TOOL_OUTPUT_LIMIT,
     TOOL_RESULT_TOKEN_LIMIT,
 )
-from agentlab.web.config import WebConfig
-from agentlab.web.trust import WebReadGrantStore
-
 
 if TYPE_CHECKING:
     from agentlab.providers.connections import ModelSelection
@@ -371,10 +368,6 @@ class AgentRunConfig:
     shell_call_allowed_domains: dict[str, set[str]] = field(default_factory=dict)
     shell_session_allowed_local_ports: set[int] = field(default_factory=set)
     shell_call_allowed_local_ports: dict[str, set[int]] = field(default_factory=dict)
-    # Web Fetch grants are deliberately separate from Shell egress grants.
-    # They authorize only an unauthenticated public GET handled by web_fetch.
-    web_fetch_session_allowed_domains: set[str] = field(default_factory=set)
-    web_fetch_call_allowed_domains: dict[str, set[str]] = field(default_factory=dict)
     permission_rules: Any | None = None
     permission_context: Any | None = None
     auto_review_model: str = ""
@@ -382,10 +375,6 @@ class AgentRunConfig:
     auto_review_max_context_chars: int = 12_000
     auto_review_denial_limit: int = 3
     plan_write_path: str = ""
-    web_config: WebConfig = field(default_factory=WebConfig)
-    # Issued from search results and intentionally never restored from a session.
-    web_read_grants: WebReadGrantStore = field(default_factory=WebReadGrantStore)
-    web_fetch_allowed_domains: tuple[str, ...] = ()
     web_fetch_denied_domains: tuple[str, ...] = ()
     # A slash workflow can narrow the tools available for one run.  It never
     # replaces the normal permission rules or widens them.
@@ -405,7 +394,7 @@ class ApprovalDecision:
     action: ApprovalAction | str | None = None
     feedback: str = ""
     remember: Literal[
-        "none", "session", "user_web_host", "user_permission", "project_permission", "local_permission"
+        "none", "session", "user_permission", "project_permission", "local_permission"
     ] = "none"
 
     def __post_init__(self) -> None:
@@ -423,7 +412,7 @@ class ApprovalDecision:
         cls,
         *,
         remember: Literal[
-            "none", "session", "user_web_host", "user_permission", "project_permission", "local_permission"
+            "none", "session", "user_permission", "project_permission", "local_permission"
         ] = "none",
     ) -> "ApprovalDecision":
         return cls(approved=True, action=ApprovalAction.APPROVE, remember=remember)
@@ -433,7 +422,7 @@ class ApprovalDecision:
         cls,
         *,
         remember: Literal[
-            "none", "session", "user_web_host", "user_permission", "project_permission", "local_permission"
+            "none", "session", "user_permission", "project_permission", "local_permission"
         ] = "none",
     ) -> "ApprovalDecision":
         return cls(approved=False, action=ApprovalAction.DENY, remember=remember)

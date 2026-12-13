@@ -21,6 +21,7 @@ PLAN_SCHEMA_NAMES = {
     "read_artifact",
     "Glob",
     "Grep",
+    "web_search",
     "web_fetch",
     "Bash",
     "ShellJobRead",
@@ -624,7 +625,7 @@ async def test_bash_timeout_moves_command_to_background(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_plan_mode_schemas_include_plan_artifact_writers(tmp_path: Path) -> None:
+async def test_plan_mode_schemas_include_plan_artifact_writers(tmp_path: Path, deepseek_web) -> None:
     from agentlab.security.models import PermissionMode
 
     registry = create_default_registry(tmp_path)
@@ -860,7 +861,7 @@ async def test_agent_allows_general_purpose_for_independent_research(tmp_path: P
 
     result = await registry.run_validated(
         "Agent",
-        {"task": "使用 Tavily 调研 Anthropic 最新动向", "agent": "general-purpose"},
+        {"task": "联网调研 Anthropic 最新动向", "agent": "general-purpose"},
         ToolExecutionContext(provider=FakeProvider([]), model="fake-model"),
     )
 

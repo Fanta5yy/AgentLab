@@ -7,7 +7,6 @@ import pytest
 
 from agentlab.security.network import NetworkTargetError, PublicNetworkTarget, resolve_public_network_target
 from agentlab.shell.proxy import DomainPolicy, DomainProxy, _open_pinned_connection
-from agentlab.web.fetch import fetch_public_url
 
 
 def _dns_rows(*addresses: str) -> list[tuple[int, int, int, str, tuple[str, int]]]:
@@ -152,46 +151,6 @@ async def test_pinned_proxy_connection_uses_resolved_addresses(monkeypatch: pyte
     target = PublicNetworkTarget("approved.example", 443, ("8.8.8.8", "1.1.1.1"))
     assert await _open_pinned_connection(target) is expected
     assert attempts == [("8.8.8.8", 443), ("1.1.1.1", 443)]
-
-
-@pytest.mark.asyncio
-async def test_web_fetch_connects_to_the_validated_dns_address(monkeypatch: pytest.MonkeyPatch) -> None:
-    from agentlab.web import fetch as fetch_module
-
-    target = PublicNetworkTarget("approved.example", 80, ("8.8.8.8",))
-    attempts: list[tuple[str, int]] = []
-
-    async def fake_resolve(host: str, port: int, *, allowed_ports: object = None) -> PublicNetworkTarget:
-        assert (host, port, allowed_ports) == ("approved.example", 80, None)
-        return target
-
-    class Writer:
-        def write(self, _data: bytes) -> None:
-            pass
-
-        async def drain(self) -> None:
-            pass
-
-        def close(self) -> None:
-            pass
-
-        async def wait_closed(self) -> None:
-            pass
-
-    async def fake_open(address: str, port: int, **_kwargs: object):
-        attempts.append((address, port))
-        reader = asyncio.StreamReader()
-        reader.feed_data(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nOK")
-        reader.feed_eof()
-        return reader, Writer()
-
-    monkeypatch.setattr(fetch_module, "resolve_public_network_target", fake_resolve)
-    monkeypatch.setattr(asyncio, "open_connection", fake_open)
-    response = await fetch_public_url("http://approved.example/path", allowed_hosts=(), timeout_seconds=1)
-
-    assert response.status == 200
-    assert response.body == b"OK"
-    assert attempts == [("8.8.8.8", 80)]
 
 
 @pytest.mark.asyncio

@@ -142,8 +142,6 @@ def render_web(entry: TranscriptEntry, _: AppState | None = None) -> ToolPresent
     parts = [part for part in (provider, f"{source_count} sources" if source_count else "", "artifact" if entry.metadata.get("artifact_ref") else "") if part]
     if entry.metadata.get("summary_used"):
         parts.append("summary")
-    if entry.metadata.get("redirect_url"):
-        parts.append("redirect approval")
     if entry.metadata.get("cache_hit"):
         parts.append("cache hit")
     duration = _duration(int(entry.metadata.get("duration_ms") or entry.metadata.get("web_duration_ms") or 0))
@@ -699,16 +697,13 @@ def _semantic_result_lines(entry: TranscriptEntry, result: str) -> list[str]:
 def _web_failure_reason(error_type: str) -> str:
     return {
         "blocked_by_policy": "policy blocked",
-        "redirect_requires_approval": "open redirect URL",
-        "timeout": "retry later",
-        "dns_error": "check host",
-        "tls_error": "valid HTTPS required",
-        "not_found": "use current URL",
+        "web_provider_timeout": "retry later",
+        "web_provider_quota": "check balance",
+        "web_provider_auth": "check DeepSeek key",
+        "web_provider_unavailable": "check DeepSeek connection",
+        "not_found": "use another source",
         "rate_limited": "retry later",
-        "bot_challenge": "browser needed",
-        "login_required": "public source needed",
         "response_too_large": "use narrower page",
-        "unsupported_content_type": "use text page",
         "extraction_empty": "use another source",
     }.get(error_type, error_type.replace("_", " ") if error_type else "")
 
@@ -735,27 +730,10 @@ def _web_detail_lines(entry: TranscriptEntry) -> list[str]:
         lines.append("Cache: hit")
     elif entry.tool_name == "web_fetch" and entry.status not in FAILED_STATUSES:
         lines.append("Cache: miss")
-    recommendation = str(metadata.get("recommended_next_action") or _web_next_step(str(metadata.get("error_type") or "")))
+    recommendation = str(metadata.get("recommended_next_action") or "")
     if recommendation:
         lines.append(f"Next: {recommendation}")
     return lines
-
-
-def _web_next_step(error_type: str) -> str:
-    return {
-        "redirect_requires_approval": "Fetch the redirect URL separately for a new trust check.",
-        "timeout": "Retry later or use a more direct source.",
-        "dns_error": "Check the host or use another public source.",
-        "tls_error": "Use a valid HTTPS source.",
-        "rate_limited": "Retry later or use another source.",
-        "bot_challenge": "Use an accessible public source.",
-        "login_required": "Use an unauthenticated public source.",
-        "not_found": "Use the current page URL.",
-        "blocked_by_policy": "Use another source or ask for Web Fetch approval.",
-        "response_too_large": "Use a narrower page.",
-        "unsupported_content_type": "Use a text-based public source.",
-        "extraction_empty": "Use another representation of the source.",
-    }.get(error_type, "")
 
 
 def _read_range_lines(arguments: dict[str, Any]) -> list[str]:

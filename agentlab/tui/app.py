@@ -1178,8 +1178,6 @@ class AgentLabApp(App[None]):
                 result = ApprovalDecision.guidance(message.text or "Do not run this tool; continue with a safer approach.")
             elif message.action == "approve_session":
                 result = ApprovalDecision.approve(remember="session")
-            elif message.action == "approve_user_web_host":
-                result = ApprovalDecision.approve(remember="user_web_host")
             elif message.action in {"approve_user", "approve_project", "approve_local"}:
                 remember = {
                     "approve_user": "user_permission",

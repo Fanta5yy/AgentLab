@@ -154,7 +154,8 @@ async def test_serial_mutation_segments_all_have_durable_tool_steps(tmp_path: Pa
 
 
 @pytest.mark.asyncio
-async def test_final_answer_discloses_unrecovered_web_fetch_permission_failure(tmp_path: Path) -> None:
+async def test_final_answer_discloses_unrecovered_web_fetch_failure(tmp_path: Path, deepseek_web) -> None:
+    deepseek_web.enqueue(404)
     provider = FakeProvider(
         [
             FakeTurn(tool_calls=[ToolCall("web-1", "web_fetch", {"url": "https://docs.example.com/page"})]),
@@ -172,22 +173,13 @@ async def test_final_answer_discloses_unrecovered_web_fetch_permission_failure(t
     assert "Here is the answer" in result.final_text
     assert "## Web research limitations" in result.final_text
     assert "docs.example.com" in result.final_text
-    assert "user_denied" in result.final_text
+    assert "not_found" in result.final_text
     assert "remain unverified" in result.final_text
 
 
 @pytest.mark.asyncio
-async def test_search_source_grants_are_cleared_at_the_start_of_each_run(tmp_path: Path) -> None:
-    config = AgentRunConfig()
-    assert config.web_read_grants.issue(url="https://source.example/page", source_id="S1")
-
-    await make_agent(tmp_path, FakeProvider([FakeTurn(content="done")]), run_config=config).run("reply")
-
-    assert not config.web_read_grants.permits("https://source.example/page")
-
-
-@pytest.mark.asyncio
-async def test_verifier_receives_web_failure_evidence_and_final_answer_keeps_disclosure(tmp_path: Path) -> None:
+async def test_verifier_receives_web_failure_evidence_and_final_answer_keeps_disclosure(tmp_path: Path, deepseek_web) -> None:
+    deepseek_web.enqueue(404)
     provider = FakeProvider(
         [
             FakeTurn(tool_calls=[ToolCall("web-1", "web_fetch", {"url": "https://docs.example.com/page"})]),
@@ -363,44 +355,50 @@ async def test_research_loop_breaker_stops_repeated_bad_read_artifact_refs(tmp_p
 
 
 @pytest.mark.asyncio
-async def test_research_loop_breaker_stops_web_after_quota_error(tmp_path: Path) -> None:
+async def test_temporary_web_failure_can_recover_without_approval(tmp_path: Path, deepseek_web) -> None:
+    url = "https://docs.example/page"
+    deepseek_web.enqueue(504)
+    deepseek_web.enqueue(title="Documentation", content="verified")
+    provider = FakeProvider([
+        FakeTurn(tool_calls=[ToolCall("web-1", "web_fetch", {"url": url})]),
+        FakeTurn(tool_calls=[ToolCall("web-2", "web_fetch", {"url": url})]),
+        FakeTurn(content="done"),
+    ])
+    result = await make_agent(tmp_path, provider, approve=deny_all, mode=PermissionMode.PLAN).run("research")
+    assert len(deepseek_web.requests) == 2
+    assert result.final_text == "done"
+
+
+def test_mcp_quota_does_not_block_web_tools():
+    from agentlab.core.tool_feedback import record_research_tool_error, research_loop_breaker_result
+
+    counts = {}
+    failure = ToolResult(ToolStatus.ERROR, "quota", {"error_type": "mcp_quota_exceeded", "quota_error": True})
+    record_research_tool_error(ToolCall("m", "mcp_call_tool", {}), failure, counts)
+    assert research_loop_breaker_result(ToolCall("w", "web_search", {}), research_error_counts=counts) is None
+
+
+@pytest.mark.asyncio
+async def test_research_loop_breaker_stops_web_after_quota_error(tmp_path: Path, deepseek_web) -> None:
     session = SessionRuntime(tmp_path)
     provider = FakeProvider(
         [
             FakeTurn(tool_calls=[ToolCall("web-1", "web_search", {"query": "Anthropic latest"})]),
             FakeTurn(tool_calls=[ToolCall("web-2", "web_search", {"query": "Anthropic latest again"})]),
-            FakeTurn(content="Answered from existing sources and explained Tavily limit."),
+            FakeTurn(content="Answered from existing sources and explained DeepSeek limit."),
         ]
     )
-    payload = {"error": "Research request failed", "status": 432, "detail": {"error": "usage limit"}}
-    from agentlab.mcp import McpToolInfo
-    from tests.conftest import FakeMcpManager
-
-    manager = FakeMcpManager(
-        [
-            McpToolInfo(
-                server="tavily",
-                name="tavily_search",
-                direct_name="mcp__tavily__tavily_search",
-                description="Search",
-                input_schema={"type": "object", "properties": {}},
-                read_only=True,
-                plan_safe=True,
-            )
-        ],
-        call_result={"content": [{"type": "text", "text": json.dumps(payload)}], "structuredContent": payload, "isError": False},
-    )
-    registry = create_default_registry(tmp_path, mcp_manager=manager)
-
+    deepseek_web.enqueue(402)
+    registry = create_default_registry(tmp_path)
     result = await make_agent(tmp_path, provider, session=session, registry=registry, run_config=AgentRunConfig(max_model_calls=4)).run("research Anthropic")
 
-    assert result.final_text.startswith("Answered from existing sources and explained Tavily limit.")
+    assert result.final_text.startswith("Answered from existing sources and explained DeepSeek limit.")
     assert "## Web research limitations" in result.final_text
-    assert "tavily" in result.final_text
+    assert "deepseek" in result.final_text
     tool_messages = [message for message in session.messages() if message.get("role") == "tool"]
     assert tool_messages[0]["metadata"]["error_type"] == "web_provider_quota"
     assert tool_messages[1]["metadata"]["error_type"] == "research_loop_breaker_denied"
-    assert manager.call_tool_calls == [("tavily", "tavily_search", {"query": "Anthropic latest", "max_results": 8})]
+    assert len(deepseek_web.requests) == 1
 
 
 @pytest.mark.asyncio
@@ -2441,44 +2439,21 @@ async def test_agent_tool_uses_read_only_agent_tools(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_research_agent_uses_web_tools_and_returns_sources(tmp_path: Path) -> None:
-    from agentlab.mcp import McpToolInfo
-    from tests.conftest import FakeMcpManager
-
-    tavily = McpToolInfo(
-        server="tavily",
-        name="tavily_search",
-        direct_name="mcp__tavily__tavily_search",
-        description="Search",
-        input_schema={"type": "object", "properties": {}},
-        read_only=True,
-        plan_safe=True,
-    )
-    manager = FakeMcpManager(
-        [tavily],
-        call_result={
-            "content": [
-                {
-                    "type": "text",
-                    "text": json.dumps({"results": [{"title": "Claude Code", "url": "https://example.com/claude", "content": "delegates research"}]}),
-                }
-            ],
-            "isError": False,
-        },
-    )
+async def test_research_agent_uses_web_tools_and_returns_sources(tmp_path: Path, deepseek_web) -> None:
+    deepseek_web.enqueue(results=[{"title": "Claude Code", "url": "https://example.com/claude", "summary": "delegates research"}])
     provider = FakeProvider(
         [
             FakeTurn(tool_calls=[ToolCall("web-1", "web_search", {"query": "Claude Code research subagents"})]),
             FakeTurn(content=json.dumps({"status": "ok", "headline": "Claude Code delegates research.", "evidence_refs": ["https://example.com/claude"]})),
         ]
     )
-    registry = create_default_registry(tmp_path, mcp_manager=manager)
+    registry = create_default_registry(tmp_path)
     session = SessionRuntime(tmp_path)
 
     result = await registry.run_validated(
         "Agent",
         {"task": "Research Claude Code subagent behavior", "agent": "research", "maxTurns": 3, "maxToolSteps": 4},
-        ToolExecutionContext(session=session, provider=provider, model="fake-model", run_config=AgentRunConfig(), mcp_manager=manager),
+        ToolExecutionContext(session=session, provider=provider, model="fake-model", run_config=AgentRunConfig()),
     )
 
     exposed = {schema["function"]["name"] for schema in provider.requests[0]["tools"]}
@@ -2486,11 +2461,12 @@ async def test_research_agent_uses_web_tools_and_returns_sources(tmp_path: Path)
     assert {"web_search", "web_fetch", "read_tool_result", "read_artifact"} <= exposed
     assert "write_file" not in exposed
     assert "https://example.com/claude" in result.content
-    assert manager.call_tool_calls == [("tavily", "tavily_search", {"query": "Claude Code research subagents", "max_results": 8})]
+    assert json.loads(deepseek_web.requests[0].content)["query"] == "Claude Code research subagents"
 
 
 @pytest.mark.asyncio
-async def test_agent_defaults_external_research_to_research_profile(tmp_path: Path) -> None:
+async def test_agent_defaults_external_research_to_research_profile(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "")
     provider = FakeProvider([FakeTurn(content=json.dumps({"status": "ok", "headline": "Research done."}))])
     registry = create_default_registry(tmp_path)
     session = SessionRuntime(tmp_path)

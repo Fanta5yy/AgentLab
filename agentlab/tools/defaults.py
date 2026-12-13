@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from pathlib import Path
 
 from agentlab.tools.agents import AgentTool
@@ -18,11 +19,11 @@ from agentlab.tools.planning import AskUserQuestionTool, EnterPlanModeTool, Exit
 from agentlab.tools.registry import ToolRegistry
 from agentlab.tools.tasks import TaskCreateTool, TaskGetTool, TaskListTool, TaskUpdateTool
 from agentlab.tools.web import WebFetchTool, WebSearchTool
-from agentlab.web.config import WebConfig, load_web_config
+from agentlab.web.deepseek import DeepSeekWebClient
 
 
-def create_default_registry(cwd: Path, *, mcp_manager=None, web_config: WebConfig | None = None) -> ToolRegistry:
-    web_config = web_config or load_web_config(cwd)
+def create_default_registry(cwd: Path, *, mcp_manager=None, env: Mapping[str, str] | None = None) -> ToolRegistry:
+    web = DeepSeekWebClient(cwd, env=env)
     return ToolRegistry(
         [
             ReadTool(cwd),
@@ -45,8 +46,8 @@ def create_default_registry(cwd: Path, *, mcp_manager=None, web_config: WebConfi
             BashTool(cwd),
             ShellJobReadTool(cwd),
             ShellJobStopTool(cwd),
-            WebSearchTool(mcp_manager, config=web_config),
-            WebFetchTool(mcp_manager, config=web_config),
+            WebSearchTool(web),
+            WebFetchTool(web),
             AgentTool(cwd),
             ApplyAgentCandidateTool(cwd),
             SendMessageTool(cwd),

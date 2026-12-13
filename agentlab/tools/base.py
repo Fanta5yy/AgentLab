@@ -184,6 +184,10 @@ class Tool(Generic[ArgsT]):
     read_only: bool = False
     annotations: ToolAnnotations | None = None
 
+    def available(self) -> bool:
+        """Whether the tool has its required local configuration."""
+        return True
+
     def schema(self) -> dict[str, Any]:
         description = self.description
         if self.prompt_guidance:

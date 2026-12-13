@@ -49,7 +49,6 @@ class PermissionSettings:
     network_allowed_domains: tuple[str, ...] | None = None
     network_denied_domains: tuple[str, ...] | None = None
     network_allowed_ports: tuple[int, ...] | None = None
-    web_fetch_allowed_domains: tuple[str, ...] | None = None
     web_fetch_denied_domains: tuple[str, ...] | None = None
     shell_default_timeout_ms: int | None = None
     shell_max_timeout_ms: int | None = None
@@ -72,7 +71,6 @@ class LoadedPermissionSettings:
     approval_policy: ApprovalPolicy = ApprovalPolicy.ON_REQUEST
     additional_directories: tuple[Path, ...] = ()
     shell_config: ShellConfig = field(default_factory=ShellConfig)
-    web_fetch_allowed_domains: tuple[str, ...] = ()
     web_fetch_denied_domains: tuple[str, ...] = ()
     auto_review_model: str = ""
     sources: tuple[PermissionSettings, ...] = ()
@@ -238,11 +236,6 @@ def load_permission_settings(
         item, errors = _load_one(path, scope, cwd=cwd)
         diagnostics.extend(errors)
         if item is not None:
-            if item.scope in {"project", "local"} and item.web_fetch_allowed_domains is not None:
-                diagnostics.append(
-                    f"{path}: ignored workspace setting web.fetch.allowedDomains; only user or managed settings may widen Web Fetch access."
-                )
-                item = replace(item, web_fetch_allowed_domains=None)
             if item.scope in {"project", "local"} and item.network_allowed_ports is not None:
                 diagnostics.append(
                     f"{path}: ignored workspace setting sandbox.network.allowedPorts; only user or managed settings may extend network ports."
@@ -356,7 +349,6 @@ def load_permission_settings(
             environment=str(_last("shell_environment") or "safeSnapshot"),  # type: ignore[arg-type]
             trusted_bootstrap=bool(_last("shell_trusted_bootstrap") or False),
         ),
-        web_fetch_allowed_domains=tuple(_last("web_fetch_allowed_domains") or ()),
         web_fetch_denied_domains=tuple(web_fetch_denied),
         auto_review_model=str(_last("auto_review_model") or ""),
         sources=tuple(parsed),
@@ -391,39 +383,6 @@ def persist_permission_rule(cwd: Path, *, scope: Literal["user", "project", "loc
         values.append(rule)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    return path
-
-
-def persist_web_fetch_allowed_domain(cwd: Path, host: str, *, home: Path | None = None) -> Path:
-    """Persist a public-read Web Fetch grant without widening Shell egress."""
-
-    from agentlab.shell.proxy import normalize_domain
-
-    normalized = normalize_domain(host)
-    if not normalized:
-        raise ValueError("Invalid hostname")
-    path = settings_path_for_scope(cwd, "user", home=home)
-    try:
-        loaded = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
-    except (OSError, json.JSONDecodeError):
-        loaded = {}
-    data = dict(loaded) if isinstance(loaded, dict) else {}
-    web = data.setdefault("web", {})
-    if not isinstance(web, dict):
-        web = {}
-        data["web"] = web
-    fetch = web.setdefault("fetch", {})
-    if not isinstance(fetch, dict):
-        fetch = {}
-        web["fetch"] = fetch
-    values = fetch.get("allowedDomains")
-    if not isinstance(values, list):
-        values = []
-    if normalized not in values:
-        values.append(normalized)
-        values.sort()
-    fetch["allowedDomains"] = values
-    atomic_write_json(path, data)
     return path
 
 
@@ -606,7 +565,6 @@ def _load_one(path: Path, scope: PermissionSettingsScope, *, cwd: Path) -> tuple
             network_allowed_domains=_string_tuple(network, "allowedDomains", "sandbox.network.allowedDomains"),
             network_denied_domains=_string_tuple(network, "deniedDomains", "sandbox.network.deniedDomains"),
             network_allowed_ports=_port_tuple(network, "allowedPorts", "sandbox.network.allowedPorts"),
-            web_fetch_allowed_domains=_string_tuple(fetch, "allowedDomains", "web.fetch.allowedDomains"),
             web_fetch_denied_domains=_string_tuple(fetch, "deniedDomains", "web.fetch.deniedDomains"),
             shell_default_timeout_ms=_optional_int(shell, "defaultTimeoutMs", "shell.defaultTimeoutMs"),
             shell_max_timeout_ms=_optional_int(shell, "maxTimeoutMs", "shell.maxTimeoutMs"),
@@ -643,8 +601,6 @@ def _restrict_untrusted_workspace_settings(item: PermissionSettings) -> tuple[Pe
         ignored.append("sandbox.filesystem.allowRead")
     if item.network_allowed_domains is not None:
         ignored.append("sandbox.network.allowedDomains")
-    if item.web_fetch_allowed_domains is not None:
-        ignored.append("web.fetch.allowedDomains")
     if item.allow_managed_permission_rules_only:
         ignored.append("allowManagedPermissionRulesOnly")
     if item.default_mode not in {None, PermissionMode.PLAN}:

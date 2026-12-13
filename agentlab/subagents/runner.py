@@ -145,9 +145,7 @@ class SubagentRunner:
         self.mcp_manager = mcp_manager
         self.mcp_lock = mcp_lock
         self.allow_plan_safe_mcp = allow_plan_safe_mcp
-        self.registry = create_default_registry(
-            self.cwd, mcp_manager=mcp_manager, web_config=self.run_config.web_config
-        )
+        self.registry = create_default_registry(self.cwd, mcp_manager=mcp_manager)
         self.allowed_tools = tools.effective_allowed_tools(
             self, set(allowed_tools or profile.tools) - set(profile.disallowed_tools)
         )
@@ -251,15 +249,15 @@ class SubagentRunner:
         self.session.create_checkpoint(message, permission_mode=self.permission_mode.value)
         await self._update_parent_task("in_progress")
         search_tool = self.registry.get("web_search")
-        search_available = bool(search_tool is not None and getattr(search_tool, "available", lambda: True)())
+        search_available = bool(search_tool is not None and search_tool.available())
         if self.profile.name == "research" and not search_available:
             result = SubagentResult(
-                summary="Web research requires at least one configured MCP search provider.",
+                summary="Web research requires an official DeepSeek API key.",
                 agent=self.profile.name,
                 sub_run_id=self.sub_run_id,
                 model_calls=0,
                 tool_steps=0,
-                risks=["No configured web search provider is available."],
+                risks=["DeepSeek web tools are unavailable."],
                 status="blocked",
                 termination_reason="web_provider_unavailable",
             )

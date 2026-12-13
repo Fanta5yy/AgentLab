@@ -31,7 +31,6 @@ async def test_session_change_resets_transient_grants_and_binds_jobs(tmp_path: P
             external_write_grants=(PermissionWriteGrant(path=tmp_path.parent / "external"),),
         )
         config.shell_session_allowed_domains.add("previous.test")
-        config.web_fetch_session_allowed_domains.add("previous.test")
         config.shell_session_allowed_local_ports.add(4444)
         config.shell_call_allowed_domains["old"] = {"previous.test"}
         if resume:
@@ -40,7 +39,6 @@ async def test_session_change_resets_transient_grants_and_binds_jobs(tmp_path: P
             await runtime.start_new_session()
         assert runtime.run_config.shell_session_allowed_domains == ({"first.test"} if resume else set())
         assert runtime.run_config.permission_context.external_write_grants == ()
-        assert not runtime.run_config.web_fetch_session_allowed_domains
         assert not runtime.run_config.shell_session_allowed_local_ports
         assert not runtime.run_config.shell_call_allowed_domains
         await runtime.store.shell_jobs.notify("shell_job_completed", {})

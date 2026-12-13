@@ -126,7 +126,7 @@ def test_web_renderer_shows_cache_and_actionable_failure_reason() -> None:
         "web_fetch",
         arguments={"url": "https://docs.example/page"},
         content="web_fetch failed for https://docs.example/page: Request timed out",
-        metadata={"host": "docs.example", "provider": "direct_http", "error_type": "timeout", "web_duration_ms": 1200},
+        metadata={"host": "docs.example", "provider": "deepseek", "error_type": "web_provider_timeout", "recommended_next_action": "Retry later.", "web_duration_ms": 1200},
         status="error",
         expanded=True,
     )
@@ -137,7 +137,7 @@ def test_web_renderer_shows_cache_and_actionable_failure_reason() -> None:
     assert "Next:" in failed.body
 
     entry.status = "ok"
-    entry.metadata = {"host": "docs.example", "provider": "direct_http", "cache_hit": True, "web_duration_ms": 1200}
+    entry.metadata = {"host": "docs.example", "provider": "deepseek", "cache_hit": True, "web_duration_ms": 1200}
     cached = render_web(entry)
     assert "cache hit" in cached.result_summary
 

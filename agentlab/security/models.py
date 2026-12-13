@@ -98,6 +98,7 @@ class PermissionRisk(StrEnum):
 
 class ToolCapability(StrEnum):
     READ_WORKSPACE = "read_workspace"
+    READ_WEB = "read_web"
     WRITE_WORKSPACE = "write_workspace"
     RUN_SHELL = "bash"
     NETWORK = "network"

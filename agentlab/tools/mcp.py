@@ -7,7 +7,6 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
-from agentlab.mcp.config import is_internal_mcp_server
 from agentlab.mcp.manager import McpManager, McpToolInfo, render_mcp_result
 from agentlab.security.models import ToolCapability
 from agentlab.tools.base import Tool, ToolAnnotations, ToolExecutionContext, ToolResult, ToolStatus
@@ -76,7 +75,6 @@ class McpListToolsTool(McpTool):
             tools = await (manager.refresh(args.server) if args.refresh else manager.list_tools(args.server))
         except Exception as exc:
             return ToolResult(ToolStatus.ERROR, f"MCP tool discovery failed: {_safe_error(exc)}", {"error_type": "tool_error", "mcp": True})
-        tools = [tool for tool in tools if not is_internal_mcp_server(tool.server)]
         content = _tools_text(tools)
         return ToolResult(
             ToolStatus.OK,
@@ -99,8 +97,6 @@ class McpCallToolTool(McpTool):
         manager = self._manager()
         if manager is None:
             return ToolResult(ToolStatus.ERROR, "MCP manager is not configured.", {"error_type": "tool_error", "mcp": True})
-        if is_internal_mcp_server(args.server):
-            return _internal_mcp_provider_result(args.server)
         tool_info = manager.cached_tool(args.server, args.tool)
         if tool_info is None:
             try:
@@ -114,16 +110,11 @@ class McpCallToolTool(McpTool):
 
 
 async def call_mcp_direct_tool(manager: McpManager, direct_name: str, arguments: dict[str, Any], ctx: ToolExecutionContext) -> ToolResult:
-    server = _direct_mcp_server(direct_name)
-    if is_internal_mcp_server(server):
-        return _internal_mcp_provider_result(server)
     tool_info = manager.cached_tool_by_direct_name(direct_name)
     if tool_info is None:
         tool_info = await manager.tool_by_direct_name(direct_name)
     if tool_info is None:
         return ToolResult(ToolStatus.ERROR, f"Unknown MCP tool: {direct_name}", {"error_type": "tool_error", "mcp": True})
-    if is_internal_mcp_server(tool_info.server):
-        return _internal_mcp_provider_result(tool_info.server)
     return await call_mcp_tool(manager, tool_info, arguments, ctx)
 
 
@@ -143,9 +134,6 @@ async def call_mcp_tool(manager: McpManager, tool_info: McpToolInfo, arguments: 
     metadata.update({"raw_result": data, "truncated": truncated})
     if mcp_error:
         metadata.update(mcp_error)
-    model_content = _compact_mcp_model_content(tool_info, data)
-    if model_content:
-        metadata["model_content"] = model_content
     return ToolResult(status, content, metadata)
 
 
@@ -200,7 +188,6 @@ def _metadata(tool: McpToolInfo, *, error_type: str | None = None) -> dict[str, 
 
 
 def _tools_text(tools: list[McpToolInfo]) -> str:
-    tools = [tool for tool in tools if not is_internal_mcp_server(tool.server)]
     if not tools:
         return "MCP tools: none"
     lines = ["MCP tools:"]
@@ -220,27 +207,6 @@ def _tools_text(tools: list[McpToolInfo]) -> str:
 def _safe_error(exc: Exception) -> str:
     text = " ".join(str(exc).split())
     return text[:500] or exc.__class__.__name__
-
-
-def _direct_mcp_server(name: str) -> str:
-    parts = str(name).split("__", 2)
-    return parts[1] if len(parts) >= 3 else ""
-
-
-def _internal_mcp_provider_result(server: str) -> ToolResult:
-    content = f"MCP server '{server}' is an internal web provider. Use web_search for search and web_fetch for URLs."
-    return ToolResult(
-        ToolStatus.ERROR,
-        content,
-        {
-            "error_type": "internal_mcp_provider",
-            "mcp": True,
-            "mcp_server": server,
-            "retryable": False,
-            "recommended_next_action": "Use web_search or web_fetch instead of raw provider MCP tools.",
-            "model_content": content,
-        },
-    )
 
 
 def _mcp_payload_error(data: dict[str, Any]) -> dict[str, Any] | None:
@@ -283,40 +249,3 @@ def _mcp_payload_error(data: dict[str, Any]) -> dict[str, Any] | None:
         "retryable": False if quota_error else None,
         "recommended_next_action": "Use existing evidence and explain the MCP/provider limit instead of retrying the same request." if quota_error else "",
     }
-
-
-def _compact_mcp_model_content(tool: McpToolInfo, data: dict[str, Any]) -> str:
-    if tool.server != "tavily" or tool.name not in {"tavily_search", "tavily_research"}:
-        return ""
-    texts = [str(item.get("text") or "") for item in data.get("content") or [] if isinstance(item, dict) and item.get("type") == "text"]
-    if not texts:
-        return ""
-    try:
-        payload = json.loads(texts[0])
-    except json.JSONDecodeError:
-        return texts[0][:6000]
-    lines: list[str] = []
-    query = payload.get("query") or payload.get("input") or ""
-    if query:
-        lines.append(f"query: {query}")
-    answer = payload.get("answer")
-    if answer:
-        lines.append("answer: " + str(answer)[:1200])
-    results = payload.get("results")
-    if isinstance(results, list):
-        lines.append("top_results:")
-        for index, item in enumerate(results[:5], start=1):
-            if not isinstance(item, dict):
-                continue
-            title = str(item.get("title") or "").strip()
-            url = str(item.get("url") or "").strip()
-            content = " ".join(str(item.get("content") or "").split())
-            lines.append(f"{index}. {title}")
-            if url:
-                lines.append(f"   url: {url}")
-            if content:
-                lines.append(f"   snippet: {content[:700]}")
-    if not lines:
-        return texts[0][:6000]
-    lines.append("Use these compact results to answer. Do not use Read for session artifacts; use read_artifact only with an exact artifact_ref/result_ref/transcript_ref if this summary is insufficient.")
-    return "\n".join(lines)[:8000]
