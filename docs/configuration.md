@@ -109,6 +109,8 @@ Bash 权限顺序固定为：硬安全边界/managed deny → 控制路径（`.a
 
 `web_fetch` 是另一条只读公网通道，绝不把它的信任写入 Bash sandbox。每次请求先校验 HTTP(S)、URL 凭据、端口、DNS pinning 和公网地址；随后按 `deny（web.fetch 与 sandbox.network）→ web.fetch.allowedDomains → 兼容的 sandbox.network.allowedDomains → 本次/会话 Web 授权 → 内置官方开发文档清单 → 本轮 web_search 来源 capability → 审批` 决策。内置清单仅允许 AgentLab 的无认证 GET，不授权 Shell、MCP 写操作、上传或认证态访问。`web_search` 成功后只会给本 run 内、完全相同的 canonical URL 发放抓取 capability；它不跨 session、不放大为同域任意路径。抓取同 hostname 重定向会继续做 DNS/SSRF 检查，跨 hostname 则返回 `redirect_requires_approval`，必须把目标 URL 作为新请求重新判定。
 
+批准 `web_fetch` 后，运行时把域名、授权范围、来源和工具调用 ID 记入会话元数据（`kind=web_fetch_domain_decision`）。这样可以沿用 v11 会话格式，恢复对话时也不会把这条审计记录当成新的授权。
+
 `web_fetch` 对成功页面保留 15 分钟、50 MiB 上限的进程内 LRU 缓存；权限和安全检查仍在读缓存之前执行，缓存不持久化。失败会稳定标记为策略阻止、重定向待批准、超时、DNS/TLS、404、限流、反爬、登录、过大、非文本或正文为空等类型，并在 TUI 显示 host、provider、来源数、耗时与可行动的下一步。如果本轮某个 Web 失败没有被同一来源的成功请求恢复，最终回答会确定性披露未验证的来源和失败类别。
 
 Auto reviewer 是一次独立 provider 调用，不复用主 Agent 推理；它只接收 `review_required` 的越界请求，并返回 `allow | deny | escalate`、风险等级、原因和仅当前调用有效的 `once` grant。宿主程序会把高风险、凭据、workspace 外写入、关闭 sandbox、破坏性 Git/MCP、发布或删除外部数据强制转人工或拒绝。超时、无效 JSON 和 provider 不可用时不执行：交互模式转人工，非交互模式拒绝。连续三次同类拒绝后停止自动重试并提示替代方案。

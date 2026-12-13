@@ -225,6 +225,11 @@ async def test_successful_search_issues_exact_run_scoped_fetch_grant(tmp_path: P
     _, session_decision, session_outcome = executor.plan("run-1", ToolCall("fetch-3", "web_fetch", {"url": approved_url}))
     assert session_decision == PermissionDecision.ALLOW
     assert session_outcome.metadata["web_trust_source"] == "session_grant"
+    executor.session.close()
+    records = [event.payload for event in executor.session.load() if event.type == "web_fetch_domain_decision"]
+    assert [(item["host"], item["decision"], item["tool_call_id"]) for item in records] == [
+        ("web-only.example", "session_allow", "web-session")
+    ]
     assert (
         decide_tool_permission(
             mode=PermissionMode.DEFAULT,

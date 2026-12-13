@@ -757,9 +757,14 @@ class ToolExecutor:
                 else:
                     self.run_config.web_fetch_call_allowed_domains.setdefault(tool_call.id, set()).add(host)
                 try:
-                    self.session.append(
-                        "web_fetch_domain_decision",
-                        {"host": host, "decision": "session_allow" if decision.remember == "session" else "once_allow", "source": source, "tool_call_id": tool_call.id},
+                    self.session.append_session_meta(
+                        {
+                            "kind": "web_fetch_domain_decision",
+                            "host": host,
+                            "decision": "session_allow" if decision.remember == "session" else "once_allow",
+                            "source": source,
+                            "tool_call_id": tool_call.id,
+                        },
                         force_fsync=True,
                     )
                 except Exception:
