@@ -1,4 +1,4 @@
-"""Claude Code style, user-scoped persistence for AgentLab Session v11."""
+"""User-scoped persistence for AgentLab Session v11."""
 
 from agentlab.storage.artifacts import ArtifactRef, ArtifactStore
 from agentlab.storage.catalog import SessionCatalog, SessionSummary

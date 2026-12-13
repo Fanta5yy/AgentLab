@@ -48,7 +48,7 @@ class GitDiffSnapshot:
 
 
 class GitDiffService:
-    """Build a Claude Code-style ``git diff HEAD`` projection for one workspace."""
+    """Build a ``git diff HEAD`` projection for one workspace."""
 
     def __init__(self, cwd: Path) -> None:
         self.cwd = cwd.resolve()

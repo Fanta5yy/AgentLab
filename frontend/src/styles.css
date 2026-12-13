@@ -1,0 +1,992 @@
+/* Adapted from OpenMausBot by AgentLab. See third_party/openmausbot. */
+@import "tailwindcss" source("../src");
+@source "../index.html";
+@source not "./locales";
+@source not "./**/*.test.ts";
+@source not "./**/*.test.tsx";
+@import "@fontsource-variable/inter";
+@import "@fontsource-variable/geist";
+@import "@fontsource-variable/geist-mono";
+
+/* Phones and tablets have no hover, and Tailwind only applies `hover:` and
+   `group-hover:` under `@media (hover: hover)`. A control revealed on hover
+   (`opacity-0 group-hover:opacity-100`) is therefore invisible there. Pair
+   every such reveal with `touch:` so it stays visible on touch screens; mouse
+   users see no change. src/components/touch-actions.test.ts enforces it. */
+@custom-variant touch {
+  @media (hover: none), (pointer: coarse) {
+    @slot;
+  }
+}
+
+@theme {
+  --animate-panel-in: panel-in 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+  --animate-panel-beside-in: panel-beside-in 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+  --animate-sheet-in: sheet-in 0.26s cubic-bezier(0.22, 1, 0.36, 1);
+  --animate-workspace-in: workspace-in 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+  /* A dialog cuts in on one frame: no entrance (the --motion-* tokens on :root). */
+  --animate-pop-in: none;
+  /* A menu or popover from its trigger: 100ms, transform and opacity only. */
+  --animate-menu-in: menu-in var(--motion-menu-enter) var(--motion-menu-ease) both;
+  --animate-pop-out: pop-out 0.2s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  --animate-caret: caret-blink 1s step-end infinite;
+  --animate-msg-in: msg-in 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+  --animate-status-pulse: status-pulse 1.6s steps(2, jump-none) infinite;
+  /* onboarding: a block of copy or a row arriving in a beat; `.stagger`
+     spaces siblings out. Rare, first-time motion, so it may run past the
+     300ms UI ceiling. */
+  --animate-rise: rise 0.32s cubic-bezier(0.22, 1, 0.36, 1) both;
+  --animate-fade-in: fade-in 0.2s ease-out both;
+  /* onboarding: a spotlight card or a first-sight hint scaling in from its
+     anchor. Never from zero; nothing appears from nothing. */
+  --animate-spot-in: spot-in 0.24s cubic-bezier(0.22, 1, 0.36, 1) both;
+  /* onboarding: a surface reacting once to an event (a routine firing) */
+  --animate-ripple: ripple 0.9s cubic-bezier(0.22, 1, 0.36, 1) both;
+  /* onboarding: a bolt travelling from a webhook address to the bot */
+  --animate-bolt: bolt 0.9s cubic-bezier(0.77, 0, 0.175, 1) infinite;
+  /* Team map: a computer whose bot is acting breathes; its link to the bot carries a slow flow of dashes. */
+  --animate-computer-glow: computer-glow 2.4s ease-in-out infinite;
+  --animate-link-flow: link-flow 1.1s linear infinite;
+  /* Team map: a card's border acknowledging a message sent to it from the map. */
+  --animate-sent-border: sent-border 1.2s ease-out forwards;
+
+  /* Defaults = Midnight. Kept here so the app is never unstyled. */
+  --color-app: #121212;
+  --color-panel: #0e0e0e;
+  --color-raised: #202020;
+  --color-raised-hover: #2c2c2c;
+  /* the composer pill. Every skin but Daylight paints it in `raised`; there
+     it is the page colour with a hairline ring, so it needs a tone (and a
+     ring, transparent everywhere else) of its own. */
+  --color-composer: #1f1f1f;
+  --color-composer-ring: #2a2a2a;
+  /* popover and right-click menus. Same story as the composer: every skin
+     but Daylight paints them in `card`, which there is the bot's bubble and
+     a shade too grey for a menu. */
+  --color-menu: #1f1f1f;
+  --color-menu-hover: #f5f5f50f;
+  --color-menu-active: #f5f5f514;
+  --color-card: #1f1f1f;
+  --color-inset: #1b1b1b;
+  /* a control ON a card. The dark skins take their `raised` value, so this
+     is a no-op for them; the light skins need a tone of their own, because
+     there `raised` is pure white and a card is too. */
+  --color-control: #282828;
+  --color-hairline: #383838;
+  /* the 0.5px line where two panes meet: the sidebar and the chat */
+  --color-edge: color-mix(in srgb, var(--color-ink) 8%, transparent);
+  /* the window's frame: its top bar and the rail of places, around the
+     app's card (the sidebar and the chat). The sidebar's colour in every skin,
+     so the bar, the rail and the sidebar read as one field. */
+  --color-frame: var(--color-panel);
+  --color-ink: #f5f5f5;
+  --color-ink-secondary: #f5f5f5a8;
+  /* quiet text: timestamps, hints, placeholders, calendar hours. It used to
+     be `text-ink-secondary/70`, which fades an ink already tuned close to
+     AA and landed at 2.2–4:1. Each skin sets this to the quietest ink that
+     still clears 4.5:1 on every text surface, raised-hover included; on the
+     light skins that leaves little room below the secondary ink, so there
+     size carries the hierarchy. Measured by pnpm check:contrast. */
+  --color-ink-tertiary: #f5f5f591;
+  --color-accent: #1084fe;
+  --color-accent-border: #459ffe;
+  /* the ring a keyboard user follows; sits on the accent so focus reads as
+     "the app is talking to you", not as a browser default */
+  --color-focus: #459ffe;
+  --color-accent-text: #7fc0ff;
+  --color-bubble-user: #5a5a5a;
+  --color-success: #38d591;
+  --color-danger: #ff5667;
+  --color-warning: #ff9800;
+
+  --font-sans: "Geist Variable", -apple-system, BlinkMacSystemFont,
+    "Segoe UI", system-ui, sans-serif;
+  /* Some engines map `ui-monospace` to a proportional face, so concrete names come first. */
+  --font-mono: "Geist Mono Variable", "SF Mono", SFMono-Regular, ui-monospace, Menlo,
+    Consolas, "Liberation Mono", monospace;
+  /* Geist's wght axis runs 100–900, so text sits between Regular and Medium; a static face rounds it to 400. */
+  --font-weight-normal: 415;
+
+  --shadow-lg: 0 6px 16px -8px rgb(0 0 0 / 0.18), 0 1px 3px rgb(0 0 0 / 0.06);
+  --shadow-xl: 0 10px 28px -12px rgb(0 0 0 / 0.24), 0 2px 6px -2px rgb(0 0 0 / 0.08);
+  --shadow-2xl: 0 16px 40px -16px rgb(0 0 0 / 0.3), 0 4px 10px -4px rgb(0 0 0 / 0.1);
+
+  /* Add a rounded transition class.
+     For situations where multiple transition-properties need to be set simultaneously,
+     please use transition-[...], for example, transition-[color,background,border-radius] */
+  --transition-property-rounded: border-radius;
+}
+
+/* Tokens that no utility generates — declared outside `@theme` so Tailwind
+   can't tree-shake them away, and so a skin can redefine them freely. */
+:root {
+  --chat-bubble-max: 35rem;
+  --chat-bubble-pct: 80%;
+  --chat-bubble-inset: 82px;
+  --chat-card-pct: 88%;
+  --chat-prose-max: 44rem;
+  /* .chat-column: fills a narrow pane, then stops at this width and centers, so wider windows only grow the gutters. */
+  --chat-column-max: 60rem;
+  /* Menus; a phone rounds them like its sheets. */
+  --radius-menu: 12px;
+  /* One set of timings for menus, popovers, dialogs and hover (MenuMotion.tsx). A menu or popover enters over
+     100ms on a strong ease-out from 40% opacity, so its first painted frame is already mostly there; a context menu
+     and a dialog cut in on one frame; nothing animates out; a row's hover fill is a hard cut and a pill's tint is
+     a short ease-out. */
+  --motion-menu-enter: 100ms;
+  --motion-menu-ease: cubic-bezier(0.16, 1, 0.3, 1);
+  --motion-hover: 0ms;
+  --motion-pill-hover: 80ms;
+}
+:root[data-font] {
+  --tracking-ui: 0;
+}
+:root[data-chat-width="wide"] {
+  --chat-bubble-max: 64rem;
+  --chat-bubble-pct: 92%;
+  --chat-card-pct: 94%;
+  --chat-prose-max: 64rem;
+  --chat-column-max: 80rem;
+}
+:root[data-chat-width="full"] {
+  --chat-bubble-max: 100%;
+  --chat-bubble-pct: 96%;
+  --chat-card-pct: 96%;
+  --chat-prose-max: 100%;
+  --chat-column-max: 100%;
+}
+@media (max-width: 767.98px) {
+  :root {
+    --chat-bubble-inset: 12px;
+  }
+  :root:not([data-chat-width]) {
+    --chat-bubble-pct: 96%;
+    --chat-card-pct: 100%;
+  }
+  :root:not([data-chat-width]) [data-look="user-bubble"] {
+    --chat-bubble-pct: 88%;
+    --chat-bubble-inset: 44px;
+  }
+}
+:root[data-chat-text-size="small"] {
+  --chat-text-font-size: 13px;
+  --chat-text-line-height: 20px;
+}
+:root[data-chat-text-size="large"] {
+  --chat-text-font-size: 17px;
+  --chat-text-line-height: 24px;
+}
+
+:root {
+  --code-color-scheme: dark;
+  /* +0.012em suits Geist; a skin or a font choice with another face sets 0. */
+  --tracking-ui: 0.012em;
+  /* ink carried by a filled accent / danger surface (see the rule at the
+     bottom of this file, which is what makes them take effect) */
+  --color-accent-ink: #ffffff;
+  --color-danger-ink: #ffffff;
+  /* ink carried by the user's own bubble. A hex rather than the ink token so
+     the contrast check can measure it; every dark skin repeats its ink here. */
+  --color-bubble-user-ink: #f5f5f5;
+  --color-success-ink: #072114;
+  --color-scrollbar: #3d3d3d;
+  /* second speed line of the mascot — contrasts against the app ground */
+  --color-maus-line: #f5f5f5;
+  --shadow-float: 0 0 #0000;
+  /* The composer floats over the scrolling transcript: a soft lift with a 1px line of ink at 4%. One value for every
+     skin; on a dark ground it reads as nothing, so the dark skins keep their 0.5px ring alone. */
+  --shadow-composer: 0 2px 8px -1px rgb(0 0 0 / 0.05), 0 1px 2px rgb(0 0 0 / 0.03), 0 0 0 1px rgb(28 28 28 / 0.04);
+}
+/* Daylight's composer rests on that lift alone; its 0.5px ring comes back on hover and while it holds focus.
+   Unlayered, so it wins over the ring utility the shell carries. */
+:root[data-skin="daylight"] .composer-shell:not(:hover, :focus-within) {
+  --tw-ring-color: transparent;
+}
+
+/* ── Midnight ──────────────────────────────────────────────────────────────
+   The upstream palette, pixel-sampled from the real Grok app. Repeated here
+   (rather than relying on the `@theme` defaults) so that a `[data-skin]`
+   subtree can switch *back* to it — the picker needs that.
+
+   Two upstream contrast gaps are preserved deliberately, because this skin's
+   job is to be the original: white on the accent fill measures 3.65:1 and
+   white on the danger fill 3.32:1, both short of AA for the 13–15px labels
+   they carry. Atelier and Foundry fix this via --color-accent-ink.
+   ───────────────────────────────────────────────────────────────────────── */
+[data-skin="midnight"] {
+  --code-color-scheme: dark;
+  --color-app: #121212;
+  --color-panel: #0e0e0e;
+  --color-raised: #202020;
+  --color-raised-hover: #2c2c2c;
+  --color-composer: #1f1f1f;
+  --color-composer-ring: #2a2a2a;
+  --color-card: #1f1f1f;
+  --color-menu: #1f1f1f;    /* = card: unchanged */
+  --color-menu-hover: #f5f5f50f;
+  --color-menu-active: #f5f5f514;
+  --color-inset: #1b1b1b;
+  --color-control: #282828;
+  --color-hairline: #383838;
+  --color-ink: #f5f5f5;
+  --color-ink-secondary: #f5f5f5a8;
+  --color-ink-tertiary: #f5f5f591;
+  --color-accent: #1084fe;
+  --color-accent-border: #459ffe;
+  --color-accent-text: #7fc0ff;
+  --color-accent-ink: #ffffff;
+  --color-bubble-user: #5a5a5a;
+  --color-bubble-user-ink: #f5f5f5;   /* = ink: unchanged */
+  --color-success: #38d591;
+  --color-danger: #ff5667;
+  --color-danger-ink: #ffffff;
+  --color-success-ink: #072114;
+  --color-warning: #ff9800;
+  --color-scrollbar: #3d3d3d;
+  --color-maus-line: #f5f5f5;
+
+  --color-edge: #f5f5f50f;
+
+  --font-sans: "Geist Variable", -apple-system, BlinkMacSystemFont,
+    "Segoe UI", system-ui, sans-serif;
+  --tracking-ui: 0.012em;
+  /* One radius scale, shared with Daylight. What takes which step: buttons
+     and pills full; keycaps, chips and menu rows 6; fields, controls and
+     sidebar rows 8; cards and menus 12; dialogs 16; bubbles and the cards in
+     the transcript 18; the composer 22 (18 once it wraps); the window's panes 0. */
+  --radius-xs: 2px;
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+  --radius-xl: 12px;
+  --radius-2xl: 16px;
+  --radius-3xl: 16px;
+  --radius-4xl: 18px;
+  --identity-green: #009957;
+  --identity-blue: #377FE6;
+  --identity-red: #D94B52;
+  --identity-orange: #E78531;
+  --identity-purple: #8d69ce;
+  --identity-cyan: #0EA5C6;
+  --identity-pink: #D84F8B;
+  --identity-yellow: #D8A729;
+  --identity-teal: #01A492;
+  --identity-coral: #E5634E;
+  --identity-silver: #A8ADB4;
+  --identity-chrome: #B3BAC4;
+}
+
+/* ── Daylight ─────────────────────────────────────────────────────────────
+   Midnight's twin in light: near-white chrome, a neutral sidebar, white
+   floating surfaces and translucent ink for text and hairlines, so every
+   step is the same #1c1c1c ink at a different strength.
+
+   Its structural quirk is the user's own bubble: ink on a near-white page,
+   the one place a light skin carries inverted ink. That is what
+   --color-bubble-user-ink exists for — see the rule at the bottom of the
+   file. The surfaces are a short ladder: page #fcfcfc, sidebar and the
+   window's frame #f5f5f5, selected row #e4e4e4, a bot's message #efefef,
+   and white for the composer and menus.
+
+   Where a measured value misses AA its nearest passing step is used: the
+   tertiary ink is stronger than its 56%, and the accent, danger, success
+   and warning fills are their deeper tones, so white and their text clear
+   4.5:1 (pnpm check:contrast).
+   ───────────────────────────────────────────────────────────────────────── */
+[data-skin="daylight"] {
+  --code-color-scheme: light;
+  --color-app: #fcfcfc;           /* the thread */
+  --color-panel: #f5f5f5;         /* sidebar */
+  --color-raised: #e4e4e4;        /* the sidebar's selected row: 8% ink on the panel */
+  --color-raised-hover: #d8d8d8;
+  --color-card: #efefef;          /* what a bot says: 6% ink on the page */
+  --color-inset: #e9e9e9;         /* the search field */
+  --color-control: #e3e3e3;       /* a chip on a card */
+  /* 24% ink: whole, the firm line; at /50, the 12% line between surfaces. */
+  --color-hairline: #1c1c1c3d;
+  --color-edge: #1c1c1c1f;
+
+  --color-ink: #1c1c1c;
+  --color-ink-secondary: #1c1c1cad;
+  --color-ink-tertiary: #1c1c1ca6;
+
+  --color-accent: #126fd4;
+  --color-accent-border: #1680f3;
+  --color-accent-text: #0b69cc;
+  --color-focus: #0b6dd3;
+  --color-accent-ink: #ffffff;
+  --color-composer: #ffffff;
+  --color-composer-ring: #1c1c1c1f;
+  --color-menu: #ffffff;
+  --color-menu-hover: #1c1c1c0f;
+  --color-menu-active: #1c1c1c14;
+  --color-bubble-user: #1c1c1c;   /* your own messages, inverted */
+  --color-bubble-user-ink: #fcfcfc;
+
+  --color-success: #007a44;
+  --color-danger: #cd2834;
+  --color-danger-ink: #ffffff;
+  --color-success-ink: #ffffff;
+  --color-warning: #9c5b00;
+  --color-scrollbar: #c4c4c4;
+  --color-maus-line: #5f5f5f;
+
+  --font-sans: "Geist Variable", -apple-system, BlinkMacSystemFont,
+    "Segoe UI", system-ui, sans-serif;
+  --tracking-ui: 0.012em;
+  --radius-xs: 2px;
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+  --radius-xl: 12px;
+  --radius-2xl: 16px;
+  --radius-3xl: 16px;
+  --radius-4xl: 18px;
+  --identity-green: #00864c;
+  --identity-blue: #2271e3;
+  --identity-red: #d63a42;
+  --identity-orange: #b35e15;
+  --identity-purple: #8057C8;
+  --identity-cyan: #0b7f99;
+  --identity-pink: #d2357a;
+  --identity-yellow: #91701b;
+  --identity-teal: #018375;
+  --identity-coral: #d83920;
+  --identity-silver: #6e7580;
+  --identity-chrome: #697688;
+  --shadow-float: 0 4px 12px -1px rgb(28 28 28 / 0.08), 0 2px 4px -2px rgb(28 28 28 / 0.06);
+}
+
+/* Every popover and menu in the menu tone, flat in Midnight and on a soft lift in Daylight. A popover's rim is its
+   border, never a ring, so clearing box-shadow leaves the rim. */
+.popover-surface {
+  background-color: var(--color-menu);
+}
+/* Lucide draws at 2px by default, heavy beside Geist; one lighter stroke for every icon left at that default. */
+:where(svg.lucide[stroke-width="2"]) {
+  stroke-width: 1.9;
+}
+:root[data-skin="midnight"] .popover-surface {
+  box-shadow: 0 14px 32px -10px rgb(0 0 0 / 0.7), 0 2px 8px rgb(0 0 0 / 0.35);
+}
+:root[data-skin="daylight"] .popover-surface {
+  box-shadow: 0 10px 20px -3px rgb(28 28 28 / 0.1), 0 4px 6px -4px rgb(28 28 28 / 0.1);
+}
+
+/* In Midnight and Daylight a primary action is a neutral pill: white on dark, black on light. Unlayered, so it wins
+   over the accent fill a call site may still carry. */
+:root:is([data-skin="midnight"], [data-skin="daylight"]) .ui-button-primary {
+  border-color: transparent;
+  background: var(--color-ink);
+  color: var(--color-app);
+}
+:root:is([data-skin="midnight"], [data-skin="daylight"]) .ui-button-primary:not(:disabled):is(:hover, :active) {
+  background: color-mix(in srgb, var(--color-ink) 88.5%, var(--color-app));
+  color: var(--color-app);
+  filter: none;
+}
+:root:is([data-skin="midnight"], [data-skin="daylight"]) .ui-button-primary:disabled {
+  opacity: 1;
+  background: color-mix(in srgb, var(--color-ink) 13%, transparent);
+  color: color-mix(in srgb, var(--color-ink) 30%, transparent);
+}
+:root[data-skin="daylight"] .ui-button-primary:disabled {
+  background: color-mix(in srgb, var(--color-ink) 15%, transparent);
+}
+
+/* A primary action that belongs to one bot wears that bot's flat bubble tone in every skin. Unlayered, like the
+   neutral pill above, so no utility repaints it. Its focus ring is the global one, 2px off the fill, so it reads on
+   any bot colour; a disabled one takes the same quiet colours as a disabled accent button. */
+.bot-button {
+  border-color: transparent;
+  background-color: var(--bot-button);
+  color: var(--bot-button-ink);
+}
+.bot-button:enabled:hover {
+  background-color: var(--bot-button-hover);
+}
+.bot-button:enabled:active {
+  background-color: var(--bot-button-pressed);
+}
+.bot-button:disabled {
+  background-color: var(--color-raised-hover);
+  color: var(--color-ink-secondary);
+  opacity: 1;
+}
+
+/* Shiki emits both palettes so cached blocks follow the nearest skin without
+   re-tokenizing. Scope the scheme to code; native controls keep their styling. */
+.chat-md .shiki {
+  color-scheme: var(--code-color-scheme);
+}
+
+/* Keep KaTeX's formula layout intact, but scroll long formulas inside the
+   bubble instead of letting them overflow it. */
+.chat-md .katex-display {
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+.chat-md :not(.katex-display) > .katex {
+  display: inline-block;
+  max-width: 100%;
+  overflow-x: auto;
+  vertical-align: middle;
+}
+
+/* Plain-text message bodies (user turns, webhook tasks, error fallbacks) are
+   written in whatever language the person used, which is independent of the
+   UI language. `plaintext` resolves direction per line from its own first
+   strong character, so a pasted block that mixes an Arabic sentence with an
+   English stack trace lays each line out correctly instead of letting the
+   first line decide for all of them — which is what a single dir="auto"
+   would do. `start` then follows that per-line direction. */
+.chat-text {
+  unicode-bidi: plaintext;
+  text-align: start;
+}
+
+/* Chat copy: 15px on a 22px line in both modes. Arabic and Hebrew use a local face when
+   the machine has one. Geist and the UI stack do not carry those glyphs,
+   and a generic family listed later would otherwise win. */
+@font-face {
+  font-family: "omb-chat";
+  src: local("Noto Naskh Arabic"), local("Noto Sans Arabic"), local("Geeza Pro"), local("SF Arabic");
+  unicode-range: U+0600-06FF, U+0750-077F, U+08A0-08FF, U+FB50-FDFF, U+FE70-FEFF;
+}
+@font-face {
+  font-family: "omb-chat";
+  src: local("Noto Sans Hebrew"), local("Arial Hebrew"), local("SF Hebrew");
+  unicode-range: U+0590-05FF, U+FB1D-FB4F;
+}
+/* A reply with a table is as wide as its widest table, never narrower than the reading width, and its prose fills it.
+   A percentage min-width counts as zero while the reply is measured and outranks max-width afterwards. */
+.chat-wide .chat-md {
+  width: fit-content;
+  min-width: min(100%, var(--chat-prose-max));
+  max-width: 100%;
+}
+.chat-wide .chat-md > :not(.chat-table) {
+  max-width: var(--chat-prose-max);
+  min-width: 100%;
+}
+
+/* A reply's long unbroken text (a URL, a run of letters) wraps inside its bubble instead of running past the window.
+   Code blocks keep scrolling sideways; table cells keep their widths. */
+.chat-md :is(p, li, h1, h2, h3, h4, blockquote) { overflow-wrap: anywhere; }
+
+.chat-text,
+.chat-md {
+  line-height: 22px;
+  font-family: "omb-chat", var(--font-sans);
+}
+:root[data-chat-text-size] .chat-column :is(.chat-text, .chat-md, .chat-raw-markdown) {
+  font-size: var(--chat-text-font-size);
+  line-height: var(--chat-text-line-height);
+}
+:root[data-chat-text-size] .chat-column .chat-spoiler {
+  font-size: inherit;
+}
+.chat-md :is(strong, b) {
+  font-weight: 600;
+}
+/* Not `* + *`: a rule ending in "any element after a sibling" restyles all of a parent's children when one is put in front
+   of them (see the settings rows' hairlines below). */
+[data-chat-bubble="simple"] .chat-md > :where(:not(:first-child)) {
+  margin-top: 10px;
+}
+/* No lone last word in a bubble or a reply's paragraphs. */
+[data-chat-bubble="simple"],
+.chat-md :is(p, li, blockquote) {
+  text-wrap: pretty;
+}
+.chat-md > * + .md-heading {
+  margin-top: 18px;
+}
+.chat-md > .md-heading:first-child {
+  margin-top: 0;
+}
+/* A short line keeps the tight chat bubble; a structured reply gets room to breathe. */
+[data-chat-bubble="simple"]:has(> .chat-md > :is(.md-heading, ul, ol, blockquote), > .chat-md pre),
+[data-reply-bubble] {
+  padding: 12px 16px;
+}
+/* A table inside a reply is drawn in lines on the bubble, not as another grey box: a hairline edge, a faint header. */
+[data-reply-bubble] [data-table-card] {
+  width: 100%;
+  border-radius: 12px;
+  background: transparent;
+  /* An outline, not a border or inset shadow, so the header's fill can't paint over the top edge. */
+  outline: 1px solid color-mix(in srgb, var(--color-ink) 10%, transparent);
+  outline-offset: -1px;
+}
+/* A code block in a reply is drawn the same way, so the reply's inset blocks speak one language. */
+/* The resting grey logos blend into the pill, so a favicon's own white disc or box drops out and only its mark is
+   left (Google's G read as ©): multiply on light skins, invert + screen on dark. In base, so hover utilities win. */
+@layer base {
+  [data-app-faces] { mix-blend-mode: multiply; }
+  @container style(--code-color-scheme: dark) {
+    [data-app-faces] { --tw-invert: invert(100%); mix-blend-mode: screen; }
+  }
+}
+
+[data-reply-bubble] .chat-code-block {
+  background: color-mix(in srgb, var(--color-card), var(--color-ink) 3%);
+  outline: 1px solid color-mix(in srgb, var(--color-ink) 10%, transparent);
+  outline-offset: -1px;
+}
+[data-reply-bubble] [data-table-card] thead {
+  background: color-mix(in srgb, var(--color-card), var(--color-ink) 4%);
+}
+:root[data-skin="daylight"] [data-reply-bubble] [data-table-card] thead {
+  background: color-mix(in srgb, var(--color-card), var(--color-ink) 3%);
+}
+/* A section that opens right after a table keeps the space a heading gets elsewhere in the reply. */
+[data-reply-bubble] > [data-reply-table] + * .chat-md > .md-heading:first-child {
+  margin-top: 6px;
+}
+/* A card under its own bot's bubble (and a bubble under its card) sits 12px below it, not the 16px between senders. */
+[data-simple-rows] > [data-tuck] > :first-child {
+  margin-top: -4px;
+}
+/* Arabic and Hebrew script needs a taller line than Latin. */
+.chat-md [dir="rtl"] {
+  line-height: 1.75;
+}
+
+/* A streaming reply's first words show the frame they arrive; each block after them fades in briefly, so a chunk of
+   text does not pop in. @starting-style applies only when an element is first put on the page, and the rule holds only
+   while the reply streams, so opening a finished reply never plays it. Opacity only, once per block, no layout change,
+   nothing running after the stream. */
+@media (prefers-reduced-motion: no-preference) {
+  .chat-md[data-streaming] > *,
+  .chat-md[data-streaming] [data-stream-fade] {
+    transition: opacity 180ms ease-out;
+  }
+  @starting-style {
+    .chat-md[data-streaming] > :not(:first-child),
+    .chat-md[data-streaming] [data-stream-fade] {
+      opacity: 0;
+    }
+  }
+}
+
+.chat-code-actions > button:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 2px;
+}
+
+@media (width < 40rem), (hover: none), (pointer: coarse) {
+  .chat-code-actions {
+    flex-basis: 100%;
+    flex-wrap: wrap;
+  }
+
+  .chat-code-actions > button {
+    min-width: 44px;
+    min-height: 44px;
+    max-width: 100%;
+    padding: 8px 10px;
+    font-size: 12px;
+    white-space: normal;
+  }
+
+  .chat-code-actions svg {
+    width: 16px;
+    height: 16px;
+    flex-shrink: 0;
+  }
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+/* iOS Safari keeps its bottom bar in light mode unless the root names a
+   scheme. The bar's color is theme-color, copied from --color-app when the
+   skin changes. The root itself has to paint the same ground, or the home
+   indicator inset stays the canvas white. Only on iOS WebKit: elsewhere the
+   scheme stays scoped to code, so native controls keep their styling. */
+@supports (-webkit-touch-callout: none) {
+  html {
+    background-color: var(--color-app);
+    color-scheme: var(--code-color-scheme);
+  }
+}
+
+/* Standalone phone windows can reach behind the notch and home indicator.
+   Keep the app's existing h-full layout inside the usable area. Desktop
+   browsers and Electron report zero insets. */
+#root {
+  padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px)
+    env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
+}
+
+/* ────────────────────────────────────────────────────────────────────────
+   FONTS
+   An optional interface-font override, independent of the skin (see
+   src/lib/fonts.ts). `:root[data-font]` outranks the skins' `[data-skin]`
+   blocks, so the choice holds on every skin. No attribute = the skin's font.
+   Poppins is used when installed on the system; otherwise the stack falls
+   back to the system UI font.
+   ──────────────────────────────────────────────────────────────────────── */
+:root[data-font="system"] {
+  --font-sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI",
+    Roboto, "Helvetica Neue", Arial, sans-serif;
+}
+:root[data-font="inter"] {
+  --font-sans: "Inter Variable", "Inter", -apple-system, BlinkMacSystemFont,
+    "Segoe UI", Roboto, sans-serif;
+}
+:root[data-font="poppins"] {
+  --font-sans: "Poppins", system-ui, -apple-system, BlinkMacSystemFont,
+    "Segoe UI", Roboto, sans-serif;
+}
+:root[data-font="serif"] {
+  --font-sans: "Iowan Old Style", "Charter", Georgia, "Times New Roman", serif;
+}
+
+body {
+  background-color: var(--color-app);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  font-weight: var(--font-weight-normal);
+  /* Declared once here, so an em value resolves at 16px and every size below inherits the same ~0.19px. */
+  letter-spacing: var(--tracking-ui);
+  /* Chromium on macOS thickens every stem under the default (`auto`)
+     smoothing, so regular text reads close to semibold on dark skins.
+     Windows ignores both properties. */
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  overflow: hidden;
+}
+
+/* Shared action rhythm. Existing skin tokens supply the colors and radius;
+   use utilities for placement and the control scale below for size, rather
+   than inventing another button size. */
+@layer components {
+  .ui-button,
+  .ui-icon-button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    min-height: 2rem;
+    border-radius: var(--radius-lg, 0.5rem);
+    font-size: 13px;
+    font-weight: 500;
+    line-height: 1.25rem;
+    /* transform: the press feedback below */
+    transition: background-color 120ms ease, color 120ms ease, transform 50ms cubic-bezier(0.165, 0.84, 0.44, 1);
+  }
+  .ui-button {
+    /* 4px + 20px line + 4px + a 1px border each side = 30px, so the 32px
+       min-height decides the box and the label sits on its center. */
+    padding: 0.25rem 0.75rem;
+    border: 1px solid var(--color-hairline);
+    background: var(--color-control);
+    color: var(--color-ink);
+  }
+  .ui-icon-button {
+    width: 2rem;
+    padding: 0.375rem;
+    color: var(--color-ink-secondary);
+  }
+  /* Control scale. `.ui-button` is the 32px default; the size classes step
+     it down for dense rows and inline actions. Every step keeps weight 500
+     and a line box equal to its text height plus leading, so the label sits
+     on the box center. Radii reuse the skin tokens: rounded-lg for buttons,
+     full for pills and chips. */
+  .ui-button-md {
+    min-height: 1.75rem;
+    gap: 0.375rem;
+    padding: 0.125rem 0.625rem;
+    font-size: 13px;
+    line-height: 1.25rem;
+  }
+  .ui-button-sm {
+    min-height: 1.5rem;
+    gap: 0.25rem;
+    padding: 0.125rem 0.5rem;
+    font-size: 12px;
+    line-height: 1rem;
+  }
+  /* Longhands only: the `font` shorthand would reset the family. */
+  .ui-button-pill {
+    border-radius: 9999px;
+    font-size: 14px;
+    font-weight: var(--font-weight-normal);
+    line-height: 1.25rem;
+  }
+  .ui-button-lg {
+    min-height: 2.25rem;
+    padding-inline: 1rem;
+  }
+  .ui-button-primary {
+    border-color: transparent;
+    background: var(--color-accent);
+    color: var(--color-accent-ink);
+  }
+  .ui-button-primary:enabled:hover,
+  a.ui-button-primary:hover {
+    background: var(--color-accent);
+    color: var(--color-accent-ink);
+    filter: brightness(1.1);
+  }
+  /* A pill-shaped action in the transcript: run and conversation chips,
+     "load earlier", the failed-turn Retry. Same 28px as `.ui-button-md`. */
+  .ui-pill {
+    display: inline-flex;
+    max-width: 100%;
+    min-width: 0;
+    align-items: center;
+    gap: 0.5rem;
+    min-height: 1.75rem;
+    padding: 0.125rem 0.75rem;
+    border: 1px solid color-mix(in srgb, var(--color-hairline) 40%, transparent);
+    border-radius: 9999px;
+    background: var(--color-panel);
+    color: var(--color-ink-secondary);
+    font-size: 13px;
+    font-weight: 500;
+    line-height: 1.25rem;
+    transition: background-color 120ms ease, color 120ms ease;
+  }
+  button.ui-pill:enabled:hover,
+  a.ui-pill:hover {
+    background: var(--color-raised);
+    color: var(--color-ink);
+  }
+  button.ui-pill:disabled { opacity: 0.6; }
+  /* A static label: a digest, a count, a status. */
+  .ui-chip {
+    display: inline-flex;
+    max-width: 100%;
+    min-width: 0;
+    align-items: center;
+    gap: 0.25rem;
+    min-height: 1.375rem;
+    padding: 0.125rem 0.5rem;
+    border-radius: 9999px;
+    font-size: 12px;
+    font-weight: 500;
+    line-height: 1rem;
+  }
+  /* Inline code inside prose. Sized off the surrounding text so it reads at
+     the same optical size in a 15px bubble or a 13px note. It stays an
+     inline box, not inline-flex, so a long path can still wrap mid-line;
+     an inline background already centers on the glyphs, and `clone` keeps
+     the padding on every wrapped piece. */
+  .ui-code-chip {
+    padding: 0 0.27em;
+    border-radius: 0.25rem;
+    background: color-mix(in srgb, var(--color-ink) 4%, transparent);
+    color: var(--color-ink-secondary);
+    font-family: var(--font-mono);
+    font-size: 0.93em;
+    line-height: 1;
+    -webkit-box-decoration-break: clone;
+    box-decoration-break: clone;
+    overflow-wrap: anywhere;
+  }
+  /* One row of a popover menu: 30px, 14px, icon then label. */
+  .ui-menu-row {
+    display: flex;
+    width: 100%;
+    align-items: center;
+    gap: 0.5rem;
+    min-height: 30px;
+    padding: 0.375rem 0.5rem;
+    border-radius: 0.375rem;
+    text-align: left;
+    font-size: 14px;
+    font-weight: var(--font-weight-normal);
+    line-height: 18px;
+  }
+  .ui-menu-row:enabled:hover { background: var(--color-menu-hover); }
+  .ui-menu-row:disabled { opacity: 0.6; }
+  .ui-button:enabled:hover,
+  .ui-icon-button:enabled:hover {
+    background: var(--color-raised-hover);
+    color: var(--color-ink);
+  }
+  .ui-button:enabled:active,
+  .ui-icon-button:enabled:active {
+    background: var(--color-raised);
+  }
+  .ui-button:disabled,
+  .ui-icon-button:disabled {
+    cursor: not-allowed;
+    opacity: 0.45;
+  }
+  /* A secondary action in Midnight and Daylight: a faint ink wash with a hairline of ink. Layered, so a
+     call site's own fill (an ink pill, a danger outline) still wins. */
+  :root[data-skin="midnight"] .ui-button {
+    border-color: color-mix(in srgb, var(--color-ink) 10%, transparent);
+    background: color-mix(in srgb, var(--color-ink) 4%, transparent);
+  }
+  :root[data-skin="midnight"] .ui-button:enabled:is(:hover, :active) {
+    background: color-mix(in srgb, var(--color-ink) 8%, transparent);
+  }
+  :root:is([data-skin="midnight"], [data-skin="daylight"]) :is(.ui-button, .ui-icon-button) {
+    border-radius: 9999px;
+  }
+  :root[data-skin="daylight"] .ui-button {
+    border-color: color-mix(in srgb, var(--color-ink) 12%, transparent);
+    background: color-mix(in srgb, var(--color-ink) 6%, transparent);
+  }
+  :root[data-skin="daylight"] .ui-button:enabled:is(:hover, :active) {
+    background: color-mix(in srgb, var(--color-ink) 10%, transparent);
+  }
+  /* A quiet action beside a label, on `.ui-button` or `.ui-icon-button`: no border and no fill at rest, ink at 6% under
+     the pointer and 8% pressed (DESIGN §3), 40px tall on a touch screen. After the skin rules above and as specific,
+     so it clears their wash in Midnight and Daylight too. */
+  :root :is(.ui-button, .ui-icon-button).ui-button-ghost {
+    border-color: transparent;
+    background: transparent;
+    color: var(--color-ink-secondary);
+  }
+  :root :is(.ui-button, .ui-icon-button).ui-button-ghost:enabled:hover {
+    background: color-mix(in srgb, var(--color-ink) 6%, transparent);
+    color: var(--color-ink);
+  }
+  :root :is(.ui-button, .ui-icon-button).ui-button-ghost:enabled:active {
+    background: color-mix(in srgb, var(--color-ink) 8%, transparent);
+    color: var(--color-ink);
+  }
+  @media (hover: none), (pointer: coarse) {
+    :root :is(.ui-button, .ui-icon-button).ui-button-ghost { min-height: 2.5rem; }
+  }
+  /* A dialog for the first-run surfaces: the menu tone on a hairline of ink, lifted only in Daylight. */
+  .ui-modal {
+    border: 0.5px solid color-mix(in srgb, var(--color-ink) 10%, transparent);
+    border-radius: 14px;
+    background: var(--color-menu);
+  }
+  .ui-modal-divider {
+    height: 0.5px;
+    background: color-mix(in srgb, var(--color-ink) 10%, transparent);
+  }
+  :root[data-skin="daylight"] .ui-modal {
+    border-color: color-mix(in srgb, var(--color-ink) 12%, transparent);
+    box-shadow: 0 20px 32px -5px rgb(28 28 28 / 0.1), 0 8px 12px -6px rgb(28 28 28 / 0.1);
+  }
+  :root[data-skin="daylight"] .ui-modal-divider {
+    background: color-mix(in srgb, var(--color-ink) 12%, transparent);
+  }
+  /* Dims the app under a first-run dialog as a sheet does: half in a light skin, deeper in a dark one. */
+  .ui-scrim {
+    background: rgb(0 0 0 / 0.5);
+    animation: fade-in 200ms ease-out both;
+  }
+  @container style(--code-color-scheme: dark) {
+    .ui-scrim { background: rgb(0 0 0 / 0.7); }
+  }
+  /* A lighter dim, for a dialog about the app behind it, which should still show through as it changes. */
+  .ui-scrim-light { background: rgb(0 0 0 / 0.2); }
+  @container style(--code-color-scheme: dark) {
+    .ui-scrim-light { background: rgb(0 0 0 / 0.4); }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .ui-button,
+    .ui-icon-button,
+    .ui-pill { transition: none; }
+  }
+  /* Press feedback: a button gives a little under the pointer, 98% over 50ms, and not at all with reduced motion
+     (DESIGN §10). Layered, so Pop's own sticker press still wins on its buttons. */
+  @media (prefers-reduced-motion: no-preference) {
+    :root:not([data-reduced-motion="true"]) :is(.ui-button, .ui-icon-button):not(:disabled):active {
+      transform: scale(0.98);
+    }
+  }
+  /* A bot's bubble on a light ground: its tint, a top-lit sheen and a 0.5px inset line of ink at 6% (DESIGN §8).
+     A dark ground keeps the flat tint: there the sheen would lift the bubble's top edge out of its tone. Layered, so
+     Pop's sticker outline on .bg-card still wins. */
+  .bubble-finish {
+    background-image: linear-gradient(rgb(255 255 255 / 0.16), transparent);
+    box-shadow:
+      inset 0 0.5px 0 rgb(255 255 255 / 0.16),
+      inset 0 -0.5px 0 rgb(255 255 255 / 0.16),
+      inset 0 0 0 0.5px color-mix(in srgb, var(--color-ink) 6%, transparent);
+  }
+  @container style(--code-color-scheme: dark) {
+    .bubble-finish { background-image: none; box-shadow: none; }
+  }
+}
+/* The transcript and its composer share one centered column with a fixed cap. The transcript sits
+   inside the scroller's px-4; the dock spans the pane and holds the composer's own px-4, so it adds
+   that padding to the same cap and the composer's edges meet the transcript's. */
+.chat-column {
+  margin-inline: auto;
+  max-width: var(--chat-column-max);
+  container-type: inline-size;
+  container-name: chat-column;
+}
+/* A thread beside the chat is narrower than Simple's 82px gutter, which would pin Wide and Full back to Standard. */
+@container chat-column (max-width: 720px) {
+  :root[data-chat-width="wide"] [data-chat-bubble="simple"],
+  :root[data-chat-width="full"] [data-chat-bubble="simple"] {
+    --chat-bubble-inset: 4%;
+  }
+}
+.chat-column-dock {
+  margin-inline: auto;
+  max-width: calc(var(--chat-column-max) + 2rem);
+}
+@keyframes menu-in {
+  from { transform: scale(0.96); opacity: 0.4; }
+  to { transform: scale(1); opacity: 1; }
+}
+@keyframes pop-out {
+  from { transform: scale(1) translateY(0); opacity: 1; }
+  to { transform: scale(0.96) translateY(6px); opacity: 0; }
+}
+/* streaming caret: a true typing blink (step, not fade) */
+@keyframes caret-blink {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0; }
+}
+/* new message settle-in: subtle, fast, GPU-only */
+@keyframes msg-in {
+  from { transform: translateY(4px); opacity: 0; }
+  to { transform: translateY(0); opacity: 1; }
+}
+@keyframes slot-fade-in {
+  from { opacity: 0; }
+}
+
+@custom-variant dark (&:where([data-skin="midnight"], [data-skin="midnight"] *));
+
+@layer components {
+  .icon-button {
+    @apply inline-flex size-8 shrink-0 items-center justify-center rounded-lg text-ink-secondary;
+  }
+  .icon-button:hover { @apply bg-ink/5 text-ink; }
+}
+button:enabled { cursor: pointer; }
+.sidebar { width: min(var(--sidebar-width), calc(100vw - 320px)); }
+.sidebar.compact { width: 64px; }
+@media (width < 48rem) {
+  .sidebar { position: absolute; inset-block: 0; width: min(320px, 88vw); }
+  [data-sidebar-root] [role="separator"] { display: none; }
+  .message-actions { flex-direction: column; }
+}
+@media (hover: hover) and (pointer: fine) {
+  .message-actions { opacity: 0; transition: opacity 120ms; }
+  .group:is(:hover, :focus-within) .message-actions { opacity: 1; }
+}
+.chat-md :is(ul, ol) { padding-inline-start: 1.5em; }
+.chat-md ul { list-style: disc; }
+.chat-md ol { list-style: decimal; }
+.chat-md :is(h1, h2, h3, h4) { font-weight: 600; }
+.chat-md :not(pre) > code {
+  background: color-mix(in srgb, var(--color-ink) 7%, transparent);
+  padding: .1em .32em;
+  font-size: .9em;
+  border-radius: 5px;
+}
+.chat-md table { display: block; overflow-x: auto; }
+.chat-md :is(td, th) { border: 1px solid var(--color-edge); padding: 4px 8px; }
+.chat-md a { color: var(--color-accent-text); text-decoration: underline; }

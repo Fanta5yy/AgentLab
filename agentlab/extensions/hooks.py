@@ -1,4 +1,4 @@
-"""Lifecycle hooks, including Claude Code style compact hooks."""
+"""Lifecycle hooks, including context compaction hooks."""
 
 from __future__ import annotations
 

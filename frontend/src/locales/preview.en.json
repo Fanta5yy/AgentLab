@@ -1,0 +1,19 @@
+{
+  "role.planner": "Planning",
+  "role.engineer": "Backend development",
+  "role.reviewer": "Code review",
+  "sample.room": "API integration",
+  "sample.design": "UI design",
+  "sample.question": "@Atlas How can we check that the workspace connected to the right server?",
+  "sample.plan": "Compare the **server ID** in the handshake and snapshot. @Lin check the response, @Echo cover a restart.",
+  "sample.health": "agentlab_server/api/__init__.py",
+  "sample.code": "Both responses include `serverId`. Check it before applying the snapshot.\n\n```ts\nif (hello.serverId !== snapshot.serverId) {\n  throw new Error(\"Server restarted\");\n}\n```",
+  "sample.review": "I’ll restart the server after the handshake and check that a late response cannot replace the new conversations.",
+  "sample.layout": "How should the sidebar work on narrow screens?",
+  "sample.layoutReply": "Show the chat first on small screens. Open the sidebar from the top left and dismiss it after selecting a conversation.",
+  "sample.priority": "What shall we check first?",
+  "sample.priorityReply": "1. Load an empty workspace.\n2. Verify the disconnected state.\n3. Reload the conversation list after restart.",
+  "sample.command": "How do I run the local server?",
+  "sample.commandReply": "Run this from the project root.\n\n```bash\nuv run --extra server agentlab-server\n```",
+  "sample.check": "Can you check the server tests?"
+}

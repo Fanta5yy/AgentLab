@@ -1,7 +1,7 @@
 [project]
 name = "agentlab"
 version = "0.1.0"
-description = "A Claude Code-inspired terminal coding agent built in Python."
+description = "Local-first AgentLab harness and multi-bot workspace."
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
@@ -19,7 +19,14 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+server = [
+    "anyio>=4,<5",
+    "fastapi>=0.115,<1",
+    "sse-starlette>=3.3,<4",
+    "uvicorn>=0.30,<1",
+]
 dev = [
+    "httpx>=0.27,<1",
     "pytest>=8.4.0",
     "pytest-asyncio>=1.0.0",
 ]
@@ -28,6 +35,7 @@ swebench = [
 ]
 
 [project.scripts]
+agentlab-server = "agentlab_server.__main__:main"
 agentlab = "agentlab.cli:app"
 agentlab-eval = "agentlab.evals.cli:app"
 agentlab-live-eval = "agentlab.evals.live_eval.cli:app"
@@ -37,7 +45,7 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
-packages = ["agentlab"]
+packages = ["agentlab", "agentlab_server"]
 force-include = { "evals/cases" = "agentlab/evals/cases" }
 
 [tool.pytest.ini_options]

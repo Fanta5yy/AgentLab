@@ -152,7 +152,7 @@ def _suggest_path_under_cwd(requested: Path, cwd: Path) -> Path | None:
 
 
 def _missing_file_message(display: str, absolute: Path, cwd: Path) -> str:
-    """Claude Code style file-not-found message with a corrective suggestion."""
+    """File-not-found message with a corrective suggestion."""
     message = f"File not found: {display}. Note: your current working directory is {cwd}."
     suggestion = _suggest_path_under_cwd(absolute, cwd)
     if suggestion is None:
@@ -165,7 +165,7 @@ def _missing_file_message(display: str, absolute: Path, cwd: Path) -> str:
 
 
 def _missing_dir_message(display: str, absolute: Path, cwd: Path) -> str:
-    """Claude Code style directory-not-found message with a corrective suggestion."""
+    """Directory-not-found message with a corrective suggestion."""
     message = f"Directory not found: {display}. Note: your current working directory is {cwd}."
     suggestion = _suggest_path_under_cwd(absolute, cwd)
     if suggestion is not None:

@@ -188,7 +188,7 @@ class CodingAgent:
         direction: str = "full",
         pivot_message_id: str = "",
     ) -> SessionEvent:
-        """Run an explicit Claude Code style manual compact."""
+        """Run a manual context compaction."""
 
         if not self.run_config.manual_compact_enabled or self.run_config.compaction_strategy == "off":
             raise RuntimeError("manual compaction is disabled")

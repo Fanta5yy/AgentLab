@@ -178,7 +178,7 @@ def _compose_activity_line(
     width: int,
     stalled: bool = False,
 ) -> Text:
-    """组装 Claude Code 风格活动行：``[帧] Verb (thinking · 12s · ↓ 1.2k tokens)``。
+    """组装活动行：``[帧] Verb (thinking · 12s · ↓ 1.2k tokens)``。
 
     帧与动词用主色（卡住时换 error 色），括号内全部暗色小字。
     括号后缀按 优先级 thinking → timer → tokens 依次丢弃，宽度不足时从最不重要的开始砍，

@@ -1,4 +1,4 @@
-"""Claude Code style context compaction primitives."""
+"""Context compaction primitives."""
 
 from agentlab.context.compaction.budget import CompactionBudget
 from agentlab.context.compaction.coordinator import CompactionCoordinator

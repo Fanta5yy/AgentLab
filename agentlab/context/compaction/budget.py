@@ -1,4 +1,4 @@
-"""Claude Code style context budget calculations."""
+"""Context budget calculations."""
 
 from __future__ import annotations
 

@@ -1,4 +1,4 @@
-"""AgentLab: a Claude Code-inspired terminal coding agent."""
+"""AgentLab 本地执行引擎与终端入口。"""
 
 __all__ = ["__version__"]
 

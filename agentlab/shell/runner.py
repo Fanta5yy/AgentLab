@@ -1,4 +1,4 @@
-"""Claude Code-style Bash runtime with Seatbelt, domain proxy, cwd, and jobs."""
+"""Bash runtime with Seatbelt, domain proxy, cwd, and jobs."""
 
 from __future__ import annotations
 

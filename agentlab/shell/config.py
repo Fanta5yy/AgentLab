@@ -1,4 +1,4 @@
-"""Claude Code-style Bash and Seatbelt configuration."""
+"""Bash and Seatbelt configuration."""
 
 from __future__ import annotations
 

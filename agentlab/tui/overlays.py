@@ -1,4 +1,4 @@
-"""Claude Code-style inline secondary panes for the Textual application.
+"""Inline secondary panes for the Textual application.
 
 The app owns effects and navigation callbacks.  This module only keeps the
 ephemeral view state needed to render an inline pane and turn local input into
@@ -1041,7 +1041,7 @@ def _truncate(value: str, width: int) -> str:
 
 
 def _relative_time(iso: str, *, now: datetime | None = None) -> str:
-    """Format an ISO timestamp as Claude Code-style relative time."""
+    """Format an ISO timestamp as relative time."""
     try:
         parsed = datetime.fromisoformat(str(iso).replace("Z", "+00:00"))
     except ValueError:

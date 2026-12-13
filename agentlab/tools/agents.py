@@ -13,7 +13,7 @@ from agentlab.tools.files.common import WorkspaceTool
 
 
 class AgentToolArgs(BaseModel):
-    """Primary Claude Code Agent invocation contract.
+    """Subagent invocation contract.
 
     The old names remain validation aliases so legacy transcripts can still be
     replayed, but all new metadata and prompts use the snake_case contract.
@@ -70,7 +70,7 @@ class AgentToolArgs(BaseModel):
 
 class AgentTool(WorkspaceTool):
     name = "Agent"
-    description = "Start a Claude Code-style subagent. Calls wait for a result unless run_in_background=true or the selected profile defaults to background."
+    description = "Start a subagent. Calls wait for a result unless run_in_background=true or the selected profile defaults to background."
     prompt_guidance = (
         "Delegate only isolated work that benefits from a separate context. Do not duplicate the delegated "
         "investigation in the parent. Use run_in_background only when the parent does not need the result immediately."

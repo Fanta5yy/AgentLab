@@ -276,7 +276,7 @@ class ActivityNarration:
 
 @dataclass(slots=True)
 class CompactionProgressState:
-    """Ephemeral Claude Code-style full-compaction progress.
+    """Ephemeral full-compaction progress.
 
     The transcript remains the durable source of truth. This state only gives
     the live pane enough information to render a time-based progress estimate

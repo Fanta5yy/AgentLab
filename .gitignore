@@ -18,3 +18,7 @@ notes/
 .env
 .env.*
 !.env.example
+node_modules/
+frontend/.vite/
+frontend/coverage/
+*.tsbuildinfo

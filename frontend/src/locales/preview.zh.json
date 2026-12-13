@@ -1,0 +1,19 @@
+{
+  "role.planner": "任务规划",
+  "role.engineer": "后端开发",
+  "role.reviewer": "代码审查",
+  "sample.room": "接口联调",
+  "sample.design": "界面设计",
+  "sample.question": "@Atlas 帮我梳理一下，工作区启动时怎样确认连上了正确的服务？",
+  "sample.plan": "先比较握手和快照里的 **服务实例 ID**。@Lin 看一下返回值，@Echo 补一个重启场景。",
+  "sample.health": "agentlab_server/api/__init__.py",
+  "sample.code": "两边都返回 `serverId`。接收快照前可以这样检查。\n\n```ts\nif (hello.serverId !== snapshot.serverId) {\n  throw new Error(\"Server restarted\");\n}\n```",
+  "sample.review": "我会在收到握手后重启服务，确认旧请求返回时，页面仍然保留新实例的会话。",
+  "sample.layout": "窄屏下怎么安排侧栏？",
+  "sample.layoutReply": "小屏幕上先显示对话。点左上角的菜单打开侧栏，选好会话后自动收起。",
+  "sample.priority": "这次联调先关注哪些事情？",
+  "sample.priorityReply": "1. 连接本地服务并读取空工作区。\n2. 断开服务，检查提示。\n3. 重启后重新读取会话列表。",
+  "sample.command": "如何启动本地服务？",
+  "sample.commandReply": "在项目根目录执行下面的命令。\n\n```bash\nuv run --extra server agentlab-server\n```",
+  "sample.check": "帮我看一下服务端的测试。"
+}

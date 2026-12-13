@@ -12,7 +12,7 @@ from agentlab.shell.config import ShellSandboxBackend
 
 app = typer.Typer(
     name="agentlab",
-    help="AgentLab: a Claude Code-inspired terminal coding agent.",
+    help="AgentLab 本地智能体平台的终端入口。",
     no_args_is_help=False,
 )
 

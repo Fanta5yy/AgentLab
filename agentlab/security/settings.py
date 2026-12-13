@@ -1,4 +1,4 @@
-"""Independent Claude Code-style permission settings for AgentLab.
+"""Permission settings for AgentLab.
 
 Only AgentLab-owned files are read.  Keeping this loader separate from the
 tool evaluator makes the precedence rules observable and easy to test.

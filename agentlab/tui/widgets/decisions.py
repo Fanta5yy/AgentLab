@@ -287,7 +287,7 @@ class DecisionPanel(Vertical):
 def _question_payloads(payload: dict[str, Any]) -> list[dict[str, Any]]:
     """Extract the questions array from an AskUserQuestion decision payload.
 
-    The tool now sends a Claude Code style `questions` array. A legacy flat
+    The tool now sends a `questions` array. A legacy flat
     {question, options: [...]} payload is wrapped into a single question so
     direct callers and old transcripts keep rendering.
     """
