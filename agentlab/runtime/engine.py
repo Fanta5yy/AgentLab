@@ -4,14 +4,14 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from copy import deepcopy
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any
 
 from agentlab.config.defaults import DEFAULT_PROVIDER
-from agentlab.config.env import load_agentlab_env
+from agentlab.config.env import load_agentlab_env, read_agentlab_env
 from agentlab.core.agent import (
     ApprovalCallback,
     CodingAgent,
@@ -19,7 +19,7 @@ from agentlab.core.agent import (
     SandboxReviewCallback,
     UserInputCallback,
 )
-from agentlab.core.budget import RunUsageLedger, SessionBudgetController
+from agentlab.core.budget import SessionBudgetController
 from agentlab.core.models import (
     AgentEvent,
     AgentIsolation,
@@ -28,7 +28,7 @@ from agentlab.core.models import (
     ApprovalDecision,
     StopReason,
 )
-from agentlab.mcp import McpManager
+from agentlab.mcp import McpConfig, McpManager
 from agentlab.providers.base import LLMProvider
 from agentlab.providers.catalog import (
     all_models,
@@ -42,7 +42,6 @@ from agentlab.providers.connections import (
     CUSTOM_PROVIDER_ID,
     OPENAI_PROVIDER_ID,
     ModelSelection,
-    credential_status,
     resolve_api_key,
     resolve_custom_base_url,
 )
@@ -58,7 +57,8 @@ from agentlab.runtime import workers
 from agentlab.runtime.bootstrap import config_for_session, load_run_config, teams_feature_flag_enabled
 from agentlab.runtime.direct_shell import DirectShellResult, DirectShellService
 from agentlab.runtime.dispatch import PromptSubmission, QueueItem, TurnDispatcher
-from agentlab.runtime.goals import continue_active_goal
+from agentlab.runtime.execution import execute_agent_turn
+from agentlab.runtime.policy import RuntimeMode, RuntimePolicy
 from agentlab.runtime.scheduler import TaskScheduler
 from agentlab.security.models import (
     PermissionContext,
@@ -115,6 +115,7 @@ class AgentLabRuntime:
         self,
         *,
         cwd: Path,
+        mode: RuntimeMode = RuntimeMode.STANDALONE,
         model: str | None = None,
         permission_mode: PermissionMode | None = None,
         resume_session: str | None = None,
@@ -133,9 +134,20 @@ class AgentLabRuntime:
         agent_definitions: Sequence[Path] = (),
     ) -> None:
         self.cwd = cwd.resolve()
+        self.mode = RuntimeMode(mode)
+        self.policy = RuntimePolicy.for_mode(self.mode)
+        if self.mode == RuntimeMode.HOSTED:
+            if dangerously_skip_permissions or startup_agent or mcp_manager is not None:
+                raise ValueError("Unsupported hosted runtime override")
+            if permission_mode not in (None, PermissionMode.DEFAULT, PermissionMode.PLAN):
+                raise ValueError("Unsupported hosted permission mode")
+            permission_mode = permission_mode or PermissionMode.DEFAULT
+            mcp_manager = McpManager(self.cwd, config=McpConfig())
         self.startup_agent = (startup_agent or "").strip()
         self.agent_definitions = tuple(Path(item).resolve() for item in agent_definitions)
-        load_agentlab_env(self.cwd)
+        self._env = read_agentlab_env(self.cwd) if self.mode == RuntimeMode.HOSTED else None
+        if self._env is None:
+            load_agentlab_env(self.cwd)
         explicit_model = model is not None
         try:
             self.model_selection = selection_from_preferences(model_override=model, home=None)
@@ -151,14 +163,14 @@ class AgentLabRuntime:
             and not resolve_api_key(
                 self.model_selection.provider_id,
                 custom_profile_id=self.model_selection.custom_profile_id,
-                cwd=self.cwd,
+                cwd=self.cwd, env=self._env,
             ).api_key
         ):
             for fallback in (
                 ModelSelection(OPENAI_PROVIDER_ID, "gpt-5.6-terra"),
                 ModelSelection("deepseek", "deepseek-v4-flash"),
             ):
-                if resolve_api_key(fallback.provider_id, cwd=self.cwd).api_key:
+                if resolve_api_key(fallback.provider_id, cwd=self.cwd, env=self._env).api_key:
                     self.model_selection = fallback
                     break
         self.model = self.model_selection.model_id
@@ -234,6 +246,7 @@ class AgentLabRuntime:
                             context,
                             diagnostics=(*context.diagnostics, warning),
                         )
+        self.run_config = self.policy.restrict(self.run_config)
         self.run_config.model_selection = self.model_selection
         context = self.run_config.permission_context
         if isinstance(context, PermissionContext):
@@ -256,11 +269,30 @@ class AgentLabRuntime:
         self.store = SessionRuntime(
             self.cwd,
             resume_session,
+            hosted=self.mode == RuntimeMode.HOSTED,
             provider=provider_name,
             model=self.model,
             model_connection_id=self.model_selection.native_connection_id,
         )
-        if resume_session and permission_mode is not None and self.permission_mode != PermissionMode.PLAN:
+        try:
+            self._initialize_session(resume_session, explicit_model, permission_mode)
+        except BaseException:
+            self.store.close()
+            raise
+
+    def _initialize_session(
+        self, resume_session: str | None, explicit_model: bool, permission_mode: PermissionMode | None
+    ) -> None:
+        if resume_session and self.mode == RuntimeMode.HOSTED:
+            goal = self.store.current_goal()
+            if goal and goal.active:
+                raise ValueError("Cannot host a session with an active autonomous goal")
+            plan = self.store.latest_plan()
+            if plan and plan.status in {"entered", "rejected"}:
+                self.permission_mode = PermissionMode.PLAN
+                if isinstance(self.run_config.permission_context, PermissionContext):
+                    self.run_config.permission_context = replace(self.run_config.permission_context, mode=self.permission_mode)
+        elif resume_session and permission_mode is not None and self.permission_mode != PermissionMode.PLAN:
             self.store.suspend_plan_mode()
             self.run_config.plan_write_path = ""
         # This object is retained as a compatibility projection for callers
@@ -308,13 +340,14 @@ class AgentLabRuntime:
         self._run_lock = asyncio.Lock()
         self._active_task: asyncio.Task | None = None
         self._closed = False
+        self._closing: asyncio.Task[None] | None = None
         self.task_scheduler = self._new_scheduler()
 
     def _new_scheduler(self) -> TaskScheduler:
         return TaskScheduler(
             self.store.tasks,
             owner="main",
-            dispatch=self._dispatch_scheduled_task,
+            dispatch=self._dispatch_scheduled_task if self.policy.schedule_tasks else None,
             emit=self._on_scheduler_event,
         )
 
@@ -386,6 +419,8 @@ class AgentLabRuntime:
         self.task_scheduler.pause(reason)
 
     def resume_scheduler(self) -> None:
+        if not self.policy.schedule_tasks:
+            raise RuntimeError("Hosted execution is controlled by the server")
         self.task_scheduler.resume()
         self.task_scheduler.start()
 
@@ -438,7 +473,8 @@ class AgentLabRuntime:
         if event == "plan_tool_result" and payload.get("plan_exit"):
             self.set_permission_mode(PermissionMode.normalize(payload.get("next_permission_mode")))
         if event in {"agent_finished", "agent_failed", "agent_blocked", "agent_paused"} and payload.get("background"):
-            self.dispatch.notify(payload)
+            if self.policy.wake_on_background_result:
+                self.dispatch.notify(payload)
         await self._sink(event, payload)
 
     @asynccontextmanager
@@ -454,9 +490,15 @@ class AgentLabRuntime:
                 finally:
                     self._active_task = None
         finally:
-            self.dispatch.kick()
+            if self.mode == RuntimeMode.STANDALONE:
+                self.dispatch.kick()
+
+    def _require_standalone(self) -> None:
+        if self.mode != RuntimeMode.STANDALONE:
+            raise RuntimeError("This operation requires a standalone runtime")
 
     async def submit(self, submission: PromptSubmission) -> str:
+        self._require_standalone()
         if self.closed:
             raise RuntimeError("AgentLab runtime is closed.")
         queued = self.busy or self.dispatch.task is not None
@@ -483,8 +525,8 @@ class AgentLabRuntime:
             self.agent.review_plan = review_plan
             self.agent.review_sandbox = review_sandbox
             self.agent.executor.approve = approve
-            self.agent.executor.request_user_input = request_user_input
-            self.agent.executor.review_plan = review_plan
+            # 提问和计划继续通过 CodingAgent 的包装方法记录事件并转换返回类型。
+            self.agent.executor.review_sandbox = review_sandbox
 
     def ensure_agent(self) -> CodingAgent:
         if self._closed:
@@ -495,7 +537,7 @@ class AgentLabRuntime:
             credential = resolve_api_key(
                 self.model_selection.provider_id,
                 custom_profile_id=self.model_selection.custom_profile_id,
-                cwd=self.cwd,
+                cwd=self.cwd, env=self._env,
             )
             if not credential.api_key:
                 raise RuntimeError(
@@ -504,7 +546,7 @@ class AgentLabRuntime:
             # Keep the provider class injectable for tests while passing the
             # resolved secret explicitly; the provider never reads .env.
             try:
-                self.provider = create_provider(self.model_selection, cwd=self.cwd)
+                self.provider = create_provider(self.model_selection, cwd=self.cwd, env=self._env)
             except Exception as exc:
                 raise RuntimeError(f"Provider is not configured ({self.model_selection.provider_id}): {exc}") from exc
         if self.agent is None:
@@ -563,27 +605,11 @@ class AgentLabRuntime:
         scheduled: bool = False,
         background_notification: dict[str, Any] | None = None,
     ) -> AgentRunResult:
-        agent = self.ensure_agent()
-        ledger = RunUsageLedger(policy=self.run_config.budget_policy, backstop=self.run_config.backstop_policy)
-        if submission is None:
-            if background_notification is None:
-                raise ValueError("Missing turn input")
-            result = await agent.run(
-                "Process the completed background subagent notifications.",
-                background_notification=background_notification,
-                budget_ledger=ledger,
-            )
-        else:
-            result = await agent.run(
-                submission.model_text,
-                display_text=submission.display_text,
-                message_metadata=submission.message_metadata,
-                tool_allowlist=submission.tool_allowlist,
-                budget_ledger=ledger,
-            )
-        final = await continue_active_goal(agent, result, budget_ledger=ledger)
+        final = await execute_agent_turn(
+            self.ensure_agent(), submission, self.policy, background_notification=background_notification
+        )
         self._record_session_budget(final, progress=final.stop_reason == StopReason.SUCCESS)
-        if submission is not None and not scheduled:
+        if self.policy.schedule_tasks and submission is not None and not scheduled:
             if not self.task_scheduler.running:
                 self.task_scheduler.start()
             else:
@@ -591,6 +617,7 @@ class AgentLabRuntime:
         return final
 
     async def run_background_notification(self, notification: dict[str, Any]) -> AgentRunResult:
+        self._require_standalone()
         if self.busy:
             raise RuntimeBusyError("AgentLab is already running.")
         async with self.turn():
@@ -600,6 +627,7 @@ class AgentLabRuntime:
         return await DirectShellService(cwd=self.cwd, agent=self.ensure_agent()).run(command)
 
     async def run_shell(self, command: str) -> DirectShellResult:
+        self._require_standalone()
         if self.busy:
             raise RuntimeBusyError("AgentLab is already running.")
         async with self.turn():
@@ -619,6 +647,7 @@ class AgentLabRuntime:
         durable runtime event.
         """
 
+        self._require_standalone()
         prompt = question.strip()
         if not prompt:
             yield SideQuestionEvent("error", error="A side question cannot be empty.")
@@ -655,6 +684,7 @@ class AgentLabRuntime:
             yield SideQuestionEvent("error", error=str(exc) or exc.__class__.__name__)
 
     def request_steer(self, display_text: str, model_text: str | None = None) -> bool:
+        self._require_standalone()
         return self.ensure_agent().request_steer(display_text, model_text)
 
     def request_cancel(self) -> None:
@@ -662,6 +692,7 @@ class AgentLabRuntime:
             self.agent.request_cancel()
 
     def set_model(self, model: str | ModelSelection) -> None:
+        self._require_standalone()
         if self.busy:
             raise RuntimeBusyError("Cannot change model while a run is active.")
         selection = model if isinstance(model, ModelSelection) else selection_from_preferences(model_override=model)
@@ -719,6 +750,7 @@ class AgentLabRuntime:
         persist_recent_selection(selection)
 
     def set_effort(self, effort: str | None) -> ModelSelection:
+        self._require_standalone()
         if self.busy:
             raise RuntimeBusyError("Cannot change effort while a run is active.")
         selected = persist_effort(self.model_selection, effort)
@@ -758,11 +790,11 @@ class AgentLabRuntime:
 
     @property
     def credential_source(self) -> str:
-        return credential_status(
+        return resolve_api_key(
             self.model_selection.provider_id,
             custom_profile_id=self.model_selection.custom_profile_id,
-            cwd=self.cwd,
-        )
+            cwd=self.cwd, env=self._env,
+        ).source
 
     async def refresh_models(
         self,
@@ -771,6 +803,7 @@ class AgentLabRuntime:
         custom_profile_id: str | None = None,
     ) -> tuple[tuple[object, ...], str]:
         """Refresh a Responses provider model cache, preserving stale data on error."""
+        self._require_standalone()
 
         selected_provider = provider_id or self.model_selection.provider_id
         selected_profile = custom_profile_id
@@ -845,6 +878,8 @@ class AgentLabRuntime:
         if isinstance(mode, str) and mode not in {item.value for item in PermissionMode}:
             raise ValueError(f"Unknown permission mode: {mode}")
         normalized = PermissionMode.normalize(mode)
+        if self.mode == RuntimeMode.HOSTED and normalized not in (PermissionMode.DEFAULT, PermissionMode.PLAN):
+            raise ValueError("Unsupported hosted permission mode")
         context = self.run_config.permission_context
         if normalized == PermissionMode.AUTO and isinstance(context, PermissionContext) and context.disable_auto_mode:
             raise ValueError("auto mode is disabled by AgentLab settings")
@@ -872,6 +907,7 @@ class AgentLabRuntime:
 
     def reload_configuration(self) -> None:
         """Hot-reload AgentLab-owned permission, shell, and web settings."""
+        self._require_standalone()
 
         if self.busy:
             raise RuntimeBusyError("Cannot reload configuration while a run is active.")
@@ -910,6 +946,7 @@ class AgentLabRuntime:
     def trust_current_workspace_settings(self) -> None:
         """Trust only the current settings digest, then construct a new snapshot."""
 
+        self._require_standalone()
         if self.busy:
             raise RuntimeBusyError("Cannot trust workspace settings while a run is active.")
         state = trust_project_settings(self.cwd)
@@ -940,6 +977,7 @@ class AgentLabRuntime:
         return await self._change_session(None)
 
     async def _change_session(self, session_id: str | None) -> list[SessionEvent]:
+        self._require_standalone()
         if self.busy or self.dispatch.task is not None:
             raise RuntimeBusyError("Cannot switch sessions while a run is active.")
         if session_id == self.store.session_id:
@@ -1097,6 +1135,7 @@ class AgentLabRuntime:
         return read_history(self.store, agent_id)
 
     def set_goal(self, condition: str):
+        self._require_standalone()
         return self.store.set_goal(condition)
 
     def clear_goal(self):
@@ -1109,9 +1148,11 @@ class AgentLabRuntime:
         return load_subagent_registry(self.cwd, temporary=list(self.agent_definitions))
 
     async def start_subagent(self, agent_name: str, task: str, *, resume_agent_id: str = ""):
+        self._require_standalone()
         return await workers.start_subagent(self, agent_name, task, resume_agent_id=resume_agent_id)
 
     async def start_fork_subtask(self, prompt: str, *, isolation: AgentIsolation = AgentIsolation.SHARED):
+        self._require_standalone()
         return await workers.start_fork_subtask(self, prompt, isolation=isolation)
 
     async def merge_subagent(self, agent_id: str):
@@ -1161,28 +1202,34 @@ class AgentLabRuntime:
         }
 
     async def close(self) -> None:
-        if self._closed:
-            return
         if self._active_task is asyncio.current_task():
             raise RuntimeBusyError("Cannot close the runtime from inside its own turn.")
-        self._closed = True
-        self.dispatch.reset()
-        task = self.dispatch.task
-        if task is not None and task is not asyncio.current_task():
-            task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
-        await self.task_scheduler.stop()
-        # A direct run_prompt() caller is not owned by the dispatcher. Wait
-        # for its cancellation handler to finish writing before closing storage.
-        if self._active_task is not None:
-            self._active_task.cancel()
-            async with self._run_lock:
-                pass
-        if self.agent is not None:
-            await self.agent.subagent_supervisor.pause_all()
-        await self.store.shell_jobs.stop_all()
-        await self.mcp_manager.close()
-        self.store.close()
+        if self._closing is None:
+            self._closed = True
+            self._closing = asyncio.create_task(self._release_resources())
+        await asyncio.shield(self._closing)
+
+    async def _release_resources(self) -> None:
+        # 后注册的资源先退出。即使某项清理抛错，也必须释放 transcript 写锁。
+        async with AsyncExitStack() as stack:
+            stack.callback(self.store.close)
+            if self.provider is not None and not self._provider_injected:
+                stack.push_async_callback(self.provider.aclose)
+            stack.push_async_callback(self.mcp_manager.close)
+            stack.push_async_callback(self.store.shell_jobs.stop_all)
+            if self.agent is not None:
+                stack.push_async_callback(self.agent.subagent_supervisor.pause_all)
+            self.dispatch.reset()
+            task = self.dispatch.task
+            if task is not None:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+            await self.task_scheduler.stop()
+            if self._active_task is not None:
+                self.request_cancel()
+                self._active_task.cancel()
+                async with self._run_lock:
+                    pass
 
 
 def session_schema_version() -> int:

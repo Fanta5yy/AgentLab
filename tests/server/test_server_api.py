@@ -67,3 +67,23 @@ def test_invalid_port(monkeypatch, value):
     monkeypatch.setenv("AGENTLAB_SERVER_PORT", value)
     with pytest.raises(ValueError, match="AGENTLAB_SERVER_PORT"):
         ServerConfig.from_env()
+
+
+async def test_lifespan_closes_hosted_session_without_web_routes(tmp_path):
+    from agentlab_server.execution import ExecutionConfig
+    from agentlab_server.turns import TurnRequest, TurnStatus
+    from tests.server.test_execution import HangingProvider
+
+    provider = HangingProvider()
+    app = create_app()
+    async with app.router.lifespan_context(app) as state:
+        context = state["execution"].open_session(ExecutionConfig(tmp_path), provider=provider)
+        session = await context.__aenter__()
+        handle = await session.start_turn(TurnRequest("stop on shutdown"))
+        await asyncio.wait_for(provider.started.wait(), 3)
+    try:
+        assert (await handle.wait()).status == TurnStatus.CANCELLED
+        with pytest.raises(RuntimeError, match="closed"):
+            await session.start_turn(TurnRequest("late"))
+    finally:
+        await context.__aexit__(None, None, None)

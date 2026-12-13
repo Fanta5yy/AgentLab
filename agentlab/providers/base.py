@@ -246,6 +246,9 @@ class ModelContextProfile:
 class LLMProvider(ABC):
     """Smallest interface the core agent needs from a chat model."""
 
+    async def aclose(self) -> None:
+        """释放自有客户端，纯计算和测试 Provider 无需额外资源。"""
+
     async def stream(
         self,
         messages: list[dict[str, Any]],

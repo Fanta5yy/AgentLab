@@ -39,6 +39,9 @@ class ResponsesProvider(LLMProvider):
         self.connection_id = connection_id
         self._client = AsyncOpenAI(api_key=key, base_url=base_url)
 
+    async def aclose(self) -> None:
+        await self._client.close()
+
     async def list_models(self) -> list[dict[str, object]]:
         """Return API-visible models without probing model capabilities."""
 

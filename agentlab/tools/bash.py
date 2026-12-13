@@ -98,6 +98,8 @@ class BashTool(WorkspaceTool):
     annotations = ToolAnnotations(read_only=False, side_effects=True, capabilities=(ToolCapability.RUN_SHELL,))
 
     async def run(self, args: BashArgs, ctx: ToolExecutionContext) -> ToolResult:
+        if args.run_in_background and not shell_config_from_run_config(ctx.run_config).allow_background:
+            return ToolResult(ToolStatus.DENIED, "Background shell jobs are disabled for this session.")
         cwd = self._shell_cwd(ctx)
         command = strip_noop_cwd_prefix(args.command, cwd)
         mode = PermissionMode.normalize(ctx.permission_mode)

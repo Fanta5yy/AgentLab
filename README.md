@@ -2,7 +2,7 @@
 
 AgentLab 是一个面向多 Bot 协作的本地优先工作台。底层的 Python 执行引擎（Harness）负责让一个智能体在工作区里完成任务。上层的 Python 服务负责连接 Web 客户端，后续将在这一层管理 Bot、房间和协作过程。
 
-**进度为 Phase 0，基础架构已打通。** 现在可以用终端执行真实任务，用浏览器连接本地服务，也可以在独立的开发预览中体验房间和私聊。正式工作区当前返回空列表，尚未开放 Bot 创建、Web 发消息和自动协作。
+**Phase 1 已完成，Python 平台可以托管单会话执行。** 在已授权的本地工作区里，平台可以连续对话、接收流式事件、处理审批、取消执行和恢复指定会话。终端仍可独立运行。Web 正式页只连接服务并展示空工作区，房间与私聊暂时只在开发预览中演示。
 
 ![AgentLab 开发预览，展示三位示例成员在房间中讨论接口](docs/images/workspace-preview.png)
 
@@ -42,20 +42,23 @@ uv run agentlab --cwd /path/to/project
 
 也可以在 Python 中直接调用 [`AgentLabRuntime`](docs/harness.md#在-python-中运行一次)。两种入口均可独立使用，无需启动平台服务。
 
+平台开发请从[托管执行示例](docs/execution.md#从一个例子开始)开始。使用 `open_session` 打开会话，通过 `start_turn` 取得本轮句柄，读取事件、答复交互或主动停止。
+
 ## 代码怎样协作
 
 ```mermaid
 flowchart LR
   Web["Web 工作台"] <-->|HTTP / SSE| Server["Python 平台服务"]
-  Server -. "未来的 Bot 请求" .-> Execution["execution"]
-  Execution -->|进程内调用| Runtime["AgentLabRuntime"]
-  TUI["终端 / Python 调用方"] --> Runtime
+  Server -->|管理生命周期| Host["ExecutionHost"]
+  Host -->|按需打开| Execution["ExecutionSession"]
+  Execution -->|托管模式| Runtime["AgentLabRuntime"]
+  TUI["终端 / Python 调用方"] -->|独立模式| Runtime
   Runtime --> Loop["模型与工具循环"]
   Runtime --> Session["会话与恢复"]
   Loop --> Policy["权限与工作区保护"]
 ```
 
-`execution` 已能创建和关闭本地运行时，测试通过模拟模型验证了一轮执行。虚线部分尚未接入 HTTP 请求。访问首页不会创建模型会话，也不会读取历史对话。
+同一个执行引擎提供两种运行策略。独立模式保留 Goal 续跑和任务调度，托管模式只执行平台明确提交的一轮。服务启动时仅创建宿主。访问首页不会创建模型会话，也不会读取历史对话。
 
 | 目录 | 职责 |
 | --- | --- |
@@ -68,12 +71,13 @@ flowchart LR
 ## 设计与使用
 
 - [总体架构](docs/architecture.md) 解释平台、执行引擎与终端之间的依赖方向，以及单会话任务与多 Bot 协作的区别。
+- [托管执行](docs/execution.md) 说明调用示例、事件和停止原因、审批超时、环境与恢复边界。
 - [前端迁移与接口](docs/frontend.md) 说明具体复用了什么、怎样连接服务、预览数据在哪里隔离。
 - [单会话执行与工具](docs/harness.md) 介绍模型循环、文件修改、上下文压缩、Task、Goal、子代理和 Session v11。
 - [终端命令](docs/cli.md) 与[配置和权限](docs/configuration.md) 覆盖模型、工作区、Shell、Skills 与日常操作。
 - [开发指南](docs/development.md) 与[执行层评测](docs/evals.md) 提供回归命令、确定性场景和历史结果。
 
-下一步先验证一个 Bot 在指定工作区内可控地执行、停止和释放资源，再接入真实私聊。阶段顺序见[实施路线](future/README.md)。
+下一步接通单 Bot 的真实 Web 私聊，验证发送、停止和刷新恢复。阶段顺序见[实施路线](future/README.md)。
 
 ## 许可与来源
 

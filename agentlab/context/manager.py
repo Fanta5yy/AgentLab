@@ -384,7 +384,10 @@ class ContextManager:
 
     def _format_agent_registry_snapshot(self) -> str:
         from agentlab.subagents.profiles import load_subagent_registry
+        from agentlab.tools.registry import ToolRegistry
 
+        if not ToolRegistry.agent_tool_allowed("Agent", self.run_config):
+            return ""
         registry = load_subagent_registry(self.cwd, temporary=[Path(item) for item in getattr(self.run_config, "agent_definition_paths", ())])
         if not registry.profiles and not registry.errors:
             return ""

@@ -35,6 +35,7 @@ class ShellConfig:
     max_timeout_ms: int = 600_000
     max_output_chars: int = 30_000
     background_on_timeout: bool = True
+    allow_background: bool = True
     allow_unsandboxed_fallback: bool = True
     interactive_stall_ms: int = 20_000
     environment: ShellEnvironmentMode = "safeSnapshot"

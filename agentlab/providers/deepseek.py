@@ -42,6 +42,9 @@ class DeepSeekProvider(LLMProvider):
             raise RuntimeError("DeepSeek API key is required.")
         self._client = AsyncOpenAI(api_key=key, base_url=base_url)
 
+    async def aclose(self) -> None:
+        await self._client.close()
+
     def model_context_profile(self, model: str, run_config: AgentRunConfig | None = None) -> ModelContextProfile:
         effective = int(getattr(run_config, "model_context_window_tokens", 200_000) or 200_000)
         if model.startswith("deepseek-v4") or model == "deepseek-flash":

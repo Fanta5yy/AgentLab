@@ -177,3 +177,21 @@ async def test_failed_start_callback_releases_the_run_scope(tmp_path: Path):
         assert not runtime.request_steer("too late")
     finally:
         await runtime.close()
+
+
+async def test_standalone_continues_goal_and_starts_scheduler(tmp_path: Path):
+    provider = FakeProvider([
+        FakeTurn(content="first"), FakeTurn(content="not_yet\nmissing check"),
+        FakeTurn(content="verified"), FakeTurn(content="met\nverified"),
+    ])
+    runtime = AgentLabRuntime(cwd=tmp_path, provider=provider)
+    try:
+        runtime.set_goal("verify the change")
+        result = await runtime.run_prompt("start")
+        assert result.final_text == "verified"
+        assert len(result.run_ids) == 2
+        assert runtime.store.current_goal().evaluated_turns == 2
+        assert runtime.task_scheduler.running
+    finally:
+        await runtime.close()
+    assert not runtime.task_scheduler.running

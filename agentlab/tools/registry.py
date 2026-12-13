@@ -95,6 +95,13 @@ class ToolRegistry:
             and _schema_allowed_by_workflow(tool.name, tool.tool_annotations, run_config)
             and not (tool.name == "web_search" and hasattr(tool, "available") and not tool.available())
         ]
+        shell = getattr(run_config, "shell_config", None)
+        if shell is not None and not getattr(shell, "allow_background", True):
+            for schema in schemas:
+                function = schema["function"]
+                if function["name"] == "Bash":
+                    function["parameters"]["properties"].pop("run_in_background", None)
+                    function["description"] = "Execute a foreground command in the configured shell sandbox."
         if self.mcp_manager is not None:
             allowed_mcp_servers = getattr(run_config, "agent_mcp_servers", None)
             if allowed_mcp_servers is None and isinstance(run_config, dict):

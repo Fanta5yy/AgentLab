@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
 from time import monotonic
@@ -190,6 +191,9 @@ class ToolExecutor:
         annotations = tool.tool_annotations if tool is not None else None
         rules = tuple(getattr(self.run_config, "tool_allowlist", ()) or ())
         profile_tool_allowed = self.registry.agent_tool_allowed(tool_call.name, self.run_config)
+        if (tool_call.name == "Bash" and tool_call.arguments.get("run_in_background")
+                and not shell_config_from_run_config(self.run_config).allow_background):
+            profile_tool_allowed = False
         configured_mcp_servers = getattr(self.run_config, "agent_mcp_servers", None)
         if configured_mcp_servers is None and isinstance(self.run_config, dict):
             configured_mcp_servers = self.run_config.get("agent_mcp_servers")
@@ -1053,7 +1057,19 @@ class ToolExecutor:
         self.session.append("shell_sandbox_retry", payload, force_fsync=True)
 
 
-    async def execute_many(self, planned: list[PlannedToolCall]) -> list[tuple[ToolStepState, ToolResult]]:
+    async def execute_many(
+        self, planned: list[PlannedToolCall], *,
+        on_start: Callable[[PlannedToolCall], Awaitable[None]] | None = None,
+    ) -> list[tuple[ToolStepState, ToolResult]]:
+        async def run(item: PlannedToolCall) -> ToolResult:
+            if self.is_cancelled():
+                return ToolResult(ToolStatus.CANCELLED, "Cancelled before execution")
+            if on_start is not None:
+                await on_start(item)
+            if self.is_cancelled():
+                return ToolResult(ToolStatus.CANCELLED, "Cancelled before execution")
+            return await self.execute(item.step, item.tool_call, item.prepared_mutation)
+
         results: list[tuple[ToolStepState, ToolResult]] = []
         index = 0
         while index < len(planned):
@@ -1079,11 +1095,13 @@ class ToolExecutor:
 
                 for chunk_start in range(0, len(read_segment), self.run_config.max_parallel_read_tools):
                     batch = read_segment[chunk_start : chunk_start + self.run_config.max_parallel_read_tools]
-                    batch_results = await asyncio.gather(*(self.execute(item.step, item.tool_call, item.prepared_mutation) for item in batch))
-                    results.extend((item.step, result) for item, result in zip(batch, batch_results, strict=False))
+                    # 单个读取异常时先收回同批任务，避免它们在下一轮继续访问会话。
+                    async with asyncio.TaskGroup() as group:
+                        tasks = [group.create_task(run(item)) for item in batch]
+                    results.extend((item.step, task.result()) for item, task in zip(batch, tasks, strict=True))
                 continue
 
-            result = await self.execute(current.step, current.tool_call, current.prepared_mutation)
+            result = await run(current)
             results.append((current.step, result))
             index += 1
         return results

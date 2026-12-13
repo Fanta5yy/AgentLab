@@ -2,5 +2,6 @@
 
 from agentlab.runtime.dispatch import PromptSubmission
 from agentlab.runtime.engine import AgentLabRuntime, RuntimeBusyError
+from agentlab.runtime.policy import RuntimeMode
 
-__all__ = ["AgentLabRuntime", "RuntimeBusyError", "PromptSubmission"]
+__all__ = ["RuntimeMode", "AgentLabRuntime", "RuntimeBusyError", "PromptSubmission"]

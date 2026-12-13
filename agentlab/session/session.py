@@ -33,6 +33,7 @@ from agentlab.storage import (
     ArtifactStore,
     Checkpoint,
     CheckpointStore,
+    PlanDocument,
     PlanStore,
     SessionCatalog,
     StoragePaths,
@@ -77,6 +78,7 @@ class SessionRuntime:
         session_id: str | None = None,
         *,
         storage_home: Path | None = None,
+        hosted: bool = False,
         transcript_path: Path | None = None,
         task_list_id: str | None = None,
         parent_session_id: str = "",
@@ -85,7 +87,7 @@ class SessionRuntime:
         model_connection_id: str = "",
     ) -> None:
         self.cwd = cwd.resolve()
-        self.paths = StoragePaths(self.cwd, home=storage_home)
+        self.paths = StoragePaths(self.cwd, home=storage_home, hosted=hosted)
         self.paths.ensure_roots()
         self.session_id = session_id or str(uuid4())
         self.task_list_id = task_list_id or self.session_id
@@ -107,14 +109,21 @@ class SessionRuntime:
             model_connection_id=model_connection_id,
             create=True,
         )
+        try:
+            self._open_services(existing_transcript, parent_session_id)
+        except BaseException:
+            if hasattr(self, "shell_jobs"):
+                self.shell_jobs.release()
+            self.writer.close()
+            raise
+
+    def _open_services(self, existing_transcript: bool, parent_session_id: str) -> None:
         self.reader = TranscriptReader(self.transcript_path, self.session_id)
         header = next(self.reader.iter_entries(repair=True), None)
         if header is None:
-            self.writer.close()
             raise TranscriptIntegrityError("Session transcript is empty")
         header_workspace = Path(str(header.payload.get("workspace") or "")).resolve(strict=False)
         if header_workspace != self.cwd:
-            self.writer.close()
             raise TranscriptIntegrityError("Session workspace does not match the current project")
         self.task_list_id = str(header.payload.get("task_list_id") or self.task_list_id)
         self.provider_name = str(header.payload.get("provider") or self.provider_name)
@@ -638,11 +647,15 @@ class SessionRuntime:
         )
         return PlanState(current.slug, "suspended", current.markdown, current.sha256, updated_at=entry.timestamp)
 
-    def review_plan(self, *, approved: bool, feedback: str = "") -> PlanState:
+    def review_plan(
+        self, *, approved: bool, feedback: str = "", expected: PlanDocument | None = None
+    ) -> PlanState:
         current = self.latest_plan()
         if current is None or current.status not in {"entered", "rejected"}:
             raise RuntimeError("Plan mode is not active")
         document = self.plans.read(current.slug)
+        if expected is not None and (document.slug, document.sha256) != (expected.slug, expected.sha256):
+            raise ValueError("Plan changed during review. Review the updated plan before proceeding.")
         if not document.markdown.strip():
             raise ValueError("Plan file is empty")
         state = "approved" if approved else "rejected"
@@ -653,9 +666,10 @@ class SessionRuntime:
             "feedback": feedback,
             "markdown": document.markdown,
         }
-        if approved:
-            self.plans.seal(document.slug)
+        sealed = self.plans.seal(document.slug) if approved else None
         try:
+            if sealed is not None and sealed.sha256 != document.sha256:
+                raise ValueError("Plan changed while sealing. Review the updated plan before proceeding.")
             entry = self.writer.append("plan_state", payload, force_fsync=True)
         except BaseException:
             if approved:

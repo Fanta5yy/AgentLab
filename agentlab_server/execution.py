@@ -1,22 +1,288 @@
-"""平台持有调用生命周期，Harness 持有会话资源。仅供可信的服务端代码调用。"""
+"""平台唯一的 Harness 适配入口。只接受宿主已授权的本地工作区。"""
 
+import asyncio
+import logging
+import math
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from pathlib import Path
 
+from agentlab.core.models import (
+    AgentRunResult, ApprovalDecision, PlanDecision, PlanReviewResult, SandboxReviewDecision, StopReason,
+)
 from agentlab.providers.base import LLMProvider
-from agentlab.runtime import AgentLabRuntime
+from agentlab.runtime import AgentLabRuntime, RuntimeMode
+from agentlab.runtime.decisions import DecisionBroker, DecisionKind, DecisionRequest
 from agentlab.security.models import PermissionMode
+from agentlab.storage.transcript import TranscriptLockedError
+from agentlab_server.decisions import DecisionPrompt, DecisionResponse, Question
+from agentlab_server.events import TextDelta, ToolUpdate, TurnUsage
+from agentlab_server.turns import TurnBusyError, TurnHandle, TurnRequest, TurnResult, TurnStatus
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True, slots=True)
+class ExecutionConfig:
+    workspace: Path
+    # None 表示无人处理交互。启用交互必须给出有限的等待时间。
+    decision_timeout: float | None = None
+
+    def __post_init__(self) -> None:
+        root = self.workspace.resolve(strict=True)
+        if not root.is_dir():
+            raise NotADirectoryError(root)
+        object.__setattr__(self, "workspace", root)
+        timeout = self.decision_timeout
+        if timeout is not None and (timeout <= 0 or not math.isfinite(timeout)):
+            raise ValueError("decision_timeout must be positive and finite")
+
+
+_STATUS = {
+    StopReason.SUCCESS: TurnStatus.COMPLETED,
+    StopReason.NEEDS_INPUT: TurnStatus.NEEDS_INPUT,
+    StopReason.BLOCKED: TurnStatus.BLOCKED,
+    StopReason.CANCELLED: TurnStatus.CANCELLED,
+    StopReason.ERROR: TurnStatus.FAILED,
+    **{reason: TurnStatus.PAUSED for reason in StopReason if reason.value.startswith("paused_")},
+    StopReason.BUDGET_MEASUREMENT_UNAVAILABLE: TurnStatus.PAUSED,
+    StopReason.PROVIDER_RETRY_EXHAUSTED: TurnStatus.PAUSED,
+}
+
+
+def _prompt(request: DecisionRequest) -> DecisionPrompt:
+    data = request.payload
+    args = data.get("arguments", {})
+    questions = tuple(
+        Question(q["question"], tuple(o["label"] for o in q["options"]), q.get("multiSelect", False))
+        for q in data.get("questions", ())
+    )
+    # 仅供本机可信调用者核对具体操作。审批内容不能原样发到公开事件流。
+    target = next((str(args[k]) for k in ("host", "file_path", "path", "url", "notebook_path") if args.get(k)), "")
+    preview = data.get("markdown") or data.get("diff") or args.get("command") or args.get("content") or args.get("patch") or ""
+    if "old_string" in args:
+        preview = f'- {args["old_string"]}\n+ {args.get("new_string", "")}'
+    if "cell_id" in args:
+        target = f'{target}#{args["cell_id"]}'
+        preview = args.get("new_source", args.get("newSource", ""))
+    return DecisionPrompt(request.id, request.kind.value, data.get("tool_name", ""), target, str(preview), questions)
+
+
+class _TurnExecution:
+    """每轮独享事件接收器和决策队列。迟到回调即使仍被引用，也只能访问原执行。"""
+
+    def __init__(self, runtime: AgentLabRuntime, handle: TurnHandle, timeout: float | None):
+        self.runtime = runtime
+        self.handle = handle
+        self.run_ids: list[str] = []
+        self.broker = DecisionBroker(self._on_decision, timeout=timeout or 0)
+        self.usage = TurnUsage()
+
+    def _on_decision(self, request: DecisionRequest | None) -> None:
+        self.handle._decision_changed(_prompt(request) if request else None)
+
+    async def respond(self, request_id: str, response: DecisionResponse) -> bool:
+        request = self.broker.current
+        if not request or request.id != request_id:
+            return False
+        approved = response.action == "approve"
+        if response.action != "answer" and response.answers:
+            return False
+        if request.kind == DecisionKind.QUESTION:
+            if approved:
+                return False
+            reply = {"cancelled": True}
+            if response.action == "answer":
+                questions = request.payload["questions"]
+                if len(response.answers) != len(questions):
+                    return False
+                answers = []
+                for q, answer in zip(questions, response.answers, strict=True):
+                    labels = {o["label"] for o in q["options"]}
+                    if isinstance(answer, str):
+                        if not answer.strip():
+                            return False
+                        selected = [answer] if answer in labels else []
+                    else:
+                        if not q["multiSelect"] or not answer:
+                            return False
+                        if len(set(answer)) != len(answer) or not labels.issuperset(answer):
+                            return False
+                        selected = list(answer)
+                        answer = ", ".join(selected)
+                    answers.append({"question": q["question"], "answer": answer, "selected": selected})
+                reply = {"questions": answers}
+        elif response.action == "answer":
+            return False
+        elif request.kind == DecisionKind.APPROVAL:
+            reply = ApprovalDecision.approve() if approved else ApprovalDecision.deny()
+        elif request.kind == DecisionKind.PLAN_REVIEW:
+            reply = PlanReviewResult(PlanDecision.APPROVE_DEFAULT if approved else PlanDecision.CANCEL)
+        elif request.kind == DecisionKind.SANDBOX_REVIEW:
+            reply = SandboxReviewDecision(approved=approved)
+        else:
+            return False
+        return await self.broker.resolve(request_id, reply)
+
+    async def receive(self, event: str, data: dict) -> None:
+        if self.handle.done or data.get("turn_id", self.handle.id) != self.handle.id:
+            return
+        run_id = data.get("run_id")
+        if event == "run_started" and run_id and data.get("turn_id") == self.handle.id:
+            self.run_ids.append(run_id)
+        if run_id not in self.run_ids:
+            return
+        publish = self.handle._stream.publish
+        if event == "assistant_delta":
+            item_id = f'{run_id}:model:{data["model_call"]}'
+            publish("content.delta", TextDelta(item_id, data["delta"]), run_id=run_id)
+        elif event in {"tool_requested", "tool_started", "tool_finished"}:
+            update = ToolUpdate(data["tool_call_id"], data["name"], data.get("status", ""))
+            publish(event.replace("_", "."), update, run_id=run_id)
+        elif event == "context_compacted":
+            publish("context.compacted", run_id=run_id)
+        elif event == "run_cancelled":
+            usage = data.get("usage", {})
+            self.usage = TurnUsage(
+                usage.get("input_tokens", 0), usage.get("output_tokens", 0), usage.get("cost_usd", 0.0),
+                False, data["model_calls"], data["tool_steps"], data["verifications"],
+            )
+
+    def _result(self, result: AgentRunResult) -> TurnResult:
+        usage = result.usage
+        status = _STATUS[result.stop_reason]
+        failed = status == TurnStatus.FAILED
+        return TurnResult(
+            self.handle.id, self.handle.session_id, status, result.stop_reason.value,
+            "" if failed else result.final_text, result.run_ids,
+            TurnUsage(usage.input_tokens, usage.output_tokens, usage.cost_usd, usage.usage_known,
+                      result.model_calls, result.tool_steps, result.verifications),
+            "execution_failed" if failed else None,
+        )
+
+    async def _execute(self, request: TurnRequest) -> TurnResult:
+        self.runtime.set_event_sink(self.receive)
+        self.runtime.set_decision_handlers(
+            approve=self.broker.approve_tool,
+            request_user_input=self.broker.request_user_input,
+            review_plan=self.broker.review_plan,
+            review_sandbox=self.broker.review_sandbox,
+        )
+        metadata = {"turn_id": self.handle.id, "source": "hosted"}
+        if request.source_message_id:
+            metadata["source_message_id"] = request.source_message_id
+        try:
+            raw = await self.runtime.run_prompt(request.text, request.model_text, message_metadata=metadata)
+            return self._result(raw)
+        finally:
+            await self.broker.cancel_all()
+
+    async def run(self, request: TurnRequest) -> None:
+        handle = self.handle
+        try:
+            handle._begin()
+            result = await self._execute(request)
+        except asyncio.CancelledError:
+            result = TurnResult(handle.id, handle.session_id, TurnStatus.CANCELLED, "cancelled",
+                                "", tuple(self.run_ids), self.usage)
+        except Exception as exc:
+            # 原始异常可能包含凭据、模型输出或工作区路径。
+            logger.warning("Turn %s failed (%s)", handle.id, type(exc).__name__)
+            result = TurnResult(handle.id, handle.session_id, TurnStatus.FAILED, "error",
+                                "", tuple(self.run_ids), self.usage, "execution_failed")
+        handle._finish(result)
+
+
+class ExecutionSession:
+    def __init__(self, runtime: AgentLabRuntime, config: ExecutionConfig):
+        self._runtime = runtime
+        self._config = config
+        self._active: TurnHandle | None = None
+        self._closing: asyncio.Task[None] | None = None
+
+    @property
+    def session_id(self) -> str:
+        return self._runtime.session_id
+
+    @property
+    def busy(self) -> bool:
+        return self._active is not None and not self._active.done
+
+    async def start_turn(self, request: TurnRequest) -> TurnHandle:
+        if self._closing is not None:
+            raise RuntimeError("Session closed")
+        if self.busy:
+            raise TurnBusyError("A turn is already running")
+        # 占用与创建 Task 之间没有 await，包括启动阶段也拒绝第二轮。
+        handle = TurnHandle(self.session_id)
+        self._active = handle
+        execution = _TurnExecution(self._runtime, handle, self._config.decision_timeout)
+        handle._start(execution.run(request), self._runtime.request_cancel, execution.respond)
+        return handle
+
+    async def close(self) -> None:
+        if self._closing is None:
+            self._closing = asyncio.create_task(self._release())
+        await asyncio.shield(self._closing)
+
+    async def _release(self) -> None:
+        try:
+            if self._active:
+                await self._active.cancel()
+        finally:
+            await self._runtime.close()
+
+
+class ExecutionHost:
+    """一个服务生命周期持有一个工作区，按需打开一个活动会话。"""
+
+    def __init__(self):
+        self._workspace: Path | None = None
+        self._session: ExecutionSession | None = None
+        self._closed = False
+
+    @asynccontextmanager
+    async def open_session(
+        self, config: ExecutionConfig, *, resume_session: str | None = None, provider: LLMProvider | None = None,
+    ) -> AsyncIterator[ExecutionSession]:
+        if self._closed:
+            raise RuntimeError("Host closed")
+        if self._session is not None:
+            raise TurnBusyError("Close the current session first")
+        if self._workspace is not None and self._workspace != config.workspace:
+            raise PermissionError("Workspace differs from the host binding")
+        if config.workspace.resolve(strict=True) != config.workspace or not config.workspace.is_dir():
+            raise PermissionError("Workspace changed")
+        if resume_session is not None and not resume_session.strip():
+            raise ValueError("Missing session id")
+        try:
+            runtime = AgentLabRuntime(
+                cwd=config.workspace, mode=RuntimeMode.HOSTED, resume_session=resume_session,
+                permission_mode=PermissionMode.DEFAULT, provider=provider,
+            )
+        except TranscriptLockedError as exc:
+            raise TurnBusyError("Session is already open") from exc
+        self._workspace = config.workspace
+        session = self._session = ExecutionSession(runtime, config)
+        try:
+            yield session
+        finally:
+            try:
+                await session.close()
+            finally:
+                self._session = None
+
+    async def close(self) -> None:
+        self._closed = True
+        if self._session:
+            await self._session.close()
 
 
 @asynccontextmanager
-async def open_runtime(workspace: Path, *, provider: LLMProvider | None = None) -> AsyncIterator[AgentLabRuntime]:
-    """只接收调用方已批准的工作区。无人处理的审批沿用 Harness 的拒绝策略。"""
-    root = workspace.resolve(strict=True)
-    if not root.is_dir():
-        raise NotADirectoryError(root)
-    runtime = AgentLabRuntime(cwd=root, provider=provider, permission_mode=PermissionMode.DEFAULT)
-    try:
-        yield runtime
-    finally:
-        await runtime.close()
+async def open_session(
+    config: ExecutionConfig, *, resume_session: str | None = None, provider: LLMProvider | None = None,
+) -> AsyncIterator[ExecutionSession]:
+    """单独使用时由上下文管理器持有宿主。服务内使用 lifespan 的 ExecutionHost。"""
+    async with ExecutionHost().open_session(config, resume_session=resume_session, provider=provider) as session:
+        yield session

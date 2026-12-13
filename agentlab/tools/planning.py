@@ -201,7 +201,7 @@ class ExitPlanModeTool(PlanOnlyTool):
         }
         feedback = str(response.get("feedback") or "")
         try:
-            reviewed = session.review_plan(approved=approved, feedback=feedback)
+            reviewed = session.review_plan(approved=approved, feedback=feedback, expected=document)
         except (RuntimeError, ValueError, FileNotFoundError) as exc:
             return ToolResult(ToolStatus.ERROR, str(exc), {"error_type": "plan_error", "slug": current.slug})
         payload = {

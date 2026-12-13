@@ -89,21 +89,19 @@ async def execute(
     started_tool_calls: set[str] = set()
 
     async def execute_segment(segment: list[PlannedToolCall]) -> None:
-        for planned in segment:
-            if planned.result is not None:
-                continue
-            started_tool_calls.add(planned.tool_call.id)
+        payloads = {call.id: payload for call, payload, _, _ in planned_steps}
+
+        async def on_start(planned: PlannedToolCall) -> None:
+            call = planned.tool_call
+            started_tool_calls.add(call.id)
             await agent._emit_event(
-                "tool_step_started",
-                run_state,
-                {
-                    "tool_step_id": planned.step.tool_call_id,
-                    "tool_call_id": planned.tool_call.id,
-                    "name": planned.tool_call.name,
-                    "model_call": run_state.model_calls,
-                },
+                "tool_step_started", run_state,
+                {"tool_step_id": call.id, "tool_call_id": call.id, "name": call.name,
+                 "model_call": run_state.model_calls},
             )
-        outcomes.extend(await agent.executor.execute_many(segment))
+            await agent._emit_event("tool_started", run_state, payloads[call.id])
+
+        outcomes.extend(await agent.executor.execute_many(segment, on_start=on_start))
 
     for tool_index, tool_call in enumerate(tool_calls):
         agent._raise_if_cancelled()
@@ -127,6 +125,7 @@ async def execute(
         if _contains_mutable_tool(agent.registry, planned_calls):
             await execute_segment(planned_calls)
             planned_calls.clear()
+            agent._raise_if_cancelled()
         step, decision, outcome = agent.executor.plan(run_id, tool_call)
         prepared_mutation, preparation_error = agent.executor.prepare_file_mutation(tool_call, run_id=run_id)
         preview_payload = prepared_mutation.diff_review.to_payload() if prepared_mutation is not None else None
@@ -274,6 +273,7 @@ async def execute(
                 arguments={**tool_call.arguments, "_agentlab_permission": dict(step.metadata)},
             )
             approval = await agent.approve(approval_call, decision)
+            agent._raise_if_cancelled()
             if isinstance(approval, bool):
                 approval = ApprovalDecision.approve() if approval else ApprovalDecision.deny()
             agent.executor.remember_approval(tool_call, approval)
@@ -377,9 +377,6 @@ async def execute(
                         "limit": tool_decision.limit,
                     },
                 )
-        if result.status not in {ToolStatus.DENIED, ToolStatus.CANCELLED}:
-            await agent._emit_event("tool_started", run_state, payload)
-
         finished_payload = {
             **payload,
             "result": result.content,

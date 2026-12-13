@@ -50,6 +50,13 @@ uv run agentlab --help
 
 使用 `server` 和 `dev` 两个 extra 运行完整回归。单独运行 Harness 测试时，缺少 Web 依赖会跳过服务接口测试。测试使用临时用户目录与模拟模型，不要求提供真实 API key。按改动选择 `tests/test_agent.py`、`tests/test_tools.py`、`tests/test_permissions.py`、`tests/test_env.py` 或 `tests/tui/` 缩短反馈周期。
 
+修改[托管执行](execution.md)时，先运行下列测试，再做全量回归。重点检查独立模式继续调度、托管模式不自行启动下一轮、审批与取消不会影响后续输入，以及关闭后能重新取得写锁。
+
+```bash
+uv run --extra dev --extra server pytest tests/runtime tests/server tests/test_architecture.py tests/tui/test_controllers.py -q
+uv run --extra dev --extra server pytest tests/test_agent.py tests/test_tools.py tests/test_permissions.py tests/test_env.py tests/test_goal.py tests/test_task_scheduler.py tests/test_session.py tests/test_shell_runner.py -q
+```
+
 在 `frontend/` 下执行以下命令。
 
 ```bash

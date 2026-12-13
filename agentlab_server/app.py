@@ -11,11 +11,16 @@ from starlette.exceptions import HTTPException
 
 from agentlab_server.api import router
 from agentlab_server.contracts import ErrorDetail, ErrorResponse
+from agentlab_server.execution import ExecutionHost
 
 
 @asynccontextmanager
-async def lifespan(_: FastAPI) -> AsyncIterator[dict[str, str]]:
-    yield {"server_id": uuid4().hex}
+async def lifespan(_: FastAPI) -> AsyncIterator[dict[str, object]]:
+    host = ExecutionHost()
+    try:
+        yield {"server_id": uuid4().hex, "execution": host}
+    finally:
+        await host.close()
 
 
 def error(status: int, code: str, message: str, headers: dict[str, str] | None = None) -> JSONResponse:

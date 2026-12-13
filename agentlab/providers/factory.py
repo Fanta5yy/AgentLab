@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from pathlib import Path
 
 from agentlab.providers.connections import (
@@ -16,11 +17,14 @@ from agentlab.providers.connections import (
 from agentlab.providers.selection import _require_selection
 
 
-def create_provider(selection: ModelSelection, *, cwd: Path | None = None, home: Path | None = None):
+def create_provider(
+    selection: ModelSelection, *, cwd: Path | None = None, home: Path | None = None,
+    env: Mapping[str, str] | None = None,
+):
     """Construct a provider using the credential and endpoint of this selection."""
 
     spec = _require_selection(selection, home=home)
-    credential = resolve_api_key(spec.provider_id, custom_profile_id=spec.custom_profile_id, cwd=cwd, home=home)
+    credential = resolve_api_key(spec.provider_id, custom_profile_id=spec.custom_profile_id, cwd=cwd, home=home, env=env)
     if not credential.api_key:
         target = spec.custom_profile_label or spec.provider_id
         raise RuntimeError(f"No API key configured for {target}. Use /providers to configure it.")

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -220,12 +221,20 @@ def persist_api_key(
         _write_private_json(path, data)
 
 
+def _env_value(name: str, cwd: Path | None, env: Mapping[str, str] | None) -> str:
+    if env is None:
+        load_agentlab_env(cwd)
+        env = os.environ
+    return env.get(name, "").strip()
+
+
 def resolve_api_key(
     provider_id: str,
     *,
     custom_profile_id: str | None = None,
     cwd: Path | None = None,
     home: Path | None = None,
+    env: Mapping[str, str] | None = None,
 ) -> CredentialResolution:
     """Resolve a connection-scoped stored key before supported env fallbacks."""
 
@@ -238,8 +247,7 @@ def resolve_api_key(
             # available; newly created named profiles never inherit it.
             if custom_profile_id is not None or list_custom_profiles(home=home):
                 return CredentialResolution(None, "missing")
-            load_agentlab_env(cwd)
-            value = os.getenv("AGENTLAB_CUSTOM_API_KEY", "").strip()
+            value = _env_value("AGENTLAB_CUSTOM_API_KEY", cwd, env)
             return CredentialResolution(value or None, "environment" if value else "missing")
         profiles = _read_object(credentials_path(home)).get("custom_profiles")
         if isinstance(profiles, dict):
@@ -257,8 +265,7 @@ def resolve_api_key(
             if isinstance(entry, dict) and isinstance(entry.get("api_key"), str) and entry["api_key"].strip():
                 return CredentialResolution(entry["api_key"].strip(), "stored")
         env_name = {DEEPSEEK_PROVIDER_ID: "DEEPSEEK_API_KEY", OPENAI_PROVIDER_ID: "OPENAI_API_KEY"}.get(provider_id, "")
-    load_agentlab_env(cwd)
-    value = os.getenv(env_name, "").strip() if env_name else ""
+    value = _env_value(env_name, cwd, env) if env_name else ""
     return CredentialResolution(value or None, "environment" if value else "missing")
 
 

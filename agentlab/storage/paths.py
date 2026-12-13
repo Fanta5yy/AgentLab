@@ -23,6 +23,7 @@ class StoragePaths:
 
     workspace: Path
     home: Path | None = None
+    hosted: bool = False
 
     def __post_init__(self) -> None:
         workspace = self.workspace.expanduser().resolve(strict=False)
@@ -32,7 +33,8 @@ class StoragePaths:
 
     @property
     def root(self) -> Path:
-        return self.home / ".agentlab"
+        base = self.home / ".agentlab"
+        return base / "hosted" if self.hosted else base
 
     @property
     def project_key(self) -> str:

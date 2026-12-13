@@ -2,6 +2,12 @@
 
 本篇说明 `agentlab/` 中已有的能力。终端操作见[命令参考](cli.md)，连接和审批见[配置与权限](configuration.md)。Web 平台与运行时的关系见[总体架构](architecture.md)。
 
+## 两种运行方式
+
+以下命令和功能说明默认针对独立模式。直接构造 `AgentLabRuntime` 时保留终端的 Goal、任务调度和后台通知。平台从[托管会话](execution.md)进入，显式选择 `RuntimeMode.HOSTED`。两种模式都通过 [execute_agent_turn](../agentlab/runtime/execution.py) 执行，托管模式只接受显式输入，关闭子代理、后台作业和 MCP，独立存储会话。
+
+审批、提问、计划与候选变更复核共用 [DecisionBroker](../agentlab/runtime/decisions.py)。工具请求在权限判定时发出，`tool_started` 在实际派发前发出，拒绝的请求不会伪造开始事件。同批只读操作出错会收回其余并行任务，结果按请求顺序记录。
+
 ## 项目结构
 
 建议先读一次请求的主线，再按需进入工具、权限和会话实现。这里有三个生命周期不同的对象。
