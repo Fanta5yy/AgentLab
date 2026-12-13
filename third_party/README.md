@@ -13,6 +13,7 @@
 | `src/components/`、`src/styles.css` | 保留侧栏拖拽、菜单、复制反馈等组件。裁剪头像、气泡、输入区、Markdown、代码块和明暗色样式，重新组织会话与房间视图 |
 | `src/state/store.tsx`、`optimistic-send.ts` | 在 `store.ts` 中实现私聊状态归并。保留乐观气泡、`sendArrived` 与 `sendReconciled`，缩短本机重试间隔，移除分支逻辑 |
 | `src/components/ComposerFailedSends.tsx`、`Composer.tsx`、`CancelledTurnRow.tsx` | 沿用失败行、重试、停止按钮与取消提示样式，移除云端身份和附件，接入本地轮次 |
+| `src/components/SlashCommandMenu.tsx`、`src/lib/composer-commands.ts` | 复用输入框命令列表、动效与选中交互，适配本地命令、别名和 Skill。AgentLab 自行实现菜单数据、命令分流、结果面板和 Vim 按键 |
 | `src/components/ApprovalCard.tsx`、`QuestionCard.tsx`、`ToolActivity.tsx` | 参考单次审批、问题和工具状态的交互，在 AgentLab 的卡片组件中适配本机请求协议 |
 | `shared/`、`packages/phone-protocol/src/mention-boundary.ts` | 保留文本辅助函数和提及边界。将 `skill-command.ts` 的代码掩码抽至 `shared/blank-code.ts`，裁剪取消判断 |
 

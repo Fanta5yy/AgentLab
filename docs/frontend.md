@@ -32,6 +32,9 @@
 
 ## 私聊交互
 
+- [命令菜单](../frontend/src/components/SlashCommandMenu.tsx)复用上游列表与键盘交互。[命令解析](../frontend/src/lib/composer-commands.ts)只检查开头的命令，菜单没加载好也不能误把控制操作发送给模型。[命令面板](../frontend/src/components/CommandPanel.tsx)展示本次结果、模型选项、历史或确认按钮。主题和 Vim 开关保存在浏览器，草稿只在本页按线程暂存。
+- [打字机节奏](../frontend/src/lib/stream-pacer.ts)按可见文字间隔补帧。一次新增超过 6 个字符时分帧追上，收到最终消息后仍可在同一气泡中绘完。页面长时间切到后台后直接追上。流式显示的次数和模型返回的分块数可以不同。
+
 - [发送与对账](../frontend/src/state/chat.ts)沿用上游 `optimisticUserMessage`、`sendArrived`、`sendReconciled`。点击后先显示本地气泡。HTTP 回执或 SSE 消息先到都按 `sendId` 替换，重连拉快照也保留未确认的本地条目。网络错误最多延迟 0.5、1.5、3 秒重试，明确拒绝时显示失败行。手动重试沿用原 ID。未发送草稿和失败条目只存在当前页面。
 - [渲染器](../frontend/src/state/live-reply.ts)在 reducer 外暂存流式文本，按帧批量绘制。写入最终气泡前先刷新帧队列，再用 `noteLiveReplyMessage` 把同一个 `itemId` 绑定到已保存消息。工具前的说明由 `item.discarded` 移除。快照中的 `activeTurn` 可以重建正在显示的文本和待答请求。
 - [审批卡片](../frontend/src/components/ApprovalCard.tsx)仅在等待状态读取详情。失效后只保留摘要和结果。选择题可单选、填写其他答案或按标签多选。执行中的发送按钮变成停止按钮，停止只针对点击时那一轮。

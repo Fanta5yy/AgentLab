@@ -27,6 +27,12 @@ class Send(WireModel):
         return value
 
 
+class Command(WireModel):
+    text: str = Field(pattern=r"^/[^/\s\x00]", max_length=32000)
+    turn_id: str | None = None
+    confirmation: str | None = Field(default=None, max_length=64)
+
+
 class Interrupt(WireModel):
     thread_id: str
     turn_id: str

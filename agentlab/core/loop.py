@@ -305,7 +305,7 @@ async def run(
                 )
 
             if not has_tool_calls:
-                if agent.session.pending_steers():
+                if agent.session.pending_steers(run_state.run_id):
                     await agent._emit_event(
                         "run_continued",
                         run_state,

@@ -647,7 +647,6 @@ class AgentLabRuntime:
         durable runtime event.
         """
 
-        self._require_standalone()
         prompt = question.strip()
         if not prompt:
             yield SideQuestionEvent("error", error="A side question cannot be empty.")
@@ -684,7 +683,8 @@ class AgentLabRuntime:
             yield SideQuestionEvent("error", error=str(exc) or exc.__class__.__name__)
 
     def request_steer(self, display_text: str, model_text: str | None = None) -> bool:
-        self._require_standalone()
+        if self.mode == RuntimeMode.HOSTED and not self.busy:
+            return False
         return self.ensure_agent().request_steer(display_text, model_text)
 
     def request_cancel(self) -> None:
@@ -748,6 +748,28 @@ class AgentLabRuntime:
             force_fsync=True,
         )
         persist_recent_selection(selection)
+
+    def select_hosted_model(self, model: str, effort: str | None) -> None:
+        """仅能使用当前连接目录内的模型，不改变终端默认值或重新解析连接。"""
+        if self.mode != RuntimeMode.HOSTED or self.busy:
+            raise RuntimeError("Requires an idle hosted runtime")
+        current = self.model_selection
+        choices = all_models(provider_id=current.provider_id, custom_profile_id=current.custom_profile_id)
+        if model != current.model_id and model not in {spec.model_id for spec in choices}:
+            raise ValueError("Model outside current catalog")
+        spec = resolve_model(model, current.provider_id, custom_profile_id=current.custom_profile_id)
+        spec.effort(effort)
+        selection = replace(current, model_id=model, effort=effort)
+        self.store.append_session_meta({
+            "kind": "model_selection", "provider": selection.provider_id, "model": model,
+            "profile": selection.custom_profile_id or "", "effort": effort,
+        }, force_fsync=True)
+        self.model_selection = self.run_config.model_selection = selection
+        self.model = model
+        if self.agent is not None:
+            self.agent.run_config.model_selection = self.agent.context.run_config.model_selection = selection
+            self.agent.set_model(model)
+            self.agent.context.model_max_output_tokens = spec.max_output_tokens
 
     def set_effort(self, effort: str | None) -> ModelSelection:
         self._require_standalone()

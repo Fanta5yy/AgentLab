@@ -1,4 +1,4 @@
-"""一个本地工作区、一条持久私聊。串行化接收和发布，不在锁内等待模型或工具。"""
+"""一个本地工作区、一个当前私聊。串行化接收和发布，不在锁内等待模型或工具。"""
 
 import asyncio
 from contextlib import AsyncExitStack
@@ -9,14 +9,15 @@ from agentlab_server.database import Database
 from agentlab_server.decisions import DecisionResponse
 from agentlab_server.event_hub import EventHub
 from agentlab_server.execution import (
-    ExecutionConfig, ExecutionHost, ExecutionSession, ProviderUnavailable, RecoveryRequired, platform_path,
+    ControlError, ExecutionConfig, ExecutionHost, ExecutionSession, ProviderUnavailable, RecoveryRequired, platform_path,
 )
-from agentlab_server.turns import TurnBusyError, TurnRequest, TurnResult, TurnStatus, TurnUsage
+from agentlab_server.turns import TurnBusyError, TurnResult, TurnStatus, TurnUsage
 
 from . import repository as repo
+from .commands import Commands, busy, invalid, parse
 from .coordinator import Coordinator
 from .models import BOT, ChatError, Message, Respond, Send
-from .projection import Projection, fingerprint, quoted_input
+from .projection import Projection, fingerprint
 
 
 def unavailable():
@@ -34,6 +35,8 @@ class ChatService:
         self.hub = EventHub(server_id)
         self.view = Projection(self.config.workspace)
         self.stack = AsyncExitStack()
+        self.sessions = AsyncExitStack()
+        self.commands = Commands(self)
         self.session: ExecutionSession | None = None
         self.closing = False
         self.requests: set[asyncio.Task] = set()
@@ -42,7 +45,10 @@ class ChatService:
         try:
             path = platform_path(self.config.workspace)
             self.db = await self.stack.enter_async_context(Database(path))
-            thread = await self.db.run(repo.initialize, path.parent.name)
+            self.key = path.parent.name
+            await self.stack.enter_async_context(self.sessions)
+            thread = await self.db.run(repo.initialize, self.key)
+            self.title = thread["title"]
             self.thread_id, self.sid = thread["id"], thread["session_id"]
             self.flow = Coordinator(self.db, self.hub, self.thread_id, self.view)
             if row := await self.db.run(repo.active, self.thread_id):
@@ -77,7 +83,7 @@ class ChatService:
     async def _session(self):
         if not self.session:
             try:
-                self.session = await self.stack.enter_async_context(self.host.open_session(
+                self.session = await self.sessions.enter_async_context(self.host.open_session(
                     self.config, resume_session=self.sid, provider=self.provider,
                 ))
             except TurnBusyError:
@@ -86,7 +92,37 @@ class ChatService:
                 if self.sid:
                     raise ChatError(409, "session_recovery_required", "托管会话无法恢复，请检查本地记录。") from None
                 raise unavailable() from None
+        if not self.sid:
+            await self.db.run(repo.bind, self.thread_id, self.session.session_id)
+            self.sid = self.session.session_id
         return self.session
+
+    async def switch(self, target):
+        if self.sid and (await self._session()).needs_recovery:
+            raise ChatError(409, "session_recovery_required", "请先处理当前工作区的文件事务。")
+        if target == self.thread_id:
+            return
+        if target and target not in {row["id"] for row in await self.db.run(repo.recent, self.key)}:
+            raise invalid("未找到这个工作区的历史对话。")
+        await self.sessions.aclose()
+        self.session = None
+        thread = await self.db.run(repo.select_thread, self.key, target)
+        self.thread_id = self.flow.thread_id = thread["id"]
+        self.sid, self.title = thread["session_id"], thread["title"]
+        self.commands.pending = None
+        self.hub.publish("thread.changed", threadId=self.thread_id)
+
+    async def prepared(self):
+        session = await self._session()
+        try:
+            session.prepare()
+        except ProviderUnavailable:
+            raise ChatError(503, "provider_not_configured", "请在终端通过 /providers 配置模型连接并重启服务。") from None
+        except RecoveryRequired:
+            raise ChatError(409, "session_recovery_required", "工作区有未解决的文件事务。") from None
+        except Exception:
+            raise unavailable() from None
+        return session
 
     def check(self, thread_id: str, bot_id: str = BOT["id"]):
         if bot_id != BOT["id"]:
@@ -101,13 +137,13 @@ class ChatService:
             self.check(self.thread_id)
             page = await self.db.run(repo.page, self.thread_id, None, limit)
             active = self.flow.active
-            bot = dict(BOT, threadId=self.thread_id, description="本地工作区", **page,
+            bot = dict(BOT, threadId=self.thread_id, description=self.title or "本地工作区", **page,
                        busy=bool(active), activeTurn=active.wire() if active else None)
             return dict(serverId=self.hub.server_id, cursor=self.hub.cursor, bots=[bot], groups=[])
 
     async def history(self, thread_id, before, limit):
-        self.check(thread_id)
         async with self.flow.lock:
+            self.check(thread_id)
             return await self.db.run(repo.page, thread_id, before, limit)
 
     def _receipt(self, msg):
@@ -130,21 +166,20 @@ class ChatService:
                 excerpt = await self.db.run(repo.quote, self.thread_id, body.reply_to_id)
                 if excerpt is None:
                     raise ChatError(422, "invalid_reply", "只能引用当前私聊已保存的文本消息。")
-            session = await self._session()
+            if self.commands.asking:
+                raise busy()
             try:
-                session.prepare()
-            except ProviderUnavailable:
-                raise ChatError(503, "provider_not_configured", "请在终端通过 /providers 配置模型连接并重启服务。") from None
-            except RecoveryRequired:
-                raise ChatError(409, "session_recovery_required", "工作区有未解决的文件事务。") from None
-            except Exception:
-                raise unavailable() from None
-            msg = Message(id=uuid4().hex, turn_id="turn-" + uuid4().hex, at=repo.now(), role="user",
-                          text=self.view.clean(body.text), send_id=send_id, reply_to_id=body.reply_to_id,
+                request = await self.commands.request(body.text, excerpt, uuid4().hex)
+            except ControlError as exc:
+                raise invalid(str(exc)) from None
+            session = await self.prepared()
+            self.commands.pending = None
+            msg = Message(id=request.source_message_id, turn_id="turn-" + uuid4().hex, at=repo.now(), role="user",
+                          text=self.view.clean(request.text), send_id=send_id, reply_to_id=body.reply_to_id,
                           reply_excerpt=excerpt)
-            request = TurnRequest(body.text, quoted_input(body.text, excerpt), msg.id)
-            saved = await self.db.run(repo.accept, self.thread_id, session.session_id, msg, digest)
-            self.sid = session.session_id
+            name, arg = parse(body.text) if body.text.strip().startswith("/") else ("", "")
+            saved = await self.db.run(repo.accept, self.thread_id, session.session_id, msg, digest,
+                                      name == "goal" and arg != "run")
             self.flow.message("message", saved)
             try:
                 handle = await session.start_turn(request, turn_id=msg.turn_id)

@@ -1,6 +1,6 @@
 /* Adapted from OpenMausBot ChatView and GroupView. No remote engine, computer or call controls. */
 import { useMemo, useState } from "react";
-import { ArrowDown, Hash, Info, PanelLeft, X } from "lucide-react";
+import { ArrowDown, Hash, History, Info, PanelLeft, SquarePen, X } from "lucide-react";
 import { t } from "@/lib/i18n";
 import { useTranscriptViewport } from "@/hooks/use-transcript-viewport";
 import { roomLiveSpeaker, useLiveTranscriptLayout } from "@/state/live-reply";
@@ -9,6 +9,7 @@ import type { Bot, Group, Message } from "@/state/store";
 import { optimistic } from "@/state/store";
 import { errorText, type PrivateChat } from "@/state/chat";
 import { ComposerFailedSends } from "./ComposerFailedSends";
+import { useCommands, type Preferences } from "./CommandPanel";
 import { Composer } from "./Composer";
 import { RoomTextMessage } from "./RoomTextMessage";
 import { BotIcon } from "./Sidebar";
@@ -18,12 +19,14 @@ export interface ViewProps {
   send?: (message: Message) => void;
   preview: boolean;
   live?: PrivateChat;
+  prefs?: Preferences;
 }
 
-export function ChatView({ chat, members, openSidebar, send, preview, live }: ViewProps & {
+export function ChatView({ chat, members, openSidebar, send, preview, live, prefs }: ViewProps & {
   chat: Bot | Group; members?: Bot[];
 }) {
   const { threadId, activeTurn, nextBefore } = chat;
+  const controls = useCommands(live, activeTurn?.turnId, prefs);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const messages = useMemo(() => {
@@ -55,8 +58,16 @@ export function ChatView({ chat, members, openSidebar, send, preview, live }: Vi
         {!bot ? <Hash size={20} className="text-ink-secondary" /> : <BotIcon bot={bot} size={32} />}
         <h1 className="truncate text-[15px] font-semibold">{chat.name}</h1>
         <p className="truncate text-[13px] text-ink-secondary">{members ? t("nav.members", { count: members.length }) : bot?.description}</p>
-        <button className="icon-button ms-auto" aria-label={t("nav.info")} title={t("nav.info")} aria-expanded={details}
+        <div className="ms-auto flex shrink-0">
+        {live && <>
+          <button className="icon-button" disabled={busy || controls.running} onClick={() => void controls.run("/clear")}
+            title={t("composer.command.new")} aria-label={t("composer.command.new")}><SquarePen size={17} /></button>
+          <button className="icon-button" disabled={busy || controls.running} onClick={() => void controls.run("/resume")}
+            title={t("composer.command.history")} aria-label={t("composer.command.history")}><History size={17} /></button>
+        </>}
+        <button className="icon-button" aria-label={t("nav.info")} title={t("nav.info")} aria-expanded={details}
           onClick={() => setDetails(!details)}><Info size={18} /></button>
+        </div>
       </header>
       {details && <section className="popover-surface absolute end-4 top-14 z-10 min-w-60 rounded-2xl border border-edge p-3 shadow-lg"
         onKeyDown={event => { if (event.key === "Escape") setDetails(false); }}>
@@ -93,7 +104,7 @@ export function ChatView({ chat, members, openSidebar, send, preview, live }: Vi
       {live && !!failed.length && <div className="chat-column-dock max-h-36 overflow-auto px-4">
         <ComposerFailedSends failedSends={failed} onRetry={live.send} onDismiss={live.dismiss} disabled={busy} />
       </div>}
-      <Composer preview={preview} busy={busy} stopping={stopping} stop={activeTurn && live ? () => {
+      <Composer threadId={threadId} controls={live ? controls : undefined} preview={preview} busy={busy} stopping={stopping} stop={activeTurn && live ? () => {
         setError("");
         void live.interrupt(activeTurn.turnId).catch(e => setError(errorText(e)));
       } : undefined} name={chat.name} members={members} quote={quote} clearQuote={() => setQuote(null)} send={send && submit} />

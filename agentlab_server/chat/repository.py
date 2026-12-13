@@ -40,14 +40,74 @@ def initialize(db: sqlite3.Connection, key: str) -> sqlite3.Row:
             CREATE INDEX turn_messages ON messages(turn_id);
             PRAGMA user_version=1;
         """)
-    elif version != 1:
+        version = 1
+    if version == 1:
+        # v1 把唯一性放在 bot_id 上。保留所有主键与外键，只让当前私聊唯一。
+        db.executescript("""
+            PRAGMA foreign_keys=OFF;
+            BEGIN;
+            CREATE TABLE conversations (
+                id TEXT PRIMARY KEY, bot_id TEXT NOT NULL, workspace_key TEXT NOT NULL,
+                session_id TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+                title TEXT NOT NULL DEFAULT '', selected INTEGER NOT NULL DEFAULT 1, goal_message_id TEXT
+            );
+            INSERT INTO conversations SELECT *, '', 1, NULL FROM threads;
+            DROP TABLE threads;
+            ALTER TABLE conversations RENAME TO threads;
+            CREATE UNIQUE INDEX selected_thread ON threads(bot_id) WHERE selected=1;
+            PRAGMA user_version=2;
+            COMMIT;
+            PRAGMA foreign_keys=ON;
+        """)
+    elif version != 2:
         raise RuntimeError("聊天数据库版本不受支持")
-    db.execute("INSERT OR IGNORE INTO threads VALUES(?,?,?,NULL,?,?)",
+    db.execute("INSERT OR IGNORE INTO threads(id,bot_id,workspace_key,created_at,updated_at) VALUES(?,?,?,?,?)",
                (uuid4().hex, BOT["id"], key, now(), now()))
-    thread = db.execute("SELECT * FROM threads WHERE bot_id=?", (BOT["id"],)).fetchone()
+    thread = db.execute("SELECT * FROM threads WHERE bot_id=? AND selected=1", (BOT["id"],)).fetchone()
     if thread["workspace_key"] != key:
         raise RuntimeError("聊天数据库所属工作区不匹配")
     return thread
+
+
+def bind(db, thread_id, sid):
+    db.execute("UPDATE threads SET session_id=? WHERE id=?", (sid, thread_id))
+
+
+def rename(db, thread_id, title):
+    db.execute("UPDATE threads SET title=?, updated_at=? WHERE id=?", (title, now(), thread_id))
+
+
+def recent(db, key):
+    return db.execute("""SELECT id, updated_at, COALESCE(NULLIF(title,''), (
+        SELECT substr(text,1,48) FROM messages WHERE thread_id=threads.id AND role='user'
+        ORDER BY seq LIMIT 1), '空白对话') AS label FROM threads
+        WHERE workspace_key=? AND bot_id=? AND selected=0 ORDER BY updated_at DESC""", (key, BOT["id"])).fetchall()
+
+
+def select_thread(db, key, target):
+    params = (BOT["id"], key)
+    db.execute("UPDATE threads SET selected=0 WHERE bot_id=? AND workspace_key=? AND selected=1", params)
+    if target:
+        changed = db.execute("UPDATE threads SET selected=1,updated_at=? WHERE id=? AND bot_id=? AND workspace_key=?",
+                             (now(), target, *params))
+        if not changed.rowcount:
+            raise LookupError()
+    else:
+        target = uuid4().hex
+        db.execute("INSERT INTO threads(id,bot_id,workspace_key,created_at,updated_at) VALUES(?,?,?,?,?)",
+                   (target, *params, now(), now()))
+    return db.execute("SELECT * FROM threads WHERE id=?", (target,)).fetchone()
+
+
+def usage(db, thread_id):
+    totals = dict(input_tokens=0, output_tokens=0, model_calls=0, tool_steps=0)
+    unknown = 0
+    for row in db.execute("SELECT usage_json FROM turns WHERE thread_id=? AND finished_at IS NOT NULL", (thread_id,)):
+        data = json.loads(row[0] or "{}")
+        unknown += not data.get("usage_known")
+        for key in totals:
+            totals[key] += data.get(key, 0)
+    return totals, unknown
 
 
 def active(db, thread_id):
@@ -87,11 +147,24 @@ def insert(db, thread_id, msg, fingerprint=None) -> Message:
     return msg.model_copy(update={"seq": cursor.lastrowid})
 
 
-def accept(db, thread_id, session_id, msg, fingerprint) -> Message:
+def goal(db, thread_id):
+    row = db.execute("""SELECT m.text FROM threads t JOIN messages m ON m.id=t.goal_message_id
+                        WHERE t.id=? AND m.thread_id=t.id""", (thread_id,)).fetchone()
+    return row["text"].split(maxsplit=1)[1] if row else None
+
+
+def clear_goal(db, thread_id):
+    db.execute("UPDATE threads SET goal_message_id=NULL WHERE id=?", (thread_id,))
+
+
+def accept(db, thread_id, session_id, msg, fingerprint, set_goal=False) -> Message:
     db.execute("UPDATE threads SET session_id=?, updated_at=? WHERE id=?", (session_id, now(), thread_id))
     db.execute("""INSERT INTO turns(id,thread_id,user_message_id,session_id,status,created_at)
                   VALUES(?,?,?,?,'starting',?)""", (msg.turn_id, thread_id, msg.id, session_id, msg.at))
-    return insert(db, thread_id, msg, fingerprint)
+    saved = insert(db, thread_id, msg, fingerprint)
+    if set_goal:
+        db.execute("UPDATE threads SET goal_message_id=? WHERE id=?", (msg.id, thread_id))
+    return saved
 
 
 def state(db, turn_id, status):

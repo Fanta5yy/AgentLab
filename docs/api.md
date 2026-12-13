@@ -17,6 +17,8 @@
 | `GET /health` | 无 | `status=ok`、`serverId`，无需 Cookie |
 | `GET /bots?messages=50` | 1–100 条 | `serverId`、`cursor`、`bots` 和空 `groups` |
 | `GET /threads/{threadId}/messages?before=101&limit=50` | 可选的排他上界，数量 1–100 | `messages` 从旧到新，`hasMore` 与 `nextBefore` 用于前翻 |
+| `GET /threads/{threadId}/commands` | 当前线程 | `commands` 中每项含 `name`、`aliases`、`description`、`kind`（`builtin` 或 `skill`），名称不带斜杠 |
+| `POST /threads/{threadId}/commands` | `text` 为含斜杠的完整命令，最多 32000 字符。按需附带 `turnId`、`confirmation` | `text` 为面板正文，按需返回模型或推理强度的可选值 `choices`、`threads`（每项含 `id/label/at`）、更新的 `commands` 或待确认的 `confirmation` |
 | `POST /bots/agentlab/messages` | `threadId`、`sendId`（UUID）、`text`（非空，最多 32000 字符）、可选 `replyToId` | 202，`ok`、`threadId`、`turnId`、`message`。此时本轮已接收，模型可能还未开始 |
 | `POST /bots/agentlab/interrupt` | `threadId`、`turnId` | `ok`、`stopped`。未命中活动轮返回 false |
 | `GET /threads/{threadId}/requests/{requestId}` | 仅当前请求 | `turnId`、`requestId`、`kind`、`tool`、`target`、`preview`、`questions`、`reviewable` |
@@ -29,6 +31,16 @@
 
 `action` 接受 `approve`、`deny` 或 `answer`。仅问答使用 `answer`，按问题顺序传 `answers`。例如第一题单选、第二题多选时可以传 `["A", ["红", "蓝"]]`。单选也支持文字输入。`reviewable=false` 时只允许 `deny`。客户端不可传入工作目录、模型输入、权限覆盖或 session ID。
 
+## 命令分流
+
+网页根据[命令目录](chat.md#网页命令)选择入口，服务端独立校验。浏览器只向当前选中的线程发送请求。选中其他线程后，旧线程的请求会被拒绝。
+
+- `/theme`、`/vim`、`/exit` 在页面处理。`/export` 读历史分页后在本地生成文件。`/stop` 调用 `interrupt`。
+- `/init`、`/compact [重点]`、`/goal 目标`、`/goal run` 和已注册工作流走 `messages`，复用发送回执和单轮执行。不能附带引用。`//` 转义为普通消息的起始斜杠。
+- 查询和控制走 `commands`。面板正文不写入聊天消息或 SSE。执行中的 `/steer` 必须指定匹配的 `turnId`。`/btw` 可与当前轮并行，最多等待 60 秒，同时只允许一个临时提问。控制请求不会自动重试。
+- 对 `/undo`、`/rewind`、`/recovery` 返回预览时，用户核对后用原始 `text` 和一次性 `confirmation` 再次提交。确认限 60 秒，绑定当前线程、命令、操作目标和预览。预览变化或版本冲突时应重新检查文件。
+- 无效命令返回 422 `invalid_command`，忙碌、操作失败或确认过期分别返回 409 `thread_busy`、`command_failed`、`review_expired`。
+
 ## 快照与重连
 
 `hello` 帧含 `serverId`、`cursor` 和 `resumed`。游标格式为 `实例ID:事件序号`。后续每帧的 SSE `id` 与 JSON `cursor` 一致，执行事件的 `eventId` 也使用该值。
@@ -40,6 +52,7 @@
 | `kind` | 内容 |
 | --- | --- |
 | `message` / `message.patch` | `threadId` 和完整 `message`，追加或按消息 ID 更新 |
+| `thread.changed` | 新建、切换、重命名时携带当前 `threadId`。所有标签页放弃旧游标，重新订阅并读取快照 |
 | `turn` | `threadId/turnId/status/activeTurn`，终态的 `activeTurn` 为 null |
 | `runtime` | `event` 含 `type/eventId/threadId/turnId/botId`，文本事件另有 `itemId`。支持 `turn.started`、`content.delta`、`item.discarded`、`item.completed`、`turn.completed` |
 | `unavailable` | 持久化失败，需重启服务检查本地记录 |

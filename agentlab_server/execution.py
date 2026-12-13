@@ -3,6 +3,7 @@
 import asyncio
 import logging
 import math
+import re
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -11,10 +12,13 @@ from pathlib import Path
 from agentlab.core.models import (
     AgentRunResult, ApprovalDecision, PlanDecision, PlanReviewResult, SandboxReviewDecision, StopReason,
 )
+from agentlab.extensions.skills import SkillCatalog
 from agentlab.providers.base import LLMProvider
 from agentlab.runtime import AgentLabRuntime, RuntimeMode
+from agentlab.runtime.controls import Choices, ControlError, Review, apply_review, control
 from agentlab.runtime.decisions import DecisionBroker, DecisionKind, DecisionRequest
 from agentlab.security.models import PermissionMode
+from agentlab.security.paths import resolve_workspace_path
 from agentlab.storage.paths import StoragePaths
 from agentlab.storage.transcript import TranscriptLockedError
 from agentlab_server.decisions import DecisionPrompt, DecisionResponse, Question
@@ -188,7 +192,17 @@ class _TurnExecution:
         if request.source_message_id:
             metadata["source_message_id"] = request.source_message_id
         try:
-            raw = await self.runtime.run_prompt(request.text, request.model_text, message_metadata=metadata)
+            if request.compact_focus is not None:
+                event = await self.runtime.compact(request.compact_focus)
+                data = event.payload
+                summary = f"上下文已压缩，{data['before_tokens']:,} → {data['after_tokens']:,} tokens。"
+                stats = data.get("compaction_usage") or {}
+                usage = TurnUsage(stats.get("input_tokens", 0), stats.get("output_tokens", 0),
+                                  stats.get("cost_usd", 0), stats.get("usage_known", False), model_calls=1)
+                return TurnResult(self.handle.id, self.handle.session_id, TurnStatus.COMPLETED, "success",
+                                  summary, (data["run_id"],), usage)
+            raw = await self.runtime.run_prompt(request.text, request.model_text, message_metadata=metadata,
+                                                tool_allowlist=request.tool_allowlist)
             return self._result(raw)
         finally:
             await self.broker.cancel_all()
@@ -222,6 +236,33 @@ class RecoveryRequired(RuntimeError):
     pass
 
 
+class Workflows:
+    """服务端发现、渲染工作流。允许工具列表只能进一步收窄托管策略。"""
+
+    def __init__(self, workspace: Path, reserved: set[str]):
+        try:
+            resolve_workspace_path(workspace, ".agentlab/skills")
+        except (OSError, RuntimeError, ValueError):
+            self.skills = {}
+            return
+        catalog = SkillCatalog.load(workspace, builtin_names=reserved)
+        self.skills = {k: v for k, v in catalog.skills.items() if re.fullmatch(r"[\w:-]+", k)}
+
+    def descriptions(self):
+        return {k: v.frontmatter.description for k, v in self.skills.items()}
+
+    def request(self, name: str, args: str, text: str, source: str):
+        skill = self.skills[name]
+        try:
+            prompt = skill.render(args)
+            if not prompt:
+                raise ValueError()
+            return TurnRequest(text, "Follow this user-invoked AgentLab workflow.\n\n" + prompt, source,
+                               tool_allowlist=skill.tool_allowlist)
+        except ValueError:
+            raise ControlError("工作流参数或工具限制无效。") from None
+
+
 class ExecutionSession:
     def __init__(self, runtime: AgentLabRuntime, config: ExecutionConfig):
         self._runtime = runtime
@@ -246,6 +287,30 @@ class ExecutionSession:
             if self._runtime.provider is None:
                 raise ProviderUnavailable() from None
             raise
+
+    async def control(self, name: str, arg: str):
+        return await control(self._runtime, name, arg)
+
+    async def apply_review(self, name: str, review: Review):
+        return await apply_review(self._runtime, name, review)
+
+    @property
+    def needs_recovery(self) -> bool:
+        return bool(self._runtime.recovery_required_transactions())
+
+    def steer(self, turn_id: str, text: str) -> bool:
+        return bool(self.busy and self._active.id == turn_id and self._runtime.active_run_id
+                    and not self._runtime.active_run_id.startswith("compact-") and self._runtime.request_steer(text))
+
+    async def side_question(self, question: str) -> str:
+        answer = []
+        async with asyncio.timeout(60):
+            async for event in self._runtime.stream_side_question(question):
+                if event.type == "error":
+                    raise ControlError("临时提问失败，请检查模型连接。")
+                if event.type == "delta":
+                    answer.append(event.content)
+        return "".join(answer) or "没有文本回复。"
 
     def recover_turn_result(self, turn_id: str) -> TurnResult | None:
         """只采信本轮已持久化的终态。assistant 消息可能只是验证前的候选。"""

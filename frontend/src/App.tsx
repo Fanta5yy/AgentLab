@@ -27,7 +27,8 @@ function EmptyWorkspace({ status, open }: { status: Connection; open: () => void
         </h2>
         <div className="mt-2 text-sm leading-6 text-ink-secondary" aria-live="polite">
           {offline && <p>{t("empty.help")}</p>}
-          {status === "ready" && <><p>{t("empty.text")}</p><p>{t("empty.notReady")}</p></>}
+          {status === "ready" && <><p>{t("empty.text")}</p><p>{t("empty.notReady")}</p>
+            <code className="mt-3 block select-all rounded-xl bg-inset px-3 py-2 text-xs">uv run --extra server agentlab-server --workspace .</code></>}
         </div>
         {offline && <button className="ui-button mt-5" onClick={() => location.reload()}>
           <RefreshCw size={14} />{t("empty.retry")}
@@ -42,6 +43,7 @@ function EmptyWorkspace({ status, open }: { status: Connection; open: () => void
 
 function App({ store }: { store: Workspace }) {
   const state = useSyncExternalStore(store.subscribe, store.getState);
+  const [away, setAway] = useState(false);
   const [small, setSmall] = useState(mobile.matches);
   const [drawer, showDrawer] = useState(false);
   const [compact, collapse] = useState(false);
@@ -68,7 +70,10 @@ function App({ store }: { store: Workspace }) {
   const live = useMemo(() => chat && state.connection === "ready" && "color" in chat
     ? privateChat(store, chat.id, chat.threadId) : undefined,
     [store, chat?.threadId, chat?.id, state.connection]);
-  const props: ViewProps = { openSidebar: () => showDrawer(true), live, send: live?.send, preview: state.connection === "preview" };
+  if (away) return <main className="grid h-full place-content-center bg-app text-ink">
+    <button className="ui-button" onClick={() => setAway(false)}>{t("composer.command.back")}</button>
+  </main>;
+  const props: ViewProps = { prefs: { dark, theme: setDark, exit: () => setAway(true) }, openSidebar: () => showDrawer(true), live, send: live?.send, preview: state.connection === "preview" };
   if (chat && state.connection === "preview") {
     props.send = message => store.dispatch({ type: "previewMessage", threadId: chat.threadId, message });
   }

@@ -93,6 +93,13 @@ export function connect(dispatch: (action: Action) => void, store?: Workspace) {
       const last = sequence(cursor, serverId);
       if (seq <= last) return;
       if (seq !== last + 1) throw new Error("Event gap");
+      if (frame.kind === "thread.changed") {
+        // Reopen without a replay cursor so every tab gets the selected thread and its matching snapshot.
+        stop();
+        cursor = "";
+        start();
+        return;
+      }
       if (frame.kind === "runtime" && record(frame.event) && string(frame.event.threadId)) {
         store?.enqueueFrame(frame.event as RuntimeEvent);
       } else if (frame.kind === "turn" && string(frame.threadId)) {
@@ -114,7 +121,7 @@ export function connect(dispatch: (action: Action) => void, store?: Workspace) {
         cursor = snapshot.cursor ?? "";
         if (store) hydrateReplies(store, snapshot);
         dispatch({ type: "hydrate", snapshot });
-        buffered?.forEach(apply);
+        buffered?.forEach(frame => { if (!signal.aborted) apply(frame); });
         buffered = null;
         clearTimeout(timeout);
       } catch {

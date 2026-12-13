@@ -26,7 +26,11 @@ class BrowserProvider(FakeProvider):
         text = last["content"]
         if last["role"] == "tool":
             yield ProviderEvent("message_done", content="工具调用结束")
-        elif text == "批准写入":
+        elif text == "快速整段":
+            value = "连续中文打字机效果" * 16
+            yield ProviderEvent("content_delta", content=value)
+            yield ProviderEvent("message_done", content=value)
+        elif text in {"批准写入", "拒绝写入"}:
             yield ProviderEvent("message_done", tool_calls=[
                 ToolCall("write", "Write", {"file_path": str(self.target), "content": "{}"}),
             ])
@@ -88,7 +92,7 @@ def main():
             prod = stack.enter_context(vite(local, preview=True))
             subprocess.run(["node", "tests/browser/chat.cjs", dev, prod], env=browser_env, check=True, timeout=75)
             assert provider.target.read_text() == "{}"
-            assert len(provider.requests) == 5, "a request was lost or delivered twice"
+            assert len(provider.requests) == 10, "a request was lost or delivered twice"
         finally:
             server.should_exit = True
             thread.join(timeout=5)

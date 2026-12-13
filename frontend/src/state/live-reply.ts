@@ -86,9 +86,8 @@ function pace(threadId: string, before: readonly LiveReplyItem[], after: readonl
   for (const item of after) {
     const goal = wordBoundary(item.text, item.done);
     const shown = held?.get(item.key);
-    if (item.done || item.savedAs !== undefined) {
-      held?.delete(item.key);
-    } else if (shown !== undefined) {
+    // A saved row can take over while a fast response still has a few frames to draw.
+    if (shown !== undefined) {
       if (shown >= goal || !(able ??= canPace())) held!.delete(item.key);
     } else {
       const previous = before.find((one) => one.key === item.key);
@@ -126,10 +125,12 @@ function paceTick(now: number): void {
       else held.set(key, next);
     }
     if (!held.size) pacing.delete(threadId);
+    const settled = items.filter(item => item.savedAs && !held.has(item.key));
+    if (settled.length) settleLiveReplies(threadId, settled.map(item => item.key));
     paceVersion += 1;
     if (watched) notify(threadId);
   }
-  if (pacing.size) paceFrame = requestAnimationFrame(paceTick);
+  if (pacing.size && !paceFrame) paceFrame = requestAnimationFrame(paceTick);
 }
 
 function stopPacing(): void {
@@ -258,7 +259,8 @@ export function forgetLiveReplies(): void {
 export function settleLiveReplies(threadId: string, keys: readonly string[]): void {
   const current = threads.get(threadId);
   if (!current || !keys.length) return;
-  put(threadId, { ...current, items: kept(current.items, (item) => !keys.includes(item.key)) });
+  const held = pacing.get(threadId);
+  put(threadId, { ...current, items: kept(current.items, (item) => !keys.includes(item.key) || !!held?.has(item.key)) });
 }
 
 export function liveReplies(threadId: string | null | undefined): readonly LiveReplyItem[] {
@@ -308,10 +310,10 @@ const noSubscription = () => () => {};
 /** `row` as drawn now: a live row's words so far, from its thread's stream, said by the speaker its stand-in names; any
  * other row as it is, subscribing to nothing. */
 export function useLiveRow(threadId: string, row: Message): Message {
-  const live = isLiveReply(row);
+  const live = isLiveReply(row) || (!!row.itemId && !!pacing.get(threadId)?.has(row.itemId));
   const subscribeLive = useCallback((listener: () => void) => subscribe(threadId, listener), [threadId]);
   const items = useSyncExternalStore(live ? subscribeLive : noSubscription, () => live ? pacedReplies(threadId) : EMPTY, () => EMPTY);
-  const item = live ? items.find((one) => `${LIVE_ID}${one.key}` === row.id) : undefined;
+  const item = live ? items.find((one) => one.savedAs === row.id || `${LIVE_ID}${one.key}` === row.id) : undefined;
   return (item && liveRowOf(item, () => row.from)) || row;
 }
 

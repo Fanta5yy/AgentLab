@@ -8,7 +8,7 @@ from anyio import Event
 from fastapi import APIRouter, Depends, Query, Request, Response
 from sse_starlette import EventSourceResponse
 
-from agentlab_server.chat.models import ChatError, Interrupt, Respond, Send
+from agentlab_server.chat.models import ChatError, Command, Interrupt, Respond, Send
 from agentlab_server.chat.service import ChatService
 from agentlab_server.contracts import Health
 
@@ -53,6 +53,17 @@ async def session(request: Request, response: Response) -> Health:
 @router.get("/bots")
 async def snapshot(chat: Chat, messages: Limit = 50):
     return await chat.snapshot(messages)
+
+
+@router.get("/threads/{thread_id}/commands")
+async def commands(chat: Chat, thread_id: str):
+    chat.check(thread_id)
+    return {"commands": chat.commands.menu()}
+
+
+@router.post("/threads/{thread_id}/commands")
+async def command(chat: Chat, thread_id: str, body: Command):
+    return await chat.submit(chat.commands.run, thread_id, body)
 
 
 @router.get("/threads/{thread_id}/messages")

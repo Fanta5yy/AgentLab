@@ -420,7 +420,7 @@ class CodingAgent:
             )
 
     async def _drain_pending_steers(self, run_state: RunState) -> bool:
-        pending = self.session.pending_steers()
+        pending = self.session.pending_steers(run_state.run_id)
         if not pending:
             return False
         for item in pending:

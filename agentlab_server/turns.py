@@ -33,6 +33,8 @@ class TurnRequest:
     text: str
     model_text: str | None = None
     source_message_id: str | None = None
+    compact_focus: str | None = None
+    tool_allowlist: tuple = ()
 
     def __post_init__(self):
         if not self.text.strip() or (self.model_text is not None and not self.model_text.strip()):

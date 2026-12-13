@@ -445,7 +445,7 @@ class SessionRuntime:
         entry = self.writer.append("session_metadata", stored)
         return SessionEvent("steer_event", data, entry.timestamp, entry.entry_id)
 
-    def pending_steers(self) -> list[dict[str, Any]]:
+    def pending_steers(self, run_id: str = "") -> list[dict[str, Any]]:
         state: dict[str, dict[str, Any]] = {}
         order: list[str] = []
         for event in self.load():
@@ -455,7 +455,8 @@ class SessionRuntime:
             if steer_id not in state:
                 order.append(steer_id)
             state[steer_id] = dict(event.payload)
-        return [state[item] for item in order if state[item].get("status") == "queued"]
+        return [state[item] for item in order if state[item].get("status") == "queued"
+                and (not self.paths.hosted or not run_id or state[item].get("run_id") == run_id)]
 
     def append_session_meta(self, payload: dict[str, Any], *, force_fsync: bool = False) -> SessionEvent:
         return self.append("session_metadata", payload, force_fsync=force_fsync)

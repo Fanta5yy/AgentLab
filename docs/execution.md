@@ -50,6 +50,8 @@ asyncio.run(main())
 
 `session_id` 用于恢复历史，`turn_id` 关联一次输入，`run_ids` 关联 Harness 执行账本。一次 run 可以调用多次模型、重试、压缩上下文、执行工具或验证结果。`TurnRequest.text` 是展示文本，可用 `model_text` 单独提供模型输入。`source_message_id` 可选，和 turn ID 一起写入用户消息元数据，只用于追踪来源，不提供投递去重。
 
+[平台命令](../agentlab_server/chat/commands.py)将工作流和主动压缩转成单轮请求。`tool_allowlist` 只能进一步限制工具，`compact_focus` 为字符串时执行压缩，空字符串表示没有指定重点。网页目标仅记录当前线程的目标消息 ID，每次推进都要显式发送。其他会话操作通过 `ExecutionSession` 调用[托管控制](../agentlab/runtime/controls.py)。临时提问不使用工具，补充指令在平台检查轮次后还按运行 ID 过滤，取消时未消费的指令不会污染下一轮。
+
 ## 谁能发起下一轮
 
 ```text

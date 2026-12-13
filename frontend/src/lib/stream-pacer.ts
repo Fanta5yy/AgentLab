@@ -1,6 +1,6 @@
 /** A single delta that adds more than this many characters is a burst worth spreading over frames; anything smaller is
  * drawn as it arrives, with no frame of its own. */
-export const PACE_BURST_CHARS = 96;
+export const PACE_BURST_CHARS = 6;
 /** A burst's backlog closes with this time constant, but never slower than MIN_CHARS_PER_SEC. */
 const CATCHUP_MS = 90;
 const MIN_CHARS_PER_SEC = 140;
