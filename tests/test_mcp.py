@@ -5,10 +5,9 @@ from pathlib import Path
 import pytest
 
 from agentlab.mcp import McpManager, McpToolInfo
-from agentlab.mcp.config import expand_env_mapping, expand_env_value, load_mcp_config
-from agentlab.mcp.config import is_internal_mcp_server
-from agentlab.permissions import PermissionMode
-from agentlab.providers import ToolCall
+from agentlab.mcp.config import expand_env_mapping, expand_env_value, is_internal_mcp_server, load_mcp_config
+from agentlab.providers.base import ToolCall
+from agentlab.security.models import PermissionMode
 from agentlab.tools import create_default_registry
 from agentlab.tools.base import ToolExecutionContext, ToolStatus
 from tests.conftest import FakeMcpManager, FakeProvider, FakeTurn
@@ -300,7 +299,7 @@ async def test_mcp_non_plan_safe_call_delegates_to_manager_after_permission_laye
 def test_mcp_unsafe_direct_tool_planning_includes_permission_metadata(tmp_path: Path) -> None:
     from agentlab.core.models import AgentRunConfig
     from agentlab.core.tool_executor import ToolExecutor
-    from agentlab.session_runtime import SessionRuntime
+    from agentlab.session.session import SessionRuntime
 
     tool = McpToolInfo(
         server="github",
@@ -346,7 +345,7 @@ def test_mcp_unsafe_direct_tool_planning_includes_permission_metadata(tmp_path: 
 def test_mcp_call_tool_permission_uses_target_tool_safety(tmp_path: Path) -> None:
     from agentlab.core.models import AgentRunConfig
     from agentlab.core.tool_executor import ToolExecutor
-    from agentlab.session_runtime import SessionRuntime
+    from agentlab.session.session import SessionRuntime
 
     safe = McpToolInfo(
         server="playwright",
@@ -403,7 +402,7 @@ def test_mcp_call_tool_permission_uses_target_tool_safety(tmp_path: Path) -> Non
 async def test_agent_plan_mode_uses_mcp_then_exits_plan_mode(tmp_path: Path) -> None:
     from agentlab.core.agent import CodingAgent
     from agentlab.core.models import PlanDecision, PlanReviewResult
-    from agentlab.session_runtime import SessionRuntime
+    from agentlab.session.session import SessionRuntime
 
     tool = McpToolInfo(
         server="playwright",
@@ -458,7 +457,7 @@ async def test_agent_plan_mode_uses_mcp_then_exits_plan_mode(tmp_path: Path) -> 
 @pytest.mark.asyncio
 async def test_agent_injects_mcp_snapshot_in_default_mode(tmp_path: Path) -> None:
     from agentlab.core.agent import CodingAgent
-    from agentlab.session_runtime import SessionRuntime
+    from agentlab.session.session import SessionRuntime
 
     manager = FakeMcpManager(
         statuses=[

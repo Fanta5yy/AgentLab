@@ -15,17 +15,19 @@ from pathlib import Path
 from time import monotonic
 
 from agentlab.core.agent import CodingAgent
-from agentlab.core.models import AgentRunConfig, RunBudgetPolicy, PlanDecision, PlanReviewResult, SandboxReviewDecision
+from agentlab.core.models import AgentRunConfig, PlanDecision, PlanReviewResult, RunBudgetPolicy, SandboxReviewDecision
 from agentlab.evals.runner import DisabledMcpManager
 from agentlab.evals.swebench.models import GenerationResult, WorkerRequest
-from agentlab.model_config import ModelSelection, resolve_model
-from agentlab.permissions import PermissionContext, PermissionMode, shell_policy_report
+from agentlab.providers.catalog import resolve_model
+from agentlab.providers.connections import ModelSelection
 from agentlab.providers.deepseek import DeepSeekProvider
 from agentlab.providers.openai import OpenAIProvider
-from agentlab.session_runtime import SessionRuntime
-from agentlab.shell_config import ShellConfig
-from agentlab.shell_environment import ShellEnvironmentSnapshot, _persist_snapshot
-from agentlab.shell_jobs import ShellJobManager
+from agentlab.security.models import PermissionContext, PermissionMode
+from agentlab.security.permissions import shell_policy_report
+from agentlab.session.session import SessionRuntime
+from agentlab.shell.config import ShellConfig
+from agentlab.shell.environment import ShellEnvironmentSnapshot, _persist_snapshot
+from agentlab.shell.jobs import ShellJobManager
 from agentlab.storage._atomic import atomic_write_json
 from agentlab.tools import create_default_registry
 from agentlab.tools.base import ToolExecutionContext, ToolStatus

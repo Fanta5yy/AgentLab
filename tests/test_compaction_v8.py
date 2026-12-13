@@ -4,15 +4,16 @@ from pathlib import Path
 
 import pytest
 
+from agentlab.context.compaction.budget import CompactionBudget
+from agentlab.context.manager import ContextManager
 from agentlab.core.agent import CodingAgent
-from agentlab.core.compaction.budget import CompactionBudget
-from agentlab.core.context import ContextManager
+from agentlab.core.context_control import compact_context
 from agentlab.core.models import AgentRunConfig
-from agentlab.hooks import HookResult
-from agentlab.permissions import PermissionMode
+from agentlab.extensions.hooks import HookResult
 from agentlab.providers.base import ProviderResponse
 from agentlab.providers.deepseek import _usage_from_response
-from agentlab.session_runtime import SessionRuntime
+from agentlab.security.models import PermissionMode
+from agentlab.session.session import SessionRuntime
 from agentlab.tools import create_default_registry
 from tests.conftest import FakeProvider, FakeTurn
 
@@ -308,9 +309,9 @@ async def test_three_auto_compact_failures_open_durable_circuit_breaker(tmp_path
 
     for _ in range(3):
         with pytest.raises(RuntimeError, match="empty content"):
-            await agent._compact_context(focus="", initiation="auto", cause="proactive", phase="pre_model")
+            await compact_context(agent, focus="", initiation="auto", cause="proactive", phase="pre_model")
     with pytest.raises(RuntimeError, match="circuit breaker"):
-        await agent._compact_context(focus="", initiation="auto", cause="proactive", phase="pre_model")
+        await compact_context(agent, focus="", initiation="auto", cause="proactive", phase="pre_model")
 
     assert session.consecutive_auto_compaction_failures() == 3
     assert any(event.event == "compact_circuit_breaker" for event in session.load_runtime_events())

@@ -6,8 +6,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
-from agentlab.permissions import resolve_workspace_path
-
+from agentlab.security.paths import resolve_workspace_path
 
 MAX_MENTION_FILES = 5
 MAX_MENTION_BYTES = 80_000

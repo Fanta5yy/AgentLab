@@ -4,25 +4,25 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
 from enum import StrEnum
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
-from agentlab.config import (
+from agentlab.config.defaults import (
     AUTO_COMPACT_THRESHOLD,
-    MAX_MODEL_CALLS,
     MAX_AUTO_BUDGET_CONTINUATIONS,
     MAX_AUXILIARY_MODEL_CALLS,
+    MAX_MODEL_CALLS,
+    MAX_NO_PROGRESS_WINDOWS,
     MAX_PARALLEL_READ_TOOLS,
     MAX_PARALLEL_SUBAGENTS,
     MAX_SUBAGENT_DEPTH,
     MAX_SUBAGENTS,
     MAX_TOOL_STEPS,
-    MAX_NO_PROGRESS_WINDOWS,
-    MODEL_CONTEXT_WINDOW_TOKENS,
     MODEL_CALL_SEGMENT,
+    MODEL_CONTEXT_WINDOW_TOKENS,
     PROGRESS_CHECK_INTERVAL_SECONDS,
     PROGRESS_CHECK_TOOL_STEPS,
-    RUN_BACKSTOP_SECONDS,
     RESERVED_OUTPUT_TOKENS,
+    RUN_BACKSTOP_SECONDS,
     SINGLE_ITEM_TOKEN_LIMIT,
     SUBAGENT_MODEL_TIMEOUT_SECONDS,
     SUBAGENT_TOOL_TIMEOUT_SECONDS,
@@ -31,7 +31,10 @@ from agentlab.config import (
 )
 from agentlab.web.config import WebConfig
 from agentlab.web.trust import WebReadGrantStore
-from agentlab.model_config import ModelSelection
+
+
+if TYPE_CHECKING:
+    from agentlab.providers.connections import ModelSelection
 
 
 class StopReason(StrEnum):
@@ -349,7 +352,9 @@ class AgentRunConfig:
     # Full compact is always an ordinary, tool-free model handoff summary.
     # ``local`` and provider-native values remain accepted configuration
     # aliases for old settings, but they do not select a second runtime path.
-    compaction_strategy: Literal["auto", "model_summary", "local", "openai_responses", "anthropic_context_editing", "off"] = "model_summary"
+    compaction_strategy: Literal[
+        "auto", "model_summary", "local", "openai_responses", "anthropic_context_editing", "off"
+    ] = "model_summary"
     compact_trigger_ratio: float = 0.0
     # Full compaction inherits the main model unless explicitly narrowed for
     # summary quality/cost experiments. Fallbacks affect only the summary call.
@@ -399,7 +404,9 @@ class ApprovalDecision:
     approved: bool = False
     action: ApprovalAction | str | None = None
     feedback: str = ""
-    remember: Literal["none", "session", "user_web_host", "user_permission", "project_permission", "local_permission"] = "none"
+    remember: Literal[
+        "none", "session", "user_web_host", "user_permission", "project_permission", "local_permission"
+    ] = "none"
 
     def __post_init__(self) -> None:
         if self.action is None:
@@ -412,11 +419,23 @@ class ApprovalDecision:
             self.approved = False
 
     @classmethod
-    def approve(cls, *, remember: Literal["none", "session", "user_web_host", "user_permission", "project_permission", "local_permission"] = "none") -> "ApprovalDecision":
+    def approve(
+        cls,
+        *,
+        remember: Literal[
+            "none", "session", "user_web_host", "user_permission", "project_permission", "local_permission"
+        ] = "none",
+    ) -> "ApprovalDecision":
         return cls(approved=True, action=ApprovalAction.APPROVE, remember=remember)
 
     @classmethod
-    def deny(cls, *, remember: Literal["none", "session", "user_web_host", "user_permission", "project_permission", "local_permission"] = "none") -> "ApprovalDecision":
+    def deny(
+        cls,
+        *,
+        remember: Literal[
+            "none", "session", "user_web_host", "user_permission", "project_permission", "local_permission"
+        ] = "none",
+    ) -> "ApprovalDecision":
         return cls(approved=False, action=ApprovalAction.DENY, remember=remember)
 
     @classmethod
@@ -605,7 +624,13 @@ class AgentRunRecord:
             isolation = AgentIsolation.READONLY
         return cls(
             schema_version=int(payload.get("schema_version") or 1),
-            agent_id=str(payload.get("agent_id") or payload.get("agentId") or payload.get("sub_run_id") or payload.get("subRunId") or ""),
+            agent_id=str(
+                payload.get("agent_id")
+                or payload.get("agentId")
+                or payload.get("sub_run_id")
+                or payload.get("subRunId")
+                or ""
+            ),
             agent_name=str(payload.get("agent_name") or payload.get("agentName") or payload.get("agent") or "agent"),
             task=str(payload.get("task") or ""),
             description=str(payload.get("description") or payload.get("focus") or ""),
@@ -624,7 +649,13 @@ class AgentRunRecord:
             permission_mode=str(payload.get("permission_mode") or payload.get("permissionMode") or ""),
             isolation=isolation,
             transcript_ref=str(payload.get("transcript_ref") or payload.get("transcriptRef") or ""),
-            result_ref=str(payload.get("result_ref") or payload.get("resultRef") or payload.get("handoff_ref") or payload.get("handoffRef") or ""),
+            result_ref=str(
+                payload.get("result_ref")
+                or payload.get("resultRef")
+                or payload.get("handoff_ref")
+                or payload.get("handoffRef")
+                or ""
+            ),
             task_output_ref=str(payload.get("task_output_ref") or payload.get("taskOutputRef") or ""),
             last_event=str(payload.get("last_event") or payload.get("lastEvent") or ""),
             waiting_for=str(payload.get("waiting_for") or payload.get("waitingFor") or ""),
@@ -636,24 +667,36 @@ class AgentRunRecord:
             last_activity=str(payload.get("last_activity") or payload.get("lastActivity") or ""),
             error=str(payload.get("error") or ""),
             attention=str(payload.get("attention") or ""),
-            pending_messages=[str(item) for item in (payload.get("pending_messages") or payload.get("pendingMessages") or [])],
-            recent_activities=[str(item) for item in (payload.get("recent_activities") or payload.get("recentActivities") or [])],
+            pending_messages=[
+                str(item) for item in (payload.get("pending_messages") or payload.get("pendingMessages") or [])
+            ],
+            recent_activities=[
+                str(item) for item in (payload.get("recent_activities") or payload.get("recentActivities") or [])
+            ],
             retry_state=dict(payload.get("retry_state") or payload.get("retryState") or {}),
             input_tokens=int(payload.get("input_tokens") or payload.get("inputTokens") or 0),
             output_tokens=int(payload.get("output_tokens") or payload.get("outputTokens") or 0),
             tool_steps=int(payload.get("tool_steps") or payload.get("toolSteps") or 0),
             model_calls=int(payload.get("model_calls") or payload.get("modelCalls") or 0),
             duration_ms=int(payload.get("duration_ms") or payload.get("durationMs") or 0),
-            event_sequence=int(payload.get("event_sequence") or payload.get("eventSequence") or payload.get("sequence") or 0),
+            event_sequence=int(
+                payload.get("event_sequence") or payload.get("eventSequence") or payload.get("sequence") or 0
+            ),
             run_generation=int(payload.get("run_generation") or payload.get("runGeneration") or 1),
             context_mode=str(payload.get("context_mode") or payload.get("contextMode") or "fresh"),
             requested_model=str(payload.get("requested_model") or payload.get("requestedModel") or ""),
-            effective_model=str(payload.get("effective_model") or payload.get("effectiveModel") or payload.get("model") or ""),
+            effective_model=str(
+                payload.get("effective_model") or payload.get("effectiveModel") or payload.get("model") or ""
+            ),
             profile_snapshot=dict(payload.get("profile_snapshot") or payload.get("profileSnapshot") or {}),
             permission_snapshot=dict(payload.get("permission_snapshot") or payload.get("permissionSnapshot") or {}),
             worktree_id=str(payload.get("worktree_id") or payload.get("worktreeId") or ""),
             worktree_path=str(payload.get("worktree_path") or payload.get("worktreePath") or ""),
-            worktree_baseline={str(path): dict(value) for path, value in (payload.get("worktree_baseline") or payload.get("worktreeBaseline") or {}).items() if isinstance(value, dict)},
+            worktree_baseline={
+                str(path): dict(value)
+                for path, value in (payload.get("worktree_baseline") or payload.get("worktreeBaseline") or {}).items()
+                if isinstance(value, dict)
+            },
             baseline_checkpoint=str(payload.get("baseline_checkpoint") or payload.get("baselineCheckpoint") or ""),
             last_child_checkpoint=str(payload.get("last_child_checkpoint") or payload.get("lastChildCheckpoint") or ""),
             resume_count=int(payload.get("resume_count") or payload.get("resumeCount") or 0),
@@ -730,3 +773,16 @@ class RunState:
             "stop_reason": self.stop_reason.value if self.stop_reason else None,
             "usage": self.usage.to_dict(),
         }
+
+
+@dataclass(slots=True)
+class AgentRunResult:
+    final_text: str
+    tool_steps: int
+    model_calls: int
+    verifications: int
+    stop_reason: StopReason
+    usage: UsageInfo
+    turn_id: str = ""
+    run_ids: tuple[str, ...] = ()
+    continuation_count: int = 0

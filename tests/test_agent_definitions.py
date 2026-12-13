@@ -1,8 +1,8 @@
 from __future__ import annotations
 
 from agentlab.core.models import AgentIsolation
-from agentlab.core.subagent import load_subagent_registry
-from agentlab.permissions import PermissionMode
+from agentlab.security.models import PermissionMode
+from agentlab.subagents.profiles import load_subagent_registry
 
 
 def test_agent_definitions_load_builtin_readonly_and_reserved_profiles(tmp_path):

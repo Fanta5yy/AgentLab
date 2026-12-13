@@ -8,9 +8,8 @@ from dataclasses import dataclass
 from typing import Iterable
 from urllib.parse import urljoin, urlsplit
 
-from agentlab.network_policy import NetworkTargetError, resolve_public_network_target
+from agentlab.security.network import NetworkTargetError, resolve_public_network_target
 from agentlab.web.config import normalize_host
-
 
 MAX_RESPONSE_BYTES = 5 * 1024 * 1024
 MAX_REDIRECTS = 5

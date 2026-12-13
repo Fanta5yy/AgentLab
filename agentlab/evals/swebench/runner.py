@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-import json
 import csv
+import json
 import re
 from datetime import datetime, timezone
 from pathlib import Path
@@ -12,7 +12,8 @@ from uuid import uuid4
 from agentlab.evals.swebench.data import data_digest, load_dev, select_rows
 from agentlab.evals.swebench.docker import DockerBackend, run_harness, source_digest
 from agentlab.evals.swebench.models import GenerationResult, RunConfig, Task, WorkerRequest, estimated_cost
-from agentlab.model_config import resolve_api_key, resolve_model
+from agentlab.providers.catalog import resolve_model
+from agentlab.providers.connections import resolve_api_key
 from agentlab.storage._atomic import LifecycleLock, atomic_write_json
 
 

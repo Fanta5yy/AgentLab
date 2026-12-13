@@ -20,13 +20,14 @@ from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.message import Message
 from textual.widgets import Input, Static
 
-from agentlab.core.diff import DiffFile, DiffSet, build_file_diff, unified_file
-from agentlab.core.git_diff import GitDiffFile, GitDiffService, GitDiffSnapshot
-from agentlab.session_runtime import RewindCandidate, RunDiffSummary, SessionRuntime
+from agentlab.session.models import RewindCandidate, RunDiffSummary
+from agentlab.session.session import SessionRuntime
 from agentlab.tui.clipboard import copy_to_system_clipboard
 from agentlab.tui.diff_render import DiffRenderOptions, render_file
 from agentlab.tui.palette import palette_for
 from agentlab.tui.state import ThemeName
+from agentlab.workspace.diff import DiffFile, DiffSet, build_file_diff, unified_file
+from agentlab.workspace.git_diff import GitDiffFile, GitDiffService, GitDiffSnapshot
 
 if TYPE_CHECKING:
     from agentlab.tui.app import AgentLabApp

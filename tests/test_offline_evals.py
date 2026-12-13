@@ -18,10 +18,9 @@ import pytest
 from agentlab.evals import runner as runner_module
 from agentlab.evals.catalog import EvalCatalog
 from agentlab.evals.runner import EvalRunner
+from agentlab.providers.base import ToolCall
 from agentlab.tools import ToolResult, ToolStatus
-from agentlab.providers import ToolCall
 from tests.conftest import FakeProvider, FakeTurn
-
 
 CASES_ROOT = Path(__file__).resolve().parents[1] / "evals" / "cases"
 PRICING = (

@@ -6,18 +6,17 @@ from pathlib import Path
 
 import pytest
 
-
-from agentlab.core.file_mutations import FileMutationError, ReadStateCache, commit_prepared, prepare_edit
 from agentlab.core.models import AgentRunConfig
-from agentlab.permissions import PermissionMode
-from agentlab.session_runtime import SessionRuntime
+from agentlab.security.models import PermissionMode
+from agentlab.session.session import SessionRuntime
 from agentlab.tools.base import ToolExecutionContext, ToolStatus
-from agentlab.tools.registry import create_default_registry
+from agentlab.tools.defaults import create_default_registry
+from agentlab.workspace.mutations import FileMutationError, ReadStateCache, commit_prepared, prepare_edit
 from tests.conftest import init_git_repo
 
 
 def test_shell_checkpoint_excludes_maven_outputs_and_cache_but_keeps_source_budget(tmp_path: Path) -> None:
-    from agentlab.core.file_mutations import FileMutationError, snapshot_write_roots
+    from agentlab.workspace.mutations import FileMutationError, snapshot_write_roots
 
     (tmp_path / "pom.xml").write_text("<project/>")
     (tmp_path / "App.java").write_text("class App {}")
@@ -33,7 +32,7 @@ def test_shell_checkpoint_excludes_maven_outputs_and_cache_but_keeps_source_budg
 
 
 def test_shell_checkpoint_does_not_assume_arbitrary_target_directory_is_generated(tmp_path: Path) -> None:
-    from agentlab.core.file_mutations import FileMutationError, snapshot_write_roots
+    from agentlab.workspace.mutations import FileMutationError, snapshot_write_roots
 
     (tmp_path / "target").mkdir()
     (tmp_path / "target" / "data.bin").write_bytes(b"x" * 100)
@@ -285,7 +284,7 @@ def test_recovery_conflict_can_only_safely_keep_current_workspace(tmp_path: Path
 
 
 def test_read_receipt_carries_offset_limit_and_epoch() -> None:
-    from agentlab.core.file_mutations import FileVersion, ReadReceipt
+    from agentlab.workspace.mutations import FileVersion, ReadReceipt
 
     cache = ReadStateCache()
     version = FileVersion("a.py", True, "abc")

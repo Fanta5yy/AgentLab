@@ -4,14 +4,16 @@ from pathlib import Path
 
 import pytest
 
-from agentlab.core.diff import build_diff_set, build_file_diff
 from agentlab.core.models import AgentEvent
-from agentlab.session_runtime import RewindCandidate
+from agentlab.session.models import RewindCandidate
 from agentlab.tui.app import AgentLabApp
-from agentlab.tui.components import PromptEditor, TranscriptEntryWidget
+from agentlab.tui.handlers import rewind
 from agentlab.tui.overlays import CommandPanelItem, InlineDiff, OverlayRoute, SecondaryOverlayHost
 from agentlab.tui.screens import SubagentScreen
 from agentlab.tui.state import AgentViewState, SubagentDetail, TranscriptEntry, TranscriptKind, TranscriptState
+from agentlab.tui.widgets.composer import PromptEditor
+from agentlab.tui.widgets.transcript import TranscriptEntryWidget
+from agentlab.workspace.diff import build_diff_set, build_file_diff
 from tests.conftest import FakeProvider, init_git_repo
 
 
@@ -180,7 +182,7 @@ async def test_inline_rewind_esc_returns_through_nested_routes(tmp_path: Path, m
     monkeypatch.setattr(app.runtime, "list_rewind_candidates", lambda: [candidate])
 
     async with app.run_test(size=(80, 24)) as pilot:
-        await app._open_rewind_candidates()
+        await rewind.open_rewind_candidates(app)
         await pilot.pause()
         overlay = app.query_one(SecondaryOverlayHost)
         assert overlay.depth == 1

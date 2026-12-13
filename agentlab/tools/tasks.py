@@ -7,7 +7,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from agentlab.permissions import ToolCapability
+from agentlab.security.models import ToolCapability
 from agentlab.storage.tasks import Task
 from agentlab.tools.base import Tool, ToolAnnotations, ToolExecutionContext, ToolResult, ToolStatus
 

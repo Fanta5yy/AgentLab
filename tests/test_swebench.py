@@ -2,19 +2,20 @@ from __future__ import annotations
 
 import json
 import subprocess
-from types import SimpleNamespace
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from typer.testing import CliRunner
 
 from agentlab.core.models import UsageInfo
 from agentlab.evals.cli import app
-from agentlab.evals.swebench import runner as runner_module, worker
+from agentlab.evals.swebench import runner as runner_module
+from agentlab.evals.swebench import worker
 from agentlab.evals.swebench.data import data_digest, load_dev
 from agentlab.evals.swebench.models import GenerationResult, RunConfig, Task, WorkerRequest, estimated_cost
 from agentlab.evals.swebench.runner import SwebenchRunner
-from agentlab.providers import ToolCall
+from agentlab.providers.base import ToolCall
 from agentlab.storage._atomic import atomic_write_json
 from tests.conftest import FakeProvider, FakeTurn, init_git_repo
 
@@ -445,6 +446,7 @@ def test_dependency_probe_supports_python_without_importlib_metadata(tmp_path, m
     import contextlib
     import io
     import sys
+
     from agentlab.evals.swebench.harness import compatible_python_spec
 
     class MissingDistribution(Exception):
@@ -510,6 +512,7 @@ def test_unknown_usage_can_continue_other_tasks_only_with_affordable_bound(harne
 
 def test_relay_retries_only_dns_before_request(monkeypatch):
     import socket
+
     from agentlab.evals.swebench import relay
 
     monkeypatch.setattr(relay.time, "sleep", lambda _: None)
@@ -595,7 +598,7 @@ def test_model_relay_cannot_be_used_as_web_proxy_or_switch_model():
 
 
 def test_container_sandbox_fails_closed_on_host(monkeypatch):
-    from agentlab.shell_sandbox import ContainerBackend
+    from agentlab.shell.sandbox import ContainerBackend
 
     monkeypatch.delenv("AGENTLAB_CONTAINER_SANDBOX", raising=False)
     assert not ContainerBackend().status().available
@@ -639,7 +642,8 @@ def test_host_exception_is_not_erased_by_provisional_recovery(harness, monkeypat
 
 def test_worker_pins_active_conda_path_in_scrubbed_snapshot(tmp_path, monkeypatch):
     from types import SimpleNamespace
-    from agentlab.shell_environment import ShellEnvironmentSnapshot
+
+    from agentlab.shell.environment import ShellEnvironmentSnapshot
 
     prefix = "/opt/miniconda3/envs/testbed"
     monkeypatch.setenv("CONDA_PREFIX", prefix)
@@ -690,6 +694,7 @@ async def test_container_check_requires_target_python_and_never_creates_provider
 async def test_worker_classifies_terminal_reasons_for_explicit_retry(tmp_path, monkeypatch, reason, expected, known):
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
+
     from agentlab.core.models import StopReason
 
     monkeypatch.setattr(worker, "ensure_container", lambda _: None)

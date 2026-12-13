@@ -6,9 +6,8 @@ from collections import Counter
 
 from agentlab.core.models import ApprovalDecision, PlanDecision, PlanReviewResult, SandboxReviewDecision
 from agentlab.evals.models import DecisionConfig, ToolDecisionRule
-from agentlab.permissions import PermissionDecision
-from agentlab.providers import ToolCall
-
+from agentlab.providers.base import ToolCall
+from agentlab.security.models import PermissionDecision
 
 TOOL_ALIASES = {"Read": "read_file", "Write": "write_file", "Edit": "edit_file"}
 

@@ -6,27 +6,21 @@ from pathlib import Path
 import pytest
 
 from agentlab.core.models import AgentRunConfig
-from agentlab.permission_settings import (
+from agentlab.runtime import AgentLabRuntime
+from agentlab.security.models import PermissionAction, PermissionContext, PermissionDecision, PermissionMode
+from agentlab.security.permissions import decide_tool_permission, decide_tool_permission_outcome
+from agentlab.security.rules import PermissionRuleAction
+from agentlab.security.settings import (
     load_permission_settings,
-    persist_web_fetch_allowed_domain,
     persist_permission_rule,
+    persist_web_fetch_allowed_domain,
     project_settings_are_trusted,
     remove_permission_rule,
     trust_project_settings,
 )
-from agentlab.permissions import (
-    PermissionAction,
-    PermissionContext,
-    PermissionDecision,
-    PermissionMode,
-    PermissionRuleAction,
-    decide_tool_permission,
-    decide_tool_permission_outcome,
-)
-from agentlab.shell_config import SandboxNetworkConfig, ShellConfig, validate_shell_config
+from agentlab.shell.config import SandboxNetworkConfig, ShellConfig, validate_shell_config
 from agentlab.tools import create_default_registry
 from agentlab.tools.base import ToolExecutionContext, ToolStatus
-from agentlab.tui.runtime import AgentLabRuntime
 
 
 def _write_json(path: Path, payload: dict) -> None:

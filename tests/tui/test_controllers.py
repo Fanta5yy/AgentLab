@@ -5,12 +5,13 @@ from pathlib import Path
 
 import pytest
 
+from agentlab.runtime.dispatch import PromptSubmission, QueueItem
+from agentlab.storage import PromptHistoryStore, StoragePaths
+from agentlab.tui.adapters import Region
 from agentlab.tui.controllers import StreamingController, SubmissionController
 from agentlab.tui.decisions import DecisionBroker, DecisionKind
-from agentlab.tui.events import Region, entry_is_hidden_by_group
-from agentlab.storage import PromptHistoryStore, StoragePaths
-from agentlab.tui.state import QueueItem
-from agentlab.tui.state import AppState, PromptSubmission
+from agentlab.tui.reducers.activity import entry_is_hidden_by_group
+from agentlab.tui.state import AppState
 
 
 @pytest.mark.asyncio
@@ -246,14 +247,14 @@ async def test_submission_queue_steers_non_shell_and_keeps_shell(tmp_path: Path)
             self.steers.append((display_text, model_text))
             return True
 
+        async def submit(self, submission):
+            state.queue.items.append(QueueItem(submission))
+            return "queued"
+
     runtime = Runtime()
     state = AppState()
-    launched: list[PromptSubmission] = []
 
-    async def launch(submission: PromptSubmission) -> None:
-        launched.append(submission)
-
-    controller = SubmissionController(state=state, runtime=runtime, launch=launch)  # type: ignore[arg-type]
+    controller = SubmissionController(state=state, runtime=runtime)  # type: ignore[arg-type]
     assert await controller.submit("first") == "queued"
     assert await controller.submit("!printf hello") == "queued"
     assert await controller.submit("second") == "queued"
@@ -261,7 +262,6 @@ async def test_submission_queue_steers_non_shell_and_keeps_shell(tmp_path: Path)
     assert controller.steer("draft") == 3
     assert [item.submission.model_text for item in state.queue.items] == ["printf hello"]
     assert [display for display, _ in runtime.steers] == ["first", "second", "draft"]
-    assert launched == []
 
 
 def test_failed_steer_keeps_input_queued(tmp_path: Path) -> None:
@@ -274,10 +274,7 @@ def test_failed_steer_keeps_input_queued(tmp_path: Path) -> None:
 
     state = AppState()
 
-    async def launch(_: PromptSubmission) -> None:
-        return None
-
-    controller = SubmissionController(state=state, runtime=Runtime(), launch=launch)  # type: ignore[arg-type]
+    controller = SubmissionController(state=state, runtime=Runtime())  # type: ignore[arg-type]
     assert controller.steer("keep me") == 0
     assert [item.submission.display_text for item in state.queue.items] == ["keep me"]
 
@@ -290,10 +287,7 @@ def test_shell_draft_is_never_sent_as_steer(tmp_path: Path) -> None:
         def request_steer(self, display_text: str, model_text: str) -> bool:
             raise AssertionError("shell draft must not call request_steer")
 
-    async def launch(_: PromptSubmission) -> None:
-        return None
-
-    controller = SubmissionController(state=AppState(), runtime=Runtime(), launch=launch)  # type: ignore[arg-type]
+    controller = SubmissionController(state=AppState(), runtime=Runtime())  # type: ignore[arg-type]
     assert controller.steer("!uv run pytest -q") == 0
 
 
@@ -307,10 +301,7 @@ def test_history_navigation_prefers_queue_and_restores_original_draft(tmp_path: 
     store = PromptHistoryStore(StoragePaths(tmp_path, home=tmp_path / "home"))
     store.append("old", mode="prompt", session_id="old")
 
-    async def launch(_: PromptSubmission) -> None:
-        return None
-
-    controller = SubmissionController(state=state, runtime=Runtime(), launch=launch, prompt_history=store)  # type: ignore[arg-type]
+    controller = SubmissionController(state=state, runtime=Runtime(), prompt_history=store)  # type: ignore[arg-type]
     state.queue.items.extend([
         QueueItem(PromptSubmission("queued one", "queued one")),
         QueueItem(PromptSubmission("shell", "shell", shell=True)),
@@ -335,10 +326,7 @@ def test_history_navigation_is_mode_scoped(tmp_path: Path) -> None:
     store.append("prompt entry", mode="prompt", session_id="one")
     store.append("shell entry", mode="shell", session_id="one")
 
-    async def launch(_: PromptSubmission) -> None:
-        return None
-
-    controller = SubmissionController(state=AppState(), runtime=Runtime(), launch=launch, prompt_history=store)  # type: ignore[arg-type]
+    controller = SubmissionController(state=AppState(), runtime=Runtime(), prompt_history=store)  # type: ignore[arg-type]
     prompt = controller.previous_history("", mode="prompt")
 
     assert prompt is not None and prompt.text == "prompt entry"

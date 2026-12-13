@@ -2,8 +2,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from agentlab.core.file_mutations import ReadStateCache, commit_prepared, prepare_write
-from agentlab.session_runtime import SessionRuntime
+from agentlab.session.session import SessionRuntime
+from agentlab.workspace.mutations import ReadStateCache, commit_prepared, prepare_write
 
 
 def test_rewind_candidates_report_frozen_net_diff_without_reading_workspace(tmp_path: Path, monkeypatch) -> None:
@@ -20,7 +20,7 @@ def test_rewind_candidates_report_frozen_net_diff_without_reading_workspace(tmp_
     second_checkpoint = session.create_checkpoint(second, permission_mode="default")
     session.finalize_checkpoint(second_checkpoint.checkpoint_id)
 
-    monkeypatch.setattr("agentlab.session_runtime.snapshot_file", lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("workspace read")))
+    monkeypatch.setattr("agentlab.session.rewind.snapshot_file", lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("workspace read")))
     candidates = session.list_rewind_candidates()
 
     assert [item.prompt for item in candidates] == ["inspect", "create file"]

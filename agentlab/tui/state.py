@@ -6,7 +6,8 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from time import monotonic
 from typing import Any
-from uuid import uuid4
+
+from agentlab.runtime.dispatch import QueueState
 
 IDLE_AGENTS_ROW = "__idle_agents__"
 COMPACTION_COMPLETION_SECONDS = 0.320
@@ -57,23 +58,6 @@ class ThemeName(StrEnum):
     OPENCODE = "sesame"
     DRACULA = "dracula"
     KIMI = "moonlit"
-
-
-@dataclass(slots=True)
-class PromptSubmission:
-    display_text: str
-    model_text: str
-    shell: bool = False
-    message_metadata: dict[str, Any] = field(default_factory=dict)
-    tool_allowlist: tuple[Any, ...] = ()
-    submission_id: str = field(default_factory=lambda: f"prompt-{uuid4().hex[:12]}")
-
-
-@dataclass(slots=True)
-class QueueItem:
-    submission: PromptSubmission
-    created_at: float = field(default_factory=monotonic)
-    status: str = "queued"
 
 
 @dataclass(slots=True)
@@ -350,11 +334,6 @@ class ComposerState:
     vim_mode: VimMode = VimMode.INSERT
     kill_ring: str = ""
     overlay_stack: list[str] = field(default_factory=list)
-
-
-@dataclass(slots=True)
-class QueueState:
-    items: list[QueueItem] = field(default_factory=list)
 
 
 @dataclass(slots=True)

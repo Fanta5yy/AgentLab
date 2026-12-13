@@ -5,9 +5,9 @@ from pathlib import Path
 from typer.testing import CliRunner
 
 from agentlab.cli import app
-from agentlab.session_runtime import SessionRuntime
+from agentlab.security.models import PermissionMode
+from agentlab.session.session import SessionRuntime
 from agentlab.tui.app import AgentLabApp
-from agentlab.permissions import PermissionMode
 
 
 def test_cli_defaults_to_auto_and_preserves_explicit_default(tmp_path: Path, monkeypatch) -> None:
@@ -63,6 +63,6 @@ def test_cli_continue_requires_a_session_and_excludes_resume(tmp_path: Path) -> 
     conflict = CliRunner().invoke(app, ["--cwd", str(tmp_path), "--continue", "--resume", "session-id"])
 
     assert missing.exit_code == 2
-    assert "No resumable v9 session found" in missing.output
+    assert "No resumable v11 session found" in missing.output
     assert conflict.exit_code == 2
     assert "either --resume or --continue" in conflict.output

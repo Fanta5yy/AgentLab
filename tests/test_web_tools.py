@@ -2,21 +2,21 @@ from __future__ import annotations
 
 import builtins
 import json
-from types import SimpleNamespace
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from agentlab.core.models import AgentRunConfig
 from agentlab.mcp import McpToolInfo
-from agentlab.permissions import PermissionMode
-from agentlab.session_runtime import SessionRuntime
-from agentlab.shell_config import SandboxNetworkConfig, ShellConfig
+from agentlab.security.models import PermissionMode
+from agentlab.session.session import SessionRuntime
+from agentlab.shell.config import SandboxNetworkConfig, ShellConfig
 from agentlab.tools import create_default_registry
 from agentlab.tools.base import ToolExecutionContext, ToolStatus
 from agentlab.web.config import DEFAULT_SEARCH_PROVIDERS, WebConfig, load_web_config
-from agentlab.web.providers import BraveMcpSearchProvider
 from agentlab.web.fetch import FetchResponse, FetchTarget, WebFetchError, fetch_public_url
+from agentlab.web.providers import BraveMcpSearchProvider
 from tests.conftest import FakeMcpManager
 
 

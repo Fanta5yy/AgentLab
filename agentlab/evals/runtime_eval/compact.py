@@ -3,9 +3,16 @@ from __future__ import annotations
 from pathlib import Path
 
 from agentlab.core.models import AgentRunRecord, AgentWorkerStatus
-from agentlab.evals.runtime_eval.support import ScriptedModel, config, json_text, make_agent, require, response, shutdown
-from agentlab.session_runtime import SessionRuntime
-
+from agentlab.evals.runtime_eval.support import (
+    ScriptedModel,
+    config,
+    json_text,
+    make_agent,
+    require,
+    response,
+    shutdown,
+)
+from agentlab.session.session import SessionRuntime
 
 CASES = tuple(f"history_{index:02d}" for index in range(10))
 

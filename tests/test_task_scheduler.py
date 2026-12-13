@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from agentlab.core.task_scheduler import TaskScheduler
+from agentlab.runtime.scheduler import TaskScheduler
 from agentlab.storage.paths import StoragePaths
 from agentlab.storage.tasks import TaskStore
 

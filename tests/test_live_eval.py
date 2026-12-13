@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import replace
 import json
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -18,13 +18,12 @@ from agentlab.evals.live_eval.catalog import LiveCatalog
 from agentlab.evals.live_eval.cli import app
 from agentlab.evals.live_eval.grading import grade, mechanism_checks
 from agentlab.evals.live_eval.models import LiveConfig
-from agentlab.evals.live_eval.runner import Decisions, LiveRunner
-from agentlab.evals.live_eval.runner import TEST_COMMAND
-from agentlab.core.subagent import WORKSPACE_READ_TOOLS
+from agentlab.evals.live_eval.runner import TEST_COMMAND, Decisions, LiveRunner
 from agentlab.evals.live_eval.workspace import changes, prepare
-from agentlab.providers import LLMProvider, ProviderResponse, ToolCall
+from agentlab.providers.base import LLMProvider, ProviderResponse, ToolCall
 from agentlab.providers.deepseek import DeepSeekProvider
 from agentlab.providers.openai import OpenAIProvider
+from agentlab.subagents.profiles import WORKSPACE_READ_TOOLS
 
 
 def config(**kwargs):
@@ -191,8 +190,9 @@ async def test_agent_code_errors_are_task_failures(tmp_path, mutation):
 
 async def test_shell_cannot_read_hidden_tests(tmp_path):
     import shlex
-    from agentlab.shell_sandbox import SeatbeltBackend
-    from agentlab.session_runtime import SessionRuntime
+
+    from agentlab.session.session import SessionRuntime
+    from agentlab.shell.sandbox import SeatbeltBackend
     from agentlab.tools import create_default_registry
     from agentlab.tools.base import ToolExecutionContext
     if not SeatbeltBackend().status().available:

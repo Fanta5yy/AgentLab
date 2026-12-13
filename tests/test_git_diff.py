@@ -3,8 +3,8 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
-import agentlab.core.git_diff as git_diff
-from agentlab.core.git_diff import GitDiffService
+import agentlab.workspace.git_diff as git_diff
+from agentlab.workspace.git_diff import GitDiffService
 from tests.conftest import init_git_repo
 
 

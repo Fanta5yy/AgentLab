@@ -11,16 +11,38 @@ from typing import Any
 from uuid import uuid4
 
 from agentlab.core.models import AgentRunConfig, ApprovalDecision, ToolStepState
-from agentlab.core.auto_reviewer import AutoClassifierAudit, AutoReviewAction, AutoReviewResult, AutoReviewRisk, ProviderAutoReviewer, RuleBasedAutoReviewer
-from agentlab.core.file_mutations import FileMutationError, ReadStateCache, prepare_edit, prepare_patch, prepare_write
-from agentlab.core.sandbox import GitWorktreeSandbox
-from agentlab.permissions import PermissionAction, PermissionDecision, PermissionMode, PermissionOutcome, PermissionRisk, PermissionWriteGrant, describe_tool, decide_tool_permission_outcome, effective_permission_policy, permission_context_from_run_config, shell_policy_report, tool_allowlist_allows
-from agentlab.shell_config import shell_config_from_run_config
-from agentlab.shell_policy import ShellAuthorization, ShellExecutionRoute, unsandboxed_retry_permission
-from agentlab.shell_errors import is_shell_unavailable_error, is_worktree_head_missing_error, shell_unavailable_message, shell_unavailable_metadata
-from agentlab.session_runtime import SessionRuntime
+from agentlab.security.auto_reviewer import (
+    AutoClassifierAudit,
+    AutoReviewAction,
+    AutoReviewResult,
+    AutoReviewRisk,
+    ProviderAutoReviewer,
+    RuleBasedAutoReviewer,
+)
+from agentlab.security.models import (
+    PermissionAction,
+    PermissionDecision,
+    PermissionMode,
+    PermissionOutcome,
+    PermissionRisk,
+    PermissionWriteGrant,
+    effective_permission_policy,
+    permission_context_from_run_config,
+)
+from agentlab.security.permissions import (
+    decide_tool_permission_outcome,
+    describe_tool,
+    shell_policy_report,
+    tool_allowlist_allows,
+)
+from agentlab.security.rules import PermissionRuleAction
+from agentlab.session.session import SessionRuntime
+from agentlab.shell.config import shell_config_from_run_config
+from agentlab.shell.policy import ShellAuthorization, ShellExecutionRoute, unsandboxed_retry_permission
 from agentlab.tools import ToolRegistry, ToolResult, ToolStatus
 from agentlab.tools.base import ToolExecutionContext
+from agentlab.workspace.mutations import FileMutationError, ReadStateCache, prepare_edit, prepare_patch, prepare_write
+from agentlab.workspace.worktree import GitWorktreeSandbox
 
 
 def _review_context_message(message: dict[str, Any], *, limit: int) -> dict[str, Any]:
@@ -56,8 +78,9 @@ class PlannedToolCall:
 
 def _session_memory_key(tool_name: str, arguments: dict[str, Any], cwd, *, permission_mode: PermissionMode = PermissionMode.DEFAULT, run_config: AgentRunConfig | None = None) -> str | None:
     if tool_name == "web_fetch":
-        from agentlab.web.config import normalize_host
         from urllib.parse import urlsplit
+
+        from agentlab.web.config import normalize_host
 
         host = normalize_host(urlsplit(str(arguments.get("url") or "")).hostname or "")
         return f"web_fetch:{host}" if host else None
@@ -77,7 +100,7 @@ def _session_memory_key(tool_name: str, arguments: dict[str, Any], cwd, *, permi
         return f"{tool_name}:{normalized}"
     if tool_name == "Bash":
         command = str(arguments.get("command", ""))
-        from agentlab.permissions import shell_policy_report
+        from agentlab.security.permissions import shell_policy_report
 
         report = shell_policy_report(
             command=command,
@@ -239,7 +262,7 @@ class ToolExecutor:
                 tool_call_id=tool_call.id,
             )
             if report.workspace_write:
-                from agentlab.core.file_mutations import snapshot_write_roots
+                from agentlab.workspace.mutations import snapshot_write_roots
 
                 try:
                     snapshot_write_roots(
@@ -348,7 +371,7 @@ class ToolExecutor:
                     field = "file_path" if getattr(args, "file_path", None) else "notebook_path"
                     tool_call.arguments[field] = mapped
                     args = tool.args_model.model_validate(tool_call.arguments)
-        from agentlab.permissions import is_active_plan_path
+        from agentlab.security.permissions import is_active_plan_path
 
         if is_active_plan_path(
             getattr(args, "file_path", ""), mode=self.permission_mode, run_config=self.run_config
@@ -358,7 +381,7 @@ class ToolExecutor:
             return None, None
         try:
             if tool_call.name in {"Write", "Edit", "NotebookEdit"}:
-                from agentlab.tools.workspace_files import WorkspaceFileService
+                from agentlab.workspace.files import WorkspaceFileService
 
                 raw_path = getattr(args, "file_path", None) or getattr(args, "notebook_path", None)
                 raw = Path(raw_path).expanduser()
@@ -688,7 +711,7 @@ class ToolExecutor:
         if decision.approved:
             self._grant_external_write(tool_call, scope="session" if decision.remember == "session" else "once")
         if tool_call.name == "Bash" and decision.approved:
-            from agentlab.shell_analysis import loopback_ports_for_command
+            from agentlab.shell.analysis import loopback_ports_for_command
 
             report = shell_policy_report(
                 command=str(tool_call.arguments.get("command") or ""),
@@ -719,8 +742,9 @@ class ToolExecutor:
                 except Exception:
                     pass
         if tool_call.name == "web_fetch" and decision.approved:
-            from agentlab.shell_proxy import normalize_domain
             from urllib.parse import urlsplit
+
+            from agentlab.shell.proxy import normalize_domain
 
             host = normalize_domain(urlsplit(str(tool_call.arguments.get("url") or "")).hostname or "")
             if host:
@@ -737,7 +761,7 @@ class ToolExecutor:
                 except Exception:
                     pass
                 if decision.remember == "user_web_host":
-                    from agentlab.permission_settings import persist_web_fetch_allowed_domain
+                    from agentlab.security.settings import persist_web_fetch_allowed_domain
 
                     try:
                         persist_web_fetch_allowed_domain(self.cwd, host)
@@ -745,7 +769,7 @@ class ToolExecutor:
                         pass
             return
         if decision.approved and decision.remember in {"user_permission", "project_permission", "local_permission"}:
-            from agentlab.permission_settings import persist_permission_rule
+            from agentlab.security.settings import persist_permission_rule
 
             scope = decision.remember.removesuffix("_permission")
             tool = self.registry.get(tool_call.name)
@@ -861,7 +885,6 @@ class ToolExecutor:
     ) -> ToolResult:
         step.status = "running"
         started_at = monotonic()
-        tool = self.registry.get(tool_call.name)
         ctx = ToolExecutionContext(
             cwd=self.cwd,
             run_id=step.run_id,

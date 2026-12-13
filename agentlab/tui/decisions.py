@@ -16,8 +16,8 @@ from agentlab.core.models import (
     PlanReviewResult,
     SandboxReviewDecision,
 )
-from agentlab.permissions import PermissionDecision
-from agentlab.providers import ToolCall
+from agentlab.providers.base import ToolCall
+from agentlab.security.models import PermissionDecision
 
 
 class DecisionKind(StrEnum):

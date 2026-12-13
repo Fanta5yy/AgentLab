@@ -3,35 +3,37 @@
 from __future__ import annotations
 
 import asyncio
-from collections import Counter
-from dataclasses import replace
-from datetime import datetime, timezone
 import json
-from pathlib import Path
 import shlex
 import shutil
 import sys
+from collections import Counter
+from dataclasses import replace
+from datetime import datetime, timezone
+from pathlib import Path
 from time import monotonic
 from uuid import uuid4
 
 from agentlab.core.agent import CodingAgent
 from agentlab.core.models import AgentRunConfig, ApprovalDecision, PlanDecision, PlanReviewResult, RunBudgetPolicy
-from agentlab.core.subagent import WORKSPACE_READ_TOOLS
 from agentlab.evals.live_eval.budget import MeteredProvider
 from agentlab.evals.live_eval.catalog import LiveCase, LiveCatalog
 from agentlab.evals.live_eval.grading import grade, mechanism_checks
 from agentlab.evals.live_eval.models import AttemptResult, LiveConfig, RunReport
 from agentlab.evals.live_eval.workspace import changes, fixture_digest, git, prepare
 from agentlab.evals.runner import DisabledMcpManager
-from agentlab.model_config import create_provider, load_model_settings, resolve_api_key, selection_for_model
-from agentlab.permissions import PermissionContext, PermissionMode
-from agentlab.session_runtime import SessionRuntime
-from agentlab.shell_config import SandboxFilesystemConfig, ShellConfig
-from agentlab.shell_jobs import ShellJobManager
-from agentlab.shell_sandbox import SeatbeltBackend
+from agentlab.providers.catalog import selection_for_model
+from agentlab.providers.connections import resolve_api_key
+from agentlab.providers.factory import create_provider
+from agentlab.providers.selection import load_model_settings
+from agentlab.security.models import PermissionContext, PermissionMode
+from agentlab.session.session import SessionRuntime
+from agentlab.shell.config import SandboxFilesystemConfig, ShellConfig
+from agentlab.shell.jobs import ShellJobManager
+from agentlab.shell.sandbox import SeatbeltBackend
 from agentlab.storage._atomic import atomic_write_json
+from agentlab.subagents.profiles import WORKSPACE_READ_TOOLS
 from agentlab.tools import create_default_registry
-
 
 TEST_COMMAND = f"{shlex.quote(sys.executable)} -m unittest discover -s tests -v"
 TOOLS = tuple(sorted(WORKSPACE_READ_TOOLS | {"Edit", "Write", "apply_patch", "Bash",

@@ -6,15 +6,13 @@ from typing import Any
 
 import pytest
 
-from agentlab.providers import ProviderResponse
-from agentlab.core.subagent import SubagentSupervisor
 from agentlab.core.models import AgentRunConfig
-from agentlab.session_runtime import SessionRuntime
+from agentlab.providers.base import ProviderResponse
+from agentlab.session.session import SessionRuntime
+from agentlab.subagents.supervisor import SubagentSupervisor
 from agentlab.tools import ToolStatus, create_default_registry
-from agentlab.tools.base import ToolExecutionContext
-from agentlab.tools.base import ToolResult
+from agentlab.tools.base import ToolExecutionContext, ToolResult
 from tests.conftest import FakeMcpManager, FakeProvider, FakeTurn, init_git_repo
-
 
 PLAN_SCHEMA_NAMES = {
     "Edit",
@@ -45,7 +43,7 @@ class HangingProvider(FakeProvider):
 class HangingToolProvider(FakeProvider):
     async def complete(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]], model: str) -> ProviderResponse:
         self.requests.append({"messages": messages, "tools": tools, "model": model})
-        from agentlab.providers import ToolCall
+        from agentlab.providers.base import ToolCall
 
         return ProviderResponse("", [ToolCall("hang-1", "Bash", {"command": "sleep 60"})])
 
@@ -112,7 +110,7 @@ async def test_read_and_write_file_tools(tmp_path: Path, workspace_tool_context:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("target_kind", ["external", "parent_symlink", "child_symlink", "control_path"])
 async def test_worktree_path_mapping_does_not_bypass_guard(tmp_path: Path, target_kind: str) -> None:
-    from agentlab.core.sandbox import GitWorktreeSandbox
+    from agentlab.workspace.worktree import GitWorktreeSandbox
 
     workspace = tmp_path / "workspace"
     workspace.mkdir()
@@ -149,7 +147,7 @@ async def test_worktree_path_mapping_does_not_bypass_guard(tmp_path: Path, targe
 
 
 def test_worktree_path_mapping_only_applies_after_activation(tmp_path: Path) -> None:
-    from agentlab.core.sandbox import GitWorktreeSandbox
+    from agentlab.workspace.worktree import GitWorktreeSandbox
 
     session = SessionRuntime(tmp_path)
     sandbox = GitWorktreeSandbox(cwd=tmp_path, session=session, run_id="inactive")
@@ -399,7 +397,7 @@ async def test_glob_missing_dir_reports_cwd_note(tmp_path: Path) -> None:
 
 @pytest.mark.asyncio
 async def test_read_tool_result_reads_session_spill_and_rejects_escape(tmp_path: Path) -> None:
-    from agentlab.session_runtime import SessionRuntime
+    from agentlab.session.session import SessionRuntime
 
     registry = create_default_registry(tmp_path)
     session = SessionRuntime(tmp_path)
@@ -420,7 +418,7 @@ async def test_read_tool_result_reads_session_spill_and_rejects_escape(tmp_path:
 
 @pytest.mark.asyncio
 async def test_read_tool_result_requires_exact_content_addressed_ref(tmp_path: Path) -> None:
-    from agentlab.session_runtime import SessionRuntime
+    from agentlab.session.session import SessionRuntime
 
     registry = create_default_registry(tmp_path)
     session = SessionRuntime(tmp_path)
@@ -439,7 +437,7 @@ async def test_read_tool_result_requires_exact_content_addressed_ref(tmp_path: P
 
 @pytest.mark.asyncio
 async def test_read_tool_result_routes_transcript_misuse_to_read_artifact(tmp_path: Path) -> None:
-    from agentlab.session_runtime import SessionRuntime
+    from agentlab.session.session import SessionRuntime
 
     registry = create_default_registry(tmp_path)
     session = SessionRuntime(tmp_path)
@@ -464,7 +462,7 @@ async def test_read_tool_result_routes_transcript_misuse_to_read_artifact(tmp_pa
 
 @pytest.mark.asyncio
 async def test_read_artifact_reads_tool_result_and_agent_result(tmp_path: Path) -> None:
-    from agentlab.session_runtime import SessionRuntime
+    from agentlab.session.session import SessionRuntime
 
     registry = create_default_registry(tmp_path)
     session = SessionRuntime(tmp_path)
@@ -490,7 +488,7 @@ async def test_read_artifact_reads_tool_result_and_agent_result(tmp_path: Path) 
 
 @pytest.mark.asyncio
 async def test_read_artifact_rejects_workspace_and_escape_paths(tmp_path: Path) -> None:
-    from agentlab.session_runtime import SessionRuntime
+    from agentlab.session.session import SessionRuntime
 
     registry = create_default_registry(tmp_path)
     session = SessionRuntime(tmp_path)
@@ -522,7 +520,7 @@ async def test_read_file_external_missing_path_returns_kind_error(tmp_path: Path
 
 @pytest.mark.asyncio
 async def test_read_tool_result_defaults_to_context_session(tmp_path: Path) -> None:
-    from agentlab.session_runtime import SessionRuntime
+    from agentlab.session.session import SessionRuntime
 
     registry = create_default_registry(tmp_path)
     session = SessionRuntime(tmp_path)
@@ -568,7 +566,7 @@ def test_bash_schema_uses_millisecond_timeout_bounds(tmp_path: Path) -> None:
 
 @pytest.mark.asyncio
 async def test_bash_spills_long_output_to_artifact(tmp_path: Path) -> None:
-    from agentlab.permissions import PermissionMode
+    from agentlab.security.models import PermissionMode
 
     registry = create_default_registry(tmp_path)
     session = SessionRuntime(tmp_path)
@@ -594,7 +592,7 @@ async def test_bash_spills_long_output_to_artifact(tmp_path: Path) -> None:
 
 @pytest.mark.asyncio
 async def test_bash_timeout_moves_command_to_background(tmp_path: Path) -> None:
-    from agentlab.permissions import PermissionMode
+    from agentlab.security.models import PermissionMode
 
     registry = create_default_registry(tmp_path)
     session = SessionRuntime(tmp_path, storage_home=tmp_path / "session-home")
@@ -627,7 +625,7 @@ async def test_bash_timeout_moves_command_to_background(tmp_path: Path) -> None:
 
 @pytest.mark.asyncio
 async def test_plan_mode_schemas_include_plan_artifact_writers(tmp_path: Path) -> None:
-    from agentlab.permissions import PermissionMode
+    from agentlab.security.models import PermissionMode
 
     registry = create_default_registry(tmp_path)
     names = {schema["function"]["name"] for schema in registry.schemas(PermissionMode.PLAN)}
@@ -637,7 +635,7 @@ async def test_plan_mode_schemas_include_plan_artifact_writers(tmp_path: Path) -
 @pytest.mark.asyncio
 async def test_generic_mcp_tools_follow_manager_availability(tmp_path: Path) -> None:
     from agentlab.mcp.manager import McpToolInfo
-    from agentlab.permissions import PermissionMode
+    from agentlab.security.models import PermissionMode
 
     bare = create_default_registry(tmp_path)
     names = {schema["function"]["name"] for schema in bare.schemas(PermissionMode.DEFAULT)}
@@ -679,7 +677,7 @@ async def test_agent_tool_returns_summary(tmp_path: Path) -> None:
 
 @pytest.mark.asyncio
 async def test_agent_background_returns_running_ref(tmp_path: Path) -> None:
-    from agentlab.core.subagent import AgentWorkerSupervisor
+    from agentlab.subagents.supervisor import AgentWorkerSupervisor
 
     registry = create_default_registry(tmp_path)
     session = SessionRuntime(tmp_path)
@@ -708,7 +706,7 @@ async def test_agent_background_returns_running_ref(tmp_path: Path) -> None:
 
 @pytest.mark.asyncio
 async def test_agent_background_writes_result_and_send_message_joins(tmp_path: Path) -> None:
-    from agentlab.core.subagent import AgentWorkerSupervisor
+    from agentlab.subagents.supervisor import AgentWorkerSupervisor
 
     registry = create_default_registry(tmp_path)
     session = SessionRuntime(tmp_path)
@@ -749,7 +747,7 @@ async def test_agent_background_writes_result_and_send_message_joins(tmp_path: P
 
 @pytest.mark.asyncio
 async def test_task_stop_cancels_background_subagent(tmp_path: Path) -> None:
-    from agentlab.core.subagent import AgentWorkerSupervisor
+    from agentlab.subagents.supervisor import AgentWorkerSupervisor
 
     registry = create_default_registry(tmp_path)
     session = SessionRuntime(tmp_path)
@@ -798,7 +796,7 @@ async def test_task_stop_cancels_background_subagent(tmp_path: Path) -> None:
 
 
 def test_agent_definition_registry_loads_builtin_and_custom_profiles(tmp_path: Path) -> None:
-    from agentlab.core.subagent import load_subagent_registry
+    from agentlab.subagents.profiles import load_subagent_registry
 
     agents_dir = tmp_path / ".agentlab" / "agents"
     agents_dir.mkdir(parents=True)
@@ -873,7 +871,7 @@ async def test_agent_allows_general_purpose_for_independent_research(tmp_path: P
 
 @pytest.mark.asyncio
 async def test_write_capable_agent_times_out_hanging_non_mcp_tool_call(tmp_path: Path) -> None:
-    from agentlab.permissions import PermissionMode
+    from agentlab.security.models import PermissionMode
 
     init_git_repo(tmp_path)
     (tmp_path / ".agentlab" / "agents").mkdir(parents=True)
@@ -998,7 +996,7 @@ async def test_ask_user_question_multiple_and_multi_select(tmp_path: Path) -> No
 
 @pytest.mark.asyncio
 async def test_task_tools_create_update_list_and_get(tmp_path: Path) -> None:
-    from agentlab.session_runtime import SessionRuntime
+    from agentlab.session.session import SessionRuntime
 
     registry = create_default_registry(tmp_path)
     session = SessionRuntime(tmp_path)
@@ -1101,7 +1099,7 @@ async def test_task_owner_can_be_assigned_to_subagent(tmp_path: Path) -> None:
 
 @pytest.mark.asyncio
 async def test_task_dependency_validation_rejects_self_and_known_cycles(tmp_path: Path) -> None:
-    from agentlab.session_runtime import SessionRuntime
+    from agentlab.session.session import SessionRuntime
 
     registry = create_default_registry(tmp_path)
     session = SessionRuntime(tmp_path)
@@ -1136,7 +1134,7 @@ async def test_unknown_dependency_is_rejected(tmp_path: Path) -> None:
 
 @pytest.mark.asyncio
 async def test_task_completion_allows_missing_evidence(tmp_path: Path) -> None:
-    from agentlab.session_runtime import SessionRuntime
+    from agentlab.session.session import SessionRuntime
 
     registry = create_default_registry(tmp_path)
     session = SessionRuntime(tmp_path)
@@ -1307,7 +1305,7 @@ async def test_read_dedup_does_not_fire_after_write(tmp_path: Path, workspace_to
 
 @pytest.mark.asyncio
 async def test_read_dedup_does_not_fire_after_compaction(tmp_path: Path, workspace_tool_context: ToolExecutionContext) -> None:
-    from agentlab.core.file_mutations import ReadStateCache
+    from agentlab.workspace.mutations import ReadStateCache
 
     registry = create_default_registry(tmp_path)
     doc = tmp_path / "doc.txt"

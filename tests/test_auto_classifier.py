@@ -4,9 +4,17 @@ import pytest
 
 from agentlab.core.models import AgentRunConfig
 from agentlab.core.tool_executor import ToolExecutor
-from agentlab.permissions import PermissionAction, PermissionContext, PermissionDecision, PermissionMode, PermissionOutcome, PermissionRisk, shell_policy_report
-from agentlab.providers import ToolCall
-from agentlab.session_runtime import SessionRuntime
+from agentlab.providers.base import ToolCall
+from agentlab.security.models import (
+    PermissionAction,
+    PermissionContext,
+    PermissionDecision,
+    PermissionMode,
+    PermissionOutcome,
+    PermissionRisk,
+)
+from agentlab.security.permissions import shell_policy_report
+from agentlab.session.session import SessionRuntime
 from agentlab.tools import create_default_registry
 from tests.conftest import FakeProvider, FakeTurn
 

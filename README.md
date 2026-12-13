@@ -182,7 +182,7 @@ TUI 内的基本交互：
 
 ## 权限模型
 
-权限判定全部集中在 `agentlab/permissions.py`，不会散落在各个工具实现里。用户可见的模式只有四种：
+权限判定全部集中在 `agentlab/security/permissions.py`，不会散落在各个工具实现里。用户可见的模式只有四种：
 
 | 模式 | 行为 |
 |---|---|
@@ -286,7 +286,7 @@ Subagent 的生命周期记录包含 `run_generation`、`context_mode`、模型/
 
 子代理上下文标注自身身份，协作状态列表只列出其他 worker，避免把自己的 transcript 当成外部证据。需要补查另一代理的完整记录时，用 `read_artifact` 读取精确 transcript 引用；`read_tool_result` 只读取工具输出 artifact。
 
-状态层设计的教材式总览见 [`notes/06-Subagent与协作/06-Tasks-Plan-Goal-Teams状态层设计.md`](notes/06-Subagent与协作/06-Tasks-Plan-Goal-Teams状态层设计.md)。Task、Plan、Goal、长任务调度、运行账本、并行协作和 TUI 恢复的专题说明分别见 `notes/01-核心机制/03-Plan-Mode-设计.md`、`notes/01-核心机制/02-目标驱动运行控制.md`、`notes/06-Subagent与协作/05-Task-List-与验收机制设计.md`、`notes/06-Subagent与协作/11-长任务自动调度闭环.md`、`notes/01-核心机制/09-运行账本、预算策略与长任务-v11.md`、`notes/06-Subagent与协作/02-显式并行-Subagents-设计.md` 和 `notes/06-Subagent与协作/07-In-process子代理面板与会话切换设计.md`。
+状态层设计的教材式总览见 [`notes/06-Subagent与协作/06-Tasks-Plan-Goal-Teams状态层设计.md`](notes/06-Subagent与协作/06-Tasks-Plan-Goal-Teams状态层设计.md)。Task、Plan、Goal、长任务调度、运行账本、并行协作和 TUI 恢复的专题说明分别见 `notes/01-核心机制/03-Plan-Mode-设计.md`、`notes/01-核心机制/02-目标驱动运行控制.md`、`notes/06-Subagent与协作/05-Task-List-与验收机制设计.md`、`notes/06-Subagent与协作/11-长任务自动调度闭环.md`、`notes/01-核心机制/08-运行账本、预算策略与长任务-v11.md`、`notes/06-Subagent与协作/02-显式并行-Subagents-设计.md` 和 `notes/06-Subagent与协作/07-In-process子代理面板与会话切换设计.md`。
 
 主代理不再使用 Git worktree 作为编辑前提。非 Git、没有 `HEAD`、目标文件带未提交改动都可以正常编辑；安全性由读取凭证、CAS 和 transaction 保证。Git worktree 只保留给后台 coding subagent 生成候选改动，位置在用户 session 数据目录而非项目 `.agentlab/`。候选采纳时会重验启动基线，再通过主文件事务做原子提交、字节/mode 保留和失败回滚。
 
@@ -360,32 +360,71 @@ agentlab cleanup-legacy --cwd /path/to/workspace --migrate-mcp --delete --yes
 
 ## 项目结构
 
+建议先读一次请求的主线，再按需进入工具、权限和会话实现。这里有三个生命周期不同的对象。
+
+| 对象 | 管什么 | 从哪里读起 |
+| --- | --- | --- |
+| `AgentLabRuntime` | 一个工作区、一个活动会话。接收输入、协调调度、切换会话、关闭资源 | [runtime/engine.py](agentlab/runtime/engine.py) |
+| `CodingAgent` | 持有执行依赖。每次 `run()` 进入主循环，直到回答、暂停、取消或异常 | [core/agent.py](agentlab/core/agent.py) → [core/loop.py](agentlab/core/loop.py) |
+| `SessionRuntime` | 为一个会话组合存储，提供消息、计划、任务、变更和恢复视图 | [session/session.py](agentlab/session/session.py) → [storage/transcript.py](agentlab/storage/transcript.py) |
+
 ```text
 agentlab/
-  cli.py                # Typer 入口，负责启动 TUI
-  session_runtime.py     # 组合 Session v11、Transaction、Checkpoint、Shell Job，提供运行时视图
-  env.py                 # .env 多路径加载
-  config.py              # 默认模型、上下文窗口等全局常量
-  permissions.py         # 集中式权限判定
-  permission_settings.py # settings.json 加载与合并
-  skills.py               # Skill 发现、校验、渲染
-  hooks.py                # Hook 协议与已接入的压缩生命周期回调
-  shell_*.py              # AST、权限报告、环境、Seatbelt、域名代理和后台 Job
-  core/                    # Agent Loop、compaction 子系统、工具执行、Subagent、Sandbox
-    compaction/            # budget、micro/full compact、restore、coordinator
-  storage/                 # Session v11：transcript、task、plan、artifact、transaction、checkpoint、运行账本
-  providers/               # LLM Provider 抽象与实现（OpenAI/Custom Responses、DeepSeek）
-  tools/                   # 内置工具与 ToolRegistry
-  tui/                     # Textual 全屏界面：state / reducer / widgets / commands
-  mcp/                     # MCP 配置与连接管理
-  web/                     # web_search / web_fetch 的底层实现
-  evals/                   # Runtime 确定性评测、SWE-bench 与 legacy 实验
-
-tests/                     # pytest 测试套件
-notes/                     # 中文设计笔记（本地保留，默认不提交）
+  cli.py                  # 解析参数，选择会话，启动终端
+  tui/                    # 输入、审批、命令和渲染
+    handlers/             # 斜杠命令按会话、配置、上下文、作业和回滚分组
+    reducers/  widgets/   # 更新界面状态、渲染控件
+  runtime/                # 单会话入口、输入队列、后台通知、调度、Goal 续跑
+  core/                   # 主循环、流式请求、工具批次、预算与停止判断
+  context/                # 请求组装、提示词、压缩和压缩后恢复
+  subagents/              # 角色定义、子循环、监督、交接与恢复
+  tools/                  # 参数和执行契约、注册表、默认工具集、具体实现
+    files/                # Read、搜索、编辑、补丁
+  workspace/              # 文件快照、变更准备、差异预览和独立工作树
+  security/               # 权限判定、规则、路径边界、自动审批和网络策略
+  shell/                  # 命令分析、环境、沙盒、代理和后台进程
+  session/                # 会话视图、账本、协作、压缩记录与回滚
+  storage/                # JSONL、任务、计划、产物、事务和检查点的读写
+  providers/              # 连接与凭据、模型目录、选择、工厂和协议实现
+  config/  extensions/    # 默认值与环境变量、Skills 与 Hooks
+  mcp/  web/              # MCP 客户端和网络检索
+  evals/                  # 确定性评测、SWE-bench 和历史评测
+tests/                    # 含独立的 runtime/、tui/ 和架构约束测试
+notes/                    # 本地中文设计笔记，默认不纳入 Git
 ```
 
-依赖方向大致是：`CLI/TUI → SessionRuntime + CodingAgent → ContextManager / ToolRegistry / PermissionService / Provider / Storage`，`storage` 不反向依赖 `tui` 或 `providers`。
+### 一条输入怎样变成回复
+
+1. TUI 展开文件提及，提交 `PromptSubmission`。[调度代码](agentlab/runtime/dispatch.py) 依次取出输入，后台子代理结束通知按 ID 合并。会话任务也要取得同一把执行锁。
+2. 运行时创建本轮账本。`CodingAgent.run()` 按需组装上下文，请求模型。模型给出工具调用时，[工具批次](agentlab/core/tool_batch.py) 协调准备、审批、执行和结果回填，具体操作交给 [ToolExecutor](agentlab/core/tool_executor.py)。
+3. 收到最终文本后，主循环按停止策略结束或继续。若活动目标还需检查，[Goal 逻辑](agentlab/runtime/goals.py) 沿用本轮预算。下一次独立输入会创建新账本。
+4. 会话层保存可恢复的事实。TUI 通过 [事件适配](agentlab/tui/adapters.py) 和 [状态更新](agentlab/tui/events.py) 显示进度。流式增量和排队草稿不会各自成为可恢复消息。
+
+### 在 Python 中运行一次
+
+```python
+import asyncio
+from pathlib import Path
+
+from agentlab.runtime import AgentLabRuntime
+from agentlab.security.models import PermissionMode
+
+
+async def main():
+    runtime = AgentLabRuntime(cwd=Path.cwd(), permission_mode=PermissionMode.DEFAULT)
+    try:
+        result = await runtime.run_prompt("阅读 README，总结项目入口。")
+        print(result.final_text)
+    finally:
+        await runtime.close()
+
+
+asyncio.run(main())
+```
+
+示例使用本机模型配置，会发起真实模型请求。需要人工确认的操作在未提供审批回调时默认拒绝。`run_prompt()` 等待本次结果，忙时抛出 `RuntimeBusyError`。需要排队时用 `await runtime.submit(submission)`，返回 `launched` 或 `queued` 只表示接收状态。队列保存在进程内，退出或换会话会清空。
+
+当前运行时只管理一个活动会话，不提供跨工作区调度、常驻服务或远程通信。重构调整了 Python 内部导入路径，CLI 和会话 v11 格式保持不变。本地阅读可从 `notes/00-总览/01-架构总览.md` 和 `notes/01-核心机制/09-单会话运行时与调度设计.md` 开始。
 
 ---
 
@@ -548,6 +587,8 @@ uv sync --extra dev
 uv run pytest tests/test_agent.py -q
 uv run pytest tests/test_tools.py -q
 uv run pytest tests/test_permissions.py -q
+uv run pytest tests/runtime tests/test_architecture.py -q
+uv run pytest tests/tui -q
 
 # 全量测试
 uv run pytest -q
@@ -558,7 +599,7 @@ uv run agentlab --help
 
 测试基于 `pytest` + `pytest-asyncio`（`asyncio_mode = auto`），TUI 部分包含基于 SVG 的界面快照测试（`tests/tui/`、`tests/snapshots/`）。
 
-欢迎提 Issue 和 PR。这个项目的代码风格偏向「模块边界清晰、职责单一」：新增能力优先扩展现有抽象（`core` / `providers` / `tools` / `tui` / `permissions`），而不是直接在 TUI 或 CLI 里堆业务逻辑。
+欢迎提 Issue 和 PR。这个项目的代码风格偏向「模块边界清晰、职责单一」：新增能力优先扩展现有抽象（`core` / `providers` / `tools` / `tui` / `security` / `runtime`），而不是直接在 TUI 或 CLI 里堆业务逻辑。
 
 ---
 

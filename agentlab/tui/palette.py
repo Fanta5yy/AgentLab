@@ -96,3 +96,12 @@ def palette_for_name(name: ThemeName, resolved: ThemeMode = ThemeMode.DARK) -> S
 
 def palette_for(state: AppState) -> SemanticPalette:
     return palette_for_name(state.theme.name, state.theme.resolved)
+
+
+THEME_DETAILS: dict[ThemeName, tuple[str, str]] = {
+    ThemeName.CLAUDE: ("Absolutely", "warm graphite with a restrained terracotta accent"),
+    ThemeName.CODEX: ("Gippity", "near-black with OpenAI green"),
+    ThemeName.OPENCODE: ("Sesame", "neutral charcoal with amber and blue"),
+    ThemeName.DRACULA: ("Dracula", "the familiar violet, cyan, and pink palette"),
+    ThemeName.KIMI: ("Moonlit", "midnight blue with cool cyan highlights"),
+}

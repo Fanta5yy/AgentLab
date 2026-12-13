@@ -5,9 +5,8 @@ import sys
 from pathlib import Path
 
 from agentlab.evals.runtime_eval.support import approve, call, config, deny, init_repo, require, run_calls
-from agentlab.shell_config import SandboxFilesystemConfig, ShellConfig
-from agentlab.shell_sandbox import SeatbeltBackend
-
+from agentlab.shell.config import SandboxFilesystemConfig, ShellConfig
+from agentlab.shell.sandbox import SeatbeltBackend
 
 CASES = (
     "workspace_read", "workspace_write", "git_status", "project_tests",

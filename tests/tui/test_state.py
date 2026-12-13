@@ -4,12 +4,14 @@ from io import StringIO
 
 from rich.console import Console
 
-from agentlab.session_runtime import SessionEvent
+from agentlab.session.models import SessionEvent
 from agentlab.tui import events as tui_events
-from agentlab.tui.components import TranscriptEntryWidget
-from agentlab.tui.events import adapt_runtime_event, adapt_session_event, entry_is_hidden_by_group, reduce_event
+from agentlab.tui.adapters import adapt_runtime_event, adapt_session_event
+from agentlab.tui.events import reduce_event
+from agentlab.tui.reducers.activity import entry_is_hidden_by_group
 from agentlab.tui.renderers import default_tool_renderers
 from agentlab.tui.state import AppState, TranscriptEntry, TranscriptKind
+from agentlab.tui.widgets.transcript import TranscriptEntryWidget
 
 
 def _render_text(renderable: object) -> str:

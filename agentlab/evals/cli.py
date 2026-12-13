@@ -8,11 +8,10 @@ from typing import Optional
 
 import typer
 
-from agentlab.config import DEFAULT_MODEL
+from agentlab.config.defaults import DEFAULT_MODEL
 from agentlab.evals.models import AttemptResult
 from agentlab.evals.runner import EvalRunner
 from agentlab.evals.swebench.cli import app as swebench_app
-
 
 app = typer.Typer(
     name="agentlab-eval",

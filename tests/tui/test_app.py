@@ -13,21 +13,41 @@ from rich.console import Console
 from textual.containers import VerticalScroll
 from textual.widgets import Input, Static
 
-from agentlab.core.diff import build_diff_set, build_file_diff
 from agentlab.core.models import AgentEvent
-from agentlab.model_config import CredentialResolution, OPENAI_PROVIDER_ID
-from agentlab.shell_analysis import ShellParserDiagnostic
-from agentlab.session_runtime import RewindCandidate, SessionEvent, SessionRuntime
+from agentlab.providers.base import ProviderResponse
+from agentlab.providers.connections import OPENAI_PROVIDER_ID, CredentialResolution
+from agentlab.runtime.dispatch import PromptSubmission, QueueItem
+from agentlab.session.models import RewindCandidate, SessionEvent
+from agentlab.session.session import SessionRuntime
+from agentlab.shell.analysis import ShellParserDiagnostic
 from agentlab.storage import PromptHistoryStore, StoragePaths
+from agentlab.tui.adapters import Region
 from agentlab.tui.app import AgentLabApp
-from agentlab.providers import ProviderResponse
-from agentlab.tui.components import AgentPanel, ActivityPane, CompletionMenu, PromptEditor, PromptFrame, TranscriptEntryWidget, TranscriptView, TwoLineFooter, WorkspacePane, _render_compaction_complete_divider, _render_compaction_progress_divider, compact_progress_for_state, compact_progress_percent
-from agentlab.tui.decisions import DecisionKind
-from agentlab.tui.events import Region
 from agentlab.tui.controllers import PromptHistoryNavigator
-from agentlab.tui.palette import palette_for
+from agentlab.tui.decisions import DecisionKind
+from agentlab.tui.handlers import jobs, rewind
 from agentlab.tui.overlays import SecondaryOverlayHost
-from agentlab.tui.state import AgentViewState, AppState, ComposerMode, CompactionProgressState, PromptSubmission, QueueItem, ThemeName, TranscriptKind
+from agentlab.tui.palette import palette_for
+from agentlab.tui.state import (
+    AgentViewState,
+    AppState,
+    CompactionProgressState,
+    ComposerMode,
+    ThemeName,
+    TranscriptKind,
+)
+from agentlab.tui.widgets.activity import ActivityPane
+from agentlab.tui.widgets.composer import PromptEditor, PromptFrame
+from agentlab.tui.widgets.panes import AgentPanel, CompletionMenu, TwoLineFooter, WorkspacePane
+from agentlab.tui.widgets.transcript import (
+    TranscriptEntryWidget,
+    TranscriptView,
+    _render_compaction_complete_divider,
+    _render_compaction_progress_divider,
+    compact_progress_for_state,
+    compact_progress_percent,
+)
+from agentlab.workspace.diff import build_diff_set, build_file_diff
 from tests.conftest import FakeProvider, FakeTurn
 
 
@@ -55,7 +75,7 @@ async def test_app_mounts_kimi_ordered_shell_and_submits_prompt(tmp_path: Path) 
 @pytest.mark.asyncio
 async def test_missing_provider_key_is_reported_inside_tui(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
-        "agentlab.tui.runtime.resolve_api_key",
+        "agentlab.runtime.engine.resolve_api_key",
         lambda *_args, **_kwargs: CredentialResolution(None, "missing"),
     )
     app = AgentLabApp(cwd=tmp_path)
@@ -100,7 +120,7 @@ async def test_shell_parser_diagnostic_is_shown_at_startup_and_in_doctor(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
-        "agentlab.tui.app.shell_parser_diagnostic",
+        "agentlab.shell.analysis.shell_parser_diagnostic",
         lambda: ShellParserDiagnostic("tree_sitter_bash", False, "tree_sitter_unavailable"),
     )
     app = AgentLabApp(cwd=tmp_path, provider=FakeProvider([]))
@@ -112,7 +132,7 @@ async def test_shell_parser_diagnostic_is_shown_at_startup_and_in_doctor(
         assert "Shell AST parser unavailable" in secondary.render().plain
         assert not any("Shell AST parser is unavailable" in entry.content for entry in app.state.transcript.entries.values())
 
-        await app._cmd_doctor("")
+        assert await app.commands.execute("/doctor")
         doctor_messages = [entry.content for entry in app.state.transcript.entries.values()]
         assert any("shell AST parser: unavailable (tree_sitter_unavailable); run uv sync" in message for message in doctor_messages)
         assert any(
@@ -214,7 +234,7 @@ async def test_fresh_session_renders_two_column_welcome_panel(tmp_path: Path) ->
 
 @pytest.mark.asyncio
 async def test_shift_tab_uses_claude_code_mode_labels_and_colors(tmp_path: Path) -> None:
-    from agentlab.permissions import PermissionMode
+    from agentlab.security.models import PermissionMode
 
     app = AgentLabApp(cwd=tmp_path, model="test-model", provider=FakeProvider([]), permission_mode=PermissionMode.DEFAULT)
     async with app.run_test(size=(100, 30)) as pilot:
@@ -244,7 +264,7 @@ async def test_theme_picker_lists_named_themes_and_applies_selection(tmp_path: P
     app = AgentLabApp(cwd=tmp_path, provider=FakeProvider([]))
 
     async with app.run_test() as pilot:
-        await app._cmd_theme("")
+        assert await app.commands.execute("/theme")
         await pilot.pause()
         overlay = app.query_one(SecondaryOverlayHost)
         assert overlay.active
@@ -254,7 +274,7 @@ async def test_theme_picker_lists_named_themes_and_applies_selection(tmp_path: P
         await pilot.pause()
 
         for name in ThemeName:
-            await app._cmd_theme(name.value)
+            assert await app.commands.execute("/theme " + name.value)
             assert app.tui_config.theme == name
             assert app.state.theme.name == name
             assert app.theme == f"agentlab-{name.value}"
@@ -270,7 +290,7 @@ async def test_theme_picker_previews_then_reverts_or_commits_every_theme_setting
     original_syntax = app.tui_config.syntax_highlighting
 
     async with app.run_test() as pilot:
-        await app._cmd_theme("")
+        assert await app.commands.execute("/theme")
         await pilot.press("down")
         await pilot.press("ctrl+t")
         await pilot.pause()
@@ -284,7 +304,7 @@ async def test_theme_picker_previews_then_reverts_or_commits_every_theme_setting
         assert app.state.theme.name == original_theme
         assert app.state.theme.syntax_highlighting == original_syntax
 
-        await app._cmd_theme("")
+        assert await app.commands.execute("/theme")
         await pilot.press("down")
         await pilot.press("ctrl+t")
         await pilot.press("enter")
@@ -299,10 +319,10 @@ async def test_config_syntax_toggle_persists_and_refreshes_theme_state(tmp_path:
     app = AgentLabApp(cwd=tmp_path, provider=FakeProvider([]))
 
     async with app.run_test():
-        await app._cmd_config("syntax off")
+        assert await app.commands.execute("/config syntax off")
         assert not app.tui_config.syntax_highlighting
         assert not app.state.theme.syntax_highlighting
-        await app._cmd_config("syntax on")
+        assert await app.commands.execute("/config syntax on")
         assert app.tui_config.syntax_highlighting
         assert app.state.theme.syntax_highlighting
 
@@ -348,11 +368,11 @@ async def test_live_and_agent_panes_render_semantic_activity_without_workspace_d
 async def test_dock_agents_option_is_removed_and_task_options_still_work(tmp_path: Path) -> None:
     app = AgentLabApp(cwd=tmp_path, provider=FakeProvider([]))
     async with app.run_test():
-        await app._cmd_dock("agents")
+        await jobs.cmd_dock(app, "agents")
         system_entries = [entry for entry in app.state.transcript.entries.values() if entry.id.startswith("system:")]
         assert system_entries[-1].content == "usage: /dock tasks|all|none|toggle"
 
-        await app._cmd_dock("all")
+        await jobs.cmd_dock(app, "all")
         assert app.state.workspace.pane_visible
         assert app.state.workspace.tasks_expanded
 
@@ -407,7 +427,7 @@ async def test_agent_panel_navigates_routes_child_input_and_retains_viewed_termi
         await pilot.press("enter")
         assert sent == [("agent-1", "Prioritize README.md")]
 
-        await app._on_runtime_event("agent_finished", {**base, "status": "ok", "summary": "Done"})
+        await app.runtime.emit("agent_finished", {**base, "status": "ok", "summary": "Done"})
         assert panel.display
         assert "completed" in panel.render().plain
         assert app.state.navigation.view == "agent"
@@ -912,14 +932,14 @@ async def test_compact_completion_stays_visible_through_the_100_percent_hold(
         widget = app.query_one(TranscriptView).widgets["compaction:compact-1"]
 
         monkeypatch.setattr(
-            "agentlab.tui.components.monotonic",
+            "agentlab.tui.widgets.transcript.monotonic",
             lambda: progress.completion_visible_until - 0.01,
         )
         widget._refresh_compaction_presentation()
         assert "100%" in widget._render_entry(app.state.transcript.entries["compaction:compact-1"]).plain
 
         monkeypatch.setattr(
-            "agentlab.tui.components.monotonic",
+            "agentlab.tui.widgets.transcript.monotonic",
             lambda: progress.completion_visible_until + 0.01,
         )
         widget._refresh_compaction_presentation()
@@ -980,13 +1000,13 @@ async def test_manual_compact_runs_in_background_and_renders_claude_style_progre
     async with app.run_test(size=(100, 28)) as pilot:
         app.store.append_message({"role": "user", "content": "old request"})
         app.store.append_message({"role": "assistant", "content": "old response"})
-        await app._cmd_compact("")
+        assert await app.commands.execute("/compact")
         await asyncio.wait_for(provider.entered.wait(), timeout=1)
         assert app.current_task is not None
         assert app.runtime.busy
         assert app.state.live.compaction is not None
 
-        monkeypatch.setattr("agentlab.tui.components.monotonic", lambda: 1_007.5)
+        monkeypatch.setattr("agentlab.tui.widgets.transcript.monotonic", lambda: 1_007.5)
         compaction_id = app.state.live.compaction.compaction_id
         widget = app.query_one(TranscriptView).widgets[f"compaction:{compaction_id}"]
         rendered = widget._render_entry(app.state.transcript.entries[f"compaction:{compaction_id}"]).plain
@@ -1046,8 +1066,8 @@ async def test_decision_replaces_composer_and_restores_draft_focus(tmp_path: Pat
 
 @pytest.mark.asyncio
 async def test_question_panel_renders_questions_array(tmp_path: Path) -> None:
-    from agentlab.tui.components import DecisionPanel, _question_payloads
     from agentlab.tui.decisions import DecisionRequest
+    from agentlab.tui.widgets.decisions import DecisionPanel, _question_payloads
 
     payload = {
         "questions": [
@@ -1093,8 +1113,8 @@ async def test_question_panel_renders_questions_array(tmp_path: Path) -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("key", ["1", "enter"])
 async def test_question_keyboard_answers_all_questions_and_resumes_agent(tmp_path: Path, key: str) -> None:
-    from agentlab.providers import ToolCall
-    from agentlab.tui.components import DecisionPanel
+    from agentlab.providers.base import ToolCall
+    from agentlab.tui.widgets.decisions import DecisionPanel
 
     questions = [
         {"question": text, "options": [{"label": first}, {"label": "Other"}]}
@@ -1132,8 +1152,9 @@ async def test_question_keyboard_answers_all_questions_and_resumes_agent(tmp_pat
 
 @pytest.mark.asyncio
 async def test_question_custom_answer_keeps_digits_and_continues_to_next_question(tmp_path: Path) -> None:
-    from agentlab.tui.components import DecisionPanel
     from textual.widgets import TextArea
+
+    from agentlab.tui.widgets.decisions import DecisionPanel
 
     app = AgentLabApp(cwd=tmp_path, provider=FakeProvider([]))
     async with app.run_test(size=(100, 35)) as pilot:
@@ -1160,7 +1181,7 @@ async def test_question_custom_answer_keeps_digits_and_continues_to_next_questio
 
 @pytest.mark.asyncio
 async def test_question_multiselect_and_back_preserve_answers(tmp_path: Path) -> None:
-    from agentlab.tui.components import DecisionPanel
+    from agentlab.tui.widgets.decisions import DecisionPanel
 
     app = AgentLabApp(cwd=tmp_path, provider=FakeProvider([]))
     async with app.run_test() as pilot:
@@ -1225,8 +1246,8 @@ async def test_transcript_refresh_serializes_mounts_when_visible_rows_change(tmp
 
 @pytest.mark.asyncio
 async def test_model_entering_plan_updates_runtime_footer_and_can_switch_back_to_auto(tmp_path: Path) -> None:
-    from agentlab.providers import ToolCall
-    from agentlab.permissions import PermissionMode
+    from agentlab.providers.base import ToolCall
+    from agentlab.security.models import PermissionMode
 
     app = AgentLabApp(cwd=tmp_path, provider=FakeProvider([
         FakeTurn(tool_calls=[ToolCall("plan", "EnterPlanMode", {})]), FakeTurn(content="plan ready"),
@@ -1308,7 +1329,7 @@ async def test_background_completions_are_batched_without_creating_user_entries(
     app = AgentLabApp(cwd=tmp_path, provider=FakeProvider([FakeTurn(content="Processed completed workers.")]))
     async with app.run_test() as pilot:
         for agent_id in ("agent-1", "agent-2"):
-            await app._on_runtime_event(
+            await app.runtime.emit(
                 "agent_finished",
                 {
                     "run_id": "parent",
@@ -1321,7 +1342,7 @@ async def test_background_completions_are_batched_without_creating_user_entries(
             )
         for _ in range(30):
             await pilot.pause(0.05)
-            if app.current_task is None and not app._background_completions:
+            if app.current_task is None and not app.runtime.dispatch.pending:
                 break
 
         notifications = [
@@ -1363,7 +1384,7 @@ async def test_background_completion_debounce_includes_late_same_burst_worker(tm
     app = AgentLabApp(cwd=tmp_path, provider=FakeProvider([FakeTurn(content="Processed completed workers.")]))
     async with app.run_test() as pilot:
         for agent_id in ("agent-1", "agent-2"):
-            await app._on_runtime_event(
+            await app.runtime.emit(
                 "agent_finished",
                 {"agent_id": agent_id, "agent_name": "research", "background": True, "status": "ok"},
             )
@@ -1379,7 +1400,7 @@ async def test_background_completion_debounce_includes_late_same_burst_worker(tm
 
         for _ in range(20):
             await pilot.pause(0.05)
-            if app.current_task is None and not app._background_completions:
+            if app.current_task is None and not app.runtime.dispatch.pending:
                 break
 
         notification = next(
@@ -1394,32 +1415,20 @@ async def test_background_completion_debounce_includes_late_same_burst_worker(tm
 async def test_background_completion_waits_for_queued_user_submission(tmp_path: Path) -> None:
     app = AgentLabApp(cwd=tmp_path, provider=FakeProvider([FakeTurn(content="User request handled."), FakeTurn(content="Background handled.")]))
     async with app.run_test() as pilot:
-        app.state.queue.items.append(QueueItem(PromptSubmission("user request", "user request")))
-        await app._on_runtime_event(
-            "agent_finished",
-            {
-                "agent_id": "agent-1",
-                "agent_name": "research",
-                "background": True,
-                "status": "ok",
-                "result": {"headline": "done"},
-            },
-        )
-        await pilot.pause(0.55)
-
-        assert app._background_completions
-        assert not [
-            message
-            for message in app.store.messages()
-            if message.get("metadata", {}).get("source") == "background_agent_notification"
-        ]
-
-        app.state.queue.items.clear()
-        assert await app._launch_background_notification_if_idle()
-        for _ in range(20):
+        async with app.runtime.turn():
+            assert await app.submissions.submit("user request") == "queued"
+            await app.runtime.emit("agent_finished", {
+                "agent_id": "agent-1", "agent_name": "research", "background": True,
+                "status": "ok", "result": {"headline": "done"},
+            })
+            await pilot.pause(0.55)
+            assert app.runtime.dispatch.pending
+            assert not app.store.messages()
+        for _ in range(30):
             await pilot.pause(0.05)
-            if app.current_task is None:
+            if app.current_task is None and not app.runtime.dispatch.pending:
                 break
+        assert app.store.messages()[0]["content"] == "user request"
 
         assert any(
             message.get("metadata", {}).get("source") == "background_agent_notification"
@@ -1434,16 +1443,16 @@ async def test_session_switch_clears_old_background_completion_mailbox(tmp_path:
     target.close()
     app = AgentLabApp(cwd=tmp_path, provider=FakeProvider([]))
     async with app.run_test() as pilot:
-        await app._on_runtime_event(
+        await app.runtime.emit(
             "agent_finished",
             {"agent_id": "agent-1", "agent_name": "research", "background": True, "status": "ok"},
         )
-        await app._cmd_resume(target.session_id)
+        assert await app.commands.execute("/resume " + target.session_id)
         await pilot.pause()
 
         assert app.store.session_id == target.session_id
-        assert not app._background_completions
-        assert app._completion_flush_task is None
+        assert not app.runtime.dispatch.pending
+        assert app.runtime.dispatch._timer is None
 
 
 @pytest.mark.asyncio
@@ -1501,7 +1510,7 @@ async def test_new_alias_creates_a_fresh_session_without_completion_enter(tmp_pa
 async def test_rename_without_title_returns_focus_to_command_input(tmp_path: Path) -> None:
     app = AgentLabApp(cwd=tmp_path, provider=FakeProvider([]))
     async with app.run_test() as pilot:
-        await app._cmd_rename("")
+        assert await app.commands.execute("/rename")
         await pilot.pause()
         assert app.query_one(PromptEditor).text == "/rename "
         assert app.query_one(PromptEditor).has_focus
@@ -1542,13 +1551,13 @@ async def test_conversation_rewind_prefills_the_composer_without_submitting(
     app = AgentLabApp(cwd=tmp_path, provider=FakeProvider([]))
     calls: list[tuple[str, str]] = []
 
-    async def rewind(target: str, *, mode: str) -> dict[str, object]:
+    async def fake_rewind(target: str, *, mode: str) -> dict[str, object]:
         calls.append((target, mode))
         return {"checkpoint_id": target, "transaction_id": "", "replay_input": replay_input}
 
-    monkeypatch.setattr(app.runtime, "rewind", rewind)
+    monkeypatch.setattr(app.runtime, "rewind", fake_rewind)
     async with app.run_test() as pilot:
-        await app._run_rewind("checkpoint-1", mode)
+        await rewind.run_rewind(app, "checkpoint-1", mode)
         await pilot.pause()
 
         editor = app.query_one(PromptEditor)
@@ -1564,12 +1573,12 @@ async def test_conversation_rewind_prefills_the_composer_without_submitting(
 async def test_code_only_rewind_does_not_prefill_the_composer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     app = AgentLabApp(cwd=tmp_path, provider=FakeProvider([]))
 
-    async def rewind(target: str, *, mode: str) -> dict[str, object]:
+    async def fake_rewind(target: str, *, mode: str) -> dict[str, object]:
         return {"checkpoint_id": target, "transaction_id": "", "replay_input": "must stay hidden"}
 
-    monkeypatch.setattr(app.runtime, "rewind", rewind)
+    monkeypatch.setattr(app.runtime, "rewind", fake_rewind)
     async with app.run_test() as pilot:
-        await app._run_rewind("checkpoint-1", "code")
+        await rewind.run_rewind(app, "checkpoint-1", "code")
         await pilot.pause()
 
         assert app.query_one(PromptEditor).text == ""
@@ -1612,7 +1621,7 @@ async def test_rewind_candidates_and_scope_match_claude_code_menu(tmp_path: Path
             "Never mind",
         ]
 
-        await app._select_rewind_action("summarize")
+        await rewind.select_rewind_action(app, "summarize")
         for _ in range(20):
             await pilot.pause(0.05)
             if app.current_task is None:
@@ -1627,7 +1636,7 @@ async def test_rewind_without_code_changes_hides_code_scopes(tmp_path: Path, mon
     candidate = RewindCandidate("cp-1", "m-1", "e-1", "inspect", "2026-01-01T00:00:00Z", 0, 0, 0, 0, False)
     monkeypatch.setattr(app.runtime, "list_rewind_candidates", lambda: [candidate])
     async with app.run_test() as pilot:
-        await app._open_rewind_candidates()
+        await rewind.open_rewind_candidates(app)
         overlay = app.query_one(SecondaryOverlayHost)
         assert overlay.current is not None and overlay.current.kind == "rewind"
         assert overlay.current.selected == 1
@@ -1660,7 +1669,7 @@ async def test_rewind_overlay_restores_a_draft_without_a_duplicate_or_automatic_
         app.store.finalize_checkpoint(checkpoint.checkpoint_id)
         await app._reset_session_projection(announce_restore=False)
 
-        await app._open_rewind_candidates()
+        await rewind.open_rewind_candidates(app)
         await pilot.pause()
         await pilot.press("up")
         await pilot.press("enter")
@@ -1720,7 +1729,7 @@ async def test_rewind_with_run_started_discards_ghost_header_and_busy_footer(tmp
             for entry in app.state.transcript.entries.values()
         )
 
-        await app._open_rewind_candidates()
+        await rewind.open_rewind_candidates(app)
         await pilot.pause()
         await pilot.press("up")
         await pilot.press("enter")
@@ -1829,7 +1838,7 @@ async def test_history_search_and_btw_remain_outside_main_transcript(tmp_path: P
 async def test_inline_overlay_preserves_a_transcript_row_on_narrow_terminal(tmp_path: Path) -> None:
     app = AgentLabApp(cwd=tmp_path, provider=FakeProvider([]))
     async with app.run_test(size=(40, 16)) as pilot:
-        await app._cmd_theme("")
+        assert await app.commands.execute("/theme")
         await pilot.pause()
         overlay = app.query_one(SecondaryOverlayHost)
         transcript = app.query_one(TranscriptView)

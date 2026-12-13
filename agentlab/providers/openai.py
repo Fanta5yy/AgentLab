@@ -13,10 +13,19 @@ from typing import Any
 
 from openai import AsyncOpenAI
 
-from agentlab.config import OPENAI_BASE_URL
+from agentlab.config.defaults import OPENAI_BASE_URL
 from agentlab.core.models import AgentRunConfig, UsageInfo
-from agentlab.model_config import CUSTOM_PROVIDER_ID, OPENAI_PROVIDER_ID, resolve_model
-from agentlab.providers.base import LLMProvider, ModelContextProfile, ProviderCacheCapabilities, ProviderCompactionCapabilities, ProviderEvent, ProviderResponse, ToolCall
+from agentlab.providers.base import (
+    LLMProvider,
+    ModelContextProfile,
+    ProviderCacheCapabilities,
+    ProviderCompactionCapabilities,
+    ProviderEvent,
+    ProviderResponse,
+    ToolCall,
+)
+from agentlab.providers.catalog import resolve_model
+from agentlab.providers.connections import CUSTOM_PROVIDER_ID, OPENAI_PROVIDER_ID
 
 
 class ResponsesProvider(LLMProvider):

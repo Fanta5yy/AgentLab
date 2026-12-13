@@ -8,9 +8,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Sequence
 
+from agentlab.subagents.profiles import load_subagent_registry
 from agentlab.tui.commands import SlashCommandRegistry
 from agentlab.tui.mentions import quote_mention, workspace_candidates
-from agentlab.core.subagent import load_subagent_registry
 
 
 @dataclass(frozen=True, slots=True)

@@ -2,9 +2,9 @@ from __future__ import annotations
 
 from rich.cells import cell_len
 
-from agentlab.core.diff import build_diff_set, build_file_diff, unified_file
 from agentlab.tui.diff_render import DiffRenderOptions, render_diff_set, render_file
 from agentlab.tui.palette import CLAUDE_PALETTE
+from agentlab.workspace.diff import build_diff_set, build_file_diff, unified_file
 
 
 def _rows(before: str, after: str, *, path: str = "example.py", width: int = 56):

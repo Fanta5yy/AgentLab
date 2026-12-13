@@ -10,7 +10,7 @@ from typing import Any, Generic, TypeVar
 
 from pydantic import BaseModel
 
-from agentlab.permissions import ToolCapability
+from agentlab.security.models import ToolCapability
 
 ArgsT = TypeVar("ArgsT", bound=BaseModel)
 ProgressCallback = Callable[[dict[str, Any]], Awaitable[None]]

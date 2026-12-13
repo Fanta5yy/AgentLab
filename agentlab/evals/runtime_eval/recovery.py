@@ -11,15 +11,28 @@ from pydantic import BaseModel, ConfigDict
 
 from agentlab.evals.runtime_eval.coordination import write_profile
 from agentlab.evals.runtime_eval.support import (
-    ScriptedModel, approve, call, config, git, init_repo, json_text, make_agent,
-    merge_candidate, require, response, run_process, shutdown, tool_results, tree_hash,
+    ScriptedModel,
+    approve,
+    call,
+    config,
+    git,
+    init_repo,
+    json_text,
+    make_agent,
+    merge_candidate,
+    require,
+    response,
+    run_process,
+    shutdown,
+    tool_results,
+    tree_hash,
 )
-from agentlab.permissions import ToolCapability, resolve_workspace_path
-from agentlab.session_runtime import SessionRuntime
+from agentlab.security.models import ToolCapability
+from agentlab.security.paths import resolve_workspace_path
+from agentlab.session.session import SessionRuntime
 from agentlab.storage.transcript import TranscriptWriter
 from agentlab.tools import ToolRegistry, create_default_registry
 from agentlab.tools.base import Tool, ToolAnnotations, ToolResult, ToolStatus
-
 
 CASES = (
     "model_response", "before_tool", "after_side_effect", "event_before",

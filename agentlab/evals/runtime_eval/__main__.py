@@ -21,8 +21,7 @@ from zoneinfo import ZoneInfo
 
 from agentlab.evals.runtime_eval import compact, coordination, recovery, security
 from agentlab.evals.runtime_eval.support import isolated_home, json_text, run_process
-from agentlab.shell_sandbox import SeatbeltBackend
-
+from agentlab.shell.sandbox import SeatbeltBackend
 
 CATEGORIES = {"recovery": recovery, "compact": compact, "security": security, "coordination": coordination}
 

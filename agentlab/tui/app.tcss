@@ -1,0 +1,290 @@
+Screen {
+    layout: vertical;
+    layers: base completion;
+    background: $background;
+    color: $text;
+}
+
+#transcript {
+    height: 1fr;
+    padding: 0 1;
+    scrollbar-size-vertical: 1;
+    background: $background;
+}
+
+.transcript-entry {
+    height: auto;
+    min-height: 1;
+    padding: 0;
+    margin: 0;
+    color: $text;
+}
+
+.entry-user, .entry-assistant, .entry-thinking, .entry-tool, .entry-activity_group,
+.entry-plan, .entry-compaction, .entry-step_summary {
+    margin-top: 1;
+}
+
+.entry-user {
+    padding: 0 1;
+}
+
+.details-expanded {
+    padding: 1 1;
+}
+
+.entry-thinking, .entry-tool, .entry-activity_group, .entry-status, .entry-compaction, .entry-step_summary {
+    color: $text-muted;
+}
+
+#lower-chrome {
+    height: auto;
+    background: $background;
+}
+
+#live-activity {
+    height: auto;
+    max-height: 3;
+    padding: 0 1;
+    background: $surface;
+    color: $text-muted;
+    text-wrap: nowrap;
+    display: none;
+}
+
+#workspace-pane {
+    height: auto;
+    max-height: 12;
+    overflow-y: hidden;
+    padding: 0 1;
+    background: $surface;
+    color: $text-muted;
+    display: none;
+}
+
+#queue-pane {
+    height: auto;
+    max-height: 7;
+    overflow-y: hidden;
+    padding: 0 1;
+    background: $surface;
+    display: none;
+}
+
+#composer-slot {
+    height: auto;
+    min-height: 2;
+    max-height: 18;
+    padding: 0 1;
+    background: $background;
+}
+
+#secondary-overlay {
+    height: auto;
+    max-height: 18;
+    min-height: 0;
+    padding: 0 2;
+    background: $background;
+    display: none;
+}
+
+#secondary-overlay-divider, #secondary-overlay-title, #secondary-overlay-description,
+#secondary-overlay-footer {
+    height: 1;
+    text-wrap: nowrap;
+    text-overflow: ellipsis;
+}
+
+#secondary-overlay-title {
+    margin-top: 1;
+}
+
+#secondary-overlay-description {
+    color: $text-muted;
+}
+
+#secondary-overlay-filter-row {
+    height: 1;
+    display: none;
+}
+
+#secondary-overlay-filter-label {
+    width: auto;
+    color: $text-muted;
+}
+
+#secondary-overlay-filter, #secondary-overlay-question {
+    height: 1;
+    min-height: 1;
+    margin: 0;
+    padding: 0;
+    border: none;
+    background: $background;
+    color: $text;
+}
+
+#secondary-overlay-filter {
+    width: 1fr;
+}
+
+#secondary-overlay-question {
+    display: none;
+}
+
+#secondary-overlay-scroll {
+    height: 1fr;
+    min-height: 0;
+    max-height: 12;
+    margin-top: 1;
+    margin-bottom: 1;
+    scrollbar-size-vertical: 1;
+}
+
+#secondary-overlay-body {
+    height: auto;
+}
+
+#agent-panel {
+    height: auto;
+    max-height: 8;
+    overflow-y: hidden;
+    padding: 0 1;
+    background: $surface;
+    color: $text-muted;
+    display: none;
+}
+
+#completion-menu {
+    height: 3;
+    position: absolute;
+    layer: completion;
+    padding: 0 1;
+    background: $surface;
+    display: none;
+}
+
+#prompt-frame {
+    height: 3;
+    min-height: 3;
+    max-height: 10;
+    padding: 0;
+    border: round $panel;
+    background: $surface;
+}
+
+#prompt-frame:focus-within {
+    border: round $primary;
+}
+
+#prompt-frame.shell-mode {
+    border: round $secondary;
+    border-title-color: $secondary;
+}
+
+#prompt-marker {
+    width: 2;
+    height: 1;
+    color: $text;
+}
+
+#prompt-editor {
+    width: 1fr;
+    height: 1;
+    min-height: 1;
+    max-height: 8;
+    padding: 0;
+    border: none;
+    background: $surface;
+    color: $text;
+}
+
+#decision-panel {
+    height: auto;
+    max-height: 18;
+    overflow-y: auto;
+    scrollbar-size-vertical: 1;
+    padding: 0 2;
+    border-top: solid $warning;
+    border-bottom: solid $warning;
+    background: $background;
+    display: none;
+}
+
+#decision-title, #decision-body, #decision-options, #decision-hint {
+    height: auto;
+}
+
+#decision-title {
+    color: $warning;
+}
+
+#decision-body {
+    max-height: 6;
+    overflow-y: auto;
+    margin-top: 1;
+}
+
+#decision-editor {
+    height: 3;
+    margin-top: 1;
+    border: round $panel;
+    background: $background;
+}
+
+#decision-options, #decision-hint {
+    margin-top: 1;
+}
+
+#two-line-footer {
+    height: 2;
+    min-height: 2;
+    padding: 0 1;
+    background: $surface;
+    color: $text-muted;
+}
+
+#footer-primary, #footer-secondary {
+    height: 1;
+    text-wrap: nowrap;
+    text-overflow: ellipsis;
+}
+
+.screen-title, .screen-footer {
+    height: 1;
+    padding: 0 1;
+    background: $background;
+    text-wrap: nowrap;
+    text-overflow: ellipsis;
+}
+
+.screen-body {
+    height: 1fr;
+    padding: 1;
+    scrollbar-size-vertical: 1;
+}
+
+#resume-session-search {
+    height: 3;
+    margin: 0 1;
+    border: round $panel;
+    background: $background;
+}
+
+#command-panel-search, #history-search-input, #btw-input {
+    height: 3;
+    margin: 0 1;
+    border: round $panel;
+    background: $background;
+}
+
+.diff-body, .subagent-body {
+    height: auto;
+}
+
+#diff-scroll {
+    padding: 0 1;
+}
+
+#diff-content {
+    height: auto;
+}

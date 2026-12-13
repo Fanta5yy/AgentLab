@@ -12,10 +12,10 @@ from typing import Callable
 
 from agentlab.core.agent import CodingAgent
 from agentlab.core.models import AgentRunConfig, ApprovalDecision, PlanDecision, PlanReviewResult, SandboxReviewDecision
-from agentlab.permissions import PermissionMode
 from agentlab.providers.base import LLMProvider, ProviderResponse, ToolCall
-from agentlab.session_runtime import SessionRuntime
-from agentlab.shell_config import ShellConfig
+from agentlab.security.models import PermissionMode
+from agentlab.session.session import SessionRuntime
+from agentlab.shell.config import ShellConfig
 from agentlab.tools import create_default_registry
 from agentlab.tools.base import ToolExecutionContext
 

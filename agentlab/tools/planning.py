@@ -9,7 +9,7 @@ from typing import Any
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator
 
 from agentlab.core.models import PlanDecision
-from agentlab.permissions import ToolCapability
+from agentlab.security.models import ToolCapability
 from agentlab.tools.base import Tool, ToolAnnotations, ToolExecutionContext, ToolResult, ToolStatus
 
 

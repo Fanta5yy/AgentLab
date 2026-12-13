@@ -8,10 +8,11 @@ from uuid import UUID
 import pytest
 
 from agentlab.core.models import AgentEvent, AgentRunRecord, AgentWorkerStatus
-from agentlab.session_runtime import ApplyTransactionFile, SESSION_SCHEMA_VERSION, SessionRuntime
+from agentlab.session.models import SESSION_SCHEMA_VERSION, ApplyTransactionFile
+from agentlab.session.session import SessionRuntime
+from agentlab.shell.jobs import ShellJobRecord
 from agentlab.storage import StoragePaths
 from agentlab.storage.transcript import TranscriptIntegrityError, TranscriptReader
-from agentlab.shell_jobs import ShellJobRecord
 
 
 def runtime(tmp_path: Path, session_id: str | None = None) -> SessionRuntime:

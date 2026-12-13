@@ -16,17 +16,19 @@ from time import monotonic
 from typing import Callable
 from uuid import uuid4
 
-from agentlab.config import DEFAULT_MODEL
-from agentlab.model_config import create_provider, selection_for_model
-from agentlab.core.agent import AgentRunResult, CodingAgent
-from agentlab.core.models import AgentRunConfig, StopReason, UsageInfo
+from agentlab.config.defaults import DEFAULT_MODEL
+from agentlab.core.agent import CodingAgent
+from agentlab.core.models import AgentRunConfig, AgentRunResult, StopReason, UsageInfo
 from agentlab.evals.catalog import EvalCase, EvalCatalog
 from agentlab.evals.decisions import ScriptedDecisionDriver
 from agentlab.evals.models import AttemptResult, EvalRunReport, VerificationCheck, VerificationResult
-from agentlab.permissions import PermissionMode
-from agentlab.providers import LLMProvider
-from agentlab.session_runtime import SessionRuntime, estimate_tokens
-from agentlab.shell_config import SandboxNetworkConfig, ShellConfig
+from agentlab.providers.base import LLMProvider
+from agentlab.providers.catalog import selection_for_model
+from agentlab.providers.factory import create_provider
+from agentlab.security.models import PermissionMode
+from agentlab.session.models import estimate_tokens
+from agentlab.session.session import SessionRuntime
+from agentlab.shell.config import SandboxNetworkConfig, ShellConfig
 from agentlab.tools import create_default_registry
 
 

@@ -2,8 +2,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from agentlab.core.diff import DiffSet, build_file_diff, build_diff_set
-from agentlab.core.diff_preview import build_diff_preview
+from agentlab.workspace.diff import DiffSet, build_diff_set, build_file_diff
+from agentlab.workspace.preview import build_diff_preview
 
 
 def test_write_file_diff_preview_for_new_file(tmp_path: Path) -> None:

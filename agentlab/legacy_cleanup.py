@@ -8,9 +8,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from agentlab.mcp.config import McpConfig
-from agentlab.permissions import resolve_workspace_path
+from agentlab.security.paths import resolve_workspace_path
 from agentlab.storage._atomic import atomic_write_bytes, durable_unlink
-
 
 _LEGACY_STATE_DIRECTORIES = ("sessions", "checkpoints", "apply_transactions")
 _LEGACY_NOISE_FILES = (".DS_Store",)

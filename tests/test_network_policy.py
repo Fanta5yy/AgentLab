@@ -5,8 +5,8 @@ import socket
 
 import pytest
 
-from agentlab.network_policy import NetworkTargetError, PublicNetworkTarget, resolve_public_network_target
-from agentlab.shell_proxy import DomainPolicy, DomainProxy, _open_pinned_connection
+from agentlab.security.network import NetworkTargetError, PublicNetworkTarget, resolve_public_network_target
+from agentlab.shell.proxy import DomainPolicy, DomainProxy, _open_pinned_connection
 from agentlab.web.fetch import fetch_public_url
 
 
@@ -97,7 +97,7 @@ async def test_proxy_rejects_nonstandard_ports_before_connecting() -> None:
 async def test_proxy_allows_approved_https_connect_to_a_validated_address(monkeypatch: pytest.MonkeyPatch) -> None:
     """CONNECT authorization is deterministic and independent of a public CDN."""
 
-    from agentlab import shell_proxy as proxy_module
+    from agentlab.shell import proxy as proxy_module
 
     proxy = DomainProxy(DomainPolicy(allowed_patterns=("approved.example",)))
     await proxy.start()

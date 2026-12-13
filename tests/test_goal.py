@@ -3,7 +3,7 @@ from __future__ import annotations
 import pytest
 
 from agentlab.core.goal import GoalController, GoalEvaluator, GoalStatus, GoalVerdict
-from agentlab.session_runtime import SessionRuntime
+from agentlab.session.session import SessionRuntime
 
 
 def _session(tmp_path, session_id: str | None = None):

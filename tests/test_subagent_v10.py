@@ -3,11 +3,14 @@ from pathlib import Path
 import pytest
 
 from agentlab.core.models import AgentRunConfig, AgentRunRecord, AgentWorkerMode, AgentWorkerStatus
-from agentlab.core.state import TeamMailboxMessage
-from agentlab.core.subagent import AgentWorkerSupervisor, SubagentRunner, load_subagent_registry, scan_subagent_output
+from agentlab.session.session import SessionRuntime
+from agentlab.session.state import TeamMailboxMessage
+from agentlab.subagents.handoff import scan_subagent_output
+from agentlab.subagents.profiles import load_subagent_registry
+from agentlab.subagents.runner import SubagentRunner
+from agentlab.subagents.supervisor import AgentWorkerSupervisor
 from agentlab.tools import ToolStatus, create_default_registry
 from agentlab.tools.base import ToolExecutionContext
-from agentlab.session_runtime import SessionRuntime
 from tests.conftest import FakeProvider, FakeTurn
 
 

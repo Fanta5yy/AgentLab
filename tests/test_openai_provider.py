@@ -4,13 +4,13 @@ from types import SimpleNamespace
 
 import pytest
 
-from agentlab.core.models import AgentRunConfig
-from agentlab.model_config import ModelSelection
 from agentlab.core.agent import CodingAgent
-from agentlab.permissions import PermissionMode
+from agentlab.core.models import AgentRunConfig
 from agentlab.providers.base import LLMProvider, ProviderResponse
+from agentlab.providers.connections import ModelSelection
 from agentlab.providers.openai import CustomResponsesProvider, OpenAIProvider, _responses_input
-from agentlab.session_runtime import SessionRuntime
+from agentlab.security.models import PermissionMode
+from agentlab.session.session import SessionRuntime
 from agentlab.tools import create_default_registry
 
 

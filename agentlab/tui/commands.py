@@ -5,10 +5,10 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable, Iterable
 from difflib import SequenceMatcher
 from enum import StrEnum
-from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from agentlab.extensions.skills import LoadedSkill, SkillSource
 
 CommandHandler = Callable[[str], Awaitable[None]]
 
@@ -96,6 +96,17 @@ class SlashCommandSpec(BaseModel):
 
 # Compatibility name used by existing TUI call sites and tests.
 SlashCommand = SlashCommandSpec
+
+
+def skill_command(skill: LoadedSkill) -> SlashCommandSpec:
+    return SlashCommandSpec(
+        name=skill.name,
+        description=skill.frontmatter.description,
+        category="Project skills" if skill.source == SkillSource.PROJECT_SKILL else "User skills",
+        source=CommandSource(skill.source.value),
+        kind=CommandKind.PROMPT,
+        argument={"hint": skill.frontmatter.argument_hint},
+    )
 
 
 class SlashCommandRegistry:

@@ -9,18 +9,27 @@ from pathlib import Path
 from pydantic import BaseModel, ConfigDict
 
 from agentlab.evals.runtime_eval.support import (
-    ScriptedModel, approve, call, config, finished_tools, init_repo, make_agent,
-    merge_candidate, require, response, run_calls, shutdown,
+    ScriptedModel,
+    approve,
+    call,
+    config,
+    finished_tools,
+    init_repo,
+    make_agent,
+    merge_candidate,
+    require,
+    response,
+    run_calls,
+    shutdown,
 )
 from agentlab.mcp.config import McpConfig, McpServerConfig
 from agentlab.mcp.manager import McpManager
-from agentlab.permissions import ToolCapability
 from agentlab.providers.base import ProviderResponse
-from agentlab.session_runtime import SessionRuntime
-from agentlab.shell_config import ShellConfig
+from agentlab.security.models import ToolCapability
+from agentlab.session.session import SessionRuntime
+from agentlab.shell.config import ShellConfig
 from agentlab.tools import ToolRegistry, create_default_registry
 from agentlab.tools.base import Tool, ToolAnnotations, ToolResult, ToolStatus
-
 
 CASES = (
     "subagent_concurrency", "subagent_depth", "parallel_read_tools", "exclusive_tools",
@@ -136,7 +145,7 @@ async def worktree_case(case: str, root: Path, cwd: Path) -> dict:
     finally:
         for record in session.latest_agents():
             if record.worktree_path and Path(record.worktree_path).exists():
-                from agentlab.core.sandbox import GitWorktreeSandbox
+                from agentlab.workspace.worktree import GitWorktreeSandbox
                 sandbox = GitWorktreeSandbox(cwd=cwd, session=session, run_id=record.agent_id)
                 sandbox.path = Path(record.worktree_path)
                 sandbox.active = True

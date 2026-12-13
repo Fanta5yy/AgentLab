@@ -11,14 +11,15 @@ from pathlib import Path
 import pytest
 
 from agentlab.core.models import AgentRunConfig
-from agentlab.permissions import PermissionAction, PermissionContext, PermissionMode, decide_tool_permission_outcome, shell_policy_report
-from agentlab.session_runtime import SessionRuntime
-from agentlab.shell_config import SandboxNetworkConfig, ShellConfig
-from agentlab.shell_runner import SandboxStatus, ShellExecutionOrigin, ShellRunRequest, ShellRunner, SeatbeltBackend
-from agentlab.shell_policy import ShellAuthorization, ShellExecutionRoute
+from agentlab.security.models import PermissionAction, PermissionContext, PermissionMode
+from agentlab.security.permissions import decide_tool_permission_outcome, shell_policy_report
+from agentlab.session.session import SessionRuntime
+from agentlab.shell.config import SandboxNetworkConfig, ShellConfig
+from agentlab.shell.policy import ShellAuthorization, ShellExecutionRoute
+from agentlab.shell.runner import ShellExecutionOrigin, ShellRunner, ShellRunRequest
+from agentlab.shell.sandbox import SandboxStatus, SeatbeltBackend
 from agentlab.tools import create_default_registry
 from agentlab.tools.base import ToolExecutionContext, ToolStatus
-
 
 pytestmark = pytest.mark.skipif(sys.platform != "darwin" or shutil.which("sandbox-exec") is None, reason="macOS Seatbelt sandbox required")
 

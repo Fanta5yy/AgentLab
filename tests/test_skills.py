@@ -2,8 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from agentlab.skills import SkillCatalog
-from agentlab.tui.commands import CommandSource
+from agentlab.extensions.skills import SkillCatalog, SkillSource
 
 
 def _write(path: Path, content: str) -> None:
@@ -19,7 +18,7 @@ def test_project_skill_overrides_user_and_renders_arguments(tmp_path: Path) -> N
     catalog = SkillCatalog.load(tmp_path, home=home)
 
     skill = catalog.skills["review"]
-    assert skill.source == CommandSource.PROJECT_SKILL
+    assert skill.source == SkillSource.PROJECT_SKILL
     assert skill.render('"two words" test') == "review two words then test"
     assert skill.tool_allowlist[0].raw == "Read(src/**)"
 

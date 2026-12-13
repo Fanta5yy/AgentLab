@@ -3,17 +3,16 @@ from __future__ import annotations
 import pytest
 
 from agentlab.tui.app import AgentLabApp
-from agentlab.tui.components import (
+from agentlab.tui.palette import palette_for
+from agentlab.tui.state import AppState, ComposerMode
+from agentlab.tui.widgets.activity import (
     CC_FRAMES,
     ActivityPane,
     _compose_activity_line,
     _next_displayed_tokens,
     _stalled_state,
 )
-from agentlab.tui.palette import palette_for
-from agentlab.tui.state import AppState, ComposerMode
 from tests.conftest import FakeProvider
-
 
 # --- _next_displayed_tokens 平滑追帧 ---
 
@@ -146,8 +145,9 @@ def test_activity_line_default_verb_fallback() -> None:
 
 @pytest.mark.asyncio
 async def test_activity_pane_renders_cc_style_live_line(monkeypatch, tmp_path) -> None:
-    monkeypatch.setattr("agentlab.tui.components.monotonic", lambda: 10.0)
-    monkeypatch.setattr("agentlab.tui.events.monotonic", lambda: 10.0)
+    monkeypatch.setattr("agentlab.tui.widgets.activity.monotonic", lambda: 10.0)
+    for reducer in ("events", "reducers.activity", "reducers.agents"):
+        monkeypatch.setattr(f"agentlab.tui.{reducer}.monotonic", lambda: 10.0)
     app = AgentLabApp(cwd=tmp_path, provider=FakeProvider([]))
     async with app.run_test(size=(80, 24)) as pilot:
         await app._on_runtime_event("run_started", {"run_id": "run", "user_text": "inspect"})

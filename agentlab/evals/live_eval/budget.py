@@ -7,13 +7,13 @@ usage freezes the run rather than retrying an ambiguously billed request.
 from __future__ import annotations
 
 import asyncio
-from dataclasses import replace
 import json
+from dataclasses import replace
 from time import monotonic
 
 from agentlab.core.models import AgentRunConfig
 from agentlab.evals.live_eval.models import LiveConfig
-from agentlab.providers import LLMProvider
+from agentlab.providers.base import LLMProvider
 
 
 class BudgetStopped(RuntimeError):

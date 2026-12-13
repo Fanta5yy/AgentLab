@@ -8,19 +8,16 @@ import pytest
 from textual.containers import VerticalScroll
 from textual.widgets import TextArea
 
-from agentlab.core.diff import build_diff_set, build_file_diff
-from agentlab.session_runtime import RewindCandidate
+from agentlab.runtime.dispatch import PromptSubmission, QueueItem
+from agentlab.session.models import RewindCandidate
+from agentlab.tui.adapters import Region
 from agentlab.tui.app import AgentLabApp
-from agentlab.tui.components import ActivityPane, ComposerSlot, PromptEditor, TranscriptView, WorkspacePane
 from agentlab.tui.decisions import DecisionKind, DecisionRequest
-from agentlab.tui.events import Region
 from agentlab.tui.overlays import CommandPanelItem, InlineDiff, OverlayRoute, SecondaryOverlayHost
 from agentlab.tui.screens import SubagentScreen
 from agentlab.tui.state import (
     AgentViewState,
     ComposerMode,
-    PromptSubmission,
-    QueueItem,
     SubagentDetail,
     ThemeMode,
     ThemeName,
@@ -28,8 +25,12 @@ from agentlab.tui.state import (
     TranscriptKind,
     TranscriptState,
 )
+from agentlab.tui.widgets.activity import ActivityPane
+from agentlab.tui.widgets.composer import ComposerSlot, PromptEditor
+from agentlab.tui.widgets.panes import WorkspacePane
+from agentlab.tui.widgets.transcript import TranscriptView
+from agentlab.workspace.diff import build_diff_set, build_file_diff
 from tests.conftest import FakeProvider
-
 
 SNAPSHOT_CASES = [
     ("welcome-dark-80x24", (80, 24), "agentlab-absolutely", "welcome"),
@@ -69,8 +70,10 @@ async def test_tui_svg_snapshot(
     scenario: str,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr("agentlab.tui.components.monotonic", lambda: 10.0)
-    monkeypatch.setattr("agentlab.tui.events.monotonic", lambda: 10.0)
+    for widget in ("transcript", "activity", "panes"):
+        monkeypatch.setattr(f"agentlab.tui.widgets.{widget}.monotonic", lambda: 10.0)
+    for reducer in ("events", "reducers.activity", "reducers.agents"):
+        monkeypatch.setattr(f"agentlab.tui.{reducer}.monotonic", lambda: 10.0)
     app = AgentLabApp(cwd=tmp_path, provider=FakeProvider([]))
     monkeypatch.setattr(
         app.runtime,
@@ -113,6 +116,11 @@ async def test_tui_svg_snapshot(
             welcome.touch()
         await app._refresh_regions(Region.TRANSCRIPT | Region.LIVE | Region.WORKSPACE | Region.QUEUE | Region.COMPOSER | Region.FOOTER)
         await _populate(app, scenario)
+        # Drain coalesced deltas before measuring the final layout.
+        await app.streaming.flush_all()
+        if scenario in {"single_agent", "agent_group", "agent_panel"}:
+            await pilot.pause()
+            await app._refresh_regions(Region.TRANSCRIPT | Region.AGENT_PANEL | Region.LIVE)
         # 活动行的 token 追帧值依赖 sync 被调用的次数（有状态），而快照只把
         # monotonic patch 成常量。强制多跑几次让 _displayed_tokens 收敛到 target，
         # 使快照结果与 sync 次数解耦（gap<=0 后恒等）。
@@ -344,7 +352,7 @@ async def _populate(app: AgentLabApp, scenario: str) -> None:
         await app._on_runtime_event("tool_finished", {**payload, "status": "ok", "result": ""})
         return
     if scenario == "theme_picker":
-        await app._cmd_theme("")
+        assert await app.commands.execute("/theme")
         return
     if scenario == "rewind_pane":
         app._open_inline_overlay(

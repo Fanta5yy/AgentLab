@@ -23,96 +23,84 @@ from textual.theme import Theme
 from textual.widgets import Input, TextArea
 
 from agentlab import __version__
-from agentlab.config import DEFAULT_MODEL
-from agentlab.model_config import (
-    CUSTOM_PROVIDER_ID,
-    DEEPSEEK_PROVIDER_ID,
-    ModelSelection,
-    OPENAI_PROVIDER_ID,
-    all_models,
-    create_custom_profile,
-    delete_custom_profile,
-    get_custom_profile,
-    list_custom_profiles,
-    load_model_picker_state,
-    persist_api_key,
-    persist_manual_model,
-    credential_status,
-    resolve_model,
-    selection_from_reference,
-    selection_to_reference,
-    toggle_favorite_selection,
-    update_custom_profile,
-)
-from agentlab.core.agent import AgentRunResult, ApprovalCallback, PlanReviewCallback, SandboxReviewCallback, UserInputCallback
+from agentlab.config.defaults import DEFAULT_MODEL
+from agentlab.core.agent import ApprovalCallback, PlanReviewCallback, SandboxReviewCallback, UserInputCallback
 from agentlab.core.models import (
     AgentRunConfig,
+    AgentRunResult,
     ApprovalDecision,
     PlanDecision,
     PlanReviewResult,
     SandboxReviewDecision,
 )
+from agentlab.extensions.skills import SkillCatalog
 from agentlab.mcp import McpManager
-from agentlab.permission_settings import persist_permission_rule, remove_permission_rule
-from agentlab.permissions import PermissionMode, PermissionRuleAction, resolve_workspace_path
-from agentlab.providers import LLMProvider
-from agentlab.session_runtime import RewindCandidate, SessionRuntime
-from agentlab.storage import PromptHistoryEntry, PromptHistoryStore
-from agentlab.shell_analysis import shell_parser_diagnostic
-from agentlab.shell_config import ShellSandboxBackend, shell_config_from_run_config
-from agentlab.shell_sandbox import shell_sandbox_backend
-from agentlab.tui.clipboard import copy_to_system_clipboard
-from agentlab.tui.composer import apply_completion, completion_items, cursor_offset
-from agentlab.skills import LoadedSkill, SkillCatalog, SkillDiagnostic
-from agentlab.tui.commands import CommandAvailability, CommandKind, CommandSource, SlashCommandRegistry
-from agentlab.tui.components import (
-    AgentPanel,
-    ActivityPane,
-    CompletionMenu,
-    ComposerSlot,
-    DecisionPanel,
-    PromptEditor,
-    PromptFrame,
-    QueuePane,
-    TranscriptEntryWidget,
-    TranscriptView,
-    TwoLineFooter,
-    WorkspacePane,
+from agentlab.providers.base import LLMProvider
+from agentlab.providers.catalog import all_models, persist_manual_model
+from agentlab.providers.connections import (
+    CUSTOM_PROVIDER_ID,
+    DEEPSEEK_PROVIDER_ID,
+    OPENAI_PROVIDER_ID,
+    ModelSelection,
+    create_custom_profile,
+    credential_status,
+    delete_custom_profile,
+    get_custom_profile,
+    list_custom_profiles,
+    persist_api_key,
+    update_custom_profile,
 )
-from agentlab.tui.config import TuiConfig, configured_editor, default_config_path, parse_theme_name, resolve_theme
+from agentlab.providers.selection import (
+    load_model_picker_state,
+    selection_from_reference,
+    selection_to_reference,
+    toggle_favorite_selection,
+)
+from agentlab.runtime import AgentLabRuntime
+from agentlab.security.models import PermissionMode
+from agentlab.session.session import SessionRuntime
+from agentlab.shell import analysis
+from agentlab.shell.config import ShellSandboxBackend
+from agentlab.storage import PromptHistoryEntry, PromptHistoryStore
+from agentlab.tui.adapters import Region, adapt_session_event
+from agentlab.tui.clipboard import copy_to_system_clipboard
+from agentlab.tui.commands import SlashCommandRegistry
+from agentlab.tui.composer import apply_completion, completion_items, cursor_offset
+from agentlab.tui.config import TuiConfig, configured_editor, resolve_theme
 from agentlab.tui.controllers import StreamingController, SubmissionController
 from agentlab.tui.decisions import DecisionBroker, DecisionKind, DecisionRequest
-from agentlab.tui.events import Region, adapt_session_event
-from agentlab.tui.mentions import quote_mention, workspace_candidates
-from agentlab.tui.palette import PALETTES, palette_for_name
-from agentlab.tui.runtime import AgentLabRuntime
-from agentlab.tui.screens import (
-    SubagentScreen,
-)
+from agentlab.tui.handlers import jobs, registry, rewind, settings
+from agentlab.tui.handlers.context import reload_skills
+from agentlab.tui.history import project_history
 from agentlab.tui.overlays import (
     CommandPanelItem,
     ComposerSnapshot,
-    HistorySearchResult,
     InlineDiff,
     OverlayRoute,
     SecondaryOverlayHost,
 )
+from agentlab.tui.palette import PALETTES, THEME_DETAILS, palette_for_name
+from agentlab.tui.screens import (
+    SubagentScreen,
+)
 from agentlab.tui.state import (
     IDLE_AGENTS_ROW,
-    AppState,
     AgentViewState,
+    AppState,
     ComposerMode,
     FooterState,
-    PromptSubmission,
-    QueueItem,
     ThemeMode,
     ThemeName,
     TranscriptEntry,
     TranscriptKind,
-    TranscriptState,
     VimMode,
 )
-
+from agentlab.tui.widgets.activity import ActivityPane
+from agentlab.tui.widgets.common import _safe_error
+from agentlab.tui.widgets.composer import ComposerSlot, PromptEditor, PromptFrame
+from agentlab.tui.widgets.decisions import DecisionPanel
+from agentlab.tui.widgets.panes import AgentPanel, CompletionMenu, QueuePane, TwoLineFooter, WorkspacePane
+from agentlab.tui.widgets.transcript import TranscriptEntryWidget, TranscriptView
 
 RunCompletedCallback = Callable[[AgentRunResult], Awaitable[str | None]]
 
@@ -123,15 +111,6 @@ def _provider_label(provider_id: str) -> str:
         DEEPSEEK_PROVIDER_ID: "DeepSeek",
         CUSTOM_PROVIDER_ID: "Custom",
     }.get(provider_id, provider_id.title())
-
-
-THEME_DETAILS: dict[ThemeName, tuple[str, str]] = {
-    ThemeName.CLAUDE: ("Absolutely", "warm graphite with a restrained terracotta accent"),
-    ThemeName.CODEX: ("Gippity", "near-black with OpenAI green"),
-    ThemeName.OPENCODE: ("Sesame", "neutral charcoal with amber and blue"),
-    ThemeName.DRACULA: ("Dracula", "the familiar violet, cyan, and pink palette"),
-    ThemeName.KIMI: ("Moonlit", "midnight blue with cool cyan highlights"),
-}
 
 
 def _theme_id(name: ThemeName, resolved: ThemeMode) -> str:
@@ -163,298 +142,7 @@ TEXTUAL_THEMES = tuple(_textual_theme(name) for name in PALETTES) + (_textual_th
 class AgentLabApp(App[None]):
     """Fullscreen TUI with a data-only projection and runtime facade."""
 
-    CSS = """
-    Screen {
-        layout: vertical;
-        layers: base completion;
-        background: $background;
-        color: $text;
-    }
-
-    #transcript {
-        height: 1fr;
-        padding: 0 1;
-        scrollbar-size-vertical: 1;
-        background: $background;
-    }
-
-    .transcript-entry {
-        height: auto;
-        min-height: 1;
-        padding: 0;
-        margin: 0;
-        color: $text;
-    }
-
-    .entry-user, .entry-assistant, .entry-thinking, .entry-tool, .entry-activity_group,
-    .entry-plan, .entry-compaction, .entry-step_summary {
-        margin-top: 1;
-    }
-
-    .entry-user {
-        padding: 0 1;
-    }
-
-    .details-expanded {
-        padding: 1 1;
-    }
-
-    .entry-thinking, .entry-tool, .entry-activity_group, .entry-status, .entry-compaction, .entry-step_summary {
-        color: $text-muted;
-    }
-
-    #lower-chrome {
-        height: auto;
-        background: $background;
-    }
-
-    #live-activity {
-        height: auto;
-        max-height: 3;
-        padding: 0 1;
-        background: $surface;
-        color: $text-muted;
-        text-wrap: nowrap;
-        display: none;
-    }
-
-    #workspace-pane {
-        height: auto;
-        max-height: 12;
-        overflow-y: hidden;
-        padding: 0 1;
-        background: $surface;
-        color: $text-muted;
-        display: none;
-    }
-
-    #queue-pane {
-        height: auto;
-        max-height: 7;
-        overflow-y: hidden;
-        padding: 0 1;
-        background: $surface;
-        display: none;
-    }
-
-    #composer-slot {
-        height: auto;
-        min-height: 2;
-        max-height: 18;
-        padding: 0 1;
-        background: $background;
-    }
-
-    #secondary-overlay {
-        height: auto;
-        max-height: 18;
-        min-height: 0;
-        padding: 0 2;
-        background: $background;
-        display: none;
-    }
-
-    #secondary-overlay-divider, #secondary-overlay-title, #secondary-overlay-description,
-    #secondary-overlay-footer {
-        height: 1;
-        text-wrap: nowrap;
-        text-overflow: ellipsis;
-    }
-
-    #secondary-overlay-title {
-        margin-top: 1;
-    }
-
-    #secondary-overlay-description {
-        color: $text-muted;
-    }
-
-    #secondary-overlay-filter-row {
-        height: 1;
-        display: none;
-    }
-
-    #secondary-overlay-filter-label {
-        width: auto;
-        color: $text-muted;
-    }
-
-    #secondary-overlay-filter, #secondary-overlay-question {
-        height: 1;
-        min-height: 1;
-        margin: 0;
-        padding: 0;
-        border: none;
-        background: $background;
-        color: $text;
-    }
-
-    #secondary-overlay-filter {
-        width: 1fr;
-    }
-
-    #secondary-overlay-question {
-        display: none;
-    }
-
-    #secondary-overlay-scroll {
-        height: 1fr;
-        min-height: 0;
-        max-height: 12;
-        margin-top: 1;
-        margin-bottom: 1;
-        scrollbar-size-vertical: 1;
-    }
-
-    #secondary-overlay-body {
-        height: auto;
-    }
-
-    #agent-panel {
-        height: auto;
-        max-height: 8;
-        overflow-y: hidden;
-        padding: 0 1;
-        background: $surface;
-        color: $text-muted;
-        display: none;
-    }
-
-    #completion-menu {
-        height: 3;
-        position: absolute;
-        layer: completion;
-        padding: 0 1;
-        background: $surface;
-        display: none;
-    }
-
-    #prompt-frame {
-        height: 3;
-        min-height: 3;
-        max-height: 10;
-        padding: 0;
-        border: round $panel;
-        background: $surface;
-    }
-
-    #prompt-frame:focus-within {
-        border: round $primary;
-    }
-
-    #prompt-frame.shell-mode {
-        border: round $secondary;
-        border-title-color: $secondary;
-    }
-
-    #prompt-marker {
-        width: 2;
-        height: 1;
-        color: $text;
-    }
-
-    #prompt-editor {
-        width: 1fr;
-        height: 1;
-        min-height: 1;
-        max-height: 8;
-        padding: 0;
-        border: none;
-        background: $surface;
-        color: $text;
-    }
-
-    #decision-panel {
-        height: auto;
-        max-height: 18;
-        overflow-y: auto;
-        scrollbar-size-vertical: 1;
-        padding: 0 2;
-        border-top: solid $warning;
-        border-bottom: solid $warning;
-        background: $background;
-        display: none;
-    }
-
-    #decision-title, #decision-body, #decision-options, #decision-hint {
-        height: auto;
-    }
-
-    #decision-title {
-        color: $warning;
-    }
-
-    #decision-body {
-        max-height: 6;
-        overflow-y: auto;
-        margin-top: 1;
-    }
-
-    #decision-editor {
-        height: 3;
-        margin-top: 1;
-        border: round $panel;
-        background: $background;
-    }
-
-    #decision-options, #decision-hint {
-        margin-top: 1;
-    }
-
-    #two-line-footer {
-        height: 2;
-        min-height: 2;
-        padding: 0 1;
-        background: $surface;
-        color: $text-muted;
-    }
-
-    #footer-primary, #footer-secondary {
-        height: 1;
-        text-wrap: nowrap;
-        text-overflow: ellipsis;
-    }
-
-    .screen-title, .screen-footer {
-        height: 1;
-        padding: 0 1;
-        background: $background;
-        text-wrap: nowrap;
-        text-overflow: ellipsis;
-    }
-
-    .screen-body {
-        height: 1fr;
-        padding: 1;
-        scrollbar-size-vertical: 1;
-    }
-
-    #resume-session-search {
-        height: 3;
-        margin: 0 1;
-        border: round $panel;
-        background: $background;
-    }
-
-    #command-panel-search, #history-search-input, #btw-input {
-        height: 3;
-        margin: 0 1;
-        border: round $panel;
-        background: $background;
-    }
-
-    .diff-body, .subagent-body {
-        height: auto;
-    }
-
-    #diff-scroll {
-        padding: 0 1;
-    }
-
-    #diff-content {
-        height: auto;
-    }
-    """
+    CSS_PATH = "app.tcss"
 
     BINDINGS = [
         Binding("shift+tab", "cycle_mode", "Mode", priority=True),
@@ -532,21 +220,24 @@ class AgentLabApp(App[None]):
         self.state.footer.version = __version__
         self.state.footer.mcp_summary = _mcp_summary(self.runtime.mcp_manager)
         self.startup_prompt = startup_prompt.strip()
-        self.run_completed_callback = run_completed_callback
+        if run_completed_callback is not None:
+            async def completed(result):
+                notice = await run_completed_callback(result)
+                if notice:
+                    await self._add_system(str(notice))
+            self.runtime.dispatch.on_result = completed
         self.streaming = StreamingController(self.state, self._refresh_regions)
+        self.state.queue = self.runtime.dispatch.queue
         self.submissions = SubmissionController(
             state=self.state,
             runtime=self.runtime,
-            launch=self._launch_submission,
             prompt_history=PromptHistoryStore(self.runtime.store.paths),
         )
         self.commands = SlashCommandRegistry()
         self.skills = SkillCatalog()
-        self.current_task: asyncio.Task[Any] | None = None
+        self._compact_task: asyncio.Task[None] | None = None
         self._btw_task: asyncio.Task[None] | None = None
-        self._background_completions: dict[str, dict[str, Any]] = {}
         self._shell_job_completions: list[dict[str, Any]] = []
-        self._completion_flush_task: asyncio.Task[None] | None = None
         self._system_index = 0
         self._interrupt_armed_at = 0.0
         self._escape_gesture = ""
@@ -557,7 +248,7 @@ class AgentLabApp(App[None]):
         self._rewind_in_progress = False
         self._last_copied = ""
         self._provider_startup_error = ""
-        self._register_commands()
+        registry.register_commands(self)
 
     @property
     def cwd(self) -> Path:
@@ -820,7 +511,7 @@ class AgentLabApp(App[None]):
             self.state.footer.mode = self.runtime.permission_mode.value
         except RuntimeError as exc:
             self._provider_startup_error = _safe_error(exc)
-        self._reload_skills()
+        reload_skills(self)
         await self._restore_session()
         self._restore_workspace()
         if self.runtime.project_trust_pending:
@@ -845,7 +536,7 @@ class AgentLabApp(App[None]):
                 f"Details: {self._provider_startup_error}"
             )
             self._open_provider_picker()
-        parser = shell_parser_diagnostic()
+        parser = analysis.shell_parser_diagnostic()
         if not parser.available:
             diagnostic = (
                 "Shell AST parser unavailable; Bash commands require approval. "
@@ -865,31 +556,30 @@ class AgentLabApp(App[None]):
     async def on_unmount(self) -> None:
         await self.broker.cancel_all()
         await self.streaming.close()
-        if self._completion_flush_task is not None and not self._completion_flush_task.done():
-            self._completion_flush_task.cancel()
-        if self.current_task is not None and not self.current_task.done():
-            self.runtime.request_cancel()
-            self.current_task.cancel()
+        if self._compact_task is not None:
+            self._compact_task.cancel()
+            await asyncio.gather(self._compact_task, return_exceptions=True)
         if self._btw_task is not None and not self._btw_task.done():
             self._btw_task.cancel()
         await self.runtime.close()
 
-    def _clear_background_completions(self) -> None:
-        self._background_completions.clear()
-        if self._completion_flush_task is not None and not self._completion_flush_task.done():
-            self._completion_flush_task.cancel()
-        self._completion_flush_task = None
+    @property
+    def current_task(self) -> asyncio.Task[None] | None:
+        return self._compact_task or self.runtime.dispatch.task
 
     async def _on_runtime_event(self, event_type: str, payload: dict[str, Any]) -> None:
-        if self.runtime._closed:
+        if self.runtime.closed:
             return
-        if event_type == "tool_finished" and payload.get("status") == "ok" and payload.get("metadata", {}).get("event") == "plan_entered":
-            self.runtime.set_permission_mode(PermissionMode.PLAN)
-            self.state.footer.mode = PermissionMode.PLAN.value
-        if event_type == "plan_tool_result" and payload.get("plan_exit"):
-            mode = PermissionMode.normalize(payload.get("next_permission_mode"))
-            self.runtime.set_permission_mode(mode)
-            self.state.footer.mode = mode.value
+        if event_type == "dispatch_failed":
+            prefix = "Background notification failed" if payload.get("background") else "Run failed"
+            await self._add_system(f"{prefix}: {_safe_error(RuntimeError(payload['error']))}")
+            return
+        if event_type == "dispatch_finished":
+            self.state.footer.busy = False
+            self._refresh_context()
+            await self._refresh_regions(Region.FOOTER | Region.QUEUE)
+            return
+        self.state.footer.mode = self.runtime.permission_mode.value
         if event_type in {"run_started", "run_finished", "run_failed", "run_cancelled", "run_paused"}:
             self._reset_escape_gesture()
         if event_type == "model_context_prepared":
@@ -909,8 +599,6 @@ class AgentLabApp(App[None]):
         if event_type in {"run_finished", "run_failed", "run_cancelled", "run_paused"}:
             self.state.footer.busy = False
         await self.streaming.handle(event_type, payload)
-        if event_type in {"agent_finished", "agent_failed", "agent_blocked", "agent_paused"} and payload.get("background"):
-            self._queue_background_completion(payload)
         # Foreground Bash results are already rendered in the tool transcript. Only
         # surface completion notifications for commands that kept running in background.
         if event_type in {"shell_job_completed", "shell_job_stopped", "shell_job_interrupted", "shell_job_awaiting_input"} and payload.get("backgrounded"):
@@ -922,87 +610,6 @@ class AgentLabApp(App[None]):
             pending, self._shell_job_completions = self._shell_job_completions, []
             for item in pending:
                 await self._add_system(_shell_job_notification(item))
-
-    def _queue_background_completion(self, payload: dict[str, Any]) -> None:
-        agent_id = str(payload.get("agent_id") or payload.get("sub_run_id") or "")
-        if not agent_id:
-            return
-        self._background_completions[agent_id] = dict(payload)
-        # Completion bursts often arrive one event-loop turn apart. Restart the
-        # delay so the notification describes the full trailing batch.
-        if self._completion_flush_task is not None and not self._completion_flush_task.done():
-            self._completion_flush_task.cancel()
-        self._completion_flush_task = asyncio.create_task(self._flush_background_completions())
-
-    async def _flush_background_completions(self) -> None:
-        await asyncio.sleep(0.5)
-        await self._launch_background_notification_if_idle()
-
-    def _background_notification_payload(self) -> dict[str, Any]:
-        workers: list[dict[str, Any]] = []
-        for payload in self._background_completions.values():
-            result = payload.get("result")
-            workers.append(
-                {
-                    "agent_id": str(payload.get("agent_id") or payload.get("sub_run_id") or ""),
-                    "agent_name": str(payload.get("agent_name") or payload.get("agent") or "agent"),
-                    "status": str(payload.get("status") or "completed"),
-                    "headline": str((result or {}).get("headline") if isinstance(result, dict) else payload.get("summary") or ""),
-                    "result": result if isinstance(result, dict) else {},
-                    "result_ref": str(payload.get("result_ref") or ""),
-                    "transcript_ref": str(payload.get("transcript_ref") or ""),
-                    "termination_reason": str(payload.get("termination_reason") or ""),
-                }
-            )
-        active = [
-            {
-                "agent_id": record.agent_id,
-                "agent_name": record.agent_name,
-                "status": record.status.value,
-                "task": record.task,
-            }
-            for record in self.store.latest_agents()
-            if record.status.value in {"queued", "running", "waiting_permission", "idle"}
-        ]
-        return {
-            "source": "background_agent_notification",
-            "workers": workers,
-            "active_workers": active,
-            "instruction": (
-                "These background subagents have just reached a terminal state. Use their compact handoffs directly. "
-                "If active_workers is non-empty, do not claim the overall task is complete or wait by polling; continue "
-                "independent work or give a concise progress update. If no workers remain, synthesize only when the completed "
-                "handoffs are sufficient for the user's request."
-            ),
-        }
-
-    async def _launch_background_notification_if_idle(self) -> bool:
-        if not self._background_completions or self.runtime.busy or self.state.queue.items:
-            return False
-        if self.current_task is not None and not self.current_task.done():
-            return False
-        notification = self._background_notification_payload()
-        self._background_completions.clear()
-        self.current_task = asyncio.create_task(self._run_background_notification(notification))
-        await asyncio.sleep(0)
-        return True
-
-    async def _run_background_notification(self, notification: dict[str, Any]) -> None:
-        self.state.footer.busy = True
-        await self._refresh_regions(Region.FOOTER)
-        try:
-            await self.runtime.run_background_notification(notification)
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:
-            await self._add_system(f"Background notification failed: {_safe_error(exc)}")
-        finally:
-            self.state.footer.busy = False
-            self.current_task = None
-            self._refresh_context()
-            await self._refresh_regions(Region.FOOTER | Region.QUEUE)
-            if not await self.submissions.schedule_next():
-                await self._launch_background_notification_if_idle()
 
     async def _restore_session(self, *, announce: bool = True) -> None:
         events = self.runtime.replay_events()
@@ -1102,7 +709,7 @@ class AgentLabApp(App[None]):
             return
         if regions & Region.TRANSCRIPT:
             await self.query_one(TranscriptView).sync()
-        if self.runtime._closed:
+        if self.runtime.closed:
             return
         if regions & (Region.LIVE | Region.COMPOSER):
             self.query_one(ActivityPane).sync()
@@ -1256,14 +863,6 @@ class AgentLabApp(App[None]):
         menu.styles.offset = (frame.region.x, frame.region.y - max_rows)
         menu.sync(visible_items=max_rows)
 
-    async def _launch_submission(self, submission: PromptSubmission) -> None:
-        if self.current_task is not None and not self.current_task.done():
-            self.state.queue.items.append(QueueItem(submission))
-            await self._refresh_regions(Region.QUEUE)
-            return
-        self.current_task = asyncio.create_task(self._run_submission(submission))
-        await asyncio.sleep(0)
-
     async def _launch_compaction(
         self,
         focus: str = "",
@@ -1277,7 +876,7 @@ class AgentLabApp(App[None]):
             self.state.footer.notice = "AgentLab is already running"
             await self._refresh_regions(Region.FOOTER)
             return
-        self.current_task = asyncio.create_task(
+        self._compact_task = asyncio.create_task(
             self._run_compaction(focus, direction=direction, pivot_message_id=pivot_message_id)
         )
         await asyncio.sleep(0)
@@ -1309,40 +908,9 @@ class AgentLabApp(App[None]):
         finally:
             self.state.footer.busy = False
             if self.current_task is asyncio.current_task():
-                self.current_task = None
+                self._compact_task = None
             self._refresh_context()
             await self._refresh_regions(Region.FOOTER | Region.QUEUE)
-            if not await self.submissions.schedule_next():
-                await self._launch_background_notification_if_idle()
-
-    async def _run_submission(self, submission: PromptSubmission) -> None:
-        self.state.footer.busy = True
-        await self._refresh_regions(Region.FOOTER)
-        try:
-            if submission.shell:
-                await self.runtime.run_shell(submission.model_text)
-            else:
-                result = await self.runtime.run_prompt(
-                    submission.display_text,
-                    submission.model_text,
-                    message_metadata=submission.message_metadata,
-                    tool_allowlist=submission.tool_allowlist,
-                )
-                if self.run_completed_callback is not None:
-                    notice = await self.run_completed_callback(result)
-                    if notice:
-                        await self._add_system(str(notice))
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:
-            await self._add_system(f"Run failed: {_safe_error(exc)}")
-        finally:
-            self.state.footer.busy = False
-            self.current_task = None
-            self._refresh_context()
-            await self._refresh_regions(Region.FOOTER | Region.QUEUE)
-            if not await self.submissions.schedule_next():
-                await self._launch_background_notification_if_idle()
 
     async def on_prompt_editor_submitted(self, message: PromptEditor.Submitted) -> None:
         self._reset_escape_gesture()
@@ -1554,7 +1122,7 @@ class AgentLabApp(App[None]):
         if not agent_id:
             await self._show_main_transcript()
             return
-        detail = self.runtime.load_subagent_detail(agent_id)
+        detail = project_history(self.runtime.load_subagent_detail(agent_id))
         if detail is None:
             self.state.footer.notice = "Subagent transcript is unavailable"
             await self._refresh_regions(Region.AGENT_PANEL | Region.FOOTER)
@@ -1769,7 +1337,7 @@ class AgentLabApp(App[None]):
             self.state.footer.notice = "Draft saved to prompt history"
             await self._refresh_regions(Region.COMPOSER | Region.FOOTER)
             return
-        await self._open_rewind_candidates()
+        await rewind.open_rewind_candidates(self)
 
     def _reset_escape_gesture(self) -> None:
         self._interrupt_armed_at = 0.0
@@ -1984,7 +1552,7 @@ class AgentLabApp(App[None]):
     async def action_undo_latest(self) -> None:
         if self.secondary_overlay_active:
             return
-        await self._cmd_undo("latest")
+        await rewind.cmd_undo(self, "latest")
 
     async def action_open_diff(self) -> None:
         request = self.broker.current
@@ -2042,7 +1610,7 @@ class AgentLabApp(App[None]):
         return self.store.latest_run_diff()
 
     async def _open_subagent(self, agent_id: str) -> None:
-        detail = self.runtime.load_subagent_detail(agent_id)
+        detail = project_history(self.runtime.load_subagent_detail(agent_id))
         if detail is None:
             await self._add_system(f"Subagent not found: {agent_id}")
             return
@@ -2107,10 +1675,10 @@ class AgentLabApp(App[None]):
             mcp_summary=_mcp_summary(self.runtime.mcp_manager),
         )
         self.streaming = StreamingController(self.state, self._refresh_regions)
+        self.state.queue = self.runtime.dispatch.queue
         self.submissions = SubmissionController(
             state=self.state,
             runtime=self.runtime,
-            launch=self._launch_submission,
             prompt_history=PromptHistoryStore(self.runtime.store.paths),
         )
         self._rebind_components()
@@ -2234,7 +1802,7 @@ class AgentLabApp(App[None]):
         try:
             selection = selection_from_reference(value)
         except ValueError:
-            await self._cmd_model(value)
+            await settings.cmd_model(self, value)
             return None
         self.runtime.set_model(selection)
         self.state.footer.model = self.runtime.model
@@ -2378,263 +1946,32 @@ class AgentLabApp(App[None]):
 
     async def _select_config(self, value: str) -> None:
         if value == "theme":
-            await self._cmd_theme("")
+            await settings.cmd_theme(self, "")
             return
         if value == "syntax":
-            await self._cmd_config_syntax("off" if self.tui_config.syntax_highlighting else "on")
+            await settings.cmd_config_syntax(self, "off" if self.tui_config.syntax_highlighting else "on")
             return
         editor = self.query_one(PromptEditor)
         editor.load_text(f"/config {value} ")
         editor.focus()
 
     async def _select_theme(self, value: str) -> None:
-        await self._cmd_theme(value)
+        await settings.cmd_theme(self, value)
 
     async def _select_mcp(self, value: str) -> None:
         action, _, server = value.partition(":")
         if action == "tools":
-            await self._cmd_mcp(f"tools {server}")
+            await jobs.cmd_mcp(self, f"tools {server}")
         elif action == "refresh":
-            await self._cmd_mcp(f"refresh {server}")
+            await jobs.cmd_mcp(self, f"refresh {server}")
 
     async def _select_agent(self, value: str) -> None:
-        await self._cmd_agents(f"show {value}")
+        await jobs.cmd_agents(self, f"show {value}")
 
-    def _reload_skills(self) -> None:
-        self.commands.unregister_source(CommandSource.USER_SKILL)
-        self.commands.unregister_source(CommandSource.PROJECT_SKILL)
-        builtin_names = {item.name for item in self.commands.all()}
-        self.skills = SkillCatalog.load(self.cwd, builtin_names=builtin_names)
-        for skill in self.skills.skills.values():
-            async def run(arguments: str, loaded: LoadedSkill = skill) -> None:
-                await self._cmd_skill(loaded, arguments)
-            try:
-                self.commands.register_spec(skill.command_spec().model_copy(update={"handler": run}))
-            except ValueError as exc:
-                self.skills.diagnostics.append(SkillDiagnostic(skill.path, str(exc)))
-
-    async def _cmd_skill(self, skill: LoadedSkill, arguments: str) -> None:
-        try:
-            workflow = skill.render(arguments)
-        except ValueError as exc:
-            await self._add_system(str(exc))
-            return
-        raw = f"/{skill.name}{' ' + arguments if arguments else ''}"
-        submission = PromptSubmission(
-            display_text=raw,
-            model_text="Follow this user-invoked AgentLab workflow.\n\n" + workflow,
-            message_metadata={"slash_command": skill.name, "command_source": skill.source.value},
-            tool_allowlist=skill.tool_allowlist,
-        )
-        await self.submissions.submit_submission(submission)
-
-    def _register_commands(self) -> None:
-        register = self.commands.register
-        register("help", "Browse commands and workflows", self._cmd_help, category="Session", kind=CommandKind.PANEL)
-        register("clear", "Start a fresh resumable session", self._cmd_clear, aliases=("reset", "new"), category="Session")
-        register("resume", "Resume a previous conversation", self._cmd_resume, aliases=("continue",), argument_hint="[SESSION_ID]", category="Session", kind=CommandKind.PANEL)
-        register("rename", "Rename the current session", self._cmd_rename, argument_hint="TITLE", argument_required=True, category="Session")
-        register("status", "Show runtime status", self._cmd_status, category="Session")
-        register("exit", "Exit AgentLab", self._cmd_exit, category="Session")
-        register("config", "Open configuration controls", self._cmd_config, aliases=("settings",), category="Configuration", kind=CommandKind.PANEL)
-        register("model", "Show or set the session model", self._cmd_model, argument_hint="[NAME]", category="Configuration", kind=CommandKind.PANEL)
-        register("providers", "Manage official providers and custom connections", self._cmd_providers, category="Configuration", kind=CommandKind.PANEL)
-        register("effort", "Choose the current model's reasoning level", self._cmd_effort, argument_hint="[off|low|high|xhigh|max|auto]", category="Configuration", kind=CommandKind.PANEL)
-        register("theme", "Choose a visual color theme", self._cmd_theme, argument_hint="[claude|codex|opencode|dracula|kimi]", category="Configuration", kind=CommandKind.PANEL)
-        register("permissions", "Manage permission mode and rules", self._cmd_permissions, aliases=("allowed-tools",), category="Configuration", kind=CommandKind.PANEL)
-        register("mcp", "Inspect MCP servers and tools", self._cmd_mcp, argument_hint="[refresh|tools]", category="Configuration", kind=CommandKind.PANEL)
-        register("doctor", "Run local configuration checks", self._cmd_doctor, category="Configuration")
-        register("plan", "Enter plan mode or inspect the current plan", self._cmd_plan, argument_hint="[show|open]", category="Context")
-        register("goal", "Set, inspect, or clear the active session goal", self._cmd_goal, argument_hint="[CONDITION|clear]", category="Context")
-        register("context", "Inspect context usage and compaction", self._cmd_context, category="Context", kind=CommandKind.PANEL)
-        register("compact", "Compact or inspect context", self._cmd_compact, argument_hint="[list|show|FOCUS]", category="Context")
-        register("memory", "Manage project instruction files", self._cmd_memory, argument_hint="[AGENTS.md]", category="Context", kind=CommandKind.PANEL)
-        register("diff", "Review current Git and session diffs", self._cmd_diff, category="Context", kind=CommandKind.PANEL)
-        register("init", "Create or update project instructions", self._cmd_init, category="Work")
-        register("tasks", "List backend tasks and shell jobs", self._cmd_tasks, category="Work", kind=CommandKind.PANEL)
-        register("bashes", "Open shell jobs", self._cmd_bashes, category="Work", kind=CommandKind.PANEL)
-        register("sandbox", "Inspect Bash sandbox policy", self._cmd_sandbox, category="Configuration", kind=CommandKind.PANEL)
-        register("agents", "Inspect or control subagents", self._cmd_agents, argument_hint="[show|stop|run]", category="Work", kind=CommandKind.PANEL)
-        register("subtask", "Fork the current context into a background subagent", self._cmd_subtask, argument_hint="PROMPT", argument_required=True, category="Work", source=CommandSource.AGENTLAB)
-        register("skills", "Browse AgentLab Markdown workflows", self._cmd_skills, argument_hint="[reload]", category="Work", kind=CommandKind.PANEL)
-        register("undo", "Undo an apply transaction", self._cmd_undo, argument_hint="[latest|ID]", category="AgentLab", source=CommandSource.AGENTLAB)
-        register("rewind", "Restore a previous message checkpoint", self._cmd_rewind, argument_hint="[MESSAGE_OR_CHECKPOINT]", category="AgentLab", kind=CommandKind.PANEL, source=CommandSource.AGENTLAB)
-        register("recovery", "Resolve blocked workspace transactions", self._cmd_recovery, category="AgentLab", kind=CommandKind.PANEL, source=CommandSource.AGENTLAB)
-        register("parallel", "Run explicit parallel research", self._cmd_parallel, argument_hint="research ...", category="AgentLab", source=CommandSource.AGENTLAB)
-        register("steer", "Send an immediate direction to the running agent", self._cmd_steer, argument_hint="MESSAGE", argument_required=True, category="AgentLab", source=CommandSource.AGENTLAB)
-        register("vim", "Enable or disable Vim input mode", self._cmd_vim, argument_hint="[on|off]", category="Configuration")
-        register("btw", "Ask an ephemeral side question", self._cmd_btw, argument_hint="[QUESTION]", category="Session")
-        for name, description, reason in (
-            ("hooks", "Inspect hook configuration", "Hook execution is not implemented yet."),
-            ("statusline", "Configure a status line", "AgentLab has no external status-line protocol yet."),
-            ("cost", "Show provider cost", "The active provider does not expose a reliable pricing catalog yet."),
-            ("export", "Export the current conversation", "Transcript export formats are not implemented yet."),
-            ("add-dir", "Add another workspace directory", "Additional writable workspace roots need an explicit safety design."),
-            ("files", "List files in active context", "Per-turn context file accounting is not implemented yet."),
-            ("plugin", "Manage AgentLab plugins", "Plugin packaging is outside the current extension scope."),
-        ):
-            async def placeholder(_: str, feature: str = name, detail: str = reason) -> None:
-                self._open_command_panel(feature, [CommandPanelItem(feature, detail=detail, disabled=True)])
-
-            register(
-                name,
-                description,
-                placeholder,
-                category="Planned",
-                kind=CommandKind.PLACEHOLDER,
-                availability=CommandAvailability.PLANNED,
-                disabled_reason=reason,
-            )
-
-    async def _cmd_help(self, _: str) -> None:
-        items = [
-            CommandPanelItem(
-                item.label,
-                value=item.name,
-                detail=(item.description + (" · planned" if not item.implemented else "")),
-                disabled=not item.implemented,
-            )
-            for item in self.commands.all()
-        ]
-        self._open_command_panel("Commands", items, self._select_help_command)
-
-    async def _cmd_clear(self, _: str) -> None:
-        await self.broker.cancel_all()
-        await self.runtime.start_new_session()
-        self._clear_background_completions()
-        await self._reset_session_projection()
-
-    async def _cmd_mode(self, rest: str) -> None:
-        if not rest or rest == "next":
-            await self.action_cycle_mode()
-            return
-        try:
-            mode = self.runtime.set_permission_mode(rest)
-        except ValueError:
-            await self._add_system(f"Unknown mode: {rest}")
-            return
-        self.state.footer.mode = mode.value
-        await self._add_system(f"mode {mode.value}")
-
-    async def _cmd_plan(self, rest: str) -> None:
-        if rest == "show":
-            plan = self.store.latest_plan()
-            await self._add_system("Plan: none" if plan is None else f"Plan {plan.slug}\n{plan.title}\n{plan.status}\n{plan.markdown}")
-            return
-        if rest == "open":
-            plan = self.store.latest_plan()
-            await self._add_system("Plan file: none" if plan is None else str(self.store.plans.read(plan.slug).path))
-            return
-
-    async def _cmd_goal(self, rest: str) -> None:
-        value = rest.strip()
-        if value == "clear":
-            goal = self.store.clear_goal(reason="cleared by user")
-            await self._add_system("Goal cleared" if goal else "No active Goal")
-            return
-        goal = self.store.current_goal()
-        if not value:
-            if goal is None:
-                await self._add_system("Goal: none")
-                return
-            await self._add_system(
-                f"Goal {goal.goal_id} [{goal.status.value}]\n{goal.condition}\n"
-                f"started {goal.started_at} · evaluations {goal.evaluated_turns} · token spend {goal.token_spend}\n"
-                f"last verdict {goal.last_verdict.value if goal.last_verdict else 'none'} · {goal.last_reason or 'none'}"
-            )
-            return
-        try:
-            goal = self.store.set_goal(value)
-        except ValueError as exc:
-            await self._add_system(str(exc))
-            return
-        await self._add_system(f"Goal set: {goal.condition}")
-        await self.submissions.submit(
-            "Begin working toward the active Goal.",
-            message_metadata={"synthetic": True, "source": "goal_set", "goal_id": goal.goal_id},
-        )
-        self.runtime.set_permission_mode(PermissionMode.PLAN)
-        self.state.footer.mode = PermissionMode.PLAN.value
-        if rest:
-            await self.submissions.submit(rest)
-        else:
-            await self._add_system("mode plan")
-
-    async def _cmd_model(self, rest: str) -> None:
-        command = rest.strip()
-        if command == "refresh":
-            _, notice = await self.runtime.refresh_models()
-            await self._add_system(notice or "Model catalog refreshed")
-            return
-        if command:
-            try:
-                self.runtime.set_model(command)
-            except (ValueError, RuntimeError) as exc:
-                await self._add_system(str(exc))
-                return
-            self.state.footer.model = self.runtime.model
-            await self._add_system(f"model {self.runtime.model}")
-            if self.runtime.credential_source == "missing":
-                if self.runtime.model_selection.provider_id == CUSTOM_PROVIDER_ID:
-                    self._open_text_input(
-                        "Configure custom connection API key",
-                        "API key",
-                        provider_id=CUSTOM_PROVIDER_ID,
-                        field="custom_profile_key",
-                        custom_profile_id=self.runtime.model_selection.custom_profile_id or "",
-                    )
-                else:
-                    self._open_secret(self.runtime.model_selection.provider_id)
-            return
-        self._open_model_picker()
-
-    async def _cmd_providers(self, _: str) -> None:
-        self._open_providers()
-
-    async def _cmd_effort(self, rest: str) -> None:
-        value = rest.strip().lower()
-        if value == "auto":
-            value = ""
-        if value:
-            try:
-                selection = self.runtime.set_effort(value)
-            except (ValueError, RuntimeError) as exc:
-                await self._add_system(str(exc))
-                return
-            await self._add_system(f"effort {selection.effort or 'auto'}")
-            return
-        spec = resolve_model(
-            self.runtime.model,
-            self.runtime.model_selection.provider_id,
-            custom_profile_id=self.runtime.model_selection.custom_profile_id,
-        )
-        self._open_command_panel(
-            f"Effort · {spec.label}",
-            [CommandPanelItem(option.label, value=option.id, detail=f"{option.detail} · effective: {option.effective_label}") for option in spec.effort_options],
-            self._select_effort,
-        )
 
     async def _select_effort(self, value: str) -> None:
-        await self._cmd_effort(value)
+        await settings.cmd_effort(self, value)
 
-    async def _cmd_resume(self, rest: str) -> None:
-        session_id = rest.strip()
-        if not session_id:
-            sessions = [summary for summary in self.runtime.list_sessions() if summary.session_id != self.store.session_id]
-            items = [
-                CommandPanelItem(
-                    summary.title,
-                    value=summary.session_id,
-                    detail=f"v{summary.schema_version} · {summary.session_id} · updated {summary.updated_at[:19].replace('T', ' ')}",
-                )
-                for summary in sessions
-            ]
-            if not items:
-                await self._add_system("No previous sessions in this workspace.")
-                return
-            self._open_resume_session_picker(items)
-            return
-        await self._resume_session(session_id)
 
     async def _resume_session(self, session_id: str) -> None:
         """Switch runtime storage first, then rebuild every session-derived TUI view."""
@@ -2664,7 +2001,7 @@ class AgentLabApp(App[None]):
         except FileNotFoundError as exc:
             await self._add_system(str(exc))
             return
-        self._clear_background_completions()
+        self._shell_job_completions.clear()
         await self._reset_session_projection()
 
     def _rebind_components(self) -> None:
@@ -2672,55 +2009,6 @@ class AgentLabApp(App[None]):
             widget = self.query_one(widget_type)
             widget.state = self.state
 
-    async def _cmd_rename(self, rest: str) -> None:
-        if not rest:
-            editor = self.query_one(PromptEditor)
-            editor.load_text("/rename ")
-            editor.focus()
-            self.state.footer.notice = "Enter a new session title"
-            await self._refresh_regions(Region.COMPOSER | Region.FOOTER)
-            return
-        try:
-            title = self.runtime.rename_session(rest)
-        except ValueError as exc:
-            await self._add_system(str(exc))
-            return
-        await self._add_system(f"session renamed: {title}")
-
-    async def _cmd_steer(self, rest: str) -> None:
-        text = rest.strip()
-        if not text:
-            await self._add_system("usage: /steer MESSAGE")
-            return
-        if self.runtime.request_steer(text):
-            await self._add_system("Steer sent to the active run")
-        else:
-            await self._add_system("No active run to steer")
-
-    async def _cmd_vim(self, rest: str) -> None:
-        value = rest.strip().casefold()
-        if value not in {"", "on", "off"}:
-            await self._add_system("usage: /vim [on|off]")
-            return
-        composer = self.state.composer
-        if not value:
-            await self._add_system(f"vim {'on' if composer.vim_enabled else 'off'}")
-            return
-        composer.vim_enabled = value == "on"
-        composer.vim_mode = VimMode.NORMAL if composer.vim_enabled else VimMode.INSERT
-        self.tui_config.vim_mode = composer.vim_enabled
-        try:
-            self.tui_config.save()
-        except OSError:
-            pass
-        editor = self.query_one(PromptEditor)
-        editor.set_class(composer.vim_enabled, "vim-enabled")
-        editor.set_class(composer.vim_mode == VimMode.NORMAL, "vim-normal")
-        self.state.footer.notice = f"Vim mode {'enabled' if composer.vim_enabled else 'disabled'}"
-        await self._refresh_regions(Region.COMPOSER | Region.FOOTER)
-
-    async def _cmd_btw(self, rest: str) -> None:
-        self._open_btw(rest.strip())
 
     def _open_btw(self, question: str = "") -> None:
         if self._btw_task is not None and not self._btw_task.done():
@@ -2763,186 +2051,6 @@ class AgentLabApp(App[None]):
             if self._btw_task is asyncio.current_task():
                 self._btw_task = None
 
-    async def _cmd_init(self, _: str) -> None:
-        await self.submissions.submit("Create or update AGENTS.md with concise project instructions for future coding agents.")
-
-    async def _cmd_status(self, _: str) -> None:
-        active, window = self.runtime.context_usage()
-        await self._add_system(
-            f"cwd {self.cwd}\nmodel {self.model}\neffort {self.runtime.effort}\ncredential {self.runtime.credential_source}\nmode {self.permission_mode.value}\n"
-            f"session {self.store.session_id}\ncontext {active:,}/{window:,}\n"
-            f"queue {len(self.state.queue.items)}\ntasks {len(self.state.workspace.tasks)}\nagents {len(self.state.workspace.agents)}"
-        )
-
-    async def _cmd_diff(self, rest: str) -> None:
-        if rest:
-            await self._add_system("usage: /diff")
-            return
-        await self.action_open_diff()
-
-    async def _cmd_context(self, _: str) -> None:
-        details = self.runtime.context_details()
-        records = self.store.list_compactions()
-        context_line = (
-            f"effective window {details['effective_window']:,}; active {details['active_tokens']:,}; "
-            f"remaining {details['remaining_tokens']:,}"
-        )
-        self._open_command_panel(
-            "Context",
-            [
-                CommandPanelItem("Context usage", detail=context_line, disabled=True),
-                CommandPanelItem(
-                    "Compaction thresholds",
-                    detail=(
-                        f"auto {details['auto_compact_threshold']:,}; warning {details['warning_threshold']:,}; "
-                        f"blocking {details['blocking_threshold']:,}"
-                    ),
-                    disabled=True,
-                ),
-                CommandPanelItem(
-                    "Automatic compaction",
-                    detail=f"{details['until_auto_percent']}% until auto-compact",
-                    disabled=True,
-                ),
-                CommandPanelItem(
-                    "Prompt sources",
-                    detail=", ".join(details["prompt_diagnostics"].get("prompt_section_ids", [])) or "none",
-                    disabled=True,
-                ),
-                CommandPanelItem("Last compact", detail=details["last_compact_type"], disabled=True),
-                CommandPanelItem("Compactions", detail=str(len(records)), disabled=True),
-                CommandPanelItem("Compact now", value="compact", detail="generate a model handoff summary"),
-            ],
-            lambda value: self._cmd_compact("") if value == "compact" else self._cmd_context(""),
-        )
-
-    async def _cmd_memory(self, rest: str) -> None:
-        allowed = ("AGENTS.md",)
-        create, _, requested = rest.partition(" ")
-        if create == "create":
-            if requested not in allowed:
-                await self._add_system("usage: /memory create AGENTS.md")
-                return
-            path = resolve_workspace_path(self.cwd, requested)
-            if path.exists():
-                await self._add_system(f"{requested} already exists.")
-                return
-            command = configured_editor(self.tui_config)
-            if not command:
-                await self._add_system("Set $VISUAL, $EDITOR, or /config editor COMMAND before creating project memory.")
-                return
-            try:
-                argv = shlex.split(command)
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text("# Project instructions\n", encoding="utf-8")
-                with self.suspend():
-                    completed = subprocess.run([*argv, str(path)], cwd=self.cwd, check=False)
-                await self._add_system(
-                    f"Created {requested}" if completed.returncode == 0 else f"Editor exited with status {completed.returncode}; {requested} was created."
-                )
-            except (OSError, ValueError) as exc:
-                await self._add_system(f"Could not create project memory: {_safe_error(exc)}")
-            return
-        if rest:
-            if rest not in allowed:
-                await self._add_system("usage: /memory AGENTS.md | /memory create AGENTS.md")
-                return
-            path = resolve_workspace_path(self.cwd, rest)
-            if not path.exists():
-                await self._add_system(f"{rest} does not exist. Select it from /memory only when ready to create it.")
-                return
-            await self._add_system(f"Project instruction file: {path}")
-            return
-        self._open_command_panel(
-            "Project memory",
-            [
-                CommandPanelItem(name, value=name, detail="loaded when present" if resolve_workspace_path(self.cwd, name).exists() else "not created")
-                for name in allowed
-            ],
-            lambda value: self._cmd_memory(value),
-        )
-
-    async def _cmd_permissions(self, rest: str) -> None:
-        parts = rest.split(maxsplit=3)
-        if len(parts) == 4 and parts[0] in {"add", "remove"} and parts[1] in {"user", "project", "local"}:
-            try:
-                action = PermissionRuleAction(parts[2])
-                if parts[0] == "add":
-                    path = persist_permission_rule(self.cwd, scope=parts[1], action=action, rule=parts[3])
-                    message = f"Added {action.value} rule in {path}"
-                else:
-                    removed = remove_permission_rule(self.cwd, scope=parts[1], action=action, rule=parts[3])
-                    message = "Removed permission rule" if removed else "Permission rule was not found"
-                self.runtime.reload_configuration()
-                await self._add_system(message)
-            except (ValueError, OSError) as exc:
-                await self._add_system(f"Permission update failed: {_safe_error(exc)}")
-            return
-        if rest:
-            await self._cmd_mode(rest)
-            return
-        context = self.runtime.run_config.permission_context
-        rules = getattr(context, "rules", None)
-        detail = "no persisted rules" if rules is None else f"{len(rules.allow)} allow, {len(rules.ask)} ask, {len(rules.deny)} deny"
-        sources = ", ".join(getattr(context, "settings_sources", ()) or ()) or "defaults"
-        trusted = bool(getattr(context, "project_trusted", False))
-        digest = str(getattr(context, "project_settings_digest", ""))[:16]
-        ignored = list(getattr(context, "ignored_untrusted_fields", ()) or ())
-        sandbox_status = str(getattr(context, "sandbox_backend_status", "unknown") or "unknown")
-        self._open_command_panel(
-            "Permissions",
-            [
-                CommandPanelItem(mode.value, value=mode.value, detail="current" if mode == self.permission_mode else "")
-                for mode in (PermissionMode.DEFAULT, PermissionMode.ACCEPT_EDITS, PermissionMode.PLAN, PermissionMode.AUTO)
-            ]
-            + [
-                CommandPanelItem("Rules", detail=detail, disabled=True),
-                CommandPanelItem("Effective sources", detail=sources, disabled=True),
-                CommandPanelItem("Project trust", detail=(f"trusted ({digest})" if trusted else f"restricted ({digest})"), disabled=True),
-                CommandPanelItem("Ignored workspace fields", detail=", ".join(ignored) if ignored else "none", disabled=True),
-                CommandPanelItem("Shell sandbox", detail=sandbox_status, disabled=True),
-            ],
-            self._cmd_mode,
-        )
-
-    async def _cmd_skills(self, rest: str) -> None:
-        if rest == "reload":
-            self._reload_skills()
-            await self._add_system(f"Skills reloaded: {len(self.skills.skills)} available, {len(self.skills.diagnostics)} diagnostics")
-            return
-        items = [
-            CommandPanelItem(f"/{skill.name}", value=skill.name, detail=f"{skill.source.value}: {skill.frontmatter.description}")
-            for skill in self.skills.skills.values()
-        ]
-        items.extend(CommandPanelItem("Invalid skill", detail=f"{item.path.name}: {item.message}", disabled=True) for item in self.skills.diagnostics)
-        self._open_command_panel("Skills", items or [CommandPanelItem("No user-invocable skills", disabled=True)])
-
-    async def _cmd_tasks(self, _: str) -> None:
-        tasks = self.store.tasks.list()
-        jobs = self.store.shell_jobs.list()
-        items = [CommandPanelItem("Tasks", detail=f"{len(tasks)} total", disabled=True)]
-        items.extend(CommandPanelItem(item.subject, detail=f"[{item.status}] {item.id}", disabled=True) for item in tasks)
-        items.append(CommandPanelItem("Shell Jobs", detail=f"{len(jobs)} total", disabled=True))
-        items.extend(
-            CommandPanelItem(item.command[:72], value=item.job_id, detail=f"[{item.status}] {item.job_id}")
-            for item in jobs
-        )
-        self._open_command_panel(
-            "Tasks",
-            items,
-            self._select_shell_job,
-        )
-
-    async def _cmd_bashes(self, _: str) -> None:
-        jobs = self.store.shell_jobs.list()
-        self._open_command_panel(
-            "Shell Jobs",
-            [
-                CommandPanelItem(item.command[:72], value=item.job_id, detail=f"[{item.status}] {item.job_id}")
-                for item in jobs
-            ] or [CommandPanelItem("No shell jobs", disabled=True)],
-            self._select_shell_job,
-        )
 
     async def _select_shell_job(self, job_id: str) -> None:
         record = self.store.shell_jobs.read(job_id)
@@ -2963,416 +2071,9 @@ class AgentLabApp(App[None]):
     async def _select_shell_job_action(self, value: str) -> None:
         action, _, job_id = value.partition(":")
         if action == "stop" and job_id:
-            record = await self.store.shell_jobs.stop(job_id)
+            record = await self.runtime.stop_shell_job(job_id)
             await self._add_system(f"Shell job {job_id}: {record.status if record else 'not found'}")
 
-    async def _cmd_sandbox(self, _: str) -> None:
-        shell = shell_config_from_run_config(self.runtime.run_config)
-        context = self.runtime.run_config.permission_context
-        self._open_command_panel(
-            "Sandbox",
-            [
-                CommandPanelItem("Mode", detail=f"backend={shell.sandbox_backend}; enabled={shell.enabled}; behavior follows {self.permission_mode.value}", disabled=True),
-                CommandPanelItem("Filesystem", detail=f"allowWrite={list(shell.filesystem.allow_write) or ['workspace']}; denyWrite={list(shell.filesystem.deny_write)}; denyRead={list(shell.filesystem.deny_read)}", disabled=True),
-                CommandPanelItem("Network", detail=f"ports={list(shell.network.allowed_ports)}; allow={list(shell.network.allowed_domains)}; deny={list(shell.network.denied_domains)}; session={sorted(self.runtime.run_config.shell_session_allowed_domains)}", disabled=True),
-                CommandPanelItem("Runtime", detail=f"fail-closed; unsandboxedFallback={shell.allow_unsandboxed_fallback}; interactiveStallMs={shell.interactive_stall_ms}; trustedBootstrap={shell.trusted_bootstrap}; projectTrusted={getattr(context, 'project_trusted', False)}", disabled=True),
-            ],
-        )
-
-    async def _cmd_dock(self, rest: str) -> None:
-        target = rest or "toggle"
-        if target == "tasks":
-            self.state.workspace.tasks_expanded = not self.state.workspace.tasks_expanded
-        elif target == "all":
-            self.state.workspace.pane_visible = True
-            self.state.workspace.tasks_expanded = True
-        elif target == "none":
-            self.state.workspace.pane_visible = False
-        elif target == "toggle":
-            self.state.workspace.pane_visible = not self.state.workspace.pane_visible
-        else:
-            await self._add_system("usage: /dock tasks|all|none|toggle")
-            return
-        await self._refresh_regions(Region.WORKSPACE)
-
-    async def _cmd_parallel(self, rest: str) -> None:
-        if not rest.startswith("research"):
-            await self._add_system("usage: /parallel research [task_id ...] [--max N] [--focus TEXT]")
-            return
-        prompt = "The user explicitly requested parallel subagent research. Use background Agent calls, join every result, then summarize with evidence.\n" + rest
-        await self.submissions.submit(prompt)
-
-    async def _cmd_compact(self, rest: str) -> None:
-        if rest == "list":
-            records = self.store.list_compactions()
-            micro = self.store.list_microcompactions()
-            lines = [f"- {item.compaction_id} {item.strategy} {item.before_tokens}->{item.after_tokens}" for item in records]
-            lines.extend(f"- {item.get('compaction_id', 'microcompact')} legacy microcompact (audit) freed={item.get('tokens_freed', 0)}" for item in micro)
-            await self._add_system("Compactions:\n" + "\n".join(lines))
-            return
-        if rest.startswith("show"):
-            target = rest.partition(" ")[2] or "latest"
-            record = self.store.latest_compaction() if target == "latest" else self.store.get_compaction(target)
-            if record is None:
-                await self._add_system("Compaction: none")
-                return
-            warnings = ", ".join(record.restore_warnings or record.quality_warnings) or "none"
-            await self._add_system(
-                "\n".join(
-                    [
-                        f"Compaction {record.compaction_id} ({record.strategy})",
-                        f"initiation={record.initiation} cause={record.cause} direction={record.direction} phase={record.phase}",
-                        f"tokens={record.before_tokens:,}->{record.after_tokens:,} freed={record.tokens_freed:,} summary={record.summary_tokens:,}",
-                        f"messages={record.messages_summarized} source={len(record.source_message_ids)} prefix={len(record.preserved_prefix_message_ids)} suffix={len(record.preserved_suffix_message_ids)}",
-                        f"projection={record.active_projection}",
-                        f"summary_message_id={record.summary_message_id}",
-                        f"restore_warning={warnings}",
-                        "",
-                        record.summary_markdown or record.summary,
-                    ]
-                )
-            )
-            return
-        await self._launch_compaction(rest)
-
-    async def _cmd_undo(self, rest: str) -> None:
-        try:
-            record = self.runtime.undo(rest or "latest")
-        except Exception as exc:
-            await self._add_system(f"undo failed: {_safe_error(exc)}")
-            return
-        await self._add_system(f"undone {record.transaction_id}")
-
-    async def _cmd_recovery(self, _rest: str) -> None:
-        records = self.runtime.recovery_required_transactions()
-        if not records:
-            await self._add_system("recovery: no blocked workspace transactions")
-            return
-        self._open_command_panel(
-            "Workspace recovery",
-            [
-                CommandPanelItem(record.transaction_id, value=record.transaction_id, detail=record.error or "unknown mixed workspace state")
-                for record in records
-            ],
-            self._select_recovery_transaction,
-        )
-
-    async def _select_recovery_transaction(self, transaction_id: str) -> None:
-        self._open_command_panel(
-            "Recovery action",
-            [
-                CommandPanelItem("Keep current workspace", value=transaction_id, detail="does not overwrite files; preserves the journal for audit"),
-                CommandPanelItem("Cancel", value="cancel"),
-            ],
-            self._confirm_recovery_keep_workspace,
-        )
-
-    async def _confirm_recovery_keep_workspace(self, transaction_id: str) -> None:
-        if transaction_id == "cancel":
-            return
-        try:
-            transaction = self.runtime.resolve_recovery_keep_workspace(transaction_id)
-        except Exception as exc:
-            await self._add_system(f"recovery failed: {_safe_error(exc)}")
-            return
-        await self._add_system(f"recovery resolved: kept workspace and retained journal {transaction.transaction_id}")
-
-    async def _cmd_rewind(self, rest: str) -> None:
-        parts = rest.split()
-        if len(parts) == 2 and parts[1] in {"both", "code", "conversation"}:
-            target = self.store.checkpoints.get(parts[0]) or self.store.checkpoint_for_message(parts[0])
-            if target is None:
-                await self._add_system(f"rewind: checkpoint or message not found: {parts[0]}")
-                return
-            error = await self._run_rewind(target.checkpoint_id, parts[1])
-            if error:
-                await self._add_system(error)
-            return
-        if parts:
-            target = self.store.checkpoints.get(parts[0]) or self.store.checkpoint_for_message(parts[0])
-            if target is None:
-                await self._add_system(f"rewind: checkpoint or message not found: {parts[0]}")
-                return
-            self._open_rewind_actions(target.checkpoint_id)
-            return
-        await self._open_rewind_candidates()
-
-    async def _open_rewind_candidates(self) -> None:
-        if self._rewind_in_progress:
-            return
-        try:
-            # Claude Code shows the six latest historical user turns in
-            # chronological order plus a selected virtual current prompt.
-            candidates = list(reversed(self.runtime.list_rewind_candidates()[:6]))
-        except Exception as exc:
-            await self._add_system(f"rewind: could not list checkpoints: {_safe_error(exc)}")
-            return
-        candidates.append(RewindCandidate("", "", "", "", "", 0, 0, 0, 0, False))
-
-        self._open_inline_overlay(
-            OverlayRoute(
-                "rewind",
-                "Rewind",
-                candidates=candidates,
-                callback=self._open_rewind_actions,
-                selected=len(candidates) - 1,
-                data={"description": "Restore the code and/or conversation to the point before..."},
-            ),
-        )
-
-    async def _select_rewind_checkpoint(self, checkpoint_id: str) -> None:
-        self._open_rewind_actions(checkpoint_id)
-
-    def _open_rewind_actions(self, checkpoint_id: str) -> None:
-        try:
-            candidate = next(item for item in self.runtime.list_rewind_candidates() if item.checkpoint_id == checkpoint_id)
-        except Exception as exc:
-            host = self.query_one(SecondaryOverlayHost)
-            if host.current is not None:
-                host.current.notice = f"Message not found: {_safe_error(exc)}"
-                host.refresh_view()
-            return
-        items = [
-            CommandPanelItem("Restore conversation", value="conversation"),
-        ]
-        if candidate.has_code_changes:
-            items = [
-                CommandPanelItem("Restore code and conversation", value="both"),
-                *items,
-                CommandPanelItem("Restore code", value="code"),
-            ]
-        items.extend(
-            [
-                CommandPanelItem("Summarize from here", value="summarize"),
-                CommandPanelItem("Never mind", value="nevermind"),
-            ]
-        )
-        self._open_inline_overlay(
-            OverlayRoute(
-                "rewind_confirm",
-                "Rewind",
-                items=items,
-                callback=self._select_rewind_action,
-                data={"candidate": candidate, "checkpoint_id": checkpoint_id},
-            )
-        )
-
-    async def _select_rewind_action(self, mode: str) -> bool:
-        host = self.query_one(SecondaryOverlayHost)
-        route = host.current
-        if route is None or route.kind != "rewind_confirm":
-            return False
-        checkpoint_id = str(route.data.get("checkpoint_id") or "")
-        candidate = route.data.get("candidate")
-        if not checkpoint_id or not isinstance(candidate, RewindCandidate):
-            route.notice = "Message not found."
-            host.refresh_view()
-            return False
-        if mode == "nevermind":
-            host.dismiss_current()
-            return False
-        if mode == "summarize":
-            self.query_one(SecondaryOverlayHost).close_all(cancelled=False)
-            await self._launch_compaction(direction="from", pivot_message_id=candidate.message_id)
-            return False
-        error = await self._run_rewind(checkpoint_id, mode)
-        if error:
-            route.notice = error
-            host.refresh_view()
-            return False
-        return True
-
-    async def _run_rewind(self, target: str, mode: str) -> str | None:
-        if self._rewind_in_progress:
-            return "Rewind is already in progress."
-        self._rewind_in_progress = True
-        try:
-            result = await self.runtime.rewind(target, mode=mode)
-        except Exception as exc:
-            return f"Failed to restore: {_safe_error(exc)}"
-        else:
-            if mode in {"both", "conversation"}:
-                await self._reset_session_projection(announce_restore=False)
-                replay_input = result.get("replay_input")
-                if isinstance(replay_input, str):
-                    editor = self.query_one(PromptEditor)
-                    editor.load_text(replay_input)
-                    editor.focus()
-            return None
-        finally:
-            self._rewind_in_progress = False
-
-    async def _cmd_agents(self, rest: str) -> None:
-        parts = rest.split(maxsplit=1)
-        if parts and parts[0] == "show" and len(parts) > 1:
-            await self._open_subagent(parts[1])
-            return
-        if parts and parts[0] == "stop" and len(parts) > 1:
-            stopped = await self.runtime.stop_subagent(parts[1])
-            await self._add_system(f"stop requested: {parts[1]}" if stopped else f"subagent not running: {parts[1]}")
-            return
-        if parts and parts[0] == "resume" and len(parts) > 1:
-            try:
-                record = await self.runtime.start_subagent("", "", resume_agent_id=parts[1])
-            except ValueError as exc:
-                await self._add_system(str(exc))
-                return
-            await self._add_system(f"resumed subagent {record.agent_id} ({record.agent_name})")
-            return
-        if parts and parts[0] == "merge" and len(parts) > 1:
-            result = await self.runtime.merge_subagent(parts[1])
-            await self._add_system(result.content)
-            return
-        if parts and parts[0] == "discard" and len(parts) > 1:
-            ok = await self.runtime.discard_subagent(parts[1])
-            await self._add_system(f"discarded subagent worktree {parts[1]}" if ok else f"unable to discard subagent worktree {parts[1]}")
-            return
-        if parts and parts[0] == "run" and len(parts) > 1:
-            run_parts = parts[1].split(maxsplit=1)
-            if len(run_parts) != 2:
-                await self._add_system("usage: /agents run <agent> <task>")
-                return
-            try:
-                record = await self.runtime.start_subagent(run_parts[0], run_parts[1])
-            except ValueError as exc:
-                await self._add_system(str(exc))
-                return
-            await self._add_system(f"started background subagent {record.agent_id} ({record.agent_name})")
-            return
-        records = self.store.latest_agents()
-        profiles = self.runtime.agent_profiles()
-        lines = [
-            "Agents:",
-            *(f"- {item.name} ({item.permission_mode.value}): {item.description or 'custom subagent'}" for item in profiles.list_profiles()),
-        ]
-        if records:
-            lines.append("Workers:")
-            lines.extend(f"- [{item.status}] {item.agent_id} {item.task}" for item in records)
-        team = self.store.current_team()
-        if team is not None and team.enabled:
-            lines.append(f"Team {team.team_id} [{team.team_status}] ({team.display_mode}):")
-            lines.extend(f"- member {member_id} {team.member_names.get(member_id, '')}".rstrip() for member_id in team.member_ids)
-        if profiles.errors:
-            lines.append("Errors:")
-            lines.extend(f"- {error}" for error in profiles.errors)
-        if not rest and records:
-            self._open_command_panel(
-                "Subagents",
-                [CommandPanelItem(item.task or item.agent_name, value=item.agent_id, detail=f"[{item.status}] {item.agent_name}") for item in records],
-                self._select_agent,
-            )
-            return
-        await self._add_system("\n".join(lines))
-
-    async def _cmd_subtask(self, rest: str) -> None:
-        from agentlab.core.models import AgentIsolation
-
-        value = rest.strip()
-        isolation = AgentIsolation.SHARED
-        try:
-            if value.startswith("--isolation="):
-                raw, _, value = value.partition(" ")
-                isolation = AgentIsolation(raw.split("=", 1)[1])
-            elif value.startswith("--isolation "):
-                _, _, remainder = value.partition(" ")
-                raw, _, value = remainder.partition(" ")
-                isolation = AgentIsolation(raw)
-            elif value.startswith("isolation="):
-                raw, _, value = value.partition(" ")
-                isolation = AgentIsolation(raw.split("=", 1)[1])
-            record = await self.runtime.start_fork_subtask(value, isolation=isolation)
-        except (ValueError, KeyError) as exc:
-            await self._add_system(str(exc))
-            return
-        await self._add_system(f"started fork subtask {record.agent_id}")
-
-    async def _cmd_mcp(self, rest: str) -> None:
-        manager = self.runtime.mcp_manager
-        try:
-            if rest.startswith("refresh"):
-                server = rest.partition(" ")[2]
-                await manager.refresh(server)
-            if rest.startswith("tools"):
-                server = rest.partition(" ")[2]
-                tools = await manager.list_tools(server)
-                await self._add_system("MCP tools:\n" + "\n".join(f"- {item.direct_name}" for item in tools))
-                return
-            statuses = manager.server_statuses()
-            if not statuses:
-                await self._add_system("MCP: none")
-                return
-            if not rest:
-                items: list[CommandPanelItem] = []
-                for item in statuses:
-                    name = str(item.get("name") or "")
-                    status = str(item.get("status") or "unknown")
-                    transport = str(item.get("transport") or "")
-                    items.append(CommandPanelItem(f"{name} tools", value=f"tools:{name}", detail=f"{status} {transport}".strip()))
-                    items.append(CommandPanelItem(f"{name} refresh", value=f"refresh:{name}", detail="refresh server metadata"))
-                self._open_command_panel("MCP", items, self._select_mcp)
-                return
-            await self._add_system("MCP:\n" + "\n".join(f"- {item.get('name')}: {item.get('status', 'unknown')}" for item in statuses))
-        except Exception as exc:
-            await self._add_system(f"MCP failed: {_safe_error(exc)}")
-
-    async def _cmd_doctor(self, _: str) -> None:
-        key = self.runtime.credential_source
-        parser = shell_parser_diagnostic()
-        shell = shell_config_from_run_config(self.runtime.run_config)
-        sandbox = shell_sandbox_backend(shell).status()
-        permission_context = self.runtime.run_config.permission_context
-        ignored_settings = list(getattr(permission_context, "ignored_untrusted_fields", ()) or ())
-        violations = [
-            violation
-            for job in self.store.shell_jobs.list()
-            for violation in job.sandbox_violations
-        ]
-        parser_status = (
-            f"ready ({parser.backend})"
-            if parser.available
-            else f"unavailable ({parser.error_code or 'tree_sitter_failure'}); run uv sync"
-        )
-        await self._add_system(
-            f"Doctor:\n- workspace: {self.cwd}\n- provider: {self.runtime.model_selection.provider_id}\n- model: {self.runtime.model}\n- effort: {self.runtime.effort}\n- API key source: {key}\n"
-            f"- shell AST parser: {parser_status}\n- session schema: {self.store.schema_version}\n"
-            f"- sandbox: {sandbox.backend} {'available' if sandbox.available else 'unavailable'} ({sandbox.reason})\n"
-            f"- sandbox profile: {sandbox.profile_compilation}; capabilities: {', '.join(sandbox.capabilities) or 'none'}\n"
-            f"- shell environment: {shell.environment}; fallback: {'on' if shell.allow_unsandboxed_fallback else 'off'}; interactive stall: {shell.interactive_stall_ms}ms; trusted bootstrap: {'on' if getattr(shell, 'trusted_bootstrap', False) else 'off'}\n"
-            f"- sandbox network: ports {', '.join(str(port) for port in getattr(shell.network, 'allowed_ports', (80, 443)))}; "
-            f"domains {len(shell.network.allowed_domains)} allow / {len(shell.network.denied_domains)} deny\n"
-            f"- ignored untrusted sandbox settings: {', '.join(ignored_settings) or 'none'}\n"
-            f"- sandbox violations in session: {len(violations)}\n"
-            f"- MCP: {len(self.runtime.mcp_manager.server_statuses())} servers\n"
-            f"- TUI keybindings: {', '.join(self.tui_config.diagnostics) or 'valid'}"
-        )
-
-    async def _cmd_theme(self, rest: str) -> None:
-        if not rest:
-            self._open_inline_overlay(
-                OverlayRoute(
-                    "theme",
-                    "Theme",
-                    items=[
-                        CommandPanelItem(
-                            ("* " if name == self.tui_config.theme else "  ") + THEME_DETAILS[name][0],
-                            value=name.value,
-                            detail=THEME_DETAILS[name][1],
-                        )
-                        for name in ThemeName
-                    ],
-                    data={
-                        "original_theme": self.tui_config.theme,
-                        "original_syntax_highlighting": self.state.theme.syntax_highlighting,
-                    },
-                    selected=list(ThemeName).index(self.tui_config.theme),
-                )
-            )
-            return
-        configured = parse_theme_name(rest)
-        if configured is None:
-            await self._add_system("usage: /theme absolutely|gippity|sesame|dracula|moonlit")
-            return
-        await self._apply_theme(configured, persist=True)
 
     async def _apply_theme(self, configured: ThemeName, *, persist: bool) -> None:
         if persist:
@@ -3388,52 +2089,6 @@ class AgentLabApp(App[None]):
             Region.TRANSCRIPT | Region.LIVE | Region.WORKSPACE | Region.QUEUE | Region.COMPOSER | Region.FOOTER | Region.AGENT_PANEL
         )
 
-    async def _cmd_editor(self, rest: str) -> None:
-        if not rest:
-            await self._add_system(f"editor {configured_editor(self.tui_config) or 'not configured'}")
-            return
-        self.tui_config.editor = "" if rest in {"clear", "default"} else rest
-        self.tui_config.save()
-        await self._add_system(f"editor {configured_editor(self.tui_config) or 'environment default'}")
-
-    async def _cmd_config_syntax(self, value: str) -> None:
-        enabled = value.casefold().strip()
-        if enabled not in {"on", "off"}:
-            await self._add_system("usage: /config syntax on|off")
-            return
-        self.tui_config.syntax_highlighting = enabled == "on"
-        self.tui_config.save()
-        self.state.theme.syntax_highlighting = self.tui_config.syntax_highlighting
-        for entry in self.state.transcript.entries.values():
-            entry.touch()
-        self.state.footer.notice = f"Syntax highlighting {enabled}"
-        await self._refresh_regions(Region.TRANSCRIPT | Region.FOOTER)
-
-    async def _cmd_config(self, rest: str) -> None:
-        if not rest:
-            self._open_command_panel(
-                "Configuration",
-                [
-                    CommandPanelItem("Theme", value="theme", detail=THEME_DETAILS[self.tui_config.theme][0]),
-                    CommandPanelItem("External editor", value="editor", detail=configured_editor(self.tui_config) or "environment default"),
-                    CommandPanelItem("Syntax highlighting", value="syntax", detail="on" if self.tui_config.syntax_highlighting else "off"),
-                ],
-                self._select_config,
-            )
-            return
-        key, _, value = rest.partition(" ")
-        if key == "theme":
-            await self._cmd_theme(value)
-        elif key == "editor":
-            await self._cmd_editor(value)
-        elif key == "syntax":
-            await self._cmd_config_syntax(value)
-        else:
-            await self._add_system("usage: /config theme VALUE | /config editor COMMAND | /config syntax on|off")
-
-    async def _cmd_exit(self, _: str) -> None:
-        self.exit()
-
 
 def _git_branch(cwd: Path) -> str:
     head = cwd / ".git" / "HEAD"
@@ -3444,10 +2099,6 @@ def _git_branch(cwd: Path) -> str:
     if value.startswith("ref: refs/heads/"):
         return value.rsplit("/", 1)[-1]
     return value[:7] or "unknown"
-
-
-def _safe_error(exc: Exception) -> str:
-    return " ".join(str(exc).split())[:500] or exc.__class__.__name__
 
 
 def _shell_job_notification(payload: dict[str, Any]) -> str:

@@ -5,9 +5,10 @@ from pathlib import Path
 
 import pytest
 
-from agentlab.core.file_mutations import FileMutationError, ReadStateCache, commit_prepared, prepare_write
-from agentlab.session_runtime import SESSION_SCHEMA_VERSION, SessionRuntime
+from agentlab.session.models import SESSION_SCHEMA_VERSION
+from agentlab.session.session import SessionRuntime
 from agentlab.storage.transcript import TranscriptIntegrityError, TranscriptReader, TranscriptWriter
+from agentlab.workspace.mutations import FileMutationError, ReadStateCache, commit_prepared, prepare_write
 
 
 def runtime(tmp_path: Path) -> SessionRuntime:
@@ -64,7 +65,7 @@ def test_conversation_rewind_does_not_read_or_overwrite_workspace(tmp_path: Path
     def fail_snapshot(*_args, **_kwargs):
         raise AssertionError("conversation rewind must not inspect workspace")
 
-    monkeypatch.setattr("agentlab.session_runtime.snapshot_file", fail_snapshot)
+    monkeypatch.setattr("agentlab.session.rewind.snapshot_file", fail_snapshot)
     result = session.rewind_checkpoint(checkpoint.checkpoint_id, restore_code=False, restore_conversation=True)
     assert result["logical_entry_id"]
     assert result["replay_input"] == "first"
@@ -143,7 +144,7 @@ def test_rewind_restores_code_and_rejects_external_conflict(tmp_path: Path) -> N
     second = session.append_message({"role": "user", "content": "next"})
     second_checkpoint = session.create_checkpoint(second, permission_mode="auto")
     cache = ReadStateCache()
-    from agentlab.core.file_mutations import ReadReceipt, snapshot_file
+    from agentlab.workspace.mutations import ReadReceipt, snapshot_file
 
     cache.register(ReadReceipt(snapshot_file(tmp_path, "a.txt").version, True))
     update = prepare_write(tmp_path, file_path="a.txt", content="two", read_cache=cache)

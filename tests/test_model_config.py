@@ -1,26 +1,32 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
-from agentlab.model_config import (
+from agentlab.providers.catalog import (
+    all_models,
+    persist_manual_model,
+    persist_model_catalog,
+    resolve_model,
+    selection_for_model,
+)
+from agentlab.providers.connections import (
     CUSTOM_PROVIDER_ID,
     LEGACY_CUSTOM_PROFILE_ID,
     OPENAI_PROVIDER_ID,
-    all_models,
     create_custom_profile,
     delete_custom_profile,
     get_custom_profile,
     list_custom_profiles,
-    load_model_picker_state,
     persist_api_key,
     persist_custom_base_url,
-    persist_manual_model,
-    persist_model_catalog,
-    persist_recent_selection,
     resolve_api_key,
     resolve_custom_base_url,
-    resolve_model,
-    selection_for_model,
+)
+from agentlab.providers.selection import (
+    load_model_picker_state,
+    persist_recent_selection,
     selection_from_preferences,
     toggle_favorite_selection,
 )

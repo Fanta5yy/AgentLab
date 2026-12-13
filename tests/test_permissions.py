@@ -5,32 +5,34 @@ from pathlib import Path
 
 import pytest
 
-from agentlab.tools.base import ToolAnnotations
-from agentlab.permissions import (
+import agentlab.shell.analysis as shell_analysis
+from agentlab.core.models import AgentRunConfig, ApprovalDecision
+from agentlab.core.tool_executor import ToolExecutor
+from agentlab.mcp import McpToolInfo
+from agentlab.providers.base import ToolCall
+from agentlab.security.models import (
     ApprovalPolicy,
     PermissionAction,
     PermissionContext,
     PermissionDecision,
     PermissionMode,
     PermissionWriteGrant,
-    classify_shell_command,
+    effective_permission_policy,
+)
+from agentlab.security.paths import resolve_workspace_path
+from agentlab.security.permissions import (
     classify_plan_shell_command,
+    classify_shell_command,
     decide_tool_permission,
     decide_tool_permission_outcome,
-    resolve_workspace_path,
+    shell_policy_report,
 )
-from agentlab.core.models import AgentRunConfig, ApprovalDecision
-from agentlab.core.tool_executor import ToolExecutor
-from agentlab.mcp import McpToolInfo
-from agentlab.providers import ToolCall
-from agentlab.session_runtime import SessionRuntime
-import agentlab.shell_analysis as shell_analysis
-from agentlab.shell_analysis import analyze_shell_command, classify_shell_display_category, shell_parser_diagnostic
-from agentlab.shell_config import SandboxNetworkConfig, ShellConfig, load_shell_config
-from agentlab.permissions import shell_policy_report
-from agentlab.shell_policy import unsandboxed_retry_permission
-from agentlab.permissions import effective_permission_policy
+from agentlab.session.session import SessionRuntime
+from agentlab.shell.analysis import analyze_shell_command, classify_shell_display_category, shell_parser_diagnostic
+from agentlab.shell.config import SandboxNetworkConfig, ShellConfig, load_shell_config
+from agentlab.shell.policy import unsandboxed_retry_permission
 from agentlab.tools import create_default_registry
+from agentlab.tools.base import ToolAnnotations
 from agentlab.web.config import WebConfig
 from tests.conftest import FakeMcpManager
 
@@ -514,7 +516,7 @@ def test_shell_parser_failure_uses_bounded_legacy_analysis(
     assert not diagnostic.available
     assert diagnostic.error_code == "tree_sitter_unavailable"
 
-    monkeypatch.setattr("agentlab.shell_policy.resolve_shell_backend", lambda _: ("seatbelt", True))
+    monkeypatch.setattr("agentlab.shell.policy.resolve_shell_backend", lambda _: ("seatbelt", True))
     normal = decide_tool_permission(
         mode=PermissionMode.DEFAULT,
         tool_name="Bash",
@@ -546,7 +548,7 @@ def test_user_direct_sandboxed_shell_is_one_shot_authorization(
     monkeypatch: pytest.MonkeyPatch,
     mode: PermissionMode,
 ) -> None:
-    monkeypatch.setattr("agentlab.shell_policy.resolve_shell_backend", lambda _: ("seatbelt", True))
+    monkeypatch.setattr("agentlab.shell.policy.resolve_shell_backend", lambda _: ("seatbelt", True))
 
     outcome = decide_tool_permission_outcome(
         mode=mode,
@@ -564,7 +566,7 @@ def test_user_direct_shell_preserves_explicit_and_os_safety_boundaries(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr("agentlab.shell_policy.resolve_shell_backend", lambda _: ("seatbelt", True))
+    monkeypatch.setattr("agentlab.shell.policy.resolve_shell_backend", lambda _: ("seatbelt", True))
     rules = AgentRunConfig(permission_rules={"ask": ["Bash(python)"], "deny": ["Bash(rm)"]})
 
     explicit_ask = decide_tool_permission_outcome(
@@ -965,7 +967,7 @@ def test_shell_network_allow_once_is_scoped_to_one_tool_call(tmp_path: Path) -> 
 
 
 def test_redundant_absolute_cwd_does_not_block_local_tests(tmp_path, monkeypatch):
-    monkeypatch.setattr("agentlab.shell_policy.resolve_shell_backend", lambda _: ("seatbelt", True))
+    monkeypatch.setattr("agentlab.shell.policy.resolve_shell_backend", lambda _: ("seatbelt", True))
     local = shell_policy_report(command=f"cd '{tmp_path}' && python -m pytest --version",
                                 mode=PermissionMode.DEFAULT, cwd=tmp_path)
     assert local.outcome.action == PermissionAction.ALLOW
@@ -979,7 +981,7 @@ def test_redundant_absolute_cwd_does_not_block_local_tests(tmp_path, monkeypatch
 def test_local_http_port_grant_is_exact_and_call_scoped(tmp_path, monkeypatch):
     from agentlab.core.models import AgentRunConfig
 
-    monkeypatch.setattr("agentlab.shell_policy.resolve_shell_backend", lambda _: ("seatbelt", True))
+    monkeypatch.setattr("agentlab.shell.policy.resolve_shell_backend", lambda _: ("seatbelt", True))
     config = AgentRunConfig()
     config.shell_call_allowed_local_ports["call"] = {18081}
     allowed = shell_policy_report(command="curl http://127.0.0.1:18081/api/users", mode=PermissionMode.AUTO, cwd=tmp_path, run_config=config, tool_call_id="call")

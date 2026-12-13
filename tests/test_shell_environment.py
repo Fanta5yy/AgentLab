@@ -7,9 +7,9 @@ from pathlib import Path
 
 import pytest
 
-import agentlab.shell_environment as shell_environment
-from agentlab.session_runtime import SessionRuntime
-from agentlab.shell_environment import ShellEnvironmentSnapshot
+import agentlab.shell.environment as shell_environment
+from agentlab.session.session import SessionRuntime
+from agentlab.shell.environment import ShellEnvironmentSnapshot
 
 
 @pytest.fixture(autouse=True)

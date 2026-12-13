@@ -1,26 +1,32 @@
 from __future__ import annotations
 
-import json
 import asyncio
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from pydantic import BaseModel
 
+from agentlab.context.prompting import PROMPT_SCHEMA_VERSION
 from agentlab.core.agent import CodingAgent
-from agentlab.core.prompting import PROMPT_SCHEMA_VERSION
-from agentlab.core.models import AgentRunConfig, ApprovalDecision, PlanDecision, PlanReviewResult, SandboxReviewDecision, StopReason, UsageInfo
-from agentlab.permissions import PermissionDecision, PermissionMode
-from agentlab.providers import ProviderCompaction, ToolCall
-from agentlab.providers.base import LLMProvider, ProviderEvent, ProviderResponse
+from agentlab.core.models import (
+    AgentRunConfig,
+    ApprovalDecision,
+    PlanDecision,
+    PlanReviewResult,
+    SandboxReviewDecision,
+    StopReason,
+    UsageInfo,
+)
+from agentlab.providers.base import LLMProvider, ProviderCompaction, ProviderEvent, ProviderResponse, ToolCall
 from agentlab.providers.deepseek import DeepSeekProvider
-from agentlab.session_runtime import SessionRuntime
-from agentlab.shell_config import ShellConfig
+from agentlab.security.models import PermissionDecision, PermissionMode
+from agentlab.session.session import SessionRuntime
+from agentlab.shell.config import ShellConfig
 from agentlab.tools import Tool, ToolRegistry, ToolResult, ToolStatus, create_default_registry
 from agentlab.tools.base import ToolExecutionContext
 from tests.conftest import FakeProvider, FakeTurn, init_git_repo
-
 
 PLAN_SCHEMA_NAMES = {
     "edit_file",
@@ -1049,13 +1055,13 @@ def test_user_direct_shell_snapshot_over_budget_still_requires_review(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from agentlab.core.file_mutations import FileMutationError
+    from agentlab.workspace.mutations import FileMutationError
 
     def over_budget(*_: object, **__: object) -> None:
         raise FileMutationError("snapshot too large", error_type="snapshot_budget")
 
-    monkeypatch.setattr("agentlab.shell_policy.resolve_shell_backend", lambda _: ("seatbelt", True))
-    monkeypatch.setattr("agentlab.core.file_mutations.snapshot_write_roots", over_budget)
+    monkeypatch.setattr("agentlab.shell.policy.resolve_shell_backend", lambda _: ("seatbelt", True))
+    monkeypatch.setattr("agentlab.workspace.mutations.snapshot_write_roots", over_budget)
     agent = make_agent(tmp_path, FakeProvider([]))
 
     _step, decision, outcome = agent.executor.plan(
@@ -1447,8 +1453,8 @@ async def test_non_rewindable_bash_budget_requires_fresh_human_approval(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from agentlab.core.file_mutations import FileMutationError
     from agentlab.core.tool_executor import _session_memory_key
+    from agentlab.workspace.mutations import FileMutationError
 
     approvals = 0
 
@@ -1476,8 +1482,8 @@ async def test_non_rewindable_bash_budget_requires_fresh_human_approval(
     )
     assert key is not None
     agent.executor.session_permissions[key] = ApprovalDecision.approve(remember="session")
-    monkeypatch.setattr("agentlab.core.file_mutations.snapshot_write_roots", exceed_budget)
-    monkeypatch.setattr("agentlab.tools.filesystem.snapshot_write_roots", exceed_budget)
+    monkeypatch.setattr("agentlab.workspace.mutations.snapshot_write_roots", exceed_budget)
+    monkeypatch.setattr("agentlab.tools.bash.snapshot_write_roots", exceed_budget)
 
     await agent.run("run without complete rewind coverage")
 

@@ -14,7 +14,7 @@ from agentlab.storage.paths import StoragePaths
 from agentlab.storage.transcript import now_iso
 
 if TYPE_CHECKING:
-    from agentlab.core.file_mutations import FileSnapshot
+    from agentlab.workspace.mutations import FileSnapshot
 
 
 @dataclass(slots=True)

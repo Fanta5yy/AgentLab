@@ -8,11 +8,10 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, ValidationError
 
+from agentlab.context.manager import ContextManager
 from agentlab.core.models import UsageInfo
-from agentlab.core.context import ContextManager
 from agentlab.providers.base import LLMProvider, complete_with_retry
-from agentlab.session_runtime import SessionRuntime
-
+from agentlab.session.session import SessionRuntime
 
 VerificationStatus = Literal["complete", "continue", "needs_input", "blocked"]
 VerificationMode = Literal["auto", "always", "off"]

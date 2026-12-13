@@ -1,15 +1,15 @@
 from __future__ import annotations
 
+import subprocess
 from dataclasses import dataclass
 from pathlib import Path
-import subprocess
 from typing import Any
 
 import pytest
 
 from agentlab.core.models import UsageInfo
 from agentlab.mcp import McpToolInfo
-from agentlab.providers import LLMProvider, ProviderCompaction, ProviderEvent, ProviderResponse, ToolCall
+from agentlab.providers.base import LLMProvider, ProviderCompaction, ProviderEvent, ProviderResponse, ToolCall
 
 
 @pytest.fixture(autouse=True)

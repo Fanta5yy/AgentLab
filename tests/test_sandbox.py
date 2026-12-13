@@ -4,8 +4,8 @@ from pathlib import Path
 
 import pytest
 
-from agentlab.core.sandbox import GitWorktreeSandbox, SandboxError
-from agentlab.session_runtime import SessionRuntime
+from agentlab.session.session import SessionRuntime
+from agentlab.workspace.worktree import GitWorktreeSandbox, SandboxError
 from tests.conftest import init_git_repo
 
 

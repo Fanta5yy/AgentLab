@@ -7,8 +7,8 @@ from typing import Optional
 
 import typer
 
-from agentlab.permissions import PermissionMode
-from agentlab.shell_config import ShellSandboxBackend
+from agentlab.security.models import PermissionMode
+from agentlab.shell.config import ShellSandboxBackend
 
 app = typer.Typer(
     name="agentlab",
@@ -77,7 +77,7 @@ def main(
         case_sensitive=False,
     ),
     resume: Optional[str] = typer.Option(None, "--resume", help="Resume a session id."),
-    continue_session: bool = typer.Option(False, "--continue", help="Continue the most recently updated v10 session for this workspace."),
+    continue_session: bool = typer.Option(False, "--continue", help="Continue the most recently updated resumable session for this workspace."),
     debug: bool = typer.Option(False, "--debug", help="Show provider/tool debug details in the transcript."),
     shell_sandbox_backend: ShellSandboxBackend | None = typer.Option(None, "--shell-sandbox-backend", help="Shell sandbox backend override: seatbelt or trusted container."),
     dangerously_skip_permissions: bool = typer.Option(False, "--dangerously-skip-permissions", help="Disable approvals and the Shell sandbox for this session."),
@@ -99,14 +99,14 @@ def main(
         typer.echo("Use either --resume or --continue, not both.", err=True)
         raise typer.Exit(2)
     if continue_session:
-        from agentlab.session_runtime import SessionRuntime
+        from agentlab.session.session import SessionRuntime
         from agentlab.storage.transcript import SCHEMA_VERSION
 
         summaries = [item for item in SessionRuntime.list_session_summaries(cwd) if item.schema_version == SCHEMA_VERSION]
         if not summaries:
             typer.echo(
-                "No resumable v10 session found for this workspace. "
-                "No resumable v9 session found: v4-v9 sessions are legacy read-only.",
+                f"No resumable v{SCHEMA_VERSION} session found for this workspace. "
+                "Legacy sessions are read-only.",
                 err=True,
             )
             raise typer.Exit(2)
@@ -140,7 +140,7 @@ def main(
         typer.echo(str(exc), err=True)
         raise typer.Exit(2) from exc
     except RuntimeError as exc:
-        # Legacy v4-v9 transcripts are intentionally view-only.  Surface a
+        # Legacy transcripts are intentionally view-only.  Surface a
         # concise CLI error instead of leaking a writer/lock traceback when a
         # caller attempts ``--resume`` on one of them.
         typer.echo(str(exc), err=True)

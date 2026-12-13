@@ -8,9 +8,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
-from agentlab.core.diff import DiffSet
 from agentlab.tui.state import AppState, TranscriptEntry
-
+from agentlab.workspace.diff import DiffSet
 
 PREVIEW_LINE_CHARS = 240
 COLLAPSED_ERROR_LINES = 3

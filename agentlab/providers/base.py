@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from typing import Any
 
-from agentlab.config import (
+from agentlab.config.defaults import (
     PROVIDER_RETRY_AFTER_MAX_SECONDS,
     PROVIDER_RETRY_ATTEMPTS,
     PROVIDER_RETRY_BASE_SECONDS,

@@ -5,11 +5,11 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from pydantic import AliasChoices, BaseModel, Field
+from pydantic import BaseModel, Field
 
 from agentlab.mcp.config import is_internal_mcp_server
 from agentlab.mcp.manager import McpManager, McpToolInfo, render_mcp_result
-from agentlab.permissions import ToolCapability
+from agentlab.security.models import ToolCapability
 from agentlab.tools.base import Tool, ToolAnnotations, ToolExecutionContext, ToolResult, ToolStatus
 
 

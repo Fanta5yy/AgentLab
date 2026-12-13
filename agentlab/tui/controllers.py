@@ -7,15 +7,15 @@ from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from typing import Any
 
+from agentlab.runtime import AgentLabRuntime
+from agentlab.runtime.dispatch import PromptSubmission, QueueItem
 from agentlab.storage import PromptHistoryEntry, PromptHistoryStore
-from agentlab.tui.events import Region, UiEvent, adapt_runtime_event, reduce_event
+from agentlab.tui.adapters import Region, UiEvent, adapt_runtime_event
+from agentlab.tui.events import reduce_event
 from agentlab.tui.mentions import MentionExpansion, expand_file_mentions
-from agentlab.tui.runtime import AgentLabRuntime
-from agentlab.tui.state import AppState, PromptSubmission, QueueItem
-
+from agentlab.tui.state import AppState
 
 RefreshCallback = Callable[[Region], Awaitable[None] | None]
-LaunchCallback = Callable[[PromptSubmission], Awaitable[None]]
 
 
 class PromptHistoryNavigator:
@@ -181,19 +181,17 @@ class StreamingController:
 
 
 class SubmissionController:
-    """Own FIFO queueing, recall, and steer transfer rules."""
+    """Prepare submissions and edit or steer pending input in the runtime queue."""
 
     def __init__(
         self,
         *,
         state: AppState,
         runtime: AgentLabRuntime,
-        launch: LaunchCallback,
         prompt_history: PromptHistoryStore | None = None,
     ) -> None:
         self.state = state
         self.runtime = runtime
-        self.launch = launch
         self.prompt_history = prompt_history
         self.history = PromptHistoryNavigator(prompt_history) if prompt_history is not None else None
 
@@ -230,29 +228,12 @@ class SubmissionController:
             submission = PromptSubmission(display_text=expanded.display_text, model_text=expanded.model_text, message_metadata=metadata)
             if expanded.warnings:
                 self.state.footer.notice = "; ".join(expanded.warnings)
-        if self.runtime.busy:
-            self.state.queue.items.append(QueueItem(submission))
-            return "queued"
-        await self.launch(submission)
-        return "launched"
+        return await self.submit_submission(submission)
 
     async def submit_submission(self, submission: PromptSubmission) -> str:
-        """Queue an already-expanded submission (used by slash workflows)."""
         if not submission.display_text.strip():
             return "empty"
-        if self.runtime.busy:
-            self.state.queue.items.append(QueueItem(submission))
-            return "queued"
-        await self.launch(submission)
-        return "launched"
-
-    async def schedule_next(self) -> bool:
-        if self.runtime.busy or not self.state.queue.items:
-            return False
-        item = self.state.queue.items.pop(0)
-        item.status = "running"
-        await self.launch(item.submission)
-        return True
+        return await self.runtime.submit(submission)
 
     def record_history(self, text: str, *, mode: str) -> None:
         if self.prompt_history is not None:

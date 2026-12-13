@@ -9,11 +9,19 @@ from typing import Any
 
 from openai import AsyncOpenAI
 
-from agentlab.config import DEFAULT_BASE_URL
+from agentlab.config.defaults import DEFAULT_BASE_URL
 from agentlab.core.models import AgentRunConfig, UsageInfo
-from agentlab.model_config import DEEPSEEK_PROVIDER_ID, resolve_model
-from agentlab.providers.base import LLMProvider, ModelContextProfile, ProviderCacheCapabilities, ProviderCompactionCapabilities, ProviderEvent, ProviderResponse, ToolCall
-
+from agentlab.providers.base import (
+    LLMProvider,
+    ModelContextProfile,
+    ProviderCacheCapabilities,
+    ProviderCompactionCapabilities,
+    ProviderEvent,
+    ProviderResponse,
+    ToolCall,
+)
+from agentlab.providers.catalog import resolve_model
+from agentlab.providers.connections import DEEPSEEK_PROVIDER_ID
 
 MAX_TOOL_CALL_DELTA_BYTES = 64 * 1024
 DSML_TOOL_CALL_PREFIXES = ("<｜DSML｜tool_calls>", "<|DSML|tool_calls>")

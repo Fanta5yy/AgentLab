@@ -8,52 +8,15 @@ from pathlib import Path
 from pydantic import ValidationError
 
 from agentlab.mcp.config import is_internal_mcp_server
-from agentlab.permissions import (
-    PermissionMode,
-    PermissionRuleAction,
-    ToolCapability,
-    describe_tool,
-    tool_allowlist_allows,
-    tool_allowlist_may_expose,
-)
+from agentlab.security.models import PermissionMode, ToolCapability
+from agentlab.security.permissions import describe_tool, tool_allowlist_allows, tool_allowlist_may_expose
+from agentlab.security.rules import PermissionRuleAction
 from agentlab.tools.base import Tool, ToolExecutionContext, ToolResult, ToolStatus
-from agentlab.tools.filesystem import (
-    AgentTool,
-    ApplyAgentCandidateTool,
-    BashTool,
-    EditFileTool,
-    GlobFilesTool,
-    GlobTool,
-    GrepTool,
-    ListDirTool,
-    ReadArtifactTool,
-    ReadFileTool,
-    ReadTool,
-    ReadToolResultTool,
-    ShellJobReadTool,
-    ShellJobStopTool,
-    SearchTextTool,
-    SendMessageTool,
-    TeamMessageTool,
-    TaskStopTool,
-    WriteFileTool,
-    WriteTool,
-    EditTool,
-    NotebookEditTool,
-)
-from agentlab.tools.file_edits import ApplyPatchTool
 from agentlab.tools.mcp import (
-    McpCallToolTool,
-    McpListServersTool,
-    McpListToolsTool,
     call_mcp_direct_tool,
     mcp_direct_schema,
     mcp_tool_annotations,
 )
-from agentlab.tools.planning import AskUserQuestionTool, EnterPlanModeTool, ExitPlanModeTool
-from agentlab.tools.tasks import TaskCreateTool, TaskGetTool, TaskListTool, TaskUpdateTool
-from agentlab.tools.web import WebFetchTool, WebSearchTool
-from agentlab.web.config import WebConfig, load_web_config
 
 
 class ToolRegistry:
@@ -211,52 +174,6 @@ class ToolRegistry:
 
     def _is_mcp_direct_name(self, name: str) -> bool:
         return name.startswith("mcp__") and name not in self._tools
-
-
-def create_default_registry(cwd: Path, *, mcp_manager=None, web_config: WebConfig | None = None) -> ToolRegistry:
-    web_config = web_config or load_web_config(cwd)
-    return ToolRegistry(
-        [
-            ReadTool(cwd),
-            GlobTool(cwd),
-            GrepTool(cwd),
-            EditTool(cwd),
-            WriteTool(cwd),
-            NotebookEditTool(cwd),
-            # Keep historical implementations addressable for read-only
-            # transcript replay and old tests; they are never provider-visible.
-            ReadFileTool(cwd),
-            ReadToolResultTool(cwd),
-            ReadArtifactTool(cwd),
-            ListDirTool(cwd),
-            SearchTextTool(cwd),
-            GlobFilesTool(cwd),
-            EditFileTool(cwd),
-            ApplyPatchTool(cwd),
-            WriteFileTool(cwd),
-            BashTool(cwd),
-            ShellJobReadTool(cwd),
-            ShellJobStopTool(cwd),
-            WebSearchTool(mcp_manager, config=web_config),
-            WebFetchTool(mcp_manager, config=web_config),
-            AgentTool(cwd),
-            ApplyAgentCandidateTool(cwd),
-            SendMessageTool(cwd),
-            TeamMessageTool(cwd),
-            TaskStopTool(cwd),
-            McpListServersTool(mcp_manager),
-            McpListToolsTool(mcp_manager),
-            McpCallToolTool(mcp_manager),
-            AskUserQuestionTool(cwd),
-            EnterPlanModeTool(cwd),
-            ExitPlanModeTool(cwd),
-            TaskCreateTool(),
-            TaskUpdateTool(),
-            TaskListTool(),
-            TaskGetTool(),
-        ],
-        mcp_manager=mcp_manager,
-    )
 
 
 class _McpDirectTool(Tool):

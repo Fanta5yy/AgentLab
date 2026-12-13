@@ -35,7 +35,7 @@ def test_task_claim_reports_dependencies_and_owner_competition(tmp_path) -> None
 
 
 def test_team_state_is_single_and_durable(tmp_path) -> None:
-    from agentlab.session_runtime import SessionRuntime
+    from agentlab.session.session import SessionRuntime
 
     workspace = tmp_path / "workspace"
     workspace.mkdir()

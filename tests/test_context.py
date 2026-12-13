@@ -4,11 +4,10 @@ from pathlib import Path
 
 import pytest
 
-from agentlab.core.context import ContextManager
-from agentlab.core.models import AgentRunRecord, AgentWorkerStatus
-from agentlab.core.models import AgentRunConfig
-from agentlab.core.prompting import MAX_PROJECT_INSTRUCTION_BYTES, PROMPT_SCHEMA_VERSION
-from agentlab.session_runtime import SessionRuntime
+from agentlab.context.manager import ContextManager
+from agentlab.context.prompting import MAX_PROJECT_INSTRUCTION_BYTES, PROMPT_SCHEMA_VERSION
+from agentlab.core.models import AgentRunConfig, AgentRunRecord, AgentWorkerStatus
+from agentlab.session.session import SessionRuntime
 
 
 def message_contents(messages: list[dict]) -> str:

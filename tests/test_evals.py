@@ -8,14 +8,14 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
+from agentlab.evals import cli
 from agentlab.evals.catalog import EvalCatalog
 from agentlab.evals.cli import app
-from agentlab.evals import cli
 from agentlab.evals.decisions import ScriptedDecisionDriver
 from agentlab.evals.models import DecisionConfig, ToolDecisionRule
 from agentlab.evals.runner import EvalRunner
-from agentlab.permissions import PermissionDecision
-from agentlab.providers import ToolCall
+from agentlab.providers.base import ToolCall
+from agentlab.security.models import PermissionDecision
 from agentlab.tui.app import AgentLabApp
 from tests.conftest import FakeProvider, FakeTurn
 

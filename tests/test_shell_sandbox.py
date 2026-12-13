@@ -2,10 +2,10 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from agentlab.permissions import PermissionMode
-from agentlab.shell_config import ShellConfig
-from agentlab.shell_policy import shell_policy_for_command
-from agentlab.shell_sandbox import EffectiveSandboxPolicy, compile_seatbelt_profile, detect_sandbox_violations
+from agentlab.security.models import PermissionMode
+from agentlab.shell.config import ShellConfig
+from agentlab.shell.policy import shell_policy_for_command
+from agentlab.shell.sandbox import EffectiveSandboxPolicy, compile_seatbelt_profile, detect_sandbox_violations
 
 
 def _policy(workspace: Path) -> EffectiveSandboxPolicy:

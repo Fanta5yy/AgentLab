@@ -13,9 +13,8 @@ from rich.cells import cell_len
 from rich.console import Console, Group
 from rich.text import Text
 
-from agentlab.core.diff import DiffFile, DiffLine, DiffSet
 from agentlab.tui.palette import SemanticPalette
-
+from agentlab.workspace.diff import DiffFile, DiffLine, DiffSet
 
 INLINE_ROWS = 60
 EXPANDED_ROWS = 400

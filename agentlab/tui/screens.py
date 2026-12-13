@@ -11,11 +11,11 @@ from textual.containers import VerticalScroll
 from textual.screen import Screen
 from textual.widgets import Static
 
-from agentlab.tui.components import TranscriptEntryWidget
-from agentlab.tui.events import entry_is_hidden_by_group
 from agentlab.tui.palette import palette_for
+from agentlab.tui.reducers.activity import entry_is_hidden_by_group
 from agentlab.tui.renderers import default_tool_renderers
 from agentlab.tui.state import AgentViewState, AppState, SubagentDetail
+from agentlab.tui.widgets.transcript import TranscriptEntryWidget
 
 
 class SubagentScreen(Screen[None]):
