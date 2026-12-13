@@ -1,6 +1,7 @@
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 import { ArrowRight, PanelLeft, RefreshCw, Unplug } from "lucide-react";
+import { privateChat } from "./state/chat";
 import { ChatView, type ViewProps } from "./components/ChatView";
 import { GroupView } from "./components/GroupView";
 import { Sidebar } from "./components/Sidebar";
@@ -64,7 +65,10 @@ function App({ store }: { store: Workspace }) {
     };
   }, []);
   const chat = [...state.bots, ...state.groups].find(row => row.id === state.selectedId);
-  const props: ViewProps = { openSidebar: () => showDrawer(true) };
+  const live = useMemo(() => chat && state.connection === "ready" && "color" in chat
+    ? privateChat(store, chat.id, chat.threadId) : undefined,
+    [store, chat?.threadId, chat?.id, state.connection]);
+  const props: ViewProps = { openSidebar: () => showDrawer(true), live, send: live?.send, preview: state.connection === "preview" };
   if (chat && state.connection === "preview") {
     props.send = message => store.dispatch({ type: "previewMessage", threadId: chat.threadId, message });
   }

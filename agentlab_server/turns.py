@@ -2,7 +2,7 @@
 
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from typing import Any
 from uuid import uuid4
@@ -52,8 +52,8 @@ class TurnResult:
 
 
 class TurnHandle:
-    def __init__(self, session_id: str):
-        self.id = f"turn-{uuid4().hex}"
+    def __init__(self, session_id: str, *, turn_id: str | None = None):
+        self.id = turn_id or f"turn-{uuid4().hex}"
         self.session_id = session_id
         self._status = TurnStatus.STARTING
         self._stream = TurnStream(self.id, session_id)
@@ -113,11 +113,12 @@ class TurnHandle:
         self._status = TurnStatus.RUNNING
         self._stream.publish("turn.started")
 
-    def _decision_changed(self, prompt: DecisionPrompt | None) -> None:
+    def _decision_changed(self, prompt: DecisionPrompt | None, outcome: str = "") -> None:
         if self.done:
             return
         if self._pending is not None:
-            self._stream.publish("decision.resolved", self._pending)
+            reason = "cancelled" if self.status == TurnStatus.CANCELLING else "timed_out"
+            self._stream.publish("decision.resolved", replace(self._pending, outcome=outcome or reason))
         self._pending = prompt
         if self.status != TurnStatus.CANCELLING:
             self._status = TurnStatus.WAITING_DECISION if prompt else TurnStatus.RUNNING

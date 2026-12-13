@@ -16,7 +16,7 @@ const local = {
       configure(proxy) {
         // 服务异常退出时上游只有 close，没有 end。显式结束浏览器端的 SSE。
         proxy.on("proxyRes", (upstream, request, response) => {
-          if (request.url !== "/api/events") return;
+          if (request.url?.split("?")[0] !== "/api/events") return;
           upstream.once("close", () => {
             if (!upstream.complete && !response.destroyed) response.end();
           });

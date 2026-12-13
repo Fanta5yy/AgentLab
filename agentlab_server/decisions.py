@@ -21,6 +21,7 @@ class DecisionPrompt:
     target: str = ""
     preview: str = ""
     questions: tuple[Question, ...] = ()
+    outcome: str = ""
 
 
 class DecisionResponse(BaseModel):

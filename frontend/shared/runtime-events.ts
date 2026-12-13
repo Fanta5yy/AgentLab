@@ -6,6 +6,7 @@ export type RuntimeEvent = {
   itemId?: string;
   botId?: string;
 } & (
+  | { type: "item.discarded" }
   | { type: "turn.started" | "turn.completed" | "session.exited" | "cap.exhausted" }
   | { type: "runtime.error"; terminal: boolean }
   | { type: "item.completed"; itemType: "tool"; ok: boolean }

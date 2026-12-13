@@ -447,3 +447,30 @@ async def test_host_reusable_after_close_error(tmp_path, monkeypatch):
     async with host.open_session(config, resume_session=sid, provider=FakeProvider([])) as session:
         assert session.session_id == sid
     await host.close()
+
+
+async def test_shell_retry_explains_scope_to_approver(tmp_path):
+    from agentlab.core.models import ApprovalDecision
+    from agentlab.runtime.decisions import DecisionBroker
+    from agentlab.tools import ToolResult, ToolStatus
+    from agentlab_server.execution import _prompt
+    from tests.test_agent import make_agent
+
+    prompts = []
+
+    async def approve(call, decision):
+        broker = DecisionBroker(timeout=0.01)
+        broker.set_listener(lambda request: prompts.append(_prompt(request)) if request else None)
+        await broker.approve_tool(call, decision)
+        return ApprovalDecision.deny()
+
+    from agentlab.security.models import PermissionMode
+    agent = make_agent(tmp_path, FakeProvider([]), mode=PermissionMode.DEFAULT, approve=approve)
+    call = ToolCall("read", "Bash", {"command": "pwd"})
+    error = ToolResult(ToolStatus.ERROR, "blocked", {"shell_outcome": "sandbox_blocked"})
+    try:
+        await agent.executor._maybe_retry_shell_after_sandbox_failure(None, call, None, error)
+        assert len(prompts) == 1 and "沙箱外" in prompts[0].preview
+        assert call.arguments == {"command": "pwd"}
+    finally:
+        agent.session.close()

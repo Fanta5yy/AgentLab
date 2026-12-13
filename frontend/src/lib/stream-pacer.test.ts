@@ -46,3 +46,9 @@ describe("wordBoundary", () => {
     expect(wordBoundary("one two thr", true)).toBe(11);
   });
 });
+
+it("renders continuous Chinese text without waiting for whitespace or splitting a following URL", () => {
+  expect(wordBoundary("这是一段连续的中文", false)).toBe(9);
+  expect(wordBoundary("链接：https://example.com", false)).toBe(3);
+  expect(drain("任意中文段落".repeat(60)).length).toBeGreaterThan(1);
+});

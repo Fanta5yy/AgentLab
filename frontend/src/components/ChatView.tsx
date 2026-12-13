@@ -6,6 +6,9 @@ import { useTranscriptViewport } from "@/hooks/use-transcript-viewport";
 import { roomLiveSpeaker, useLiveTranscriptLayout } from "@/state/live-reply";
 import { optimisticUserMessage } from "@/state/optimistic-send";
 import type { Bot, Group, Message } from "@/state/store";
+import { optimistic } from "@/state/store";
+import { errorText, type PrivateChat } from "@/state/chat";
+import { ComposerFailedSends } from "./ComposerFailedSends";
 import { Composer } from "./Composer";
 import { RoomTextMessage } from "./RoomTextMessage";
 import { BotIcon } from "./Sidebar";
@@ -13,20 +16,34 @@ import { BotIcon } from "./Sidebar";
 export interface ViewProps {
   openSidebar: () => void;
   send?: (message: Message) => void;
+  preview: boolean;
+  live?: PrivateChat;
 }
 
-export function ChatView({ chat, members, openSidebar, send }: ViewProps & {
+export function ChatView({ chat, members, openSidebar, send, preview, live }: ViewProps & {
   chat: Bot | Group; members?: Bot[];
 }) {
-  const { threadId, messages } = chat;
+  const { threadId, activeTurn, nextBefore } = chat;
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(false);
+  const messages = useMemo(() => {
+    const visible = chat.messages.filter(m => !m.failure);
+    const pending = activeTurn?.pendingDecision;
+    return pending && !visible.some(m => m.id === pending.id) ? [...visible, pending] : visible;
+  }, [chat.messages, activeTurn]);
+  const failed = chat.messages.filter(m => m.failure);
+  const sending = !preview && messages.some(optimistic);
+  const busy = !!activeTurn || sending;
+  const stopping = activeTurn?.status === "cancelling";
   const [quote, setQuote] = useState<Message | null>(null);
   const [details, setDetails] = useState(false);
-  const { scroller, transcript, onScroll, jump, latest } = useTranscriptViewport();
+  const { scroller, transcript, onScroll, jump, latest, remember } = useTranscriptViewport();
   const speaker = useMemo(() => members && roomLiveSpeaker(members), [members]);
   const rows = useLiveTranscriptLayout(threadId, messages, messages, speaker);
   const byId = useMemo(() => new Map(messages.map(message => [message.id, message])), [messages]);
   const bot = "color" in chat ? chat : undefined;
   function submit(text: string) {
+    setError("");
     send?.(optimisticUserMessage(text, crypto.randomUUID(), quote?.id));
     setQuote(null);
     latest();
@@ -53,15 +70,33 @@ export function ChatView({ chat, members, openSidebar, send }: ViewProps & {
       </section>}
       <div ref={scroller} onScroll={onScroll} className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4">
         <div ref={transcript} data-simple-rows="" className="glass-scroller-content chat-column relative flex w-full flex-col gap-4 py-6">
-          {send && <div className="text-center text-xs text-ink-secondary">{t("chat.sample")}</div>}
-          {!rows.length && <p className="text-center text-sm text-ink-secondary">{t("chat.noMessages")}</p>}
+          {nextBefore && live && <button disabled={loading} className="mx-auto text-xs text-accent-text hover:underline"
+            onClick={() => {
+              setLoading(true);
+              setError("");
+              void live.older(nextBefore, remember).catch(e => setError(errorText(e))).finally(() => setLoading(false));
+            }}>{t("chat.history")}</button>}
+          {preview && <div className="text-center text-xs text-ink-secondary">{t("chat.sample")}</div>}
+          {!rows.length && <p className="text-center text-sm text-ink-secondary">{t(preview ? "chat.noMessages" : "chat.emptyPrompt")}</p>}
           {rows.map(row => <RoomTextMessage key={row.id} room={!!members} threadId={threadId} row={row}
-            reply={send ? setQuote : undefined} replyTo={row.replyToId ? byId.get(row.replyToId) : undefined} />)}
+            live={live} reply={send && (preview || !optimistic(row)) ? setQuote : undefined} replyTo={row.replyToId ? byId.get(row.replyToId) : undefined} />)}
+          {!preview && (busy || !live) && <div role="status" className="flex items-center gap-2 text-[13px] text-ink-secondary">
+            <span className="size-1.5 rounded-full bg-current motion-safe:animate-pulse" />
+            {t(!live ? "connection.offline" : stopping ? "chat.cancelling" : activeTurn?.status === "waiting_decision"
+              ? "chat.waiting" : sending ? "chat.sending" : "chat.processing")}
+          </div>}
         </div>
       </div>
       {jump && <button className="icon-button mx-auto mb-1 border border-edge bg-composer shadow-sm" onClick={latest}
         aria-label={t("chat.latest")}><ArrowDown size={16} /></button>}
-      <Composer name={chat.name} members={members} quote={quote} clearQuote={() => setQuote(null)} send={send && submit} />
+      {error && <p role="alert" className="mx-auto text-sm text-danger">{error}</p>}
+      {live && !!failed.length && <div className="chat-column-dock max-h-36 overflow-auto px-4">
+        <ComposerFailedSends failedSends={failed} onRetry={live.send} onDismiss={live.dismiss} disabled={busy} />
+      </div>}
+      <Composer preview={preview} busy={busy} stopping={stopping} stop={activeTurn && live ? () => {
+        setError("");
+        void live.interrupt(activeTurn.turnId).catch(e => setError(errorText(e)));
+      } : undefined} name={chat.name} members={members} quote={quote} clearQuote={() => setQuote(null)} send={send && submit} />
     </main>
   );
 }

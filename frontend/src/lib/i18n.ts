@@ -5,6 +5,7 @@ export type Locale = "zh" | "en";
 export const locale: Locale = localStorageLanguage();
 
 function localStorageLanguage(): Locale {
+  if (typeof window === "undefined") return "zh";
   try { return localStorage.getItem("agentlab.language") === "en" ? "en" : "zh"; }
   catch { return "zh"; }
 }

@@ -100,3 +100,71 @@ it("accepts preview messages only in the separate preview store", () => {
   expect(reducer(preview, action).groups[0].messages).toEqual([message]);
   expect(ready.groups[0].messages).toEqual([]);
 });
+
+it("exchanges the local handshake before opening a private feed", async () => {
+  request.mockResolvedValueOnce(Response.json({ status: "ok", serverId: "one" }));
+  Feed.instances[0].onmessage({ data: JSON.stringify({ kind: "session.required" }) });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(request).toHaveBeenCalledWith("/api/session", expect.objectContaining({
+    method: "POST", headers: { "X-AgentLab": "1", "Content-Type": "application/json" },
+  }));
+  expect(Feed.instances[0].close).toHaveBeenCalledOnce();
+  expect(Feed.instances[1].url).toBe("/api/events");
+});
+
+it("buffers during the snapshot and resumes from applied frames, never from hello", async () => {
+  const emit = (i: number, data: object) => Feed.instances[i].onmessage({data: JSON.stringify(data)});
+  const turn = (seq: number) => ({ kind: "turn", cursor: "one:" + seq, threadId: "t",
+    activeTurn: { turnId: "local", status: "running" } });
+  request.mockResolvedValueOnce(Response.json({...empty, cursor:"one:2"}));
+  emit(0, {kind:"hello", serverId:"one", resumed:false, cursor:"one:1"});
+  emit(0, turn(2));
+  emit(0, turn(3));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(dispatch).toHaveBeenCalledTimes(2);
+  expect(dispatch.mock.calls.at(-1)?.[0].type).toBe("turn");
+  Feed.instances[0].onerror();
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(Feed.instances[1].url).toBe("/api/events?since=one%3A3");
+  emit(1, {kind:"hello", serverId:"one", resumed:true, cursor:"one:5"});
+  emit(1, turn(4));
+  Feed.instances[1].onerror();
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(Feed.instances[2].url).toBe("/api/events?since=one%3A4");
+  expect(request).toHaveBeenCalledTimes(1);
+  emit(2, {kind:"hello", serverId:"one", resumed:true, cursor:"one:6"});
+  emit(2, turn(6));
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(Feed.instances[3].url).toBe("/api/events");
+});
+
+it("hydrates partial text, drops speculative output and settles the saved reply once", async () => {
+  const { createWorkspace } = await import("./workspace");
+  const { liveReplies, resetLiveReplies } = await import("./live-reply");
+  const store = createWorkspace();
+  stop();
+  stop = connect(store.dispatch, store);
+  const feed = Feed.instances.at(-1)!;
+  const emit = (data: object) => feed.onmessage({data: JSON.stringify(data)});
+  const bot = { id: "a", name: "Agent", threadId: "t", messages: [],
+    activeTurn: { turnId: "run", status: "running", partialText: "中文", itemId: "temp" } };
+  request.mockResolvedValueOnce(Response.json({ ...empty, cursor: "one:1", bots: [bot] }));
+  feed.onmessage(hello("one"));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(liveReplies("t")[0].text).toBe("中文");
+  function runtime(seq: number, value: object) {
+    emit({ kind:"runtime", cursor:"one:" + seq,
+      event: { threadId:"t", turnId:"run", eventId:"one:" + seq, ...value } });
+  }
+  runtime(2, { type: "item.discarded", itemId: "temp" });
+  runtime(3, { type: "content.delta", itemId: "answer", streamKind: "assistant_text", delta: "原文" });
+  runtime(4, { type: "item.completed", itemId: "answer", itemType: "assistant_text", text: "最终" });
+  const message = { id:"saved", turnId:"run", itemId:"answer", at:1, role:"bot", kind:"text", text:"最终" };
+  emit({kind:"message", threadId:"t", cursor:"one:5", message});
+  runtime(6, { type: "turn.completed" });
+  store.flushFrames();
+  expect(liveReplies("t")).toHaveLength(1);
+  expect(liveReplies("t")[0]).toMatchObject({text:"最终", savedAs:"saved"});
+  expect(store.getState().bots[0].messages).toEqual([message]);
+  resetLiveReplies();
+});

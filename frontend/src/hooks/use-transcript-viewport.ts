@@ -1,12 +1,26 @@
-/* Adapted from OpenMausBot. The initial client has no history pagination. */
+/* Adapted from OpenMausBot. */
 import { useLayoutEffect, useRef, useState } from "react";
-import { FOLLOWING, transitionTranscriptFollow, wantsJumpToLatest } from "@/lib/transcript-follow";
+import { FOLLOWING, topRow, rowScrollTop, transitionTranscriptFollow, wantsJumpToLatest } from "@/lib/transcript-follow";
 
 export function useTranscriptViewport() {
   const scroller = useRef<HTMLDivElement>(null);
   const transcript = useRef<HTMLDivElement>(null);
+  const anchor = useRef<ReturnType<typeof topRow>>(null);
   const follow = useRef(FOLLOWING);
   const [jump, setJump] = useState(false);
+
+  function remember() {
+    anchor.current = topRow(scroller.current!, transcript.current!);
+    follow.current = { mode: "released", atEnd: false };
+  }
+
+  useLayoutEffect(() => {
+    const before = anchor.current;
+    if (!before) return;
+    anchor.current = null;
+    const target = rowScrollTop(scroller.current!, transcript.current!, before.rowId, before.offsetWithinRow);
+    if (target !== undefined) scroller.current!.scrollTop = target;
+  });
 
   function latest() {
     follow.current = FOLLOWING;
@@ -32,5 +46,5 @@ export function useTranscriptViewport() {
     follow.current = transitionTranscriptFollow(follow.current, { type: atEnd ? "reachedEnd" : "leftEnd" });
     setJump(wantsJumpToLatest(follow.current));
   }
-  return { scroller, transcript, onScroll, jump, latest };
+  return { scroller, transcript, onScroll, jump, latest, remember };
 }

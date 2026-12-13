@@ -8,6 +8,8 @@ import type { Message } from "@/state/store";
 import { isLiveReply, useLiveRow } from "@/state/live-reply";
 import { SIMPLE_BOT_BUBBLE, SIMPLE_BUBBLE_MAX, SIMPLE_BUBBLE_TEXT, SIMPLE_USER_BUBBLE } from "./chat-bubble";
 import { CopyFeedbackIcon } from "./CopyFeedbackIcon";
+import { ApprovalCard, stateLabel } from "./ApprovalCard";
+import type { PrivateChat } from "@/state/chat";
 import { ELEVATED_CARD } from "./elevated";
 // 空工作区不需要加载 Markdown、数学公式或高亮依赖。
 const ChatMarkdown = lazy(async () => ({ default: (await import("./ChatMarkdown")).ChatMarkdown }));
@@ -25,6 +27,11 @@ function MessageActions({ message, reply }: { message: Message; reply?: (message
 }
 
 function Activity({ message }: { message: Message }) {
+  if (message.status) return <div data-mid={message.id}
+    className="flex w-fit max-w-full items-center gap-2 rounded-xl border border-edge px-3 py-2 text-xs text-ink-secondary">
+    <FileText size={14} />{t("chat.toolUse")}<span className="truncate font-mono">{message.text}</span>
+    <span className="shrink-0">{stateLabel(message.status)}</span>
+  </div>;
   return <details className="group/tool w-fit max-w-full rounded-xl border border-edge text-ink-secondary">
     <summary className="flex cursor-pointer list-none items-center gap-2 px-3 py-2 text-xs">
       <FileText size={14} />{t("chat.tool")}<span className="min-w-0 truncate font-mono">{message.text.split("/").at(-1)}</span>
@@ -34,13 +41,18 @@ function Activity({ message }: { message: Message }) {
   </details>;
 }
 
-export const RoomTextMessage = memo(function RoomTextMessage({ threadId, row, room, replyTo, reply }: {
-  threadId: string; row: Message; room: boolean; replyTo?: Message; reply?: (message: Message) => void;
+export const RoomTextMessage = memo(function RoomTextMessage({ threadId, row, room, replyTo, reply, live: chat }: {
+  live?: PrivateChat; threadId: string; row: Message; room: boolean; replyTo?: Message; reply?: (message: Message) => void;
 }) {
   const m = useLiveRow(threadId, row);
   const user = m.role === "user";
   const speaker = room && !user && m.from?.name;
   const live = isLiveReply(m);
+  if (m.kind === "notice") return (
+    <div data-mid={m.id} role="status" className={cn("flex w-fit max-w-full flex-wrap items-center gap-2 text-[13px]",
+      m.status === "failed" ? "text-danger" : "text-ink-secondary")}>{m.text}</div>
+  );
+  if (m.kind === "approval" && m.requestId) return <ApprovalCard message={m} live={chat} />;
   if (m.kind === "activity") return <Activity message={m} />;
   if (m.kind === "approval") return (
     <div className={cn("w-fit max-w-full space-y-3 rounded-[18px] p-4 text-sm", ELEVATED_CARD)}>
@@ -60,13 +72,15 @@ export const RoomTextMessage = memo(function RoomTextMessage({ threadId, row, ro
         <div data-chat-bubble="simple" data-look={user ? "user-bubble" : "bot-bubble"}
           className={cn("w-fit min-w-0", SIMPLE_BUBBLE_MAX, SIMPLE_BUBBLE_TEXT, user
             ? cn(SIMPLE_USER_BUBBLE, "text-[color:var(--color-bubble-user-ink)]") : SIMPLE_BOT_BUBBLE)}>
-          {replyTo && <blockquote className="my-1 max-w-full truncate border-s-2 ps-2 text-xs opacity-80">{replyTo.text}</blockquote>}
+          {(replyTo || m.replyExcerpt) && <blockquote className="my-1 max-w-full truncate border-s-2 ps-2 text-xs opacity-80">{replyTo?.text ?? m.replyExcerpt}</blockquote>}
           {user ? <p dir="auto" className="chat-text whitespace-pre-wrap [overflow-wrap:anywhere]">{m.text}</p> :
             <Suspense fallback={<p className="whitespace-pre-wrap break-words">{m.text}</p>}>
               <ChatMarkdown text={m.text} streaming={live} />
             </Suspense>}
         </div>
-        {!live && <MessageActions message={m} reply={reply} />}
+        {!live && m.status && ["paused", "needs_input", "blocked"].includes(m.status) &&
+        <p className="mt-1 px-1 text-xs text-ink-secondary">{stateLabel(m.status)}</p>}
+      {!live && <MessageActions message={m} reply={reply} />}
       </div>
     </div>
   );

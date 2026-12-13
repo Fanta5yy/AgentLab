@@ -3,6 +3,7 @@
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from uuid import uuid4
+import secrets
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
@@ -10,17 +11,12 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException
 
 from agentlab_server.api import router
+from agentlab_server.api.conversations import router as conversations
+from agentlab_server.chat.models import ChatError
+from agentlab_server.chat.service import ChatService
+from agentlab_server.config import ServerConfig
 from agentlab_server.contracts import ErrorDetail, ErrorResponse
 from agentlab_server.execution import ExecutionHost
-
-
-@asynccontextmanager
-async def lifespan(_: FastAPI) -> AsyncIterator[dict[str, object]]:
-    host = ExecutionHost()
-    try:
-        yield {"server_id": uuid4().hex, "execution": host}
-    finally:
-        await host.close()
 
 
 def error(status: int, code: str, message: str, headers: dict[str, str] | None = None) -> JSONResponse:
@@ -28,9 +24,30 @@ def error(status: int, code: str, message: str, headers: dict[str, str] | None =
     return JSONResponse(body.model_dump(), status_code=status, headers=headers)
 
 
-def create_app() -> FastAPI:
+def create_app(config: ServerConfig | None = None, *, provider=None) -> FastAPI:
+    config = config or ServerConfig()
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI) -> AsyncIterator[dict[str, object]]:
+        host = ExecutionHost()
+        server_id = uuid4().hex
+        try:
+            state = {"server_id": server_id, "execution": host}
+            if config.workspace is None:
+                yield state
+            else:
+                async with ChatService(host, config, server_id, provider) as chat:
+                    yield dict(state, chat=chat, token=secrets.token_urlsafe(32),
+                               cookie_name=f"agentlab_{config.port}")
+        finally:
+            await host.close()
+
     app = FastAPI(title="AgentLab", lifespan=lifespan, docs_url=None, redoc_url=None)
-    app.include_router(router)
+    app.include_router(router if config.workspace is None else conversations)
+
+    @app.exception_handler(ChatError)
+    async def chat_error(_: Request, exc: ChatError) -> JSONResponse:
+        return error(exc.status, exc.code, exc.message)
 
     @app.exception_handler(HTTPException)
     async def http_error(_: Request, exc: HTTPException) -> JSONResponse:

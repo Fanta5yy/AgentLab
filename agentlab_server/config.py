@@ -2,11 +2,14 @@
 
 from dataclasses import dataclass
 import os
+from pathlib import Path
 
 
 @dataclass(frozen=True)
 class ServerConfig:
     port: int = 8811
+    workspace: Path | None = None
+    decision_timeout: float = 600
 
     @classmethod
     def from_env(cls) -> "ServerConfig":

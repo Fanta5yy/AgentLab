@@ -2,7 +2,7 @@
 
 [总体架构](architecture.md) · [单会话 Harness](harness.md) · [开发与验证](development.md)
 
-Phase 1 解决一个问题。平台交给 Harness 一条输入，能否拿到这一次执行的进度和结果，并且明确下一轮由谁发起？这一层只供同一进程里的可信 Python 代码调用。浏览器仍使用[只读启动协议](frontend.md#启动协议)。
+Phase 1 解决一个问题。平台交给 Harness 一条输入，能否拿到这一次执行的进度和结果，并且明确下一轮由谁发起？这一层只供同一进程里的可信 Python 代码调用。浏览器通过[私聊服务](chat.md)使用筛选后的消息和事件。
 
 ## 从一个例子开始
 
@@ -66,7 +66,7 @@ ExecutionSession.start_turn
 
 ## 处理一次输入
 
-`start_turn` 在创建任务前占用会话。启动、执行、等审批、取消期间再次提交都会抛 `TurnBusyError`，不排队、不自动重试。启动失败与模型执行失败都可以通过已返回的句柄读取结果。
+`start_turn` 接受宿主预分配的 `turn_id`，省略时自动生成。只有平台可以分配 ID。它在创建任务前占用会话。启动、执行、等审批、取消期间再次提交都会抛 `TurnBusyError`，不排队、不自动重试。启动失败与模型执行失败都可以通过已返回的句柄读取结果。
 
 | 状态 | 调用方应怎样处理 |
 | --- | --- |
@@ -82,7 +82,7 @@ ExecutionSession.start_turn
 
 ## 实时事件和交互
 
-[TurnStream](../agentlab_server/events.py) 每轮支持一名消费者，从 1 递增编号。常见顺序是 `turn.started`、`content.delta`、`tool.requested`、`decision.requested`、`decision.resolved`、`tool.started`、`tool.finished`、`usage.updated`、一个 `turn.<终态>`。压缩时还有 `context.compacted`。取消可能发生在启动之前或工具执行中，消费者应以整轮终态结束显示。
+[TurnStream](../agentlab_server/events.py) 每轮支持一名消费者，从 1 递增编号。常见顺序是 `turn.started`、`content.delta`、`tool.requested`、`decision.requested`、`decision.resolved`、`tool.started`、`tool.finished`、`usage.updated`、一个 `turn.<终态>`。工具前的临时说明结束时产生 `content.discarded`，压缩时还有 `context.compacted`。取消可能发生在启动之前或工具执行中，消费者应以整轮终态结束显示。
 
 - 文本用 run ID 和模型调用序号区分。同一段内连续、尚未消费的文本可合并至 4096 字符。一次任务可能先解释计划再给出最终答案，持久化回复应以 `TurnResult.final_text` 为准。
 - 工具开始事件在实际派发前发出，被拒绝的操作没有开始事件。并行读取的结果按请求顺序交付。工具事件只提供调用 ID、名称和状态。
@@ -100,7 +100,7 @@ if event.kind == "decision.requested":
         accepted = await handle.respond(prompt.id, DecisionResponse(action="deny"))
 ```
 
-`accepted` 表示答复是否被当前请求接收。工具、计划和候选变更复核支持 `approve` 或 `deny`，计划批准后回到默认权限。候选合入工具在本阶段关闭。提问用 `answer` 和按问题顺序排列的非空 `answers`，每题可提交一个字符串，多选题还可用选项标签组成的元组，例如 `answers=(("A", "B"),)`。也可以拒答。批准只对当前操作生效，不能记住永久规则或授予项目信任。超时、取消、错误 ID、过期或重复答复都不能复活原请求。文件在等待期间被外部改动，批准后仍须通过原有版本校验。计划审批也会比对预览的标识和内容摘要，内容有变则保留计划模式，要求重新审阅。
+`accepted` 表示答复是否被当前请求接收。工具、计划和候选变更复核支持 `approve` 或 `deny`，计划批准后回到默认权限。候选合入工具在本阶段关闭。提问用 `answer` 和按问题顺序排列的非空 `answers`，每题可提交一个字符串，多选题还可用选项标签组成的元组，例如 `answers=(("A", "B"),)`。也可以拒答。`decision.resolved` 通过 `outcome` 区分批准、拒绝、已答、超时和取消。批准只对当前操作生效，不能记住永久规则或授予项目信任。超时、取消、错误 ID、过期或重复答复都不能复活原请求。文件在等待期间被外部改动，批准后仍须通过原有版本校验。计划审批也会比对预览的标识和内容摘要，内容有变则保留计划模式，要求重新审阅。
 
 ## 配置、恢复和关闭
 
@@ -114,4 +114,4 @@ if event.kind == "decision.requested":
 uv run --extra dev --extra server pytest tests/runtime/test_hosted.py tests/server tests/test_architecture.py -q
 ```
 
-[托管策略测试](../tests/runtime/test_hosted.py)检查调度、环境、实际工具开始顺序和异常清理。[执行测试](../tests/server/test_execution.py)用临时工作区和模拟模型走真实执行循环，覆盖跨轮对话、文件变更、答复超时、取消、重试耗尽、慢消费者和恢复。[服务测试](../tests/server/test_server_api.py)覆盖服务退出与原只读接口。未验证真实模型服务、多人身份或多进程任务派发。
+[托管策略测试](../tests/runtime/test_hosted.py)检查调度、环境、实际工具开始顺序和异常清理。[执行测试](../tests/server/test_execution.py)用临时工作区和模拟模型走真实执行循环，覆盖跨轮对话、文件变更、答复超时、取消、重试耗尽、慢消费者和恢复。[服务测试](../tests/server/test_server_api.py)覆盖服务退出与原只读接口。[私聊接口测试](../tests/server/test_chat.py)覆盖双写中断、跨轮对账、审批过期与连接断开。自动测试使用模拟模型，未覆盖多人身份或多进程任务派发。

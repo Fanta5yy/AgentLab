@@ -15,6 +15,7 @@ from agentlab.providers.base import LLMProvider
 from agentlab.runtime import AgentLabRuntime, RuntimeMode
 from agentlab.runtime.decisions import DecisionBroker, DecisionKind, DecisionRequest
 from agentlab.security.models import PermissionMode
+from agentlab.storage.paths import StoragePaths
 from agentlab.storage.transcript import TranscriptLockedError
 from agentlab_server.decisions import DecisionPrompt, DecisionResponse, Question
 from agentlab_server.events import TextDelta, ToolUpdate, TurnUsage
@@ -63,6 +64,12 @@ def _prompt(request: DecisionRequest) -> DecisionPrompt:
     preview = data.get("markdown") or data.get("diff") or args.get("command") or args.get("content") or args.get("patch") or ""
     if "old_string" in args:
         preview = f'- {args["old_string"]}\n+ {args.get("new_string", "")}'
+        if args.get("replace_all"):
+            preview = "替换全部匹配项\n" + preview
+    if data.get("unsandboxed_retry"):
+        preview = "注意：此次重试将在沙箱外运行\n" + str(preview)
+    if data.get("shell_domain_approval"):
+        preview = "允许本次命令访问上方域名\n" + str(preview)
     if "cell_id" in args:
         target = f'{target}#{args["cell_id"]}'
         preview = args.get("new_source", args.get("newSource", ""))
@@ -78,9 +85,11 @@ class _TurnExecution:
         self.run_ids: list[str] = []
         self.broker = DecisionBroker(self._on_decision, timeout=timeout or 0)
         self.usage = TurnUsage()
+        self._outcome = ""
 
     def _on_decision(self, request: DecisionRequest | None) -> None:
-        self.handle._decision_changed(_prompt(request) if request else None)
+        self.handle._decision_changed(_prompt(request) if request else None, self._outcome)
+        self._outcome = ""
 
     async def respond(self, request_id: str, response: DecisionResponse) -> bool:
         request = self.broker.current
@@ -123,7 +132,11 @@ class _TurnExecution:
             reply = SandboxReviewDecision(approved=approved)
         else:
             return False
-        return await self.broker.resolve(request_id, reply)
+        self._outcome = {"approve": "approved", "answer": "answered", "deny": "denied"}[response.action]
+        try:
+            return await self.broker.resolve(request_id, reply)
+        finally:
+            self._outcome = ""
 
     async def receive(self, event: str, data: dict) -> None:
         if self.handle.done or data.get("turn_id", self.handle.id) != self.handle.id:
@@ -137,6 +150,8 @@ class _TurnExecution:
         if event == "assistant_delta":
             item_id = f'{run_id}:model:{data["model_call"]}'
             publish("content.delta", TextDelta(item_id, data["delta"]), run_id=run_id)
+        elif event == "assistant_progress":
+            publish("content.discarded", run_id=run_id)
         elif event in {"tool_requested", "tool_started", "tool_finished"}:
             update = ToolUpdate(data["tool_call_id"], data["name"], data.get("status", ""))
             publish(event.replace("_", "."), update, run_id=run_id)
@@ -194,6 +209,19 @@ class _TurnExecution:
         handle._finish(result)
 
 
+def platform_path(workspace: Path) -> Path:
+    paths = StoragePaths(workspace)
+    return paths.root / "platform" / paths.project_key / "chat.sqlite3"
+
+
+class ProviderUnavailable(RuntimeError):
+    pass
+
+
+class RecoveryRequired(RuntimeError):
+    pass
+
+
 class ExecutionSession:
     def __init__(self, runtime: AgentLabRuntime, config: ExecutionConfig):
         self._runtime = runtime
@@ -209,13 +237,49 @@ class ExecutionSession:
     def busy(self) -> bool:
         return self._active is not None and not self._active.done
 
-    async def start_turn(self, request: TurnRequest) -> TurnHandle:
+    def prepare(self) -> None:
+        if self._runtime.recovery_required_transactions():
+            raise RecoveryRequired()
+        try:
+            self._runtime.ensure_agent()
+        except RuntimeError:
+            if self._runtime.provider is None:
+                raise ProviderUnavailable() from None
+            raise
+
+    def recover_turn_result(self, turn_id: str) -> TurnResult | None:
+        """只采信本轮已持久化的终态。assistant 消息可能只是验证前的候选。"""
+        for entry in reversed(self._runtime.store.reader.logical_entries(repair=True)):
+            data = entry.payload
+            if data.get("turn_id") != turn_id:
+                continue
+            if entry.type in {"run_finished", "run_paused"}:
+                reason = StopReason(data["stop_reason"])
+            elif entry.type == "session_metadata" and data.get("kind") == "runtime_event" and (
+                data.get("event") in {"run_cancelled", "run_failed"}
+            ):
+                reason = StopReason.CANCELLED if data["event"] == "run_cancelled" else StopReason.ERROR
+            else:
+                continue
+            usage = data.get("usage") or {}
+            return TurnResult(
+                turn_id, self.session_id, _STATUS[reason], reason.value,
+                data.get("final_text", "") if reason not in {StopReason.ERROR, StopReason.CANCELLED} else "",
+                (data["run_id"],), TurnUsage(
+                    usage.get("input_tokens", 0), usage.get("output_tokens", 0), usage.get("cost_usd", 0),
+                    usage.get("usage_known", False), data.get("model_calls", 0), data.get("tool_steps", 0),
+                    data.get("verifications", 0),
+                ),
+            )
+        return None
+
+    async def start_turn(self, request: TurnRequest, *, turn_id: str | None = None) -> TurnHandle:
         if self._closing is not None:
             raise RuntimeError("Session closed")
         if self.busy:
             raise TurnBusyError("A turn is already running")
         # 占用与创建 Task 之间没有 await，包括启动阶段也拒绝第二轮。
-        handle = TurnHandle(self.session_id)
+        handle = TurnHandle(self.session_id, turn_id=turn_id)
         self._active = handle
         execution = _TurnExecution(self._runtime, handle, self._config.decision_timeout)
         handle._start(execution.run(request), self._runtime.request_cancel, execution.respond)

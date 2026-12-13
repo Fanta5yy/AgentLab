@@ -1,7 +1,8 @@
 /* Adapted from OpenMausBot Composer. Keep the simple dock, list editing, mentions and quote strip. */
-import { AtSign, X } from "lucide-react";
+import { AtSign, Square, X } from "lucide-react";
 import { useLayoutEffect, useRef, useState } from "react";
 import { t } from "@/lib/i18n";
+import { tapHaptic } from "@/lib/haptics";
 import { cn } from "@/lib/cn";
 import { applyComposerListKey } from "@/lib/composer-list";
 import { mentionChoicesForQuery, mentionQueryAt } from "@/lib/mentions";
@@ -10,9 +11,10 @@ import { SIMPLE_COMPOSER } from "./composer-simple";
 import { ComposerSendButton } from "./ComposerSendButton";
 import { BotIcon } from "./Sidebar";
 
-export function Composer({ name, members, quote, clearQuote, send }: {
+export function Composer({ name, members, quote, clearQuote, send, preview, busy, stop, stopping }: {
   name: string; members?: Bot[]; quote: Message | null; clearQuote: () => void;
   send?: (text: string) => void;
+  preview: boolean; busy: boolean; stop?: () => void; stopping: boolean;
 }) {
   const [text, setText] = useState("");
   const [caret, setCaret] = useState(0);
@@ -21,7 +23,7 @@ export function Composer({ name, members, quote, clearQuote, send }: {
   const input = useRef<HTMLTextAreaElement>(null);
   const query = members && !dismissed ? mentionQueryAt(text, caret) : null;
   const choices = query && members ? mentionChoicesForQuery(members, query.query) : [];
-  const placeholder = !send ? t("chat.disabled") : members ? t("chat.roomPlaceholder") : t("chat.placeholder", { name });
+  const placeholder = !send ? t("chat.disabled") : members ? t("chat.roomPlaceholder") : t(preview ? "chat.placeholder" : "chat.write", { name });
   useLayoutEffect(() => {
     const field = input.current!;
     field.style.height = "auto";
@@ -45,7 +47,7 @@ export function Composer({ name, members, quote, clearQuote, send }: {
     insert(prefix + text.slice(caret), prefix.length);
   }
   function submit() {
-    if (!text.trim() || !send) return;
+    if (busy || !text.trim() || !send) return;
     send(text.trim());
     edit("", 0);
     input.current?.focus();
@@ -63,7 +65,7 @@ export function Composer({ name, members, quote, clearQuote, send }: {
           ))}
         </div>}
         {quote && <div className="mb-1 flex items-center gap-2 rounded-xl bg-inset ps-3 text-xs">
-          <span className="min-w-0 flex-1 truncate">{quote.from?.name ?? t("chat.me")} · {quote.text}</span>
+          <span className="min-w-0 flex-1 truncate">{quote.from?.name ?? (quote.role === "bot" ? name : t("chat.me"))} · {quote.text}</span>
           <button aria-label={t("chat.close")} onClick={clearQuote} className="icon-button"><X size={15} /></button>
         </div>}
         <div className="flex items-end gap-2">
@@ -72,7 +74,7 @@ export function Composer({ name, members, quote, clearQuote, send }: {
             const next = prefix + (prefix && !/\s$/.test(prefix) ? " @" : "@");
             insert(next + text.slice(caret), next.length);
           }}><AtSign size={18} /></button>}
-          <textarea aria-label={placeholder} ref={input} value={text} rows={1} placeholder={placeholder} disabled={!send}
+          <textarea aria-label={placeholder} ref={input} value={text} rows={1} maxLength={32000} placeholder={placeholder} disabled={!send}
             className={cn("min-h-8 min-w-0 flex-1 resize-none bg-transparent py-[5px] text-[15px] leading-[22px] outline-none", !members && "ps-2.5")}
             onChange={e => edit(e.target.value, e.target.selectionStart)} onSelect={e => setCaret(e.currentTarget.selectionStart)}
             onKeyDown={e => {
@@ -93,10 +95,15 @@ export function Composer({ name, members, quote, clearQuote, send }: {
               if (applyComposerListKey(e, text, caret, next => insert(next.text, next.caret))) return;
               if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submit(); }
             }} />
-          <ComposerSendButton label={send ? t("chat.send") : t("chat.disabled")} disabled={!send || !text.trim()} onSend={submit} />
+          {stop ? <button onClick={() => { tapHaptic(); stop(); }} data-composer-end="stop" data-composer-stop="slot"
+            disabled={stopping} aria-label={t("chat.stopTurn")} title={t("chat.stopTurn")}
+            className="flex size-8 shrink-0 items-center justify-center rounded-full bg-ink text-app enabled:hover:opacity-85 disabled:opacity-50">
+            <Square size={11} className="fill-current" />
+          </button> : <ComposerSendButton label={send ? t(preview ? "chat.send" : "chat.sendLive") : t("chat.disabled")}
+            disabled={busy || !send || !text.trim()} onSend={submit} />}
         </div>
       </div>
-      {send && <p className="mt-2 text-center text-[11px] text-ink-secondary">{t("chat.preview")}</p>}
+      {preview && <p className="mt-2 text-center text-[11px] text-ink-secondary">{t("chat.preview")}</p>}
     </div>
   );
 }

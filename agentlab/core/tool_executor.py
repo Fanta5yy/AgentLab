@@ -1007,7 +1007,11 @@ class ToolExecutor:
             approved = review.action == AutoReviewAction.APPROVE
             source = "auto_reviewer"
         elif self.approve is not None:
-            approval = await self.approve(tool_call, PermissionDecision.ASK)
+            # Distinguish the elevated retry from the original sandboxed operation in approval UIs.
+            retry_call = replace(tool_call, arguments={
+                **tool_call.arguments, "_agentlab_permission": {"unsandboxed_retry": True},
+            })
+            approval = await self.approve(retry_call, PermissionDecision.ASK)
             if isinstance(approval, bool):
                 approved = approval
             else:

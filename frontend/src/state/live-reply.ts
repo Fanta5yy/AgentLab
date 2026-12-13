@@ -192,6 +192,8 @@ export function noteLiveReplyEvent(event: RuntimeEvent): void {
     const fresh: LiveReplyItem = { key: event.itemId ?? event.eventId, ...(event.itemId ? { itemId: event.itemId } : {}),
       ...(event.turnId ? { turnId: event.turnId } : {}), ...(event.botId ? { botId: event.botId } : {}), text: event.delta, at: Date.now(), done: false };
     put(threadId, { ...current, items: [...kept(items, (item) => item.done), fresh] });
+  } else if (event.type === "item.discarded") {
+    put(threadId, { ...current, items: kept(items, item => item.itemId !== event.itemId || isSaved(item)) });
   } else if (event.type === "item.completed" && event.itemType === "assistant_text") {
     if (!firstSeen(event.eventId)) return;
     if (gapped) boundarySinceGap.add(threadId);
